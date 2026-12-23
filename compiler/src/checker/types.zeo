@@ -404,7 +404,7 @@ fn resolve_type_shape_with(
                 }
                 return Result.Err(at_node(s, tree, first_child(s, tree, node), ProblemKind.UnknownType));
             }
-            if unshadowed && (same(name, "Text") || same(name, "Slice") || same(name, "SliceMut") || same(name, "Buffer") || same(name, "FixedAllocator") || same(name, "Arena") || same(name, "Region") || same(name, "Lease") || same(name, "LeaseMut")) {
+            if unshadowed && (same(name, "Text") || same(name, "Slice") || same(name, "SliceMut") || same(name, "Buffer") || same(name, "OwnedString") || same(name, "CString") || same(name, "FixedAllocator") || same(name, "Arena") || same(name, "Region") || same(name, "Lease") || same(name, "LeaseMut")) {
                 return capability_type(s, tree, owner, node, arguments, name, resolution, state);
             }
             const callback = unshadowed && same(name, "Callback");
@@ -885,6 +885,12 @@ fn resolve_named_type(
     }
     if same(name, "Buffer") {
         return state.intern(Shape.MemoryOwner(MemoryOwner.Buffer));
+    }
+    if same(name, "OwnedString") {
+        return state.intern(Shape.MemoryOwner(MemoryOwner.OwnedString));
+    }
+    if same(name, "CString") {
+        return state.intern(Shape.MemoryOwner(MemoryOwner.CString));
     }
     if same(name, "Arena") {
         return state.intern(Shape.MemoryOwner(MemoryOwner.Arena));

@@ -1016,5 +1016,14 @@ fn checked_intrinsic_name(operation: BootstrapIntrinsic) -> Text<'static> {
         BootstrapIntrinsic.SliceFindAny4 => "slice-find-any-4",
         BootstrapIntrinsic.SliceIndexOf => "slice-index-of",
         BootstrapIntrinsic.SliceAsciiPrefixLen => "slice-ascii-prefix-len",
+        BootstrapIntrinsic.TextCopy => "text-copy",
+        BootstrapIntrinsic.TextCString => "text-c-string",
+        BootstrapIntrinsic.TextCopyHeap => "text-copy-heap",
+        BootstrapIntrinsic.TextCStringHeap => "text-c-string-heap",
+        BootstrapIntrinsic.TextCStringInto => "text-c-string-into",
+        BootstrapIntrinsic.TextView => "text-view",
+        BootstrapIntrinsic.TextCBytes => "text-c-bytes",
+        BootstrapIntrinsic.TextCPtr => "text-c-ptr",
+        BootstrapIntrinsic.TextRelease => "text-release",
     };
 }

@@ -255,6 +255,24 @@ fn bootstrap_call(
         BootstrapIntrinsic.SliceIndexOf
     } else if same(path, "mem.ascii_prefix_len") {
         BootstrapIntrinsic.SliceAsciiPrefixLen
+    } else if memory_or_text && same(path, "text.copy") {
+        BootstrapIntrinsic.TextCopy
+    } else if memory_or_text && same(path, "text.c_string") {
+        BootstrapIntrinsic.TextCString
+    } else if memory_or_text && same(path, "text.copy_heap") {
+        BootstrapIntrinsic.TextCopyHeap
+    } else if memory_or_text && same(path, "text.c_string_heap") {
+        BootstrapIntrinsic.TextCStringHeap
+    } else if memory_or_text && same(path, "text.c_string_into") {
+        BootstrapIntrinsic.TextCStringInto
+    } else if memory_or_text && same(path, "text.view") {
+        BootstrapIntrinsic.TextView
+    } else if memory_or_text && same(path, "text.c_bytes") {
+        BootstrapIntrinsic.TextCBytes
+    } else if memory_or_text && same(path, "text.c_ptr") {
+        BootstrapIntrinsic.TextCPtr
+    } else if memory_or_text && same(path, "text.release") {
+        BootstrapIntrinsic.TextRelease
     } else {
         return Result.Ok(END);
     };
@@ -328,6 +346,15 @@ fn bootstrap_call(
         BootstrapIntrinsic.SliceFindAny4 => 5,
         BootstrapIntrinsic.SliceIndexOf => 2,
         BootstrapIntrinsic.SliceAsciiPrefixLen => 1,
+        BootstrapIntrinsic.TextCopy => 2,
+        BootstrapIntrinsic.TextCString => 2,
+        BootstrapIntrinsic.TextCopyHeap => 2,
+        BootstrapIntrinsic.TextCStringHeap => 2,
+        BootstrapIntrinsic.TextCStringInto => 2,
+        BootstrapIntrinsic.TextView => 1,
+        BootstrapIntrinsic.TextCBytes => 1,
+        BootstrapIntrinsic.TextCPtr => 1,
+        BootstrapIntrinsic.TextRelease => 1,
         BootstrapIntrinsic.ParseI64 => 1,
         BootstrapIntrinsic.ParseU64 => 1,
         BootstrapIntrinsic.TextAscii => 1,
@@ -820,6 +847,81 @@ fn bootstrap_call(
             try expression(s, tree, cx, first, bytes, state);
             word
         },
+        BootstrapIntrinsic.TextCopy => try text_owner_copy(s, tree, cx, node, head, first, second, text, false, false, state),
+        BootstrapIntrinsic.TextCString => try text_owner_copy(s, tree, cx, node, head, first, second, text, false, true, state),
+        BootstrapIntrinsic.TextCopyHeap => try text_owner_copy(s, tree, cx, node, head, first, second, text, true, false, state),
+        BootstrapIntrinsic.TextCStringHeap => try text_owner_copy(s, tree, cx, node, head, first, second, text, true, true, state),
+        BootstrapIntrinsic.TextCStringInto => {
+            const dest = try expression(s, tree, cx, first, END, state);
+            const slice_mut = try state.intern(Shape.SliceMut);
+            const ok_dest = match state.shape(dest) {
+                Shape.Reference(exclusive, inner) if exclusive => {
+                    if inner == slice_mut {
+                        true
+                    } else {
+                        match state.shape(inner) {
+                            Shape.Array(elem, _) => state.shape(elem) == Shape.Integer(false, 8),
+                            _ => false,
+                        }
+                    }
+                },
+                _ => false,
+            };
+            if !ok_dest {
+                return Result.Err(at_node(s, tree, first, ProblemKind.TextCStringIntoDest));
+            }
+            try expression(s, tree, cx, second, text, state);
+            const err = try state.intern(Shape.TextError);
+            const result = try state.intern(Shape.Result(bytes, err));
+            const tail = try state.intern(Shape.Pair(text, END));
+            const params = try state.intern(Shape.Pair(dest, tail));
+            const sig = try state.intern(Shape.Function(params, result));
+            try state.row(RowKind.Signature, node, head, sig);
+            result
+        },
+        BootstrapIntrinsic.TextView => {
+            const owned = try state.intern(Shape.MemoryOwner(MemoryOwner.OwnedString));
+            const formal = try state.intern(Shape.Reference(false, owned));
+            try expression(s, tree, cx, first, formal, state);
+            const params = try state.intern(Shape.Pair(formal, END));
+            const sig = try state.intern(Shape.Function(params, text));
+            try state.row(RowKind.Signature, node, head, sig);
+            text
+        },
+        BootstrapIntrinsic.TextCBytes => {
+            const cstr = try state.intern(Shape.MemoryOwner(MemoryOwner.CString));
+            const formal = try state.intern(Shape.Reference(false, cstr));
+            const actual = try infer(s, tree, cx, first, formal, state);
+            if actual != NEVER && actual != formal {
+                return Result.Err(at_node(s, tree, first, ProblemKind.TextCStringRef));
+            }
+            const params = try state.intern(Shape.Pair(formal, END));
+            const sig = try state.intern(Shape.Function(params, bytes));
+            try state.row(RowKind.Signature, node, head, sig);
+            bytes
+        },
+        BootstrapIntrinsic.TextCPtr => {
+            const cstr = try state.intern(Shape.MemoryOwner(MemoryOwner.CString));
+            const formal = try state.intern(Shape.Reference(false, cstr));
+            const actual = try infer(s, tree, cx, first, formal, state);
+            if actual != NEVER && actual != formal {
+                return Result.Err(at_node(s, tree, first, ProblemKind.TextCStringRef));
+            }
+            const raw_ptr = try state.intern(Shape.RawPointer);
+            const params = try state.intern(Shape.Pair(formal, END));
+            const sig = try state.intern(Shape.Function(params, raw_ptr));
+            try state.row(RowKind.Signature, node, head, sig);
+            raw_ptr
+        },
+        BootstrapIntrinsic.TextRelease => {
+            const owned = try state.intern(Shape.MemoryOwner(MemoryOwner.OwnedString));
+            const cstr = try state.intern(Shape.MemoryOwner(MemoryOwner.CString));
+            const actual = try infer(s, tree, cx, first, owned, state);
+            if actual != NEVER && actual != owned && actual != cstr {
+                return Result.Err(at_node(s, tree, first, ProblemKind.TextReleaseOwner));
+            }
+            VOID
+        },
         BootstrapIntrinsic.BufferSlice => try buffer_slice(s, tree, cx, node, head, first, false, state),
         BootstrapIntrinsic.MutableBufferSlice => try buffer_slice(s, tree, cx, node, head, first, true, state),
         BootstrapIntrinsic.ArraySlice => try array_slice(s, tree, cx, node, head, first, false, state),
@@ -1005,6 +1107,35 @@ fn record_slice_view(
     const signature = try state.intern(Shape.Function(parameters, view));
     try state.row(RowKind.Signature, node, head, signature);
     return Result.Ok(view);
+}
+
+fn text_owner_copy(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    head: usize,
+    first: usize,
+    second: usize,
+    text: usize,
+    heap: bool,
+    terminated: bool,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const alloc_kind = if heap { MemoryOwner.HeapAllocator } else { MemoryOwner.FixedAllocator };
+    const alloc_ty = try state.intern(Shape.MemoryOwner(alloc_kind));
+    const formal = try state.intern(Shape.Reference(!heap, alloc_ty));
+    try expression(s, tree, cx, first, formal, state);
+    try expression(s, tree, cx, second, text, state);
+    const owner_kind = if terminated { MemoryOwner.CString } else { MemoryOwner.OwnedString };
+    const owner = try state.intern(Shape.MemoryOwner(owner_kind));
+    const err = try state.intern(Shape.TextError);
+    const result = try state.intern(Shape.Result(owner, err));
+    const tail = try state.intern(Shape.Pair(text, END));
+    const params = try state.intern(Shape.Pair(formal, tail));
+    const sig = try state.intern(Shape.Function(params, result));
+    try state.row(RowKind.Signature, node, head, sig);
+    return Result.Ok(result);
 }
 
 fn array_allocator(

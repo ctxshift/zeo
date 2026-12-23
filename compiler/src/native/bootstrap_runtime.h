@@ -55,6 +55,8 @@
 #include "memory.c"
 #include "search.c"
 #include "heap.c"
+#include "text.c"
+#include "text_heap.c"
 #include "map.c"
 #include "buffer.c"
 #include "release.c"

@@ -34,6 +34,7 @@ resource struct CWriter {
     fast_float: bool,
     strict_float: bool,
     test_sites: bool,
+    uses_heap_text: bool,
 }
 
 impl CWriter {
@@ -245,6 +246,7 @@ fn emit_checked_c(
         fast_float: output.fast_float,
         strict_float: floating && !output.fast_float,
         test_sites: false,
+        uses_heap_text: false,
     };
     defer strings.release(move w.text);
     var path = CWriter {
@@ -253,6 +255,7 @@ fn emit_checked_c(
         fast_float: false,
         strict_float: false,
         test_sites: false,
+        uses_heap_text: false,
     };
     defer strings.release(move path.text);
     try w.put("#ifndef ZEO_PROGRAM_H\n#define ZEO_PROGRAM_H\n");
@@ -264,6 +267,20 @@ fn emit_checked_c(
     if output.locations {
         try w.put("#define ZEO_REPORT_PANIC_LOCATION 1\n");
     }
+    var heap_text = false;
+    for index in 0..(*state).checked.node_count() {
+        const item = try c_node(input, tree, state, index);
+        match item.operation {
+            CheckedOperation.Intrinsic(op, _) => {
+                if op == BootstrapIntrinsic.TextCopyHeap || op == BootstrapIntrinsic.TextCStringHeap {
+                    heap_text = true;
+                } else {
+                }
+            },
+            _ => {},
+        }
+    }
+    w.uses_heap_text = heap_text;
     if !wasm {
         var host_fs = false;
         var host_dl = false;
@@ -384,7 +401,7 @@ fn emit_checked_c(
         // The parent reads the plan before launching any test process.
         var plan = CWriter {
             text: try strings.heap(heap, 0).map_err(storage),
-            next: 0, cleanup_copy: 0, fast_float: false, strict_float: false, test_sites: false,
+            next: 0, cleanup_copy: 0, fast_float: false, strict_float: false, test_sites: false, uses_heap_text: false,
         };
         defer strings.release(move plan.text);
         try c_test_plan(&mut plan, input, tree, heap);

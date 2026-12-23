@@ -72,6 +72,8 @@ fn c_type(
             MemoryOwner.FixedAllocator => w.put("zeo_fixed_allocator"),
             MemoryOwner.Buffer => w.put("zeo_buffer"),
             MemoryOwner.UninitBuffer => w.put("zeo_buffer"),
+            MemoryOwner.OwnedString => w.put("zeo_buffer"),
+            MemoryOwner.CString => w.put("zeo_buffer"),
             MemoryOwner.Arena => w.put("zeo_arena"),
             MemoryOwner.Region => w.put("zeo_region"),
             MemoryOwner.File => w.put("zeo_file"),

@@ -309,6 +309,60 @@ fn c_intrinsic(
             try w.ids(" = zeo_ascii_prefix_len(zv@);\n", a, 0, 0, 0);
             return Result.Ok(CExpression.Value(result));
         },
+        BootstrapIntrinsic.TextCopy => return c_text_copy(w, input, tree, state, node, a, b, false, 0),
+        BootstrapIntrinsic.TextCString => return c_text_copy(w, input, tree, state, node, a, b, false, 1),
+        BootstrapIntrinsic.TextCopyHeap => return c_text_copy(w, input, tree, state, node, a, b, true, 0),
+        BootstrapIntrinsic.TextCStringHeap => return c_text_copy(w, input, tree, state, node, a, b, true, 1),
+        BootstrapIntrinsic.TextCStringInto => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            const status = w.fresh();
+            const first_arg = try c_node(input, tree, state, c_optional(args.first));
+            var arr_count: Option<usize> = Option.None();
+            match (*state).shape(first_arg.ty) {
+                Shape.Reference(_, inner) => match (*state).shape(inner) {
+                    Shape.Array(_, n) => { arr_count = Option.Some(n); },
+                    _ => {},
+                },
+                _ => {},
+            }
+            match arr_count {
+                Option.Some(n) => {
+                    if n == 0 {
+                        try w.ids("uint32_t zv@ = zeo_text_c_string_into(&zv@->empty, 0, zv@,", status, a, b, 0);
+                    } else {
+                        try w.ids("uint32_t zv@ = zeo_text_c_string_into(zv@->items, @, zv@,", status, a, n, b);
+                    }
+                },
+                Option.None => try w.ids("uint32_t zv@ = zeo_text_c_string_into(zv@->data, zv@->length, zv@,", status, a, a, b),
+            }
+            try w.ids(" &zv@.payload.v0.f0);\n", result, 0, 0, 0);
+            try w.ids("zv@.tag = (zv@ != 0); if (zv@ != 0) zv@.payload.v1.f0.tag = ", result, status, status, result);
+            try w.ids("zv@;\n", status, 0, 0, 0);
+            return Result.Ok(CExpression.Value(result));
+        },
+        BootstrapIntrinsic.TextView => {
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.ids(" = {zv@->data, zv@->length};\n", a, a, 0, 0);
+            return Result.Ok(CExpression.Value(result));
+        },
+        BootstrapIntrinsic.TextCBytes => {
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.ids(" = {zv@->data, zv@->length};\n", a, a, 0, 0);
+            return Result.Ok(CExpression.Value(result));
+        },
+        BootstrapIntrinsic.TextCPtr => {
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.ids(" = zv@->data;\n", a, 0, 0, 0);
+            return Result.Ok(CExpression.Value(result));
+        },
+        BootstrapIntrinsic.TextRelease => {
+            if (*w).uses_heap_text {
+                try w.ids("zeo_release(zv@);\n", a, 0, 0, 0);
+            } else {
+                try w.ids("zv@.allocator->used = false;\n", a, 0, 0, 0);
+            }
+            return Result.Ok(CExpression.Void);
+        },
         BootstrapIntrinsic.SliceFindByte => {
             const found = try c_zero(w, input, tree, state, node.ty);
             const off = w.fresh();
@@ -760,4 +814,28 @@ fn c_vector_get(
     try c_type(w, input, tree, state, element);
     try w.put("));\n");
     return Result.Ok(result);
+}
+
+fn c_text_copy(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    node: CheckedNode,
+    a: usize,
+    b: usize,
+    heap: bool,
+    terminated: usize,
+) -> Result<CExpression, Problem> {
+    const result = try c_zero(w, input, tree, state, node.ty);
+    const status = w.fresh();
+    if heap {
+        try w.ids("uint32_t zv@ = zeo_text_copy_heap(zv@, @, &zv@.payload.v0.f0);\n", status, b, terminated, result);
+    } else {
+        try w.ids("uint32_t zv@ = zeo_text_copy(zv@, zv@, @,", status, a, b, terminated);
+        try w.ids(" &zv@.payload.v0.f0);\n", result, 0, 0, 0);
+    }
+    try w.ids("zv@.tag = (zv@ != 0); if (zv@ != 0) zv@.payload.v1.f0.tag = ", result, status, status, result);
+    try w.ids("zv@;\n", status, 0, 0, 0);
+    return Result.Ok(CExpression.Value(result));
 }

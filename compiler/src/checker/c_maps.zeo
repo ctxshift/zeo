@@ -1,3 +1,4 @@
+use core.vector as vectors;
 use parser;
 
 fn c_hash_map(
@@ -26,14 +27,83 @@ fn c_hash_map(
         _ => {},
     }
     const key_node = try c_node(input, tree, state, c_next(input, tree, state, c_optional(args.first)));
+    var leaf = key_node.ty;
+    var hops: usize = 0;
+    var depth: usize = 0;
+    while depth < 16 {
+        match (*state).shape(leaf) {
+            Shape.Nominal(_, _) => {
+                if !c_transparent(input, tree, state, leaf) {
+                    hops += 1;
+                } else {
+                }
+                var next_leaf = END;
+                var i: usize = 0;
+                const count = vectors.len::<Row>(&(*state).checked.layouts);
+                while i < count {
+                    const row = *vectors.get::<Row>(&(*state).checked.layouts, i);
+                    if row.ty == leaf {
+                        match try c_layout(input, tree, state, i) {
+                            CheckedLayout.Field(_, _, field, _, item) if field == 0 => {
+                                next_leaf = item;
+                                break;
+                            },
+                            _ => {},
+                        }
+                    } else {
+                    }
+                    i += 1;
+                }
+                if next_leaf == END {
+                    return Result.Err(checked_invariant());
+                } else {
+                }
+                leaf = next_leaf;
+            },
+            _ => break,
+        }
+        depth += 1;
+    }
     const key = w.fresh();
-    match (*state).shape(key_node.ty) {
-        Shape.Text => try w.ids("zeo_slice zv@ = zv@;\n", key, second, 0, 0),
+    var owned_key = false;
+    match (*state).shape(leaf) {
+        Shape.Text => {
+            try w.ids("zeo_slice zv@ = zv@", key, second, 0, 0);
+            var h: usize = 0;
+            while h < hops {
+                try w.put(".f0");
+                h += 1;
+            }
+            try w.put(";\n");
+        },
+        Shape.MemoryOwner(kind) => match kind {
+            MemoryOwner.OwnedString => {
+                owned_key = true;
+                try w.ids("zeo_slice zv@ = {zv@.data, zv@.length};\n", key, second, second, 0);
+            },
+            _ => return Result.Err(checked_invariant()),
+        },
         Shape.Bool => {
             const byte = w.fresh();
-            try w.ids("uint8_t zv@ = zv@ ? 1 : 0; zeo_slice zv@ = {&zv@, 1};\n", byte, second, key, byte);
+            try w.ids("uint8_t zv@ = zv@", byte, second, 0, 0);
+            var h: usize = 0;
+            while h < hops {
+                try w.put(".f0");
+                h += 1;
+            }
+            try w.ids(" ? 1 : 0; zeo_slice zv@ = {&zv@, 1};\n", key, byte, 0, 0);
         },
-        _ => try w.ids("zeo_slice zv@ = {(const uint8_t *)&zv@, sizeof(zv@)};\n", key, second, second, 0),
+        _ => {
+            const copy = w.fresh();
+            try c_type(w, input, tree, state, leaf);
+            try w.ids(" zv@ = zv@", copy, second, 0, 0);
+            var h: usize = 0;
+            while h < hops {
+                try w.put(".f0");
+                h += 1;
+            }
+            try w.ids("; zeo_slice zv@ = {(const uint8_t *)&zv@, sizeof(zv@)};\n", key, copy, copy, 0);
+        },
     }
     match op {
         BootstrapIntrinsic.MapGet => try c_hash_map_get(w, result, first, key),
@@ -45,6 +115,9 @@ fn c_hash_map(
             try w.ids("int zv@ = zdev_map_insert(zv@, zv@, &zv@,", outcome, first, key, third);
             try w.ids(" sizeof(zv@), &zv@.payload.v0.f0.payload.v1.f0);\n", third, result, 0, 0);
             try w.ids("if (zv@ < 0) zv@.tag = 1; else zv@.payload.v0.f0.tag = zv@;\n", outcome, result, result, outcome);
+            if owned_key {
+                try w.ids("if (zv@.allocator != NULL) zv@.allocator->used = false; else free(zv@.data);\n", second, second, second, 0);
+            }
         },
         BootstrapIntrinsic.MapRemove => {
             try w.ids("zv@.tag = zdev_map_remove(zv@, zv@, &zv@.payload.v1.f0,", result, first, key, result);

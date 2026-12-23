@@ -1,3 +1,4 @@
+use lexer;
 use parser;
 
 fn hash_map_call(
@@ -50,6 +51,9 @@ fn hash_map_call(
             }
             value
         },
+        Shape.Reference(_, _) if op == BootstrapIntrinsic.MapEnd => {
+            return Result.Err(at_node(s, tree, first, ProblemKind.MapEndOwner));
+        },
         Shape.MemoryOwner(_) if op == BootstrapIntrinsic.MapEnd => reference,
         _ => return Result.Err(at_node(s, tree, first, ProblemKind.Call)),
     };
@@ -62,9 +66,17 @@ fn hash_map_call(
     if op == BootstrapIntrinsic.MapInsert || op == BootstrapIntrinsic.MapRemove || op == BootstrapIntrinsic.MapEnd {
         try require_lowerable_map_value(s, tree, head, value, state);
     }
+    const lookup_key = if op != BootstrapIntrinsic.MapInsert && match state.shape(key) {
+        Shape.MemoryOwner(kind) => kind == MemoryOwner.OwnedString,
+        _ => false,
+    } {
+        try state.intern(Shape.Text)
+    } else {
+        key
+    };
     const second = next_child(s, tree, node, first);
     if arity > 1 {
-        try expression(s, tree, cx, second, key, state);
+        try expression(s, tree, cx, second, lookup_key, state);
     }
     if arity == 3 {
         try expression(s, tree, cx, next_child(s, tree, node, second), value, state);
@@ -91,7 +103,7 @@ fn hash_map_call(
         _ => return Result.Err(checked_invariant()),
     };
     const tail = if arity == 3 { try state.intern(Shape.Pair(value, END)) } else { END };
-    const keys = if arity >= 2 { try state.intern(Shape.Pair(key, tail)) } else { END };
+    const keys = if arity >= 2 { try state.intern(Shape.Pair(lookup_key, tail)) } else { END };
     const parameters = try state.intern(Shape.Pair(reference, keys));
     try hash_map_signature(node, head, op, parameters, result, state);
     return Result.Ok(result);
@@ -156,18 +168,69 @@ fn hash_map_types(state: &State, ty: usize) -> (usize, usize) {
     };
 }
 
+fn map_struct_resource(s: Text, tree: &parser.Tree, declaration: usize) -> bool {
+    const text = node_text(s, tree, declaration);
+    var scanner = lexer.Scanner.new(text);
+    while true {
+        match scanner.next() {
+            lexer.Item.Token(token) => {
+                if token.kind == lexer.Kind.Eof {
+                    return false;
+                }
+                const spelling = fragment(text, token.span.start, token.span.end);
+                if same(spelling, "resource") {
+                    return true;
+                }
+                if same(spelling, "struct") {
+                    return false;
+                }
+            },
+            lexer.Item.Error(_) => return false,
+        }
+    }
+    return false;
+}
+
+fn map_key_valid(
+    s: Text,
+    tree: &parser.Tree,
+    key: usize,
+    depth: usize,
+    state: &mut State,
+) -> Result<bool, Problem> {
+    if depth >= 16 {
+        return Result.Ok(false);
+    }
+    return match state.shape(key) {
+        Shape.Text => Result.Ok(true),
+        Shape.Bool => Result.Ok(true),
+        Shape.Word(_) => Result.Ok(true),
+        Shape.Integer(_, _) => Result.Ok(true),
+        Shape.MemoryOwner(kind) => Result.Ok(depth == 0 && kind == MemoryOwner.OwnedString),
+        Shape.Nominal(owner, args) => {
+            if node_kind(s, tree, owner) != parser.Kind.Struct || map_struct_resource(s, tree, owner) {
+                return Result.Ok(false);
+            }
+            const fields = child_kind(s, tree, owner, parser.Kind.Fields);
+            if fields == owner {
+                return Result.Ok(false);
+            }
+            const field = first_child(s, tree, fields);
+            if child_count(s, tree, fields, field) != 1 {
+                return Result.Ok(false);
+            }
+            const inner = try field_type_with(s, tree, owner, args, field, Resolution.Shape, state);
+            map_key_valid(s, tree, inner, depth + 1, state)
+        },
+        _ => Result.Ok(false),
+    };
+}
+
 fn validate_hash_map(
     s: Text, tree: &parser.Tree, site: usize, key: usize, value: usize, state: &mut State,
 ) -> Result<void, Problem> {
-    const supported_key = match state.shape(key) {
-        Shape.Text => true,
-        Shape.Bool => true,
-        Shape.Word(_) => true,
-        Shape.Integer(_, bits) => bits <= 64,
-        _ => false,
-    };
-    if !supported_key || value == END {
-        return Result.Err(at_node(s, tree, site, ProblemKind.Unsupported));
+    if key == END || value == END || !try map_key_valid(s, tree, key, 0, state) {
+        return Result.Err(at_node(s, tree, site, ProblemKind.MapKeyType));
     }
     return validate_owner_element(s, tree, site, value, state);
 }
