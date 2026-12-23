@@ -506,7 +506,7 @@ fn collect_references(
     for cursor in tree.node(index).first..index {
         const syntax = tree.node(cursor);
         const parent = parent_node(tree, cursor, index);
-        const candidate = match reference_head(tree, cursor, parent) {
+        const candidate = match reference_head(collect.input, tree, cursor, parent) {
             Option.Some(value) => value,
             Option.None => continue,
         };
@@ -679,7 +679,7 @@ fn call_kind(tree: &parser.Tree, head: usize) -> ReferenceKind {
     };
 }
 
-fn reference_head(tree: &parser.Tree, index: usize, parent: usize) -> Option<Head> {
+fn reference_head(input: Text, tree: &parser.Tree, index: usize, parent: usize) -> Option<Head> {
     const syntax = tree.node(index);
     const owner = tree.node(parent);
     const first = first_child(tree, parent) == index;
@@ -709,6 +709,18 @@ fn reference_head(tree: &parser.Tree, index: usize, parent: usize) -> Option<Hea
         }
         const use_kind = if owner.kind == parser.Kind.Bound || owner.kind == parser.Kind.Implementation || owner.kind == parser.Kind.TuplePattern || owner.kind == parser.Kind.RecordPattern || owner.kind == parser.Kind.Pattern {
             ReferenceKind.Type
+        } else if owner.kind == parser.Kind.Call && !first {
+            const callee = first_child(tree, parent);
+            if tree.node(callee).kind == parser.Kind.Member {
+                const member_name = spelling(input, tree.node(callee - 1).span);
+                if same(member_name, "size_of") || same(member_name, "align_of") {
+                    ReferenceKind.Type
+                } else {
+                    ReferenceKind.Value
+                }
+            } else {
+                ReferenceKind.Value
+            }
         } else {
             ReferenceKind.Value
         };

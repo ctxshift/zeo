@@ -846,6 +846,14 @@ fn write_checked_operation(
             try checked_column(buffer, value);
             try checked_column(buffer, mapper);
         },
+        CheckedOperation.SizeOf(target) => {
+            try add(buffer, "\tsize-of\t");
+            try render_type(s, tree, state, target, TypeText.Identity, buffer);
+        },
+        CheckedOperation.AlignOf(target) => {
+            try add(buffer, "\talign-of\t");
+            try render_type(s, tree, state, target, TypeText.Identity, buffer);
+        },
         CheckedOperation.Transfer(value) => {
             try add(buffer, "\ttransfer");
             try checked_column(buffer, value);

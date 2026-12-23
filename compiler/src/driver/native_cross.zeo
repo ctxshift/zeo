@@ -7,7 +7,7 @@ use resolver;
 use std.file;
 use std.process;
 
-derive(Eq) enum CrossTarget { Host, LinuxX64, LinuxArm64, MacArm64, WindowsX64, WindowsArm64 }
+derive(Eq) enum CrossTarget { Host, LinuxX64, LinuxArm64, MacArm64, WindowsX64, WindowsArm64, WindowsArm64Ec }
 derive(Eq) enum NativeDriver { Host, Zig }
 derive(Eq) enum NativeKind { Default, Executable, Static, Shared }
 
@@ -85,17 +85,20 @@ impl CrossProblem {
     }
 }
 
-fn cross_target(value: Text) -> Result<CrossTarget, NativeError> {
+fn cross_target(value: Text, mode: BuildMode) -> Result<CrossTarget, NativeError> {
+    const emit_only = mode == BuildMode.EmitC;
     return Result.Ok(if equals(value, "x86_64-linux") {
         CrossTarget.LinuxX64
     } else if equals(value, "aarch64-linux") {
         CrossTarget.LinuxArm64
     } else if equals(value, "aarch64-macos") {
         CrossTarget.MacArm64
-    } else if equals(value, "x86_64-windows") && CrossTarget.selected(CrossTarget.Host) == CrossTarget.WindowsX64 {
+    } else if equals(value, "x86_64-windows") && (emit_only || CrossTarget.selected(CrossTarget.Host) == CrossTarget.WindowsX64) {
         CrossTarget.WindowsX64
-    } else if equals(value, "aarch64-windows") && CrossTarget.selected(CrossTarget.Host) == CrossTarget.WindowsArm64 {
+    } else if equals(value, "aarch64-windows") && (emit_only || CrossTarget.selected(CrossTarget.Host) == CrossTarget.WindowsArm64) {
         CrossTarget.WindowsArm64
+    } else if equals(value, "arm64ec-windows") && emit_only {
+        CrossTarget.WindowsArm64Ec
     } else {
         return Result.Err(NativeError.Cross(CrossProblem.UnsupportedTarget));
     });
@@ -139,6 +142,7 @@ impl CrossTarget {
             CrossTarget.Host => checker.host_target(),
             CrossTarget.WindowsX64 => checker.Target { platform: checker.Platform.Windows, architecture: checker.Architecture.X64, bits: 64, atomic32: true, single_threaded: false },
             CrossTarget.WindowsArm64 => checker.Target { platform: checker.Platform.Windows, architecture: checker.Architecture.Arm64, bits: 64, atomic32: true, single_threaded: false },
+            CrossTarget.WindowsArm64Ec => checker.Target { platform: checker.Platform.Windows, architecture: checker.Architecture.Arm64Ec, bits: 64, atomic32: true, single_threaded: false },
         };
     }
 
@@ -149,6 +153,7 @@ impl CrossTarget {
             CrossTarget.MacArm64 => "aarch64-macos",
             CrossTarget.WindowsX64 => "x86_64-windows",
             CrossTarget.WindowsArm64 => "aarch64-windows",
+            CrossTarget.WindowsArm64Ec => "arm64ec-windows",
             CrossTarget.Host => "",
         };
     }
@@ -160,6 +165,7 @@ impl CrossTarget {
             CrossTarget.MacArm64 => Result.Ok("aarch64-macos"),
             CrossTarget.WindowsX64 => Result.Err(NativeError.Cross(CrossProblem.UnsupportedTarget)),
             CrossTarget.WindowsArm64 => Result.Err(NativeError.Cross(CrossProblem.UnsupportedTarget)),
+            CrossTarget.WindowsArm64Ec => Result.Err(NativeError.Cross(CrossProblem.UnsupportedTarget)),
             CrossTarget.Host => Result.Err(NativeError.Cross(CrossProblem.UnsupportedTarget)),
         };
     }
@@ -171,12 +177,13 @@ impl CrossTarget {
             CrossTarget.MacArm64 => resolver.NativePlatform.MacArm64,
             CrossTarget.WindowsX64 => resolver.NativePlatform.WindowsX64,
             CrossTarget.WindowsArm64 => resolver.NativePlatform.WindowsArm64,
+            CrossTarget.WindowsArm64Ec => resolver.host_native_platform(),
             CrossTarget.Host => resolver.host_native_platform(),
         };
     }
 
     fn windows(self: Self) -> bool {
-        return self == CrossTarget.WindowsX64 || self == CrossTarget.WindowsArm64;
+        return self == CrossTarget.WindowsX64 || self == CrossTarget.WindowsArm64 || self == CrossTarget.WindowsArm64Ec;
     }
 }
 

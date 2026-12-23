@@ -40,6 +40,7 @@ pub derive(Eq) enum Platform {
 pub derive(Eq) enum Architecture {
     X64,
     Arm64,
+    Arm64Ec,
     OtherNative,
     Wasm,
 }

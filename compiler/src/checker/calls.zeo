@@ -177,6 +177,10 @@ fn call(
         if raw != END {
             return Result.Ok(raw);
         }
+        const layout = try layout_call(s, tree, cx, node, head, arguments, state);
+        if layout != END {
+            return Result.Ok(layout);
+        } else {}
         const receiver = first_child(s, tree, head);
         const name = node_text(s, tree, head - 1);
         if node_kind(s, tree, receiver) == parser.Kind.Name && local_type(s, tree, receiver, &*state) == END {

@@ -240,6 +240,110 @@ fn resolve_type_arg(s: Text, tree: &parser.Tree, owner: usize, arg: usize, state
     return resolve_type(s, tree, owner, item, state);
 }
 
+fn resolve_layout_type_arg(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+    arg: usize,
+    is_align: bool,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const item = ungroup(s, tree, arg);
+    const kind = node_kind(s, tree, item);
+    const err_kind = if is_align { ProblemKind.AlignOfTypeArg } else { ProblemKind.SizeOfTypeArg };
+    const ty = if kind == parser.Kind.Void {
+        VOID
+    } else if kind == parser.Kind.Name {
+        try named_type(s, tree, owner, item, node_text(s, tree, item), state)
+    } else if kind == parser.Kind.Member {
+        match tree.bound(item) {
+            Option.Some(binding) if node_kind(s, tree, binding) == parser.Kind.Struct || node_kind(s, tree, binding) == parser.Kind.Enum => {
+                try state.intern(Shape.Nominal(binding, END))
+            },
+            _ => return Result.Err(at_node(s, tree, item, err_kind)),
+        }
+    } else if kind == parser.Kind.Specialize {
+        const head = ungroup(s, tree, first_child(s, tree, item));
+        const args = child_kind(s, tree, item, parser.Kind.GenericArguments);
+        if args == item {
+            return Result.Err(at_node(s, tree, item, err_kind));
+        } else {}
+        const first_type = first_type_argument(s, tree, args);
+        const items = try type_items(s, tree, owner, args, first_type, Resolution.Shape, state);
+        const head_kind = node_kind(s, tree, head);
+        if head_kind == parser.Kind.Name && same(node_text(s, tree, head), "RawPtr") {
+            match state.shape(items) {
+                Shape.Pair(inner, rest) if rest == END => try state.intern(Shape.RawPtr(inner)),
+                _ => return Result.Err(at_node(s, tree, item, err_kind)),
+            }
+        } else {
+            const declaration = if head_kind == parser.Kind.Member {
+                match tree.bound(head) {
+                    Option.Some(binding) => binding,
+                    Option.None => tree.len() - 1,
+                }
+            } else if head_kind == parser.Kind.Name {
+                find_aggregate(s, tree, head, node_text(s, tree, head))
+            } else {
+                tree.len() - 1
+            };
+            if declaration == tree.len() - 1 {
+                return Result.Err(at_node(s, tree, item, err_kind));
+            } else {}
+            try state.intern(Shape.Nominal(declaration, items))
+        }
+    } else {
+        return Result.Err(at_node(s, tree, item, err_kind));
+    };
+    if ty == VOID {
+        return Result.Err(at_node(s, tree, item, ProblemKind.LayoutVoid));
+    } else {}
+    return Result.Ok(ty);
+}
+
+fn layout_call(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    head: usize,
+    arguments: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const op_name = node_text(s, tree, head - 1);
+    const is_align = same(op_name, "align_of");
+    if !is_align && !same(op_name, "size_of") {
+        return Result.Ok(END);
+    } else {}
+    const base = place_root(s, tree, head);
+    if node_kind(s, tree, base) != parser.Kind.Name {
+        return Result.Ok(END);
+    } else {}
+    const family = match imported_module(s, tree, head, node_text(s, tree, base)) {
+        Option.Some(value) => value,
+        Option.None => return Result.Ok(END),
+    };
+    if !same(family, "intrinsic") && !same(family, "intrinsic.mem") && local_type(s, tree, base, &*state) != END {
+        return Result.Ok(END);
+    } else {}
+    const receiver = first_child(s, tree, head);
+    if receiver == base {
+        if !same(family, "intrinsic.mem") { return Result.Ok(END); } else {}
+    } else if !(same(family, "intrinsic") || (tree.file_count() != 0 && intrinsic_family(family)))
+        || node_kind(s, tree, receiver) != parser.Kind.Member
+        || first_child(s, tree, receiver) != base || !same(node_text(s, tree, receiver - 1), "mem") {
+        return Result.Ok(END);
+    } else {}
+    const operand = next_child(s, tree, node, first_child(s, tree, node));
+    if arguments != END || child_count(s, tree, node, operand) != 1 {
+        return Result.Err(at_anchor(s, tree, node, ProblemKind.MemoryArity));
+    } else {}
+    const target = try resolve_layout_type_arg(s, tree, cx.owner, operand, is_align, state);
+    const word = try state.intern(Shape.Word(false));
+    try typed_builtin_call(node, head, word, FlowEntry.CheckedTypeLayout(is_align, target), state);
+    return Result.Ok(word);
+}
+
 fn raw_call(
     s: Text,
     tree: &parser.Tree,

@@ -150,6 +150,7 @@ fn pointer_width_requirement(target: checker.Target) -> Text<'static> {
     return match target.architecture {
         checker.Architecture.X64 => "x86_64 requires 64-bit pointers",
         checker.Architecture.Arm64 => "aarch64 requires 64-bit pointers",
+        checker.Architecture.Arm64Ec => "arm64ec requires 64-bit pointers",
         checker.Architecture.Wasm => if target.platform == checker.Platform.Wasi {
             "wasm32-wasip3 requires 32-bit pointers"
         } else if target.bits == 32 {
@@ -219,6 +220,8 @@ fn parse_check_target(flag: Text, value: Text, details: &mut builder.StringBuild
         checker.Architecture.X64
     } else if equals(arch, "aarch64") {
         checker.Architecture.Arm64
+    } else if equals(arch, "arm64ec") {
+        checker.Architecture.Arm64Ec
     } else if valid_native_architecture(arch) {
         checker.Architecture.OtherNative
     } else {
@@ -234,7 +237,7 @@ fn parse_check_target(flag: Text, value: Text, details: &mut builder.StringBuild
         return Result.Err("--native-target expects ARCH-OS (linux, windows, or macos)");
     };
     const bits: u32 = if architecture == checker.Architecture.OtherNative { checker.host_target().bits } else { 64 };
-    const atomic32 = architecture == checker.Architecture.X64 || architecture == checker.Architecture.Arm64;
+    const atomic32 = architecture == checker.Architecture.X64 || architecture == checker.Architecture.Arm64 || architecture == checker.Architecture.Arm64Ec;
     return Result.Ok(checker.Target { platform, architecture, bits, atomic32, single_threaded: false });
 }
 

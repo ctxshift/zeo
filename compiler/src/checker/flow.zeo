@@ -1941,6 +1941,7 @@ fn flow_call(
                 } else {
                     first_argument
                 },
+                FlowEntry.CheckedTypeLayout(_, _) => node,
                 _ => first_argument,
             },
             Option.None => first_argument,

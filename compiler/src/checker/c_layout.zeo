@@ -188,6 +188,8 @@ fn c_layouts(
         const item = try c_node(input, tree, state, i);
         match item.operation {
             CheckedOperation.Vector(_, element, _) => try c_forward(w, input, tree, state, element, &mut emitted),
+            CheckedOperation.SizeOf(target) => try c_forward(w, input, tree, state, target, &mut emitted),
+            CheckedOperation.AlignOf(target) => try c_forward(w, input, tree, state, target, &mut emitted),
             _ => {},
         }
     }

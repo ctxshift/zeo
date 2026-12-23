@@ -168,6 +168,20 @@ fn c_expression(
         CheckedOperation.IndirectCall(callee, args) => return c_indirect_call(w, input, tree, state, node, callee, args),
         CheckedOperation.Intrinsic(op, args) => return c_intrinsic(w, input, tree, state, node, op, args),
         CheckedOperation.Vector(op, element, args) => return c_vector(w, input, tree, state, node, op, element, args),
+        CheckedOperation.SizeOf(target) => {
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.put(" = ((uintptr_t)sizeof(");
+            try c_type(w, input, tree, state, target);
+            try w.put("));\n");
+            return Result.Ok(CExpression.Value(result));
+        },
+        CheckedOperation.AlignOf(target) => {
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.put(" = ((uintptr_t)_Alignof(");
+            try c_type(w, input, tree, state, target);
+            try w.put("));\n");
+            return Result.Ok(CExpression.Value(result));
+        },
         CheckedOperation.Raw(op, args) => return c_raw(w, input, tree, state, node, op, args),
         CheckedOperation.Numeric(op, args) => return c_numeric(w, input, tree, state, node, op, args),
         CheckedOperation.Convert(mode, destination, value) => return c_convert(w, input, tree, state, node, mode, destination, value),

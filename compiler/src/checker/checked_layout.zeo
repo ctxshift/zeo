@@ -26,6 +26,8 @@ fn collect_checked_layouts(s: Text, tree: &parser.Tree, state: &mut State) -> Re
             Option.Some(entry) => match entry {
                 FlowEntry.CheckedNode(node) => match node.operation {
                     CheckedOperation.Vector(_, element, _) => try collect_checked_type(s, tree, element, state),
+                    CheckedOperation.SizeOf(target) => try collect_checked_type(s, tree, target, state),
+                    CheckedOperation.AlignOf(target) => try collect_checked_type(s, tree, target, state),
                     _ => {},
                 },
                 _ => return Result.Err(checked_invariant()),

@@ -3,6 +3,7 @@ use core;
 use core.bytes;
 use core.string_builder as strings;
 use diagnostic;
+use parser;
 use resolver;
 use source;
 use std.console;
@@ -113,6 +114,8 @@ struct BuildRequest<'a> {
     link_inputs: usize,
     selection: OutputSelection,
     wasi_grants: bool,
+    limits: checker.Limits,
+    has_comptime_inputs: bool,
 }
 
 fn native_command(heap: &HeapAllocator, arguments: Arguments, format: diagnostic.Format, mode: BuildMode) -> Exit {
@@ -166,6 +169,10 @@ fn native_arguments(heap: &HeapAllocator, arguments: Arguments, format: diagnost
     var explain = false;
     var run_arg = argc;
     var wasi_grants = false;
+    var comptime_steps: Option<usize> = Option.None();
+    var comptime_memory: Option<usize> = Option.None();
+    var comptime_ms: Option<usize> = Option.None();
+    var has_comptime_inputs = false;
     while index < argc {
         const flag = try arguments.read(index, &mut scratch).map_err(native_argument_error);
         if mode == BuildMode.Run && equals(flag, "--") {
@@ -242,7 +249,15 @@ fn native_arguments(heap: &HeapAllocator, arguments: Arguments, format: diagnost
             if cross != CrossTarget.Host {
                 return Result.Err(NativeError.Cross(CrossProblem.DuplicateTarget));
             }
-            cross = try cross_target(try arguments.read(index + 1, &mut value_data).map_err(native_argument_error));
+            cross = try cross_target(try arguments.read(index + 1, &mut value_data).map_err(native_argument_error), mode);
+        } else if equals(flag, "--comptime-input") {
+            has_comptime_inputs = true;
+        } else if equals(flag, "--comptime-steps") {
+            comptime_steps = next;
+        } else if equals(flag, "--comptime-memory") {
+            comptime_memory = next;
+        } else if equals(flag, "--comptime-ms") {
+            comptime_ms = next;
         } else if equals(flag, "--kind") {
             if (mode != BuildMode.Build && mode != BuildMode.EmitC) || kind != NativeKind.Default {
                 return Result.Err(NativeError.Cross(CrossProblem.DuplicateKind));
@@ -313,6 +328,12 @@ fn native_arguments(heap: &HeapAllocator, arguments: Arguments, format: diagnost
         },
         Option.None => "package.toml",
     };
+    const default_limits = checker.default_limits();
+    const limits = checker.Limits {
+        steps: try optional_eval_limit(heap, arguments, comptime_steps, default_limits.steps, format, &mut value_data),
+        memory: try optional_eval_limit(heap, arguments, comptime_memory, default_limits.memory, format, &mut value_data),
+        milliseconds: try optional_eval_limit(heap, arguments, comptime_ms, default_limits.milliseconds, format, &mut value_data),
+    };
     const request = BuildRequest {
         path,
         output: try optional_argument(arguments, output, &mut output_data).map_err(native_argument_error),
@@ -321,7 +342,7 @@ fn native_arguments(heap: &HeapAllocator, arguments: Arguments, format: diagnost
         cache_directory: try optional_argument(arguments, object_cache, &mut object_cache_data).map_err(native_argument_error),
         runtime: try optional_argument(arguments, runtime, &mut runtime_data).map_err(native_argument_error),
         test_filter: try optional_argument(arguments, filter, &mut filter_data).map_err(native_argument_error),
-        cross, kind, arguments, link_inputs, selection, wasi_grants,
+        cross, kind, arguments, link_inputs, selection, wasi_grants, limits, has_comptime_inputs,
         lock, profile, checks, fast_float, cache, explain, list_tests, run_arg: arguments.original(run_arg), argc: arguments.original(argc), mode,
     };
     if (mode == BuildMode.Run || mode == BuildMode.Serve) && bytes.ends_with(core.text.bytes(path), b".wasm") {
@@ -801,24 +822,108 @@ fn native_emit(
         native_target: request.cross != CrossTarget.Host,
         wasm,
     };
+    var inputs = try checker.comptime_inputs(heap).map_err(checker_message);
+    if request.has_comptime_inputs {
+        match load_build_comptime_inputs(heap, request.arguments, format, &mut inputs) {
+            Result.Ok => {},
+            Result.Err(problem) => {
+                checker.release_inputs(move inputs);
+                return Result.Err(problem);
+            },
+        }
+    } else {}
     match program {
         Option.Some(package) => {
-            const accepted = try checker.check_program_for_target(package, heap, format, checker.Mode.Checked, Option.Some(emission), output_checker_target(request)).map_err(checker_message);
+            const accepted = try checker.check_program_with_options(package, heap, format, checker.Mode.Checked, Option.Some(emission), output_checker_target(request), request.limits, move inputs).map_err(checker_message);
             return Result.Ok(if accepted { Exit.Success } else { Exit.Failure });
         },
         Option.None => {
-            var scratch = try native_buffer(heap);
+            var scratch = match native_buffer(heap) {
+                Result.Ok(value) => move value,
+                Result.Err(problem) => {
+                    checker.release_inputs(move inputs);
+                    return Result.Err(problem);
+                },
+            };
             defer core.mem.release(move scratch);
             if emission.locations {
-                var site = try native_buffer(heap);
+                var site = match native_buffer(heap) {
+                    Result.Ok(value) => move value,
+                    Result.Err(problem) => {
+                        checker.release_inputs(move inputs);
+                        return Result.Err(problem);
+                    },
+                };
                 defer core.mem.release(move site);
                 var located = emission;
                 located.loose_site_path = native_debug_site(request.path, &mut site);
-                return emit_loose_for_target(heap, request.path, format, &mut scratch, located, output_checker_target(request));
+                return emit_loose_with_options(heap, request.path, format, &mut scratch, located, output_checker_target(request), request.limits, move inputs);
             }
-            return emit_loose_for_target(heap, request.path, format, &mut scratch, emission, output_checker_target(request));
+            return emit_loose_with_options(heap, request.path, format, &mut scratch, emission, output_checker_target(request), request.limits, move inputs);
         },
     }
+}
+
+fn load_build_comptime_inputs(
+    heap: &HeapAllocator,
+    arguments: Arguments,
+    format: diagnostic.Format,
+    inputs: &mut checker.ComptimeInputs,
+) -> Result<void, NativeError> {
+    var flag_buf = try native_buffer(heap);
+    defer core.mem.release(move flag_buf);
+    var val_buf = try native_buffer(heap);
+    defer core.mem.release(move val_buf);
+    var details = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move details);
+    var index: usize = 2;
+    while index < arguments.count {
+        const flag = try arguments.read(index, &mut flag_buf).map_err(native_argument_error);
+        if equals(flag, "--") {
+            break;
+        } else {}
+        if argument_takes_value(flag) {
+            if index + 1 < arguments.count && equals(flag, "--comptime-input") {
+                const value = try arguments.read(index + 1, &mut val_buf).map_err(native_argument_error);
+                match read_comptime_input(heap, value, inputs, &mut details) {
+                    Result.Ok => {},
+                    Result.Err(message) => {
+                        const detail = match strings.view(&details) {
+                            Result.Ok(text) if !equals(text, "") => text,
+                            _ => message,
+                        };
+                        _ = error(heap, detail, format);
+                        return Result.Err(NativeError.Reported);
+                    },
+                }
+            } else {}
+            index += 2;
+            continue;
+        } else {}
+        index += 1;
+    }
+    return Result.Ok();
+}
+
+fn optional_eval_limit(
+    heap: &HeapAllocator,
+    arguments: Arguments,
+    index: Option<usize>,
+    fallback: u64,
+    format: diagnostic.Format,
+    scratch: &mut Buffer,
+) -> Result<u64, NativeError> {
+    const value = try optional_argument(arguments, index, scratch).map_err(native_argument_error);
+    if equals(value, "") {
+        return Result.Ok(fallback);
+    } else {}
+    return match parse_eval_limit(value) {
+        Result.Ok(parsed) => Result.Ok(parsed),
+        Result.Err(message) => {
+            _ = error(heap, message, format);
+            Result.Err(NativeError.Reported)
+        },
+    };
 }
 
 extern C fn zdev_native_lexical_source(path: RawPointer, length: usize, output: RawPointer, capacity: usize) -> usize;
@@ -848,16 +953,60 @@ fn emit_loose(heap: &HeapAllocator, path: Text, format: diagnostic.Format, scrat
 }
 
 fn emit_loose_for_target(heap: &HeapAllocator, path: Text, format: diagnostic.Format, scratch: &mut Buffer, output: checker.COutput, target: checker.Target) -> Result<Exit, NativeError> {
+    const inputs = try checker.comptime_inputs(heap).map_err(checker_message);
+    return emit_loose_with_options(heap, path, format, scratch, output, target, checker.default_limits(), move inputs);
+}
+
+fn emit_loose_with_options(
+    heap: &HeapAllocator,
+    path: Text,
+    format: diagnostic.Format,
+    scratch: &mut Buffer,
+    output: checker.COutput,
+    target: checker.Target,
+    limits: checker.Limits,
+    inputs: checker.ComptimeInputs,
+) -> Result<Exit, NativeError> {
     const buffer = match source.load(path, heap) {
         Result.Ok(value) => move value,
         Result.Err(problem) => {
+            checker.release_inputs(move inputs);
             diagnostic.report(heap, diagnostic.on_path(path, source_error(problem)), format);
             return Result.Ok(Exit.Failure);
         },
     };
     defer source.release(move buffer);
-    const input = try source.view(&buffer, source.SourceId.new(path)).map_err(native_source_error);
-    return Result.Ok(check_source_for_target(heap, input, format, checker.Mode.Checked, no_options(format), Option.None(), scratch, Option.Some(output), Option.Some(target)));
+    const input = match source.view(&buffer, source.SourceId.new(path)) {
+        Result.Ok(value) => value,
+        Result.Err(problem) => {
+            checker.release_inputs(move inputs);
+            return Result.Err(native_source_error(problem));
+        },
+    };
+    var tree = match parser.parse(input.text(), heap) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => {
+            checker.release_inputs(move inputs);
+            return Result.Ok(error(heap, "could not construct syntax tree", format));
+        },
+    };
+    defer parser.release(move tree);
+    if tree.problem_count() != 0 {
+        checker.release_inputs(move inputs);
+        var buf = match strings.heap(heap, 0) {
+            Result.Ok(value) => move value,
+            Result.Err(_) => return Result.Ok(error(heap, "could not allocate diagnostic storage", format)),
+        };
+        defer strings.release(move buf);
+        match check_parse_problems(heap, input, &tree, format, &mut buf) {
+            Result.Ok => return Result.Ok(Exit.Failure),
+            Result.Err(_) => return Result.Ok(error(heap, "could not report syntax errors", format)),
+        }
+    } else {}
+    return match checker.check(input, &tree, heap, checker.Mode.Checked, format, target, limits, move inputs, Option.Some(output)) {
+        Result.Ok(accepted) => Result.Ok(if accepted { Exit.Success } else { Exit.Failure }),
+        Result.Err(problem) => Result.Ok(error(heap, problem.kind.message(), format)),
+    };
 }
 
 fn resolver_message(problem: resolver.Error) -> NativeError {

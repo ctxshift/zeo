@@ -80,6 +80,27 @@ pub fn check_program_for_target(
     return check_loaded_program(program, heap, format, mode, output, target, Inspection.Disabled, &mut scratch);
 }
 
+pub fn check_program_with_options(
+    program: &resolver.Program,
+    heap: &HeapAllocator,
+    format: diagnostic.Format,
+    mode: Mode,
+    output: Option<COutput>,
+    target: Target,
+    limits: Limits,
+    inputs: ComptimeInputs,
+) -> Result<bool, Problem> {
+    var scratch = match strings.heap(heap, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(issue) => {
+            release_inputs(move inputs);
+            return Result.Err(storage(issue));
+        },
+    };
+    defer strings.release(move scratch);
+    return check_program_input(program, heap, format, mode, output, target, limits, move inputs, Inspection.Disabled, &mut scratch);
+}
+
 fn check_loaded_program(
     program: &resolver.Program,
     heap: &HeapAllocator,

@@ -209,6 +209,15 @@ fn lower_call(
                     Option.Some(tree.node(head).span.start),
                 );
             },
+            FlowEntry.CheckedTypeLayout(is_align, target) => {
+                return checked_add(
+                    state,
+                    if is_align { CheckedOperation.AlignOf(target) } else { CheckedOperation.SizeOf(target) },
+                    ty,
+                    span,
+                    Option.Some(tree.node(head).span.start),
+                );
+            },
             _ => return Result.Err(at_node(s, tree, node, ProblemKind.LoweringInvariant)),
         },
         Option.None => {
