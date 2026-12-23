@@ -10,9 +10,9 @@ use resolver;
 use std.console;
 use std.process;
 
-const CAPABILITIES: Text = "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,\"change\":2},\"documentSymbolProvider\":true,\"definitionProvider\":true,\"documentFormattingProvider\":true,\"semanticTokensProvider\":{\"full\":true,\"legend\":{\"tokenTypes\":[\"keyword\",\"string\",\"number\",\"variable\"],\"tokenModifiers\":[]}}},\"serverInfo\":{\"name\":\"zeo-lsp\",\"version\":\"";
+const CAPABILITIES: Text = "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,\"change\":2},\"documentSymbolProvider\":true,\"definitionProvider\":true,\"codeActionProvider\":true,\"documentFormattingProvider\":true,\"semanticTokensProvider\":{\"full\":true,\"legend\":{\"tokenTypes\":[\"keyword\",\"string\",\"number\",\"variable\"],\"tokenModifiers\":[]}}},\"serverInfo\":{\"name\":\"zeo-lsp\",\"version\":\"";
 
-derive(Eq) enum Method { Symbols, Definition, Format, Tokens }
+derive(Eq) enum Method { Symbols, Definition, CodeAction, Format, Tokens }
 derive(Eq) enum Status { Ready, Stale, Cancelled }
 derive(Eq) enum Phase { Starting, Running, ShuttingDown, Shutdown }
 derive(Eq) enum Input { Available, Waiting, Closed }
@@ -22,6 +22,7 @@ struct Job {
     doc: usize,
     method: Method,
     offset: usize,
+    end_offset: usize,
     status: Status,
 }
 
@@ -295,7 +296,7 @@ fn handle(heap: &HeapAllocator, state: &mut Server, value: &json.Value, root: us
         }
         for index in (*state).next_job..vectors.len::<Job>(&(*state).jobs) {
             const job = *vectors.get::<Job>(&(*state).jobs, index);
-            if job.method == Method.Definition && job.status == Status.Ready {
+            if (job.method == Method.Definition || job.method == Method.CodeAction) && job.status == Status.Ready {
                 (*vectors.get_mut::<Job>(&mut (*state).jobs, index)).status = Status.Stale;
             }
         }
@@ -309,6 +310,7 @@ fn handle(heap: &HeapAllocator, state: &mut Server, value: &json.Value, root: us
     }
     const operation = if equal(method, "textDocument/documentSymbol") { Method.Symbols }
         else if equal(method, "textDocument/definition") { Method.Definition }
+        else if equal(method, "textDocument/codeAction") { Method.CodeAction }
         else if equal(method, "textDocument/formatting") { Method.Format }
         else if equal(method, "textDocument/semanticTokens/full") { Method.Tokens }
         else { return rpc_error(heap, rpc.id, -32601, "Unknown method"); };
@@ -320,16 +322,68 @@ fn handle(heap: &HeapAllocator, state: &mut Server, value: &json.Value, root: us
     };
     const index = match try locate(heap, &*state, uri) {
         Option.Some(index) => index,
-        Option.None => return reply(heap, rpc.id, "result", "null"),
+        Option.None => return reply(heap, rpc.id, "result", if operation == Method.CodeAction { "[]" } else { "null" }),
     };
     const doc = *vectors.get::<Document>(&(*state).documents, index);
+    var end_byte: usize = 0;
     const byte = if operation == Method.Definition {
         try offset(try stored(&(*state).documents_text, doc.content), point)
+    } else if operation == Method.CodeAction {
+        const range_node = try required(value, params, "range");
+        const start_pt = try position(value, try required(value, range_node, "start"));
+        const end_pt = try position(value, try required(value, range_node, "end"));
+        const doc_text = try stored(&(*state).documents_text, doc.content);
+        const start_off = try offset(doc_text, start_pt);
+        end_byte = try offset(doc_text, end_pt);
+        if start_off > end_byte {
+            return Result.Err(Failure.Invalid);
+        } else {}
+        if !code_action_kind_allowed(value, params) {
+            return reply(heap, rpc.id, "result", "[]");
+        } else {}
+        start_off
     } else {
         0
     };
-    const job = Job { id: try store_text(&mut (*state).ids, rpc.id), doc: index, method: operation, offset: byte, status: Status.Ready };
+    const job = Job { id: try store_text(&mut (*state).ids, rpc.id), doc: index, method: operation, offset: byte, end_offset: end_byte, status: Status.Ready };
     return vectors.push::<Job>(&mut (*state).jobs, job).map_err(job_storage);
+}
+
+fn code_action_kind_allowed(value: &json.Value, params: usize) -> bool {
+    const context = match field(value, params, "context") {
+        Option.Some(node) => node,
+        Option.None => return true,
+    };
+    const only = match field(value, context, "only") {
+        Option.Some(node) => node,
+        Option.None => return true,
+    };
+    match json.kind(value, only) {
+        json.Kind.Array => {},
+        _ => return true,
+    }
+    var cursor = json.first(value, only);
+    while true {
+        const item = match cursor {
+            Option.Some(node) => node,
+            Option.None => return false,
+        };
+        match json.kind(value, item) {
+            json.Kind.String => {
+                match spelling(value, item) {
+                    Result.Ok(text) => {
+                        if equal(text, "quickfix") || equal(text, "") {
+                            return true;
+                        } else {}
+                    },
+                    Result.Err(_) => {},
+                }
+            },
+            _ => {},
+        }
+        cursor = json.next(value, item);
+    }
+    return false;
 }
 
 fn job_storage(_: Job) -> Failure { return Failure.Storage; }
@@ -499,7 +553,7 @@ fn invalidate_document(state: &mut Server, changed: usize) -> Result<void, Failu
     }
     for index in (*state).next_job..vectors.len::<Job>(&(*state).jobs) {
         const job = *vectors.get::<Job>(&(*state).jobs, index);
-        if job.status == Status.Ready && (job.doc == changed || (job.method == Method.Definition && try same_group(&*state, job.doc, changed))) {
+        if job.status == Status.Ready && (job.doc == changed || ((job.method == Method.Definition || job.method == Method.CodeAction) && try same_group(&*state, job.doc, changed))) {
             (*vectors.get_mut::<Job>(&mut (*state).jobs, index)).status = Status.Stale;
         }
     }

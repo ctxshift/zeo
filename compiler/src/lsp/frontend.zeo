@@ -20,6 +20,7 @@ fn source_request(heap: &HeapAllocator, state: &Server, job: Job, output: &mut s
     const text = try stored(&(*state).documents_text, doc.content);
     if job.method == Method.Tokens { return semantic_tokens(text, output); }
     if job.method == Method.Definition { return definition(heap, state, job, output); }
+    if job.method == Method.CodeAction { return code_actions(heap, state, job, output); }
     const tree = try parser.parse(text, heap).map_err(parse_storage);
     defer parser.release(move tree);
     if job.method == Method.Format { return formatting(heap, text, &tree, output); }
@@ -242,29 +243,35 @@ fn definition(heap: &HeapAllocator, state: &Server, job: Job, output: &mut strin
     var cache_path = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move cache_path);
     const config = try request(state, doc, &mut cache_path);
-    if length(config.manifest) == 0 { return append(output, "null"); }
+    if length(config.manifest) == 0 {
+        return loose_definition(heap, state, doc, job.offset, output);
+    } else {}
     const overlays = try group_overlays(heap, state, job.doc);
     defer resolver.release_overlays(move overlays);
     const capture = open_capture();
     defer close_capture(capture);
     const program = match resolver.analyze_overlays(config, diagnostic.Format.Captured(capture), &overlays, heap) {
         Result.Ok(value) => move value,
-        Result.Err(_) => return append(output, "null"),
+        Result.Err(_) => return loose_definition(heap, state, doc, job.offset, output),
     };
     defer resolver.release_program(move program);
     for index in 0..program.source_count() {
         const file = program.source_file(index);
         match file.physical_path {
             Option.Some(file_path) if resolver.same_source_path(file_path, path) => {
-                return bound_definition(heap, &program, index, job.offset, output);
+                if try bound_definition(heap, &program, index, job.offset, output) {
+                    return Result.Ok();
+                } else {
+                    return loose_definition(heap, state, doc, job.offset, output);
+                }
             },
             _ => {},
         }
     }
-    return append(output, "null");
+    return loose_definition(heap, state, doc, job.offset, output);
 }
 
-fn bound_definition(heap: &HeapAllocator, program: &resolver.Program, file: usize, byte: usize, output: &mut strings.StringBuilder) -> Result<void, Failure> {
+fn bound_definition(heap: &HeapAllocator, program: &resolver.Program, file: usize, byte: usize, output: &mut strings.StringBuilder) -> Result<bool, Failure> {
     for index in 0..program.binding_count() {
         const bound = program.binding(index);
         if !bound.visible || bound.occurrence.file != file || byte < bound.span.start || byte >= bound.span.end { continue; }
@@ -283,9 +290,321 @@ fn bound_definition(heap: &HeapAllocator, program: &resolver.Program, file: usiz
         try write_file_uri(output, path);
         try append(output, ",\"range\":");
         try write_range(output, destination.text, name);
-        return append(output, "}");
+        try append(output, "}");
+        return Result.Ok(true);
     }
-    return append(output, "null");
+    return Result.Ok(false);
+}
+
+fn find_identifier_at(text: Text, byte: usize) -> Option<lexer.Span> {
+    var scanner = lexer.Scanner.new(text);
+    while true {
+        const token = match scanner.next() {
+            lexer.Item.Token(value) => value,
+            lexer.Item.Error(_) => continue,
+        };
+        if token.kind == lexer.Kind.Eof {
+            break;
+        } else {}
+        if token.kind == lexer.Kind.Identifier && token.span.start <= byte && byte < token.span.end {
+            return Option.Some(token.span);
+        } else {}
+    }
+    return Option.None();
+}
+
+fn is_top_decl_kind(kind: parser.Kind) -> bool {
+    return match kind {
+        parser.Kind.Function => true,
+        parser.Kind.Test => true,
+        parser.Kind.Law => true,
+        parser.Kind.Struct => true,
+        parser.Kind.Enum => true,
+        parser.Kind.Interface => true,
+        parser.Kind.Constant => true,
+        parser.Kind.Static => true,
+        parser.Kind.Schema => true,
+        parser.Kind.GeneratedRecord => true,
+        _ => false,
+    };
+}
+
+fn is_callable_kind(kind: parser.Kind) -> bool {
+    return match kind {
+        parser.Kind.Function => true,
+        parser.Kind.Test => true,
+        parser.Kind.Law => true,
+        parser.Kind.Closure => true,
+        _ => false,
+    };
+}
+
+fn span_matches_name(text: Text, span: lexer.Span, target: Text) -> bool {
+    return match part(text, span.start, span.end) {
+        Result.Ok(name) => equal(name, target),
+        Result.Err(_) => false,
+    };
+}
+
+fn loose_definition(heap: &HeapAllocator, state: &Server, doc: Document, byte: usize, output: &mut strings.StringBuilder) -> Result<void, Failure> {
+    const text = try stored(&(*state).documents_text, doc.content);
+    const uri = try stored(&(*state).documents_text, doc.uri);
+    const ident_span = match find_identifier_at(text, byte) {
+        Option.Some(value) => value,
+        Option.None => return append(output, "null"),
+    };
+    const ident = try part(text, ident_span.start, ident_span.end);
+    const tree = try parser.parse(text, heap).map_err(parse_storage);
+    defer parser.release(move tree);
+    var found: Option<lexer.Span> = Option.None();
+    const total = tree.len();
+    var enclosing_fn = total;
+    for idx in 0..total {
+        const node = tree.node(idx);
+        if node.span.start <= byte && byte <= node.span.end {
+            if enclosing_fn == total && is_callable_kind(node.kind) {
+                enclosing_fn = idx;
+            } else {}
+            if node.kind == parser.Kind.Block && (enclosing_fn == total || idx < enclosing_fn) {
+                var cursor = idx;
+                while cursor > node.first {
+                    const child = cursor - 1;
+                    const child_node = tree.node(child);
+                    if child_node.kind == parser.Kind.Local {
+                        match parser.direct_name(&tree, child) {
+                            Option.Some(name_span) => {
+                                if name_span.end <= byte && span_matches_name(text, name_span, ident) {
+                                    found = Option.Some(name_span);
+                                    break;
+                                } else {}
+                            },
+                            Option.None => {},
+                        }
+                    } else {}
+                    cursor = child_node.first;
+                }
+                match found {
+                    Option.Some(_) => break,
+                    Option.None => {},
+                }
+            } else {}
+        } else {}
+    }
+    const missing_local = match found {
+        Option.Some(_) => false,
+        Option.None => true,
+    };
+    if missing_local && enclosing_fn < total {
+        var cursor = enclosing_fn;
+        while cursor > tree.node(enclosing_fn).first {
+            const child = cursor - 1;
+            const child_node = tree.node(child);
+            if child_node.kind == parser.Kind.Parameters {
+                var pcursor = child;
+                while pcursor > child_node.first {
+                    const param = pcursor - 1;
+                    const param_node = tree.node(param);
+                    if param_node.kind == parser.Kind.Parameter {
+                        match parser.direct_name(&tree, param) {
+                            Option.Some(name_span) => {
+                                if span_matches_name(text, name_span, ident) {
+                                    found = Option.Some(name_span);
+                                    break;
+                                } else {}
+                            },
+                            Option.None => {},
+                        }
+                    } else {}
+                    pcursor = param_node.first;
+                }
+                break;
+            } else {}
+            cursor = child_node.first;
+        }
+    } else {}
+    const missing_param = match found {
+        Option.Some(_) => false,
+        Option.None => true,
+    };
+    if missing_param && total > 0 {
+        const root = total - 1;
+        var cursor = root;
+        while cursor > tree.node(root).first {
+            const decl = cursor - 1;
+            const decl_node = tree.node(decl);
+            if is_top_decl_kind(decl_node.kind) {
+                match parser.direct_name(&tree, decl) {
+                    Option.Some(name_span) => {
+                        if span_matches_name(text, name_span, ident) {
+                            found = Option.Some(name_span);
+                            break;
+                        } else {}
+                    },
+                    Option.None => {},
+                }
+            } else {}
+            cursor = decl_node.first;
+        }
+    } else {}
+    return match found {
+        Option.Some(target_span) => {
+            try append(output, "{\"uri\":");
+            try quote(output, uri);
+            try append(output, ",\"range\":");
+            try write_range(output, text, target_span);
+            append(output, "}")
+        },
+        Option.None => append(output, "null"),
+    };
+}
+
+fn contains_line(haystack: Text, needle: Text) -> bool {
+    const hlen = length(haystack);
+    const nlen = length(needle);
+    if nlen == 0 || hlen < nlen {
+        return false;
+    } else {}
+    const bytes = core.text.bytes(haystack);
+    var start: usize = 0;
+    while start < hlen {
+        var end = start;
+        while end < hlen && bytes[end] != b'\n' {
+            end += 1;
+        }
+        if end - start == nlen {
+            match part(haystack, start, end) {
+                Result.Ok(line) => {
+                    if equal(line, needle) {
+                        return true;
+                    } else {}
+                },
+                Result.Err(_) => {},
+            }
+        } else {}
+        start = end + 1;
+    }
+    return false;
+}
+
+fn code_actions(heap: &HeapAllocator, state: &Server, job: Job, output: &mut strings.StringBuilder) -> Result<void, Failure> {
+    var captured = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move captured);
+    var log = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move log);
+    try capture_diagnostics_data(heap, state, job.doc, &mut captured, &mut log);
+    const serialized = try strings.view(&captured).map_err(invalid);
+    const doc = *vectors.get::<Document>(&(*state).documents, job.doc);
+    const doc_path = try stored(&(*state).documents_text, doc.path);
+    var seen = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move seen);
+    var action_buf = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move action_buf);
+    try append(output, "[");
+    var first = true;
+    var start: usize = 0;
+    const bytes = core.text.bytes(serialized);
+    for end in 0..length(serialized) {
+        if bytes[end] != b'\n' { continue; }
+        const row = try parse_json(heap, try part(serialized, start, end));
+        defer json.release(move row);
+        start = end + 1;
+        const root = match json.root(&row) {
+            Option.Some(value) => value,
+            Option.None => continue,
+        };
+        var messages = json.first(&row, try required(&row, root, "diagnostics"));
+        while true {
+            const item = match messages {
+                Option.Some(value) => value,
+                Option.None => break,
+            };
+            messages = json.next(&row, item);
+            const primary = match field(&row, item, "primary") {
+                Option.Some(value) => value,
+                Option.None => continue,
+            };
+            const primary_path = optional_string(&row, primary, "path");
+            if length(primary_path) == 0 || !resolver.same_source_path(primary_path, doc_path) {
+                continue;
+            } else {}
+            const primary_span = try diagnostic_span(&row, primary);
+            if primary_span.start > job.end_offset || primary_span.end < job.offset {
+                continue;
+            } else {}
+            const suggs_node = match field(&row, item, "suggestions") {
+                Option.Some(value) => value,
+                Option.None => continue,
+            };
+            match json.kind(&row, suggs_node) {
+                json.Kind.Array => {},
+                _ => continue,
+            }
+            var suggestions = json.first(&row, suggs_node);
+            while true {
+                const sugg = match suggestions {
+                    Option.Some(value) => value,
+                    Option.None => break,
+                };
+                suggestions = json.next(&row, sugg);
+                const s_path = try string_field(&row, sugg, "path");
+                const s_span = try diagnostic_span(&row, sugg);
+                const replacement = try string_field(&row, sugg, "replacement");
+                const applicability = try string_field(&row, sugg, "applicability");
+                const message = try string_field(&row, sugg, "message");
+                var target_idx = vectors.len::<Document>(&(*state).documents);
+                for cand_idx in 0..vectors.len::<Document>(&(*state).documents) {
+                    const candidate = *vectors.get::<Document>(&(*state).documents, cand_idx);
+                    if candidate.open && resolver.same_source_path(s_path, try stored(&(*state).documents_text, candidate.path)) {
+                        target_idx = cand_idx;
+                        break;
+                    } else {}
+                }
+                if target_idx == vectors.len::<Document>(&(*state).documents) {
+                    continue;
+                } else {}
+                const target_doc = *vectors.get::<Document>(&(*state).documents, target_idx);
+                const target_text = try stored(&(*state).documents_text, target_doc.content);
+                if s_span.start > s_span.end || s_span.end > length(target_text) {
+                    continue;
+                } else {}
+                const target_uri = try stored(&(*state).documents_text, target_doc.uri);
+                const machine = equal(applicability, "machine-applicable");
+                strings.clear(&mut action_buf);
+                try append(&mut action_buf, "{\"title\":");
+                if machine {
+                    try quote(&mut action_buf, message);
+                } else {
+                    var title = try strings.heap(heap, 0).map_err(storage);
+                    defer strings.release(move title);
+                    try append(&mut title, "Review: ");
+                    try append(&mut title, message);
+                    try quote(&mut action_buf, try strings.view(&title).map_err(invalid));
+                }
+                try append(&mut action_buf, ",\"kind\":\"quickfix\",\"isPreferred\":");
+                try append(&mut action_buf, if machine { "true" } else { "false" });
+                try append(&mut action_buf, ",\"data\":{\"applicability\":");
+                try quote(&mut action_buf, applicability);
+                try append(&mut action_buf, "},\"edit\":{\"documentChanges\":[{\"textDocument\":{\"uri\":");
+                try quote(&mut action_buf, target_uri);
+                try append(&mut action_buf, ",\"version\":");
+                try strings.append_i64(&mut action_buf, target_doc.version).map_err(format_error);
+                try append(&mut action_buf, "},\"edits\":[{\"range\":");
+                try write_range(&mut action_buf, target_text, s_span);
+                try append(&mut action_buf, ",\"newText\":");
+                try quote(&mut action_buf, replacement);
+                try append(&mut action_buf, "}]}]}}");
+                const action_text = try strings.view(&action_buf).map_err(invalid);
+                if !contains_line(try strings.view(&seen).map_err(invalid), action_text) {
+                    if !first { try append(output, ","); } else {}
+                    try append(output, action_text);
+                    try append(&mut seen, action_text);
+                    try append(&mut seen, "\n");
+                    first = false;
+                } else {}
+            }
+        }
+    }
+    return append(output, "]");
 }
 
 fn open_capture() -> RawPointer {
@@ -298,9 +617,9 @@ fn close_capture(capture: RawPointer) -> void {
     unsafe { zdev_diagnostic_capture_close(capture); }
 }
 
-fn diagnostic_result(
+fn capture_diagnostics_data(
     heap: &HeapAllocator, state: &Server, index: usize,
-    output: &mut strings.StringBuilder, log: &mut strings.StringBuilder,
+    captured: &mut strings.StringBuilder, log: &mut strings.StringBuilder,
 ) -> Result<void, Failure> {
     const doc = *vectors.get::<Document>(&(*state).documents, index);
     const capture = open_capture();
@@ -341,7 +660,18 @@ fn diagnostic_result(
         // SAFETY: size is the exact byte count in this capture.
         unsafe { zdev_diagnostic_capture_copy(capture, core.mem.raw_slice_mut(&bytes)); }
     }
-    return write_diagnostics(heap, state, doc, try core.text.validate(core.mem.slice(&data)).map_err(invalid), output, log);
+    return append(captured, try core.text.validate(core.mem.slice(&data)).map_err(invalid));
+}
+
+fn diagnostic_result(
+    heap: &HeapAllocator, state: &Server, index: usize,
+    output: &mut strings.StringBuilder, log: &mut strings.StringBuilder,
+) -> Result<void, Failure> {
+    const doc = *vectors.get::<Document>(&(*state).documents, index);
+    var captured = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move captured);
+    try capture_diagnostics_data(heap, state, index, &mut captured, log);
+    return write_diagnostics(heap, state, doc, try strings.view(&captured).map_err(invalid), output, log);
 }
 
 fn document_source<'a>(state: &'a Server, doc: Document) -> Result<source.View<'a>, Failure> {
