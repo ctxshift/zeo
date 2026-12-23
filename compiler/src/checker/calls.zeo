@@ -164,6 +164,9 @@ fn call(
         }
     }
     if kind == parser.Kind.Member {
+        if try maybe_complete_member(s, tree, cx, head, first_child(s, tree, head), head - 1, state) {
+            return Result.Ok(NEVER);
+        } else {}
         if arguments == END {
             const name = node_text(s, tree, head);
             if same(name, "intrinsic.ffi.callback") { return callback_call(s, tree, node, written, head, state); }

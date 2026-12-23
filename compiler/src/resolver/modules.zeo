@@ -214,7 +214,20 @@ fn resolve_targets(
     heap: &HeapAllocator,
     state: &mut Modules,
     selected: &mut vectors.Vec<Target>,
+    units_only: bool,
+    allow_missing: bool,
 ) -> Result<void, Error> {
+    if units_only {
+        const selection = Selection { mode: Mode.Test, target: "", units: true, inline_laws: false, check_tests: false };
+        const root = try put(pool, "");
+        var visited = try vectors.heap::<TextId>(heap, 0).map_err(storage);
+        defer vectors.release::<TextId>(move visited);
+        try discover_units(graph, heap, selection, root, 0, &mut visited, &mut *state, pool);
+        if vectors.len::<Source>(&(*state).files) == 0 {
+            return Result.Err(Error.NoTests);
+        }
+        return bind_references(graph, state, &*pool, visibility, allow_missing, heap);
+    }
     const selection = try select_targets(request, graph, &*pool, &mut *selected);
     if request.mode == Mode.CheckProduction && length(request.target) == 0 {
         for index in 0..vectors.len::<Target>(&(*graph).targets) {
@@ -262,7 +275,7 @@ fn resolve_targets(
     if request.mode == Mode.Law && !has_law(&*state, 0, vectors.len::<Source>(&(*state).files)) {
         return Result.Err(Error.NoLaws);
     }
-    return bind_references(graph, state, &*pool, visibility, heap);
+    return bind_references(graph, state, &*pool, visibility, allow_missing, heap);
 }
 
 fn discovery(

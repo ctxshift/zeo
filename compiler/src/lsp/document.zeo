@@ -393,7 +393,7 @@ fn refresh_projects(heap: &HeapAllocator, state: &mut Server) -> Result<void, Fa
         }
     }
     if changed {
-        (*state).diagnostics_pending = true;
+        mark_diagnostics_pending(state);
         for index in 0..vectors.len::<Document>(&(*state).documents) {
             (*vectors.get_mut::<Document>(&mut (*state).documents, index)).dirty = true;
         }

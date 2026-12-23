@@ -11,13 +11,24 @@ use resolver;
 use source;
 use std.file;
 
-fn source_request(heap: &HeapAllocator, state: &Server, job: Job, output: &mut strings.StringBuilder) -> Result<void, Failure> {
+fn source_request(
+    heap: &HeapAllocator,
+    state: &Server,
+    job: Job,
+    output: &mut strings.StringBuilder,
+    err_code: &mut i32,
+    err_msg: &mut strings.StringBuilder,
+) -> Result<void, Failure> {
     const doc = *vectors.get::<Document>(&(*state).documents, job.doc);
     const text = try stored(&(*state).documents_text, doc.content);
     if job.method == Method.Tokens { return semantic_tokens(text, output); }
     if job.method == Method.Definition { return editor_feature(heap, state, job, checker.EditorQueryKind.Definition, output); }
     if job.method == Method.Hover { return editor_feature(heap, state, job, checker.EditorQueryKind.Hover, output); }
     if job.method == Method.SignatureHelp { return signature_help(heap, state, job, output); }
+    if job.method == Method.Completion { return completion_feature(heap, state, job, output); }
+    if job.method == Method.References { return references_feature(heap, state, job, output); }
+    if job.method == Method.PrepareRename { return rename_feature(heap, state, job, true, output, err_code, err_msg); }
+    if job.method == Method.Rename { return rename_feature(heap, state, job, false, output, err_code, err_msg); }
     if job.method == Method.CodeAction { return code_actions(heap, state, job, output); }
     const tree = try parser.parse(text, heap).map_err(parse_storage);
     defer parser.release(move tree);
@@ -346,6 +357,19 @@ fn load_program_for_doc<'a>(
     format: diagnostic.Format,
     project_error: &mut strings.StringBuilder,
 ) -> Result<Option<resolver.Program<'a>>, Failure> {
+    return load_program_for_doc_mode(heap, state, doc, cfg, overlays, format, false, project_error);
+}
+
+fn load_program_for_doc_mode<'a>(
+    heap: &'a HeapAllocator,
+    state: &Server,
+    doc: Document,
+    cfg: ProjectConfig,
+    overlays: &resolver.Overlays,
+    format: diagnostic.Format,
+    allow_missing: bool,
+    project_error: &mut strings.StringBuilder,
+) -> Result<Option<resolver.Program<'a>>, Failure> {
     const path = try stored(&(*state).documents_text, doc.path);
     if core.bytes.starts_with(core.text.bytes(path), b"untitled:") {
         return Result.Ok(Option.None());
@@ -354,7 +378,12 @@ fn load_program_for_doc<'a>(
     defer strings.release(move cache_path);
     const config = try request(state, doc, cfg, &mut cache_path);
     if length(config.manifest) == 0 {
-        return match resolver.resolve_loose_file_overlays(path, format, overlays, heap) {
+        const loose_res = if allow_missing {
+            resolver.resolve_loose_completion_overlays(path, format, overlays, heap)
+        } else {
+            resolver.resolve_loose_file_overlays(path, format, overlays, heap)
+        };
+        return match move loose_res {
             Result.Ok(value) => Result.Ok(Option.Some(move value)),
             Result.Err(problem) => {
                 if problem != resolver.Error.Reported && problem != resolver.Error.Read {
@@ -366,7 +395,12 @@ fn load_program_for_doc<'a>(
         };
     } else {}
     const automatic = length(config.target) == 0 && config.mode == resolver.Mode.Build;
-    match resolver.analyze_overlays(config, format, overlays, heap) {
+    const build_res = if allow_missing {
+        resolver.analyze_completion_overlays(config, format, overlays, heap)
+    } else {
+        resolver.analyze_overlays(config, format, overlays, heap)
+    };
+    match move build_res {
         Result.Ok(value) => {
             if !automatic || program_contains_path(&value, path) {
                 return Result.Ok(Option.Some(move value));
@@ -386,24 +420,47 @@ fn load_program_for_doc<'a>(
     }
     var tests = config;
     tests.mode = resolver.Mode.Test;
-    return match resolver.analyze_overlays(tests, format, overlays, heap) {
+    var try_units = false;
+    const test_res = if allow_missing {
+        resolver.analyze_completion_overlays(tests, format, overlays, heap)
+    } else {
+        resolver.analyze_overlays(tests, format, overlays, heap)
+    };
+    match move test_res {
         Result.Ok(value) => {
             if program_contains_path(&value, path) {
-                Result.Ok(Option.Some(move value))
+                return Result.Ok(Option.Some(move value));
             } else {
                 resolver.release_program(move value);
-                Result.Ok(Option.None())
+                try_units = automatic;
             }
         },
         Result.Err(problem) => {
-            if !(automatic && (problem == resolver.Error.Target || problem == resolver.Error.NoTests)) &&
-                problem != resolver.Error.Reported {
-                strings.clear(&mut *project_error);
-                try append(&mut *project_error, problem.message());
-            } else {}
-            Result.Ok(Option.None())
+            if automatic && (problem == resolver.Error.MissingModule || problem == resolver.Error.Target || problem == resolver.Error.NoTests) {
+                try_units = true;
+            } else {
+                if problem != resolver.Error.Reported {
+                    strings.clear(&mut *project_error);
+                    try append(&mut *project_error, problem.message());
+                } else {}
+                return Result.Ok(Option.None());
+            }
         },
-    };
+    }
+    if try_units {
+        match resolver.analyze_package_units_overlays(tests, format, overlays, allow_missing, heap) {
+            Result.Ok(value) => {
+                if program_contains_path(&value, path) {
+                    strings.clear(&mut *project_error);
+                    return Result.Ok(Option.Some(move value));
+                } else {
+                    resolver.release_program(move value);
+                }
+            },
+            Result.Err(_) => {},
+        }
+    } else {}
+    return Result.Ok(Option.None());
 }
 
 fn editor_feature(
@@ -1361,6 +1418,8 @@ fn collect_sweep_diagnostics(
     uris: &mut vectors.Vec<lexer.Span>,
     bodies: &mut vectors.Vec<lexer.Span>,
     pool: &mut strings.StringBuilder,
+    new_snaps: &mut vectors.Vec<DiskSnapshot>,
+    new_snap_text: &mut strings.StringBuilder,
 ) -> Result<void, Failure> {
     var order = try vectors.heap::<usize>(heap, 0).map_err(storage);
     defer vectors.release::<usize>(move order);
@@ -1428,6 +1487,7 @@ fn collect_sweep_diagnostics(
             match move prog_opt {
                 Option.Some(program) => {
                     defer resolver.release_program(move program);
+                    try record_program_disk_snapshots(state, &program, new_snaps, new_snap_text);
                     strings.clear(&mut input_err);
                     const inputs = try load_doc_comptime_inputs(heap, state, doc, cfg, &mut input_err);
                     if strings.len(&input_err) != 0 {
@@ -1593,4 +1653,866 @@ fn related_location(heap: &HeapAllocator, state: &Server, path: Text, span: lexe
     try write_range(output, view.text(), span);
     try append(output, "}");
     return Result.Ok(true);
+}
+
+fn is_ident_byte(byte: u8) -> bool {
+    return (byte >= b'a' && byte <= b'z') || (byte >= b'A' && byte <= b'Z') ||
+        (byte >= b'0' && byte <= b'9') || byte == b'_';
+}
+
+fn contains_bytes(haystack: Text, needle: Slice) -> bool {
+    const h = core.text.bytes(haystack);
+    const hlen = core.mem.len(h);
+    const nlen = core.mem.len(needle);
+    if nlen == 0 || nlen > hlen {
+        return false;
+    } else {}
+    var i: usize = 0;
+    while i + nlen <= hlen {
+        if core.bytes.compare(core.mem.subslice(h, i, nlen), needle) == 0 {
+            return true;
+        } else {}
+        i += 1;
+    }
+    return false;
+}
+
+fn all_overlays_replaced<'a>(
+    heap: &'a HeapAllocator,
+    state: &Server,
+    replace_path: Text,
+    replace_text: Text,
+) -> Result<resolver.Overlays<'a>, Failure> {
+    var overlays = try resolver.overlays(heap).map_err(resolver_error);
+    errdefer resolver.release_overlays(move overlays);
+    for index in 0..vectors.len::<Document>(&(*state).documents) {
+        const file = *vectors.get::<Document>(&(*state).documents, index);
+        if file.open {
+            const path = try stored(&(*state).documents_text, file.path);
+            if !core.bytes.starts_with(core.text.bytes(path), b"untitled:") {
+                const body = if resolver.same_source_path(path, replace_path) {
+                    replace_text
+                } else {
+                    try stored(&(*state).documents_text, file.content)
+                };
+                try resolver.overlay_add(&mut overlays, path, body).map_err(resolver_error);
+            } else {}
+        } else {}
+    }
+    return Result.Ok(move overlays);
+}
+
+fn completion_prefix_valid(heap: &HeapAllocator, text: Text, start: usize) -> Result<bool, Failure> {
+    var probe = try strings.heap(heap, start + 24).map_err(storage);
+    defer strings.release(move probe);
+    try append(&mut probe, try part(text, 0, start));
+    try append(&mut probe, "_zeo_editor_completion");
+    const probed = try strings.view(&probe).map_err(invalid);
+    var scan = lexer.Scanner.new(probed);
+    var last_is_marker = false;
+    while true {
+        const tok = match scan.next() {
+            lexer.Item.Token(value) => value,
+            lexer.Item.Error(_) => return Result.Ok(false),
+        };
+        if tok.kind == lexer.Kind.Eof {
+            break;
+        } else {}
+        last_is_marker = tok.kind == lexer.Kind.Identifier && tok.span.start == start &&
+            equal(try part(probed, tok.span.start, tok.span.end), "_zeo_editor_completion");
+    }
+    return Result.Ok(last_is_marker);
+}
+
+fn completion_prev_dot_info(text: Text, start: usize, want_qual_ident: &mut bool) -> Result<bool, Failure> {
+    const prefix = try part(text, 0, start);
+    var scan = lexer.Scanner.new(prefix);
+    var prev_is_ident = false;
+    var prev2_is_ident = false;
+    var last_is_dot = false;
+    while true {
+        const tok = match scan.next() {
+            lexer.Item.Token(value) => value,
+            lexer.Item.Error(_) => continue,
+        };
+        if tok.kind == lexer.Kind.Eof {
+            break;
+        } else {}
+        const sp = try part(prefix, tok.span.start, tok.span.end);
+        prev2_is_ident = prev_is_ident;
+        prev_is_ident = last_is_dot;
+        if equal(sp, ".") {
+            last_is_dot = true;
+            prev_is_ident = prev2_is_ident;
+        } else if tok.kind == lexer.Kind.Identifier {
+            last_is_dot = false;
+            prev_is_ident = true;
+        } else {
+            last_is_dot = false;
+            prev_is_ident = false;
+        }
+    }
+    *want_qual_ident = last_is_dot && prev2_is_ident;
+    return Result.Ok(last_is_dot);
+}
+
+fn completion_has_arm_comma(text: Text, end: usize) -> bool {
+    const bytes = core.text.bytes(text);
+    const total = length(text);
+    var idx = end;
+    while idx < total && (bytes[idx] == b' ' || bytes[idx] == b'\t' || bytes[idx] == b'\r' || bytes[idx] == b'\n') {
+        idx += 1;
+    }
+    if idx < total && (bytes[idx] == b',' || bytes[idx] == b'}') {
+        return true;
+    } else {}
+    return false;
+}
+
+fn completion_after_member_ok(text: Text, end: usize) -> bool {
+    const bytes = core.text.bytes(text);
+    const total = length(text);
+    var idx = end;
+    while idx < total && (bytes[idx] == b' ' || bytes[idx] == b'\t') {
+        idx += 1;
+    }
+    return idx == total || bytes[idx] == b'\r' || bytes[idx] == b'\n' || bytes[idx] == b')' || bytes[idx] == b'}';
+}
+
+fn run_completion_probe(
+    heap: &HeapAllocator,
+    state: &Server,
+    doc: Document,
+    cfg: ProjectConfig,
+    probe_text: Text,
+    start: usize,
+    prefix: Text,
+    range_json: Text,
+    output: &mut strings.StringBuilder,
+) -> Result<bool, Failure> {
+    const path = try stored(&(*state).documents_text, doc.path);
+    const overlays = try all_overlays_replaced(heap, state, path, probe_text);
+    defer resolver.release_overlays(move overlays);
+    const capture = open_capture();
+    defer close_capture(capture);
+    var input_err = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move input_err);
+    var proj_err = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move proj_err);
+    const prog_opt = try load_program_for_doc_mode(heap, state, doc, cfg, &overlays, diagnostic.Format.Captured(capture), true, &mut proj_err);
+    strings.clear(output);
+    match move prog_opt {
+        Option.Some(program) => {
+            defer resolver.release_program(move program);
+            const inputs = try load_doc_comptime_inputs(heap, state, doc, cfg, &mut input_err);
+            return match checker.inspect_editor_completion_program(&program, path, start, prefix, range_json, heap, doc_target(cfg), doc_limits(cfg), move inputs, output) {
+                Result.Ok(matched) => Result.Ok(matched),
+                Result.Err(_) => {
+                    strings.clear(output);
+                    try append(output, "{\"isIncomplete\":false,\"items\":[]}");
+                    Result.Ok(false)
+                },
+            };
+        },
+        Option.None => {
+            const tree = try parser.parse(probe_text, heap).map_err(parse_storage);
+            defer parser.release(move tree);
+            const inputs = try load_doc_comptime_inputs(heap, state, doc, cfg, &mut input_err);
+            const view = source.from_text(source.SourceId.new(path), probe_text);
+            return match checker.inspect_editor_completion_single(view, &tree, start, prefix, range_json, heap, doc_target(cfg), doc_limits(cfg), move inputs, output) {
+                Result.Ok(matched) => Result.Ok(matched),
+                Result.Err(_) => {
+                    strings.clear(output);
+                    try append(output, "{\"isIncomplete\":false,\"items\":[]}");
+                    Result.Ok(false)
+                },
+            };
+        },
+    }
+}
+
+fn completion_feature(heap: &HeapAllocator, state: &Server, job: Job, output: &mut strings.StringBuilder) -> Result<void, Failure> {
+    const doc = *vectors.get::<Document>(&(*state).documents, job.doc);
+    const text = try stored(&(*state).documents_text, doc.content);
+    const path = try stored(&(*state).documents_text, doc.path);
+    const bytes = core.text.bytes(text);
+    const total = length(text);
+    const off = if job.offset <= total { job.offset } else { total };
+    var start = off;
+    while start > 0 && is_ident_byte(bytes[start - 1]) {
+        start -= 1;
+    }
+    var end = off;
+    while end < total && is_ident_byte(bytes[end]) {
+        end += 1;
+    }
+    const prefix = try part(text, start, off);
+    if !try completion_prefix_valid(heap, text, start) {
+        return append(output, "{\"isIncomplete\":false,\"items\":[]}");
+    } else {}
+    var range_buf = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move range_buf);
+    try write_range(&mut range_buf, text, lexer.Span { start, end });
+    const range_json = try strings.view(&range_buf).map_err(invalid);
+    const cfg = try project_config_for_path(state, path);
+    // Check std/intrinsic namespace completion first (using original program when available).
+    {
+        const overlays = try all_overlays(heap, state);
+        defer resolver.release_overlays(move overlays);
+        const capture = open_capture();
+        defer close_capture(capture);
+        var proj_err = try strings.heap(heap, 0).map_err(storage);
+        defer strings.release(move proj_err);
+        const prog_opt = try load_program_for_doc_mode(heap, state, doc, cfg, &overlays, diagnostic.Format.Captured(capture), true, &mut proj_err);
+        match move prog_opt {
+            Option.Some(program) => {
+                defer resolver.release_program(move program);
+                const file_idx = program_file_index(&program, path);
+                const std_opt = if file_idx < program.source_count() { Option.Some(&program) } else { Option.None() };
+                if try std_completion(heap, text, std_opt, file_idx, start, prefix, range_json, output) {
+                    return Result.Ok();
+                } else {}
+            },
+            Option.None => {
+                if try std_completion(heap, text, Option.None(), 0, start, prefix, range_json, output) {
+                    return Result.Ok();
+                } else {}
+            },
+        }
+    }
+    // Pass 1: original text (useful for C/C++ headers and existing identifiers).
+    if contains_bytes(text, b"c import") || contains_bytes(text, b"cpp import") || end > start {
+        if try run_completion_probe(heap, state, doc, cfg, text, start, prefix, range_json, output) {
+            return Result.Ok();
+        } else {}
+    } else {}
+    var probe_buf = try strings.heap(heap, total + 32).map_err(storage);
+    defer strings.release(move probe_buf);
+    const head_part = try part(text, 0, start);
+    const tail_part = try part(text, end, total);
+    // Pass 2: replace identifier slice with marker.
+    try append(&mut probe_buf, head_part);
+    try append(&mut probe_buf, "_zeo_editor_completion");
+    try append(&mut probe_buf, tail_part);
+    if try run_completion_probe(heap, state, doc, cfg, try strings.view(&probe_buf).map_err(invalid), start, prefix, range_json, output) {
+        return Result.Ok();
+    } else {}
+    var qual_ident = false;
+    const after_dot = try completion_prev_dot_info(text, start, &mut qual_ident);
+    // Pass 3: unfinished member statement (e.g. `item.` or `number(h.Se\n);`).
+    if after_dot && completion_after_member_ok(text, end) {
+        strings.clear(&mut probe_buf);
+        try append(&mut probe_buf, head_part);
+        try append(&mut probe_buf, "_zeo_editor_completion;");
+        try append(&mut probe_buf, tail_part);
+        if try run_completion_probe(heap, state, doc, cfg, try strings.view(&probe_buf).map_err(invalid), start, prefix, range_json, output) {
+            return Result.Ok();
+        } else {}
+    } else {}
+    // Pass 4: unfinished qualified enum match arm.
+    if qual_ident {
+        strings.clear(&mut probe_buf);
+        try append(&mut probe_buf, head_part);
+        if completion_has_arm_comma(text, end) {
+            try append(&mut probe_buf, "_zeo_editor_completion => {}");
+        } else {
+            try append(&mut probe_buf, "_zeo_editor_completion => {},");
+        }
+        try append(&mut probe_buf, tail_part);
+        if try run_completion_probe(heap, state, doc, cfg, try strings.view(&probe_buf).map_err(invalid), start, prefix, range_json, output) {
+            return Result.Ok();
+        } else {}
+    } else {}
+    if strings.len(&*output) == 0 {
+        try append(&mut *output, "{\"isIncomplete\":false,\"items\":[]}");
+    } else {}
+    return Result.Ok();
+}
+
+fn occ_storage(_: checker.EditorOccurrence) -> Failure { return Failure.Storage; }
+
+fn record_program_disk_snapshots(
+    state: &Server,
+    program: &resolver.Program,
+    new_snaps: &mut vectors.Vec<DiskSnapshot>,
+    new_snap_text: &mut strings.StringBuilder,
+) -> Result<void, Failure> {
+    for idx in 0..program.source_count() {
+        const src = program.source_file(idx);
+        const path = match src.physical_path {
+            Option.Some(value) => value,
+            Option.None => continue,
+        };
+        var is_open = false;
+        for didx in 0..vectors.len::<Document>(&(*state).documents) {
+            const doc = *vectors.get::<Document>(&(*state).documents, didx);
+            if doc.open && resolver.same_source_path(try stored(&(*state).documents_text, doc.path), path) {
+                is_open = true;
+                break;
+            } else {}
+        }
+        if is_open { continue; } else {}
+        var seen = false;
+        for sidx in 0..vectors.len::<DiskSnapshot>(&*new_snaps) {
+            const snap = *vectors.get::<DiskSnapshot>(&*new_snaps, sidx);
+            if resolver.same_source_path(try stored(&*new_snap_text, snap.path), path) {
+                seen = true;
+                break;
+            } else {}
+        }
+        if seen { continue; } else {}
+        const pspan = try store_text(new_snap_text, path);
+        const cspan = try store_text(new_snap_text, src.text);
+        try vectors.push::<DiskSnapshot>(new_snaps, DiskSnapshot { path: pspan, content: cspan }).map_err(snapshot_storage);
+    }
+    return Result.Ok();
+}
+
+fn doc_index_by_path(state: &Server, path: Text) -> Option<usize> {
+    for didx in 0..vectors.len::<Document>(&(*state).documents) {
+        const doc = *vectors.get::<Document>(&(*state).documents, didx);
+        if doc.open {
+            match stored(&(*state).documents_text, doc.path) {
+                Result.Ok(dpath) if resolver.same_source_path(dpath, path) => return Option.Some(didx),
+                _ => {},
+            }
+        } else {}
+    }
+    return Option.None();
+}
+
+fn references_feature(heap: &HeapAllocator, state: &Server, job: Job, output: &mut strings.StringBuilder) -> Result<void, Failure> {
+    const doc = *vectors.get::<Document>(&(*state).documents, job.doc);
+    const path = try stored(&(*state).documents_text, doc.path);
+    const text = try stored(&(*state).documents_text, doc.content);
+    const cfg = try project_config_for_path(state, path);
+    const overlays = try all_overlays(heap, state);
+    defer resolver.release_overlays(move overlays);
+    const capture = open_capture();
+    defer close_capture(capture);
+    var input_err = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move input_err);
+    var proj_err = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move proj_err);
+    var name_buf = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move name_buf);
+    var occurrences = try vectors.heap::<checker.EditorOccurrence>(heap, 0).map_err(storage);
+    defer vectors.release::<checker.EditorOccurrence>(move occurrences);
+    try append(output, "[");
+    var first = true;
+    const prog_opt = try load_program_for_doc(heap, state, doc, cfg, &overlays, diagnostic.Format.Captured(capture), &mut proj_err);
+    match move prog_opt {
+        Option.Some(program) => {
+            defer resolver.release_program(move program);
+            const inputs = try load_doc_comptime_inputs(heap, state, doc, cfg, &mut input_err);
+            const info = match checker.inspect_editor_references_program(&program, path, job.offset, heap, doc_target(cfg), doc_limits(cfg), move inputs, &mut name_buf, &mut occurrences) {
+                Result.Ok(value) => value,
+                Result.Err(_) => return append(output, "]"),
+            };
+            if !info.found { return append(output, "]"); } else {}
+            var oidx: usize = 0;
+            while oidx < vectors.len::<checker.EditorOccurrence>(&occurrences) {
+                const occ = *vectors.get::<checker.EditorOccurrence>(&occurrences, oidx);
+                oidx += 1;
+                if occ.is_decl && !job.include_declaration { continue; } else {}
+                const src = program.source_file(occ.file);
+                const fpath = match src.physical_path {
+                    Option.Some(value) => value,
+                    Option.None => continue,
+                };
+                if !first { try append(output, ","); } else {}
+                try append(output, "{\"uri\":");
+                match doc_index_by_path(state, fpath) {
+                    Option.Some(didx) => {
+                        const open_doc = *vectors.get::<Document>(&(*state).documents, didx);
+                        try quote(output, try stored(&(*state).documents_text, open_doc.uri));
+                    },
+                    Option.None => try write_file_uri(output, fpath),
+                }
+                try append(output, ",\"range\":");
+                try write_range(output, src.text, lexer.Span { start: occ.start, end: occ.end });
+                try append(output, "}");
+                first = false;
+            }
+        },
+        Option.None => {
+            const tree = try parser.parse(text, heap).map_err(parse_storage);
+            defer parser.release(move tree);
+            const inputs = try load_doc_comptime_inputs(heap, state, doc, cfg, &mut input_err);
+            const view = source.from_text(source.SourceId.new(path), text);
+            const info = match checker.inspect_editor_references_single(view, &tree, job.offset, heap, doc_target(cfg), doc_limits(cfg), move inputs, &mut name_buf, &mut occurrences) {
+                Result.Ok(value) => value,
+                Result.Err(_) => return append(output, "]"),
+            };
+            if !info.found { return append(output, "]"); } else {}
+            const doc_uri = try stored(&(*state).documents_text, doc.uri);
+            var oidx: usize = 0;
+            while oidx < vectors.len::<checker.EditorOccurrence>(&occurrences) {
+                const occ = *vectors.get::<checker.EditorOccurrence>(&occurrences, oidx);
+                oidx += 1;
+                if occ.is_decl && !job.include_declaration { continue; } else {}
+                if !first { try append(output, ","); } else {}
+                try append(output, "{\"uri\":");
+                try quote(output, doc_uri);
+                try append(output, ",\"range\":");
+                try write_range(output, text, lexer.Span { start: occ.start, end: occ.end });
+                try append(output, "}");
+                first = false;
+            }
+        },
+    }
+    return append(output, "]");
+}
+
+fn is_readonly_path(path: Text) -> bool {
+    const bytes = core.text.bytes(path);
+    // SAFETY: native helper copies bytes into a NUL-terminated buffer and never writes to path.
+    unsafe {
+        return zdev_lsp_is_readonly(core.mem.raw_slice(bytes), core.mem.len(bytes)) != 0;
+    }
+}
+
+fn text_has_identifier(text: Text, name: Text) -> Result<bool, Failure> {
+    var scan = lexer.Scanner.new(text);
+    while true {
+        const tok = match scan.next() {
+            lexer.Item.Token(value) => value,
+            lexer.Item.Error(_) => return Result.Ok(true),
+        };
+        if tok.kind == lexer.Kind.Eof {
+            break;
+        } else {}
+        if tok.kind == lexer.Kind.Identifier && equal(try part(text, tok.span.start, tok.span.end), name) {
+            return Result.Ok(true);
+        } else {}
+    }
+    return Result.Ok(false);
+}
+
+fn is_single_identifier(text: Text) -> Result<bool, Failure> {
+    if length(text) == 0 { return Result.Ok(false); } else {}
+    var scan = lexer.Scanner.new(text);
+    const first = match scan.next() {
+        lexer.Item.Token(value) => value,
+        lexer.Item.Error(_) => return Result.Ok(false),
+    };
+    if first.kind != lexer.Kind.Identifier || first.span.start != 0 || first.span.end != length(text) {
+        return Result.Ok(false);
+    } else {}
+    return Result.Ok(true);
+}
+
+fn is_builtin_type_name(name: Text) -> bool {
+    return equal(name, "bool") || equal(name, "void") ||
+        equal(name, "i8") || equal(name, "i16") || equal(name, "i32") || equal(name, "i64") || equal(name, "i128") ||
+        equal(name, "u8") || equal(name, "u16") || equal(name, "u32") || equal(name, "u64") || equal(name, "u128") ||
+        equal(name, "isize") || equal(name, "usize") || equal(name, "f32") || equal(name, "f64") ||
+        equal(name, "Text") || equal(name, "Slice") || equal(name, "SliceMut") ||
+        equal(name, "RawPointer") || equal(name, "RawPtr") ||
+        equal(name, "Option") || equal(name, "Result") ||
+        equal(name, "IoError") || equal(name, "TextError") || equal(name, "Ordering") ||
+        equal(name, "NetError") || equal(name, "AllocError");
+}
+
+fn skip_workspace_dir(name: Text) -> bool {
+    return equal(name, ".git") || equal(name, ".bees") || equal(name, ".zeo-cache") ||
+        equal(name, ".zeo-packages") || equal(name, "target") || equal(name, "node_modules");
+}
+
+fn disk_file_changed_since_snapshot(heap: &HeapAllocator, state: &Server, path: Text) -> Result<bool, Failure> {
+    var has_snap = false;
+    var snap_span = lexer.Span { start: 0, end: 0 };
+    for sidx in 0..vectors.len::<DiskSnapshot>(&(*state).disk_snapshots) {
+        const snap = *vectors.get::<DiskSnapshot>(&(*state).disk_snapshots, sidx);
+        if resolver.same_source_path(try stored(&(*state).disk_text, snap.path), path) {
+            has_snap = true;
+            snap_span = snap.content;
+            break;
+        } else {}
+    }
+    if !has_snap { return Result.Ok(false); } else {}
+    const snap_text = try stored(&(*state).disk_text, snap_span);
+    var contents = match file.read_whole(path, heap, 16777216) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return Result.Ok(true),
+    };
+    defer file.release_contents(move contents);
+    const live = match core.text.validate(file.contents_view(&contents)) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return Result.Ok(true),
+    };
+    return Result.Ok(!equal(live, snap_text));
+}
+
+fn check_rename_coverage(
+    heap: &HeapAllocator,
+    state: &Server,
+    program_opt: Option<&resolver.Program>,
+    decl_name: Text,
+) -> Result<bool, Failure> {
+    var dirs = try vectors.heap::<lexer.Span>(heap, 0).map_err(storage);
+    defer vectors.release::<lexer.Span>(move dirs);
+    var dir_pool = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move dir_pool);
+    var has_roots = false;
+    for ridx in 0..vectors.len::<lexer.Span>(&(*state).roots) {
+        const rspan = *vectors.get::<lexer.Span>(&(*state).roots, ridx);
+        if rspan.end > rspan.start {
+            const rtext = try stored(&(*state).settings, rspan);
+            const sp = try store_text(&mut dir_pool, rtext);
+            try vectors.push::<lexer.Span>(&mut dirs, sp).map_err(span_storage);
+            has_roots = true;
+        } else {}
+    }
+    if !has_roots {
+        for didx in 0..vectors.len::<Document>(&(*state).documents) {
+            const doc = *vectors.get::<Document>(&(*state).documents, didx);
+            if doc.open {
+                const dpath = try stored(&(*state).documents_text, doc.path);
+                if !core.bytes.starts_with(core.text.bytes(dpath), b"untitled:") {
+                    const pdir = try parent_path(dpath);
+                    const sp = try store_text(&mut dir_pool, pdir);
+                    try vectors.push::<lexer.Span>(&mut dirs, sp).map_err(span_storage);
+                } else {}
+            } else {}
+        }
+    } else {}
+    var entries: usize = 0;
+    var name_buf = try core.mem.allocate_heap(heap, 4096, 0).map_err(storage);
+    defer core.mem.release(move name_buf);
+    var joined = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move joined);
+    var cur_dir_buf = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move cur_dir_buf);
+    while vectors.len::<lexer.Span>(&dirs) > 0 {
+        const cur_span = match vectors.pop::<lexer.Span>(&mut dirs) {
+            Option.Some(value) => value,
+            Option.None => break,
+        };
+        strings.clear(&mut cur_dir_buf);
+        try append(&mut cur_dir_buf, try stored(&dir_pool, cur_span));
+        const cur_dir = try strings.view(&cur_dir_buf).map_err(invalid);
+        var listing = match file.open_directory(cur_dir) {
+            Result.Ok(value) => move value,
+            Result.Err(_) => return Result.Ok(false),
+        };
+        defer file.close_directory(move listing);
+        while true {
+            const entry = match file.next_entry(&mut listing, &mut name_buf) {
+                Result.Ok(item) => match item {
+                    Option.Some(value) => value,
+                    Option.None => break,
+                },
+                Result.Err(_) => return Result.Ok(false),
+            };
+            entries += 1;
+            if entries > 10000 { return Result.Ok(false); } else {}
+            if skip_workspace_dir(entry) { continue; } else {}
+            strings.clear(&mut joined);
+            try join_path(&mut joined, cur_dir, entry);
+            const full_path = try strings.view(&joined).map_err(invalid);
+            const meta = match file.metadata(full_path) {
+                Result.Ok(value) => value,
+                Result.Err(_) => return Result.Ok(false),
+            };
+            if meta.kind == file.EntryKind.Directory {
+                const sp = try store_text(&mut dir_pool, full_path);
+                try vectors.push::<lexer.Span>(&mut dirs, sp).map_err(span_storage);
+            } else if core.bytes.ends_with(core.text.bytes(full_path), b".zeo") {
+                var in_prog = false;
+                match program_opt {
+                    Option.Some(program) => {
+                        if program_contains_path(program, full_path) {
+                            in_prog = true;
+                        } else {}
+                    },
+                    Option.None => {},
+                }
+                if in_prog { continue; } else {}
+                var contents = match file.read_whole(full_path, heap, 16777216) {
+                    Result.Ok(value) => move value,
+                    Result.Err(_) => return Result.Ok(false),
+                };
+                defer file.release_contents(move contents);
+                const text = match core.text.validate(file.contents_view(&contents)) {
+                    Result.Ok(value) => value,
+                    Result.Err(_) => return Result.Ok(false),
+                };
+                if try text_has_identifier(text, decl_name) {
+                    return Result.Ok(false);
+                } else {}
+            } else {}
+        }
+    }
+    return Result.Ok(true);
+}
+
+fn set_rpc_err(err_code: &mut i32, err_msg: &mut strings.StringBuilder, code: i32, message: Text) -> Result<void, Failure> {
+    *err_code = code;
+    strings.clear(err_msg);
+    return append(err_msg, message);
+}
+
+fn token_span_at(text: Text, byte: usize) -> Option<lexer.Span> {
+    var scan = lexer.Scanner.new(text);
+    while true {
+        const tok = match scan.next() {
+            lexer.Item.Token(value) => value,
+            lexer.Item.Error(_) => return Option.None(),
+        };
+        if tok.kind == lexer.Kind.Eof {
+            break;
+        } else {}
+        if tok.span.start <= byte && byte < tok.span.end {
+            return Option.Some(tok.span);
+        } else {}
+    }
+    return Option.None();
+}
+
+fn rename_feature(
+    heap: &HeapAllocator,
+    state: &Server,
+    job: Job,
+    prepare: bool,
+    output: &mut strings.StringBuilder,
+    err_code: &mut i32,
+    err_msg: &mut strings.StringBuilder,
+) -> Result<void, Failure> {
+    const doc = *vectors.get::<Document>(&(*state).documents, job.doc);
+    const path = try stored(&(*state).documents_text, doc.path);
+    const text = try stored(&(*state).documents_text, doc.content);
+    const new_name = if prepare { "" } else { try stored(&(*state).ids, job.new_name) };
+    const cfg = try project_config_for_path(state, path);
+    const overlays = try all_overlays(heap, state);
+    defer resolver.release_overlays(move overlays);
+    const capture = open_capture();
+    defer close_capture(capture);
+    var input_err = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move input_err);
+    var proj_err = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move proj_err);
+    var name_buf = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move name_buf);
+    var occurrences = try vectors.heap::<checker.EditorOccurrence>(heap, 0).map_err(storage);
+    defer vectors.release::<checker.EditorOccurrence>(move occurrences);
+    const prog_opt = try load_program_for_doc(heap, state, doc, cfg, &overlays, diagnostic.Format.Captured(capture), &mut proj_err);
+    match move prog_opt {
+        Option.Some(program) => {
+            defer resolver.release_program(move program);
+            const inputs = try load_doc_comptime_inputs(heap, state, doc, cfg, &mut input_err);
+            const info = match checker.inspect_editor_references_program(&program, path, job.offset, heap, doc_target(cfg), doc_limits(cfg), move inputs, &mut name_buf, &mut occurrences) {
+                Result.Ok(value) => value,
+                Result.Err(_) => return set_rpc_err(err_code, err_msg, -32602, "rename requires complete, unambiguous, editable source references"),
+            };
+            const decl_name = try strings.view(&name_buf).map_err(invalid);
+            if !info.found || info.had_error || !info.editable || equal(decl_name, "main") || info.is_associated || info.is_implicit_import {
+                return set_rpc_err(err_code, err_msg, -32602, "rename requires complete, unambiguous, editable source references");
+            } else {}
+            // Check unreported disk changes across all non-open files in the program.
+            var fidx: usize = 0;
+            while fidx < program.source_count() {
+                const src = program.source_file(fidx);
+                fidx += 1;
+                const fpath = match src.physical_path {
+                    Option.Some(value) => value,
+                    Option.None => continue,
+                };
+                match doc_index_by_path(state, fpath) {
+                    Option.Some(_) => continue,
+                    Option.None => {},
+                }
+                if try disk_file_changed_since_snapshot(heap, state, fpath) {
+                    return set_rpc_err(err_code, err_msg, -32801, "source changed since analysis");
+                } else {}
+            }
+            // Validate every occurrence slice matches decl_name and target files are writable.
+            var oidx: usize = 0;
+            while oidx < vectors.len::<checker.EditorOccurrence>(&occurrences) {
+                const occ = *vectors.get::<checker.EditorOccurrence>(&occurrences, oidx);
+                oidx += 1;
+                const src = program.source_file(occ.file);
+                if !equal(try part(src.text, occ.start, occ.end), decl_name) {
+                    return set_rpc_err(err_code, err_msg, -32602, "rename requires complete, unambiguous, editable source references");
+                } else {}
+                const fpath = match src.physical_path {
+                    Option.Some(value) => value,
+                    Option.None => return set_rpc_err(err_code, err_msg, -32602, "rename requires editable source files"),
+                };
+                if is_readonly_path(fpath) {
+                    return set_rpc_err(err_code, err_msg, -32602, "rename target file is read-only");
+                } else {}
+            }
+            if !info.is_local && !try check_rename_coverage(heap, state, Option.Some(&program), decl_name) {
+                return set_rpc_err(err_code, err_msg, -32602, "open all affected project files before renaming this symbol");
+            } else {}
+            if prepare {
+                const span = match token_span_at(text, job.offset) {
+                    Option.Some(value) => value,
+                    Option.None => return set_rpc_err(err_code, err_msg, -32602, "rename requires a valid symbol token"),
+                };
+                try append(output, "{\"range\":");
+                try write_range(output, text, span);
+                try append(output, ",\"placeholder\":");
+                try quote(output, decl_name);
+                return append(output, "}");
+            } else {}
+            if equal(new_name, decl_name) {
+                return append(output, "{\"documentChanges\":[]}");
+            } else {}
+            if !try is_single_identifier(new_name) {
+                return set_rpc_err(err_code, err_msg, -32602, "newName must be a Zeo identifier");
+            } else {}
+            if info.is_type_decl && is_builtin_type_name(new_name) {
+                return set_rpc_err(err_code, err_msg, -32602, "newName collides with a built-in type");
+            } else {}
+            var cfidx: usize = 0;
+            while cfidx < program.source_count() {
+                if try text_has_identifier(program.source_file(cfidx).text, new_name) {
+                    return set_rpc_err(err_code, err_msg, -32602, "newName collides with an existing symbol");
+                } else {}
+                cfidx += 1;
+            }
+            return write_versioned_rename_edits(state, Option.Some(&program), doc, text, &occurrences, new_name, output);
+        },
+        Option.None => {
+            const tree = try parser.parse(text, heap).map_err(parse_storage);
+            defer parser.release(move tree);
+            const inputs = try load_doc_comptime_inputs(heap, state, doc, cfg, &mut input_err);
+            const view = source.from_text(source.SourceId.new(path), text);
+            const info = match checker.inspect_editor_references_single(view, &tree, job.offset, heap, doc_target(cfg), doc_limits(cfg), move inputs, &mut name_buf, &mut occurrences) {
+                Result.Ok(value) => value,
+                Result.Err(_) => return set_rpc_err(err_code, err_msg, -32602, "rename requires complete, unambiguous, editable source references"),
+            };
+            const decl_name = try strings.view(&name_buf).map_err(invalid);
+            if !info.found || info.had_error || !info.editable || equal(decl_name, "main") || info.is_associated || info.is_implicit_import {
+                return set_rpc_err(err_code, err_msg, -32602, "rename requires complete, unambiguous, editable source references");
+            } else {}
+            var oidx: usize = 0;
+            while oidx < vectors.len::<checker.EditorOccurrence>(&occurrences) {
+                const occ = *vectors.get::<checker.EditorOccurrence>(&occurrences, oidx);
+                oidx += 1;
+                if !equal(try part(text, occ.start, occ.end), decl_name) {
+                    return set_rpc_err(err_code, err_msg, -32602, "rename requires complete, unambiguous, editable source references");
+                } else {}
+            }
+            if !core.bytes.starts_with(core.text.bytes(path), b"untitled:") && is_readonly_path(path) {
+                return set_rpc_err(err_code, err_msg, -32602, "rename target file is read-only");
+            } else {}
+            if !info.is_local && !try check_rename_coverage(heap, state, Option.None(), decl_name) {
+                return set_rpc_err(err_code, err_msg, -32602, "open all affected project files before renaming this symbol");
+            } else {}
+            if prepare {
+                const span = match token_span_at(text, job.offset) {
+                    Option.Some(value) => value,
+                    Option.None => return set_rpc_err(err_code, err_msg, -32602, "rename requires a valid symbol token"),
+                };
+                try append(output, "{\"range\":");
+                try write_range(output, text, span);
+                try append(output, ",\"placeholder\":");
+                try quote(output, decl_name);
+                return append(output, "}");
+            } else {}
+            if equal(new_name, decl_name) {
+                return append(output, "{\"documentChanges\":[]}");
+            } else {}
+            if !try is_single_identifier(new_name) {
+                return set_rpc_err(err_code, err_msg, -32602, "newName must be a Zeo identifier");
+            } else {}
+            if info.is_type_decl && is_builtin_type_name(new_name) {
+                return set_rpc_err(err_code, err_msg, -32602, "newName collides with a built-in type");
+            } else {}
+            if try text_has_identifier(text, new_name) {
+                return set_rpc_err(err_code, err_msg, -32602, "newName collides with an existing symbol");
+            } else {}
+            return write_versioned_rename_edits(state, Option.None(), doc, text, &occurrences, new_name, output);
+        },
+    }
+}
+
+fn write_versioned_rename_edits(
+    state: &Server,
+    program_opt: Option<&resolver.Program>,
+    single_doc: Document,
+    single_text: Text,
+    occurrences: &vectors.Vec<checker.EditorOccurrence>,
+    new_name: Text,
+    output: &mut strings.StringBuilder,
+) -> Result<void, Failure> {
+    try append(output, "{\"documentChanges\":[");
+    match program_opt {
+        Option.Some(program) => {
+            var first_doc = true;
+            var fidx: usize = 0;
+            while fidx < program.source_count() {
+                var has_occ = false;
+                var oidx: usize = 0;
+                while oidx < vectors.len::<checker.EditorOccurrence>(occurrences) {
+                    if (*vectors.get::<checker.EditorOccurrence>(occurrences, oidx)).file == fidx {
+                        has_occ = true;
+                        break;
+                    } else {}
+                    oidx += 1;
+                }
+                if !has_occ { fidx += 1; continue; } else {}
+                const src = program.source_file(fidx);
+                const fpath = match src.physical_path {
+                    Option.Some(value) => value,
+                    Option.None => { fidx += 1; continue; },
+                };
+                if !first_doc { try append(output, ","); } else {}
+                try append(output, "{\"textDocument\":{\"uri\":");
+                match doc_index_by_path(state, fpath) {
+                    Option.Some(didx) => {
+                        const open_doc = *vectors.get::<Document>(&(*state).documents, didx);
+                        try quote(output, try stored(&(*state).documents_text, open_doc.uri));
+                        try append(output, ",\"version\":");
+                        try strings.append_i64(output, open_doc.version).map_err(format_error);
+                    },
+                    Option.None => {
+                        try write_file_uri(output, fpath);
+                        try append(output, ",\"version\":null");
+                    },
+                }
+                try append(output, "},\"edits\":[");
+                var first_edit = true;
+                oidx = 0;
+                while oidx < vectors.len::<checker.EditorOccurrence>(occurrences) {
+                    const occ = *vectors.get::<checker.EditorOccurrence>(occurrences, oidx);
+                    oidx += 1;
+                    if occ.file != fidx { continue; } else {}
+                    if !first_edit { try append(output, ","); } else {}
+                    try append(output, "{\"range\":");
+                    try write_range(output, src.text, lexer.Span { start: occ.start, end: occ.end });
+                    try append(output, ",\"newText\":");
+                    try quote(output, new_name);
+                    try append(output, "}");
+                    first_edit = false;
+                }
+                try append(output, "]}");
+                first_doc = false;
+                fidx += 1;
+            }
+        },
+        Option.None => {
+            try append(output, "{\"textDocument\":{\"uri\":");
+            try quote(output, try stored(&(*state).documents_text, single_doc.uri));
+            try append(output, ",\"version\":");
+            try strings.append_i64(output, single_doc.version).map_err(format_error);
+            try append(output, "},\"edits\":[");
+            var oidx: usize = 0;
+            while oidx < vectors.len::<checker.EditorOccurrence>(occurrences) {
+                const occ = *vectors.get::<checker.EditorOccurrence>(occurrences, oidx);
+                if oidx > 0 { try append(output, ","); } else {}
+                try append(output, "{\"range\":");
+                try write_range(output, single_text, lexer.Span { start: occ.start, end: occ.end });
+                try append(output, ",\"newText\":");
+                try quote(output, new_name);
+                try append(output, "}");
+                oidx += 1;
+            }
+            try append(output, "]}");
+        },
+    }
+    return append(output, "]}");
 }

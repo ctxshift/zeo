@@ -529,6 +529,7 @@ fn bind_references(
     state: &mut Modules,
     pool: &TextPool,
     visibility: HiddenFunctions,
+    allow_missing: bool,
     heap: &HeapAllocator,
 ) -> Result<void, Error> {
     for index in 0..vectors.len::<Reference>(&(*state).references) {
@@ -605,8 +606,12 @@ fn bind_references(
                     }
                     try append::<Binding>(&mut (*state).bindings, Binding { reference, declaration, visible: false });
                 },
-                Error.MissingDeclaration => return Result.Err(missing_reference(heap, &*state, pool, reference, problem)),
-                Error.MissingSpecialization => return Result.Err(missing_reference(heap, &*state, pool, reference, problem)),
+                Error.MissingDeclaration => if !allow_missing {
+                    return Result.Err(missing_reference(heap, &*state, pool, reference, problem));
+                } else {},
+                Error.MissingSpecialization => if !allow_missing {
+                    return Result.Err(missing_reference(heap, &*state, pool, reference, problem));
+                } else {},
                 _ => return Result.Err(problem),
             },
         }

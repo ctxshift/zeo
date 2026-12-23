@@ -90,6 +90,9 @@ fn member(
 ) -> Result<usize, Problem> {
     const receiver = first_child(s, tree, node);
     const name = node_text(s, tree, node - 1);
+    if try maybe_complete_member(s, tree, cx, node, receiver, node - 1, state) {
+        return Result.Ok(NEVER);
+    } else {}
     const root = tree.len() - 1;
     const written = node_text(s, tree, node);
     const dot = path_dot(written);

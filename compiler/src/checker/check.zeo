@@ -126,6 +126,7 @@ fn run_check_body(
     if tree.file_count() == 0 {
         const imports = try loose_import_failures(input, tree, heap, mode, format, &*state, &mut message, &mut batch);
         if imports != 0 {
+            (*state).editor_had_error = true;
             try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
             return Result.Ok(false);
         }
@@ -133,6 +134,7 @@ fn run_check_body(
     match collect_headers(input, tree, heap, &mut *state) {
         Result.Ok => {},
         Result.Err(issue) => {
+            (*state).editor_had_error = true;
             try report_issue(input, tree, heap, format, &*state, issue, &mut message, &mut batch, 0);
             try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
             return Result.Ok(false);
@@ -140,6 +142,7 @@ fn run_check_body(
     }
     var failures = try report_hidden_bindings(input, tree, heap, format, &*state, &mut message, &mut batch);
     if failures != 0 {
+        (*state).editor_had_error = true;
         try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
         return Result.Ok(false);
     }
@@ -201,11 +204,13 @@ fn run_check_body(
         declaration_node = next_child(s, tree, root, declaration_node);
     }
     if failures != 0 {
+        (*state).editor_had_error = true;
         try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
         return Result.Ok(false);
     }
     match interface_expansion_problem(s, tree, root, &mut *state) {
         Option.Some(issue) => {
+            (*state).editor_had_error = true;
             try report_issue(input, tree, heap, format, &*state, issue, &mut message, &mut batch, 0);
             try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
             return Result.Ok(false);
@@ -215,6 +220,7 @@ fn run_check_body(
     }
     match default_rewrite_problem(s, tree, root, &mut *state) {
         Option.Some(issue) => {
+            (*state).editor_had_error = true;
             try report_issue(input, tree, heap, format, &*state, issue, &mut message, &mut batch, 0);
             try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
             return Result.Ok(false);
@@ -224,6 +230,7 @@ fn run_check_body(
     }
     match template_aggregate_problem(s, tree, root, &mut *state) {
         Option.Some(issue) => {
+            (*state).editor_had_error = true;
             try report_issue(input, tree, heap, format, &*state, issue, &mut message, &mut batch, 0);
             try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
             return Result.Ok(false);
@@ -232,6 +239,7 @@ fn run_check_body(
         },
     }
     if has_template_method_collisions(s, tree, root) {
+        (*state).editor_had_error = true;
         match template_rewrite_problem(s, tree, root, &mut *state) {
             Option.Some(issue) => try report_issue(input, tree, heap, format, &*state, issue, &mut message, &mut batch, 0),
             Option.None => try report_template_collisions(input, tree, heap, format, &mut *state, &mut message, &mut batch),
@@ -241,6 +249,7 @@ fn run_check_body(
     }
     match generic_rewrite_problem(s, tree, root, &mut *state) {
         Option.Some(issue) => {
+            (*state).editor_had_error = true;
             try report_issue(input, tree, heap, format, &*state, issue, &mut message, &mut batch, 0);
             try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
             return Result.Ok(false);
@@ -250,6 +259,7 @@ fn run_check_body(
     }
     match declaration_problem(s, tree, root, &mut *state) {
         Option.Some(issue) => {
+            (*state).editor_had_error = true;
             try report_issue(input, tree, heap, format, &*state, issue, &mut message, &mut batch, 0);
             try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
             return Result.Ok(false);
@@ -259,6 +269,7 @@ fn run_check_body(
     }
     failures = try signature_diagnostics(input, tree, heap, format, &mut *state, &mut message, &mut batch);
     if failures != 0 {
+        (*state).editor_had_error = true;
         try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
         return Result.Ok(false);
     }
@@ -267,6 +278,7 @@ fn run_check_body(
     restore::<Row>(&mut (*state).rows, rows);
     restore::<Row>(&mut (*state).evaluation_jobs, 0);
     if failures != 0 && !package_inventory {
+        (*state).editor_had_error = true;
         try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
         return Result.Ok(false);
     }
@@ -417,6 +429,7 @@ fn run_check_body(
         }
     }
     if failures != 0 {
+        (*state).editor_had_error = true;
         try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
         return Result.Ok(false);
     }
@@ -425,6 +438,7 @@ fn run_check_body(
         Result.Ok => {
         },
         Result.Err(issue) => {
+            (*state).editor_had_error = true;
             try report_issue(input, tree, heap, format, &*state, issue, &mut message, &mut batch, 0);
             try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
             return Result.Ok(false);

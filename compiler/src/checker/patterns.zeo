@@ -470,6 +470,7 @@ fn bind_variant_pattern(
     state: &mut State,
 ) -> Result<void, Problem> {
     const token = first_child(s, tree, pattern);
+    try maybe_complete_pattern(s, tree, token, owner, state);
     const pattern_owner = find_aggregate(s, tree, token, qualifier);
     if pattern_owner != owner {
         if pattern_owner == tree.len() - 1 {

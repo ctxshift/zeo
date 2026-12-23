@@ -293,16 +293,12 @@ fn ensure_api_file(heap: &HeapAllocator, namespace: Text, api: Text, out_path: &
     try append(out_path, namespace);
     try append(out_path, ".zeo");
     const path = try strings.view(&*out_path).map_err(invalid);
-    const mode = comptime if core.comptime.is_windows() { file.Mode.ReadWrite } else { file.Mode.Write };
-    var handle = match file.open(path, mode) {
+    var handle = match file.open(path, file.Mode.Write) {
         Result.Ok(value) => move value,
         Result.Err(_) => return Result.Ok(false),
     };
     const bytes = core.text.bytes(api);
     const written = file.write_all(&mut handle, bytes);
-    comptime if core.comptime.is_windows() {
-        _ = handle.set_len(core.num.assert_exact(u64, core.mem.len(bytes)));
-    }
     const closed = file.close(move handle);
     match written {
         Result.Ok => {},
@@ -569,6 +565,312 @@ fn std_feature(
         try append(output, "{\"contents\":{\"kind\":\"plaintext\",\"value\":");
         try quote(output, try strings.view(&detail).map_err(invalid));
         try append(output, "}}");
+        return Result.Ok(true);
+    } else {}
+    return Result.Ok(false);
+}
+
+const INTRINSIC_NAMESPACES_LIST: Text = "mem\nnum\narena\nregion\nstorage\nmap\ntext\natomic\ncell\nsync\nenv\nio\nfs\nos\ntime\nnet\npoll\ncpu\nthread\ncancel\ntask\nview\nffi\nownership\nclosure\ncomptime\ntest\n";
+
+const COMPTIME_NAMES_LIST: Text = "pointer_bits\nis_host\nis_wasm\nis_wasi\nis_freestanding\nis_windows\nis_unix\nis_linux\nis_macos\nis_x86_64\nis_aarch64\nsingle_threaded\nhas_atomics\neval\n";
+
+fn starts_with_text(text: Text, prefix: Text) -> bool {
+    return core.bytes.starts_with(core.text.bytes(text), core.text.bytes(prefix));
+}
+
+fn qualified_receiver_before(heap: &HeapAllocator, text: Text, start: usize, out: &mut strings.StringBuilder) -> Result<bool, Failure> {
+    if start == 0 || start > length(text) {
+        return Result.Ok(false);
+    } else {}
+    var seg_starts: [usize; 16] = [0; 16];
+    var seg_ends: [usize; 16] = [0; 16];
+    var seg_is_dot: [bool; 16] = [false; 16];
+    var count: usize = 0;
+    const prefix = try part(text, 0, start);
+    var scan = lexer.Scanner.new(prefix);
+    while true {
+        const tok = match scan.next() {
+            lexer.Item.Token(value) => value,
+            lexer.Item.Error(_) => continue,
+        };
+        if tok.kind == lexer.Kind.Eof {
+            break;
+        } else {}
+        const spelling = try part(prefix, tok.span.start, tok.span.end);
+        const is_dot = equal(spelling, ".");
+        const is_seg = is_ns_segment(spelling);
+        if is_dot || is_seg {
+            if count == 16 {
+                for idx in 1..16 {
+                    seg_starts[idx - 1] = seg_starts[idx];
+                    seg_ends[idx - 1] = seg_ends[idx];
+                    seg_is_dot[idx - 1] = seg_is_dot[idx];
+                }
+                count = 15;
+            } else {}
+            seg_starts[count] = tok.span.start;
+            seg_ends[count] = tok.span.end;
+            seg_is_dot[count] = is_dot;
+            count += 1;
+        } else {
+            count = 0;
+        }
+    }
+    _ = heap;
+    if count < 2 || !seg_is_dot[count - 1] || seg_is_dot[count - 2] {
+        return Result.Ok(false);
+    } else {}
+    var first = count - 2;
+    while first >= 2 && seg_is_dot[first - 1] && !seg_is_dot[first - 2] {
+        first -= 2;
+    }
+    strings.clear(out);
+    var idx = first;
+    while idx < count - 1 {
+        if seg_is_dot[idx] {
+            try append(out, ".");
+        } else {
+            try append(out, try part(prefix, seg_starts[idx], seg_ends[idx]));
+        }
+        idx += 1;
+    }
+    return Result.Ok(true);
+}
+
+fn append_completion_entry(
+    output: &mut strings.StringBuilder,
+    first: &mut bool,
+    label: Text,
+    detail: Text,
+    kind: usize,
+    range_json: Text,
+) -> Result<void, Failure> {
+    if !*first {
+        try append(output, ",");
+    } else {}
+    try append(output, "{\"label\":");
+    try quote(output, label);
+    try append(output, ",\"detail\":");
+    try quote(output, detail);
+    try append(output, ",\"kind\":");
+    try number(output, kind);
+    try append(output, ",\"textEdit\":{\"range\":");
+    try append(output, range_json);
+    try append(output, ",\"newText\":");
+    try quote(output, label);
+    try append(output, "}}");
+    *first = false;
+    return Result.Ok();
+}
+
+fn std_completion(
+    heap: &HeapAllocator,
+    doc_text: Text,
+    program: Option<&resolver.Program>,
+    file_index: usize,
+    start: usize,
+    prefix: Text,
+    range_json: Text,
+    output: &mut strings.StringBuilder,
+) -> Result<bool, Failure> {
+    var path_buf = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move path_buf);
+    if !try qualified_receiver_before(heap, doc_text, start, &mut path_buf) {
+        return Result.Ok(false);
+    } else {}
+    const qpath = try strings.view(&path_buf).map_err(invalid);
+    const qbytes = core.text.bytes(qpath);
+    var dot: usize = 0;
+    while dot < core.mem.len(qbytes) && qbytes[dot] != b'.' {
+        dot += 1;
+    }
+    const alias = try part(qpath, 0, dot);
+    const module = if dot < core.mem.len(qbytes) {
+        try part(qpath, dot + 1, core.mem.len(qbytes))
+    } else {
+        ""
+    };
+    var root_buf = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move root_buf);
+    if !try imported_root(heap, doc_text, alias, &mut root_buf) {
+        return Result.Ok(false);
+    } else {}
+    const root_name = try strings.view(&root_buf).map_err(invalid);
+    var pkg_dir: Text = "";
+    var pkg_src: Text = "";
+    var has_pkg = false;
+    var is_builtin = equal(root_name, "intrinsic");
+    match program {
+        Option.Some(prog) => match prog.package_namespace_dir(file_index, root_name) {
+            Option.Some(info) => {
+                if !info.is_builtin_library && !equal(root_name, "intrinsic") {
+                    return Result.Ok(false);
+                } else {}
+                pkg_dir = info.directory;
+                pkg_src = info.source_root;
+                has_pkg = true;
+                is_builtin = true;
+            },
+            Option.None => {},
+        },
+        Option.None => {},
+    }
+    if !is_builtin {
+        return Result.Ok(false);
+    } else {}
+    var items = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move items);
+    var first = true;
+    var detail = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move detail);
+    if length(module) == 0 {
+        const ns_bytes = core.text.bytes(INTRINSIC_NAMESPACES_LIST);
+        var ns_start: usize = 0;
+        var ns_end: usize = 0;
+        while ns_end < core.mem.len(ns_bytes) {
+            if ns_bytes[ns_end] == b'\n' {
+                const name = try part(INTRINSIC_NAMESPACES_LIST, ns_start, ns_end);
+                if starts_with_text(name, prefix) {
+                    strings.clear(&mut detail);
+                    try append(&mut detail, alias);
+                    try append(&mut detail, ".");
+                    try append(&mut detail, name);
+                    try append(&mut detail, ": ");
+                    const desc = match namespace_description(name) {
+                        Option.Some(value) => value,
+                        Option.None => "compiler operations",
+                    };
+                    try append(&mut detail, desc);
+                    try append_completion_entry(&mut items, &mut first, name, try strings.view(&detail).map_err(invalid), 9, range_json);
+                } else {}
+                ns_start = ns_end + 1;
+            } else {}
+            ns_end += 1;
+        }
+        if has_pkg {
+            var src_dir = try strings.heap(heap, 0).map_err(storage);
+            defer strings.release(move src_dir);
+            try append(&mut src_dir, pkg_dir);
+            if length(pkg_dir) > 0 && core.text.bytes(pkg_dir)[length(pkg_dir) - 1] != b'/' {
+                try append(&mut src_dir, "/");
+            } else {}
+            try append(&mut src_dir, pkg_src);
+            const src_text = try strings.view(&src_dir).map_err(invalid);
+            var listing = match file.open_directory(src_text) {
+                Result.Ok(handle) => move handle,
+                Result.Err(_) => {
+                    strings.clear(output);
+                    try append(output, "{\"isIncomplete\":false,\"items\":[");
+                    try append(output, try strings.view(&items).map_err(invalid));
+                    try append(output, "]}");
+                    return Result.Ok(true);
+                },
+            };
+            defer file.close_directory(move listing);
+            var name_buf = try core.mem.allocate_heap(heap, 4096, 0).map_err(storage);
+            defer core.mem.release(move name_buf);
+            var mod_path = try strings.heap(heap, 0).map_err(storage);
+            defer strings.release(move mod_path);
+            while true {
+                const entry = match file.next_entry(&mut listing, &mut name_buf) {
+                    Result.Ok(item) => match item {
+                        Option.Some(value) => value,
+                        Option.None => break,
+                    },
+                    Result.Err(_) => break,
+                };
+                if starts_with_text(entry, prefix) && try find_module_file(heap, src_text, entry, &mut mod_path) {
+                    strings.clear(&mut detail);
+                    try append(&mut detail, "module ");
+                    try append(&mut detail, alias);
+                    try append(&mut detail, ".");
+                    try append(&mut detail, entry);
+                    try append_completion_entry(&mut items, &mut first, entry, try strings.view(&detail).map_err(invalid), 9, range_json);
+                } else {}
+            }
+        } else {}
+        strings.clear(output);
+        try append(output, "{\"isIncomplete\":false,\"items\":[");
+        try append(output, try strings.view(&items).map_err(invalid));
+        try append(output, "]}");
+        return Result.Ok(true);
+    } else {}
+    if has_pkg {
+        var src_dir = try strings.heap(heap, 0).map_err(storage);
+        defer strings.release(move src_dir);
+        try append(&mut src_dir, pkg_dir);
+        if length(pkg_dir) > 0 && core.text.bytes(pkg_dir)[length(pkg_dir) - 1] != b'/' {
+            try append(&mut src_dir, "/");
+        } else {}
+        try append(&mut src_dir, pkg_src);
+        var mod_path = try strings.heap(heap, 0).map_err(storage);
+        defer strings.release(move mod_path);
+        if try find_module_file(heap, try strings.view(&src_dir).map_err(invalid), module, &mut mod_path) {
+            return Result.Ok(false);
+        } else {}
+    } else {}
+    if equal(module, "ffi") || equal(module, "mem") || equal(module, "text") {
+        const api = if equal(module, "ffi") { STD_FFI_API }
+            else if equal(module, "mem") { STD_MEM_API }
+            else { STD_TEXT_API };
+        const abytes = core.text.bytes(api);
+        const total = length(api);
+        var line_start: usize = 0;
+        while line_start < total {
+            var line_end = line_start;
+            while line_end < total && abytes[line_end] != b'\n' {
+                line_end += 1;
+            }
+            var trim_end = line_end;
+            if trim_end > line_start && abytes[trim_end - 1] == b'\r' { trim_end -= 1; } else {}
+            if trim_end > line_start && abytes[trim_end - 1] == b';' { trim_end -= 1; } else {}
+            const line = try part(api, line_start, trim_end);
+            const has_unsafe = core.bytes.starts_with(core.text.bytes(line), b"unsafe ");
+            const decl_start = if has_unsafe { line_start + 7 } else { line_start };
+            const decl = if has_unsafe { try part(api, decl_start, trim_end) } else { line };
+            if core.bytes.starts_with(core.text.bytes(decl), b"fn ") {
+                const name_start = decl_start + 3;
+                const after_fn = try part(api, name_start, trim_end);
+                var paren: usize = 0;
+                const fbytes = core.text.bytes(after_fn);
+                while paren < core.mem.len(fbytes) && fbytes[paren] != b'(' {
+                    paren += 1;
+                }
+                if paren < core.mem.len(fbytes) {
+                    const op_name = try part(after_fn, 0, paren);
+                    if starts_with_text(op_name, prefix) {
+                        try append_completion_entry(&mut items, &mut first, op_name, line, 3, range_json);
+                    } else {}
+                } else {}
+            } else {}
+            line_start = line_end + 1;
+        }
+        strings.clear(output);
+        try append(output, "{\"isIncomplete\":false,\"items\":[");
+        try append(output, try strings.view(&items).map_err(invalid));
+        try append(output, "]}");
+        return Result.Ok(true);
+    } else if equal(module, "comptime") {
+        const ct_bytes = core.text.bytes(COMPTIME_NAMES_LIST);
+        var ct_start: usize = 0;
+        var ct_end: usize = 0;
+        while ct_end < core.mem.len(ct_bytes) {
+            if ct_bytes[ct_end] == b'\n' {
+                const name = try part(COMPTIME_NAMES_LIST, ct_start, ct_end);
+                if starts_with_text(name, prefix) {
+                    match comptime_detail(name) {
+                        Option.Some(text) => try append_completion_entry(&mut items, &mut first, name, text, 3, range_json),
+                        Option.None => {},
+                    }
+                } else {}
+                ct_start = ct_end + 1;
+            } else {}
+            ct_end += 1;
+        }
+        strings.clear(output);
+        try append(output, "{\"isIncomplete\":false,\"items\":[");
+        try append(output, try strings.view(&items).map_err(invalid));
+        try append(output, "]}");
         return Result.Ok(true);
     } else {}
     return Result.Ok(false);

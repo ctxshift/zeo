@@ -12,6 +12,7 @@
 #else
 #include <errno.h>
 #include <poll.h>
+#include <time.h>
 #include <unistd.h>
 #endif
 
@@ -44,6 +45,22 @@ static int append(struct byte_stream *stream, const uint8_t *bytes, size_t count
 static struct byte_stream input;
 static size_t body_start, body_size;
 
+uint64_t zdev_lsp_monotonic_ms(void) {
+#ifdef _WIN32
+    LARGE_INTEGER freq, counter;
+    if (!QueryPerformanceFrequency(&freq) || freq.QuadPart <= 0 || !QueryPerformanceCounter(&counter)) {
+        return (uint64_t)GetTickCount64();
+    }
+    uint64_t f = (uint64_t)freq.QuadPart;
+    uint64_t c = (uint64_t)counter.QuadPart;
+    return (c / f) * 1000u + ((c % f) * 1000u) / f;
+#else
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)(ts.tv_nsec / 1000000u);
+#endif
+}
+
 static int read_input(uint8_t *bytes, int wait) {
 #ifdef _WIN32
     HANDLE pipe = GetStdHandle(STD_INPUT_HANDLE);
@@ -62,6 +79,42 @@ static int read_input(uint8_t *bytes, int wait) {
         int ready;
         do { ready = poll(&descriptor, 1, 0); } while (ready < 0 && errno == EINTR);
         if (ready <= 0) return ready;
+    }
+    ssize_t count;
+    do { count = read(STDIN_FILENO, bytes, 4096); } while (count < 0 && errno == EINTR);
+    return count > 0 ? (int)count : -1;
+#endif
+}
+
+static int read_input_timeout(uint8_t *bytes, uint32_t timeout_ms) {
+#ifdef _WIN32
+    HANDLE pipe = GetStdHandle(STD_INPUT_HANDLE);
+    DWORD count, available;
+    DWORD requested = 4096;
+    if (GetFileType(pipe) == FILE_TYPE_PIPE) {
+        uint64_t deadline = zdev_lsp_monotonic_ms() + (uint64_t)timeout_ms;
+        for (;;) {
+            if (!PeekNamedPipe(pipe, NULL, 0, NULL, &available, NULL)) return -1;
+            if (available > 0) {
+                if (available < requested) requested = available;
+                break;
+            }
+            if (zdev_lsp_monotonic_ms() >= deadline) return 0;
+            Sleep(1);
+        }
+    }
+    if (!ReadFile(pipe, bytes, requested, &count, NULL) || !count) return -1;
+    return (int)count;
+#else
+    uint64_t deadline = zdev_lsp_monotonic_ms() + (uint64_t)timeout_ms;
+    for (;;) {
+        uint64_t now = zdev_lsp_monotonic_ms();
+        int rem = now < deadline ? (int)(deadline - now) : 0;
+        struct pollfd descriptor = { STDIN_FILENO, POLLIN, 0 };
+        int ready = poll(&descriptor, 1, rem);
+        if (ready < 0 && errno == EINTR) continue;
+        if (ready <= 0) return ready;
+        break;
     }
     ssize_t count;
     do { count = read(STDIN_FILENO, bytes, 4096); } while (count < 0 && errno == EINTR);
@@ -95,7 +148,8 @@ static int content_length(const uint8_t *line, size_t size, size_t *value) {
 
 // Positive results are body length plus one. 0 is would-block, -1 is EOF,
 // and -2 is an invalid or truncated frame with no known next boundary.
-int32_t zdev_lsp_next(uint32_t wait) {
+static int32_t lsp_next_impl(int wait, int timed, uint32_t timeout_ms) {
+    uint64_t deadline = timed ? zdev_lsp_monotonic_ms() + (uint64_t)timeout_ms : 0;
     for (;;) {
         if (!body_start) {
             size_t start = 0, length = 0;
@@ -121,13 +175,28 @@ int32_t zdev_lsp_next(uint32_t wait) {
             return (int32_t)body_size + 1;
         }
         uint8_t bytes[4096];
-        int count = read_input(bytes, wait != 0);
+        int count;
+        if (timed) {
+            uint64_t now = zdev_lsp_monotonic_ms();
+            uint32_t rem = now < deadline ? (uint32_t)(deadline - now) : 0;
+            count = read_input_timeout(bytes, rem);
+        } else {
+            count = read_input(bytes, wait);
+        }
         if (count > 0) {
             if (!append(&input, bytes, (size_t)count)) return -2;
         } else {
             return count < 0 && input.size ? -2 : count;
         }
     }
+}
+
+int32_t zdev_lsp_next(uint32_t wait) {
+    return lsp_next_impl(wait != 0, 0, 0);
+}
+
+int32_t zdev_lsp_next_timeout(uint32_t timeout_ms) {
+    return lsp_next_impl(0, 1, timeout_ms);
 }
 
 void zdev_lsp_take(uint8_t *output) {
@@ -183,4 +252,34 @@ void zdev_diagnostic_capture_close(uint8_t *capture) {
     struct byte_stream *stream = (void *)capture;
     if (stream) free(stream->bytes);
     free(stream);
+}
+
+uint32_t zdev_lsp_is_readonly(const uint8_t *path, uintptr_t len) {
+    if (!path || len == 0 || len == SIZE_MAX) return 0;
+#ifdef _WIN32
+    char *utf8 = malloc(len + 1);
+    if (!utf8) return 0;
+    memcpy(utf8, path, len);
+    utf8[len] = 0;
+    int wlen = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8, -1, NULL, 0);
+    wchar_t *wide = wlen > 0 ? malloc((size_t)wlen * sizeof *wide) : NULL;
+    uint32_t ro = 0;
+    if (wide && MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8, -1, wide, wlen) > 0) {
+        DWORD attrs = GetFileAttributesW(wide);
+        if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_READONLY) != 0) {
+            ro = 1;
+        }
+    }
+    free(wide);
+    free(utf8);
+    return ro;
+#else
+    char *buf = malloc(len + 1);
+    if (!buf) return 0;
+    memcpy(buf, path, len);
+    buf[len] = 0;
+    uint32_t ro = access(buf, W_OK) < 0 && (errno == EACCES || errno == EROFS) ? 1 : 0;
+    free(buf);
+    return ro;
+#endif
 }

@@ -2176,6 +2176,30 @@ struct EditorRef {
     ty: usize,
 }
 
+derive(Eq) enum CompletionEntryKind {
+    Local,
+    Function,
+    Method,
+    Struct,
+    Enum,
+    Interface,
+    Constant,
+    Static,
+    Field,
+    Variant,
+    Module,
+    HeaderFunc,
+    MapErr,
+}
+
+struct CompletionItem {
+    entry_kind: CompletionEntryKind,
+    node: usize,
+    owner: usize,
+    ty: usize,
+    extra_ty: usize,
+}
+
 resource struct State<'a> {
     program: Option<&'a resolver.Program>,
     headers: HeaderBindings,
@@ -2192,6 +2216,9 @@ resource struct State<'a> {
     record_evidence: bool,
     inspect_graph: bool,
     inspect_editor: bool,
+    editor_had_error: bool,
+    completion_byte: usize,
+    completion_items: vectors.Vec<CompletionItem>,
     editor_refs: vectors.Vec<EditorRef>,
     evidence: vectors.Vec<Row>,
     target: Target,
@@ -2284,6 +2311,8 @@ fn state<'a>(
     errdefer vectors.release::<Row>(move evidence);
     var editor_refs = try vectors.heap::<EditorRef>(heap, 0).map_err(storage);
     errdefer vectors.release::<EditorRef>(move editor_refs);
+    var completion_items = try vectors.heap::<CompletionItem>(heap, 0).map_err(storage);
+    errdefer vectors.release::<CompletionItem>(move completion_items);
     try push::<Shape>(&mut shapes, Shape.End);
     try push::<Shape>(&mut shapes, Shape.Void);
     try push::<Shape>(&mut shapes, Shape.Never);
@@ -2304,6 +2333,9 @@ fn state<'a>(
         record_evidence: false,
         inspect_graph: false,
         inspect_editor: false,
+        editor_had_error: false,
+        completion_byte: END,
+        completion_items: move completion_items,
         editor_refs: move editor_refs,
         evidence: move evidence,
         target,
@@ -2338,6 +2370,7 @@ fn release(state: State) -> void {
     release_checked_program(move state.checked);
     release_header_bindings(move state.headers);
     vectors.release::<EditorRef>(move state.editor_refs);
+    vectors.release::<CompletionItem>(move state.completion_items);
     vectors.release::<Row>(move state.evidence);
     vectors.release::<LoopFrame>(move state.loops);
     vectors.release::<Row>(move state.flow_facts);

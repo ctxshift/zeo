@@ -4,8 +4,11 @@ use core.json;
 use core.string_builder as strings;
 
 extern C fn zdev_lsp_next(wait: u32) -> i32;
+extern C fn zdev_lsp_next_timeout(timeout_ms: u32) -> i32;
+extern C fn zdev_lsp_monotonic_ms() -> u64;
 extern C fn zdev_lsp_take(output: RawPointer) -> void;
 extern C fn zdev_lsp_send(data: RawPointer, size: usize) -> u32;
+extern C fn zdev_lsp_is_readonly(path: RawPointer, len: usize) -> u32;
 
 enum Failure { Storage, Invalid, Output }
 
