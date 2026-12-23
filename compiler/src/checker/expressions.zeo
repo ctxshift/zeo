@@ -523,6 +523,31 @@ fn static_declaration(s: Text, tree: &parser.Tree, node: usize) -> usize {
     return first;
 }
 
+fn static_place_anchor(s: Text, tree: &parser.Tree, place: usize, root: usize) -> (usize, usize) {
+    const global = tree.len() - 1;
+    if node_kind(s, tree, root) == parser.Kind.Name {
+        const local = static_declaration(s, tree, root);
+        if local != global {
+            return (local, root);
+        } else {}
+    } else {}
+    var cursor = place;
+    while cursor != root {
+        if node_kind(s, tree, cursor) == parser.Kind.Member {
+            match tree.bound(cursor) {
+                Option.Some(decl) if node_kind(s, tree, decl) == parser.Kind.Static => return (decl, cursor),
+                _ => {},
+            }
+        } else {}
+        cursor = ungroup(s, tree, first_child(s, tree, cursor));
+    }
+    return (global, global);
+}
+
+fn static_place_declaration(s: Text, tree: &parser.Tree, place: usize, root: usize) -> usize {
+    return static_place_anchor(s, tree, place, root).0;
+}
+
 fn value_type(s: Text, tree: &parser.Tree, node: usize, state: &mut State) -> Result<usize, Problem> {
     const local = local_type(s, tree, node, &*state);
     if local != END {
@@ -2443,11 +2468,13 @@ fn writable_place(
                 return Result.Err(related(issue, tree, binding.name, RelatedLabel.Immutable));
             },
             Option.None => {
-                const name = node_text(s, tree, root);
                 const global = tree.len() - 1;
-                const storage = named_child(s, tree, global, parser.Kind.Static, name);
+                const storage = static_place_declaration(s, tree, base, root);
                 if storage != global {
-                    return Result.Err(at_node(s, tree, root, ProblemKind.Unsupported));
+                    if static_storage(s, tree, storage).0 {
+                        return Result.Ok(WriteAccess.Direct);
+                    } else {}
+                    return Result.Err(related(issue, tree, name_node(s, tree, storage), RelatedLabel.Immutable));
                 }
                 return Result.Err(at_node(s, tree, root, ProblemKind.UnknownPlace).with_local_suggestion(s, tree, &*state));
             },

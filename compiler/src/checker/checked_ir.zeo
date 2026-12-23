@@ -702,7 +702,17 @@ fn lower_expression(
                 if declaration != tree.len() - 1 {
                     CheckedOperation.Static(declaration)
                 } else {
-                    try checked_constant(s, tree, node, fact.ty, state)
+                    match state.shape(fact.ty) {
+                        Shape.Function(_, _) => {
+                            const fn_decl = top_named(s, tree, node, parser.Kind.Function, node_text(s, tree, node));
+                            if fn_decl != tree.len() - 1 {
+                                CheckedOperation.Raw(RawOperation.Callback(fn_decl), checked_empty())
+                            } else {
+                                try checked_constant(s, tree, node, fact.ty, state)
+                            }
+                        },
+                        _ => try checked_constant(s, tree, node, fact.ty, state),
+                    }
                 }
             } else {
                 CheckedOperation.Local(fact.binding)
@@ -868,6 +878,78 @@ fn lower_folded_constant(
             Shape.Float(width) => Result.Ok(CheckedOperation.Float(encode_float(node_text(s, tree, literal), width))),
             _ => lower_quoted_literal(s, tree, node, node_text(s, tree, literal), state),
         },
+        FoldData.FloatBits(bits) => Result.Ok(CheckedOperation.FloatBits(bits)),
+        FoldData.Callback(fn_decl) => Result.Ok(CheckedOperation.Raw(
+            if fn_decl == NO_NODE { RawOperation.CallbackNull } else { RawOperation.Callback(fn_decl) },
+            checked_empty(),
+        )),
+        FoldData.Array(start, count) => lower_folded_array(s, tree, node, start, count, state),
+        FoldData.Optional(present, elem_idx) => lower_folded_optional(s, tree, node, present, elem_idx, state),
+    };
+}
+
+fn lower_folded_array(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    start: usize,
+    count: usize,
+    state: &mut State,
+) -> Result<CheckedOperation, Problem> {
+    var items = checked_empty();
+    var all_zero = true;
+    var i: usize = 0;
+    while i < count {
+        const elem = *vectors.get::<FoldValue>(&(*state).comptime_elements, start + i);
+        if !fold_value_is_zero(&*state, elem) {
+            all_zero = false;
+        } else {}
+        const op = try lower_folded_constant(s, tree, node, elem, state);
+        const elem_id = try checked_add(state, op, elem.ty, tree.node(node).span, Option.None());
+        items = checked_append(state, items, elem_id);
+        i += 1;
+    }
+    return Result.Ok(CheckedOperation.Array(items, all_zero));
+}
+
+fn lower_folded_optional(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    present: bool,
+    elem_idx: usize,
+    state: &mut State,
+) -> Result<CheckedOperation, Problem> {
+    if !present {
+        return Result.Ok(CheckedOperation.Variant(0, Option.None()));
+    } else {}
+    const elem = *vectors.get::<FoldValue>(&(*state).comptime_elements, elem_idx);
+    const op = try lower_folded_constant(s, tree, node, elem, state);
+    const elem_id = try checked_add(state, op, elem.ty, tree.node(node).span, Option.None());
+    return Result.Ok(CheckedOperation.Variant(1, Option.Some(elem_id)));
+}
+
+fn fold_value_array_is_zero(state: &State, start: usize, count: usize) -> bool {
+    var i: usize = 0;
+    while i < count {
+        const elem = *vectors.get::<FoldValue>(&(*state).comptime_elements, start + i);
+        if !fold_value_is_zero(state, elem) {
+            return false;
+        } else {}
+        i += 1;
+    }
+    return true;
+}
+
+fn fold_value_is_zero(state: &State, value: FoldValue) -> bool {
+    return match value.data {
+        FoldData.Integer(item) => item.magnitude == 0,
+        FoldData.Boolean(flag) => !flag,
+        FoldData.FloatBits(bits) => bits == 0,
+        FoldData.Callback(fn_decl) => fn_decl == NO_NODE,
+        FoldData.Array(start, count) => fold_value_array_is_zero(state, start, count),
+        FoldData.Optional(present, elem_idx) => !present || fold_value_is_zero(state, *vectors.get::<FoldValue>(&(*state).comptime_elements, elem_idx)),
+        FoldData.Literal(_) => false,
     };
 }
 

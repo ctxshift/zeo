@@ -136,7 +136,7 @@ fn member(
             const kind = node_kind(s, tree, binding);
             if kind == parser.Kind.Enum {
                 owner = binding;
-            } else if kind == parser.Kind.Constant {
+            } else if kind == parser.Kind.Constant || kind == parser.Kind.Static {
                 return resolve_type(s, tree, binding, annotation(s, tree, binding), state);
             } else {}
         },

@@ -27,6 +27,9 @@ fn execute_call(
     }
     const body = child_kind(s, tree, function, parser.Kind.Block);
     if foreign_function(s, tree, function) || body == function {
+        if c_import(s, tree, function) && (*state).evaluation_depth == 0 {
+            return Result.Err(at_anchor(s, tree, node, ProblemKind.CCallUnsafe));
+        } else {}
         return Result.Err(at_anchor(s, tree, node, ProblemKind.ComptimeForeign));
     }
     const depth = (*state).evaluation_depth;
@@ -35,7 +38,7 @@ fn execute_call(
     }
     const params = child_kind(s, tree, function, parser.Kind.Parameters);
     const returns = try resolve_type(s, tree, function, annotation(s, tree, function), state);
-    if returns != BOOL && !is_integer(&*state, returns) {
+    if !comptime_value_type(&*state, returns) {
         return Result.Err(at_anchor(s, tree, node, ProblemKind.ComptimeEffect));
     }
     const frame = vectors.len::<Binding>(&(*state).locals);
@@ -52,10 +55,11 @@ fn execute_call(
     while argument != node && parameter != params {
         const type_source = annotation(s, tree, parameter);
         const ty = try resolve_type(s, tree, function, type_source, state);
-        if ty != BOOL && !is_integer(&*state, ty) {
+        if !comptime_value_type(&*state, ty) {
             return Result.Err(at_anchor(s, tree, node, ProblemKind.ComptimeEffect));
         }
-        const value = try fold_expression(s, tree, argument, ty, FoldMode.Scalar, state);
+        const raw_value = try fold_expression(s, tree, argument, ty, FoldMode.Scalar, state);
+        const value = try clone_comptime_value(raw_value, state);
         try push::<Binding>(
             &mut (*state).locals,
             Binding {
@@ -116,7 +120,8 @@ fn execute_block(
                 if statement - 1 == type_source || node_kind(s, tree, statement - 1) == parser.Kind.Tuple {
                     return Result.Err(at_anchor(s, tree, statement, ProblemKind.ComptimeEffect));
                 }
-                const value = try fold_expression(s, tree, statement - 1, expected, FoldMode.Scalar, state);
+                const raw_value = try fold_expression(s, tree, statement - 1, expected, FoldMode.Scalar, state);
+                const value = try clone_comptime_value(raw_value, state);
                 try push::<Binding>(
                     &mut (*state).locals,
                     Binding {
@@ -168,6 +173,74 @@ fn execute_block(
                     }
                 }
             },
+            parser.Kind.Match => {
+                const scrutinee = try fold_expression(s, tree, first, END, FoldMode.Scalar, state);
+                match scrutinee.data {
+                    FoldData.Optional(present, elem_idx) => {
+                        var arm = next_child(s, tree, statement, first);
+                        while arm != statement {
+                            if node_kind(s, tree, arm) == parser.Kind.Arm {
+                                const pat = first_child(s, tree, arm);
+                                const body = arm - 1;
+                                const pat_text = node_text(s, tree, pat);
+                                var matched = false;
+                                var bind_name = END;
+                                if wildcard(s, tree, pat) || same(pat_text, "_") {
+                                    matched = true;
+                                } else {
+                                    match variant_path(s, tree, pat) {
+                                        VariantPath.Qualified(vowner, vname) => {
+                                            if !present && same(vowner, "Option") && same(vname, "None") {
+                                                matched = true;
+                                            } else if present && same(vowner, "Option") && same(vname, "Some") {
+                                                matched = true;
+                                                const arg_pat = next_child(s, tree, pat, first_child(s, tree, pat));
+                                                if arg_pat != pat && !wildcard(s, tree, arg_pat) && !same(node_text(s, tree, arg_pat), "_") {
+                                                    bind_name = if node_kind(s, tree, arg_pat) == parser.Kind.Pattern {
+                                                        first_child(s, tree, arg_pat)
+                                                    } else {
+                                                        arg_pat
+                                                    };
+                                                } else {}
+                                            } else {}
+                                        },
+                                        VariantPath.Invalid => {},
+                                    }
+                                }
+                                if matched {
+                                    const arm_scope = vectors.len::<Binding>(&(*state).locals);
+                                    defer restore::<Binding>(&mut (*state).locals, arm_scope);
+                                    if bind_name != END {
+                                        const elem = *vectors.get::<FoldValue>(&(*state).comptime_elements, elem_idx);
+                                        try push::<Binding>(&mut (*state).locals, Binding {
+                                            name: bind_name,
+                                            type_source: bind_name,
+                                            ty: elem.ty,
+                                            mutable: false,
+                                            fold: Option.Some(elem),
+                                            comptime_abstract: false,
+                                        });
+                                    } else {}
+                                    const outcome = if node_kind(s, tree, body) == parser.Kind.Block {
+                                        try execute_block(s, tree, owner, body, returns, state)
+                                    } else {
+                                        EvalFlow.Returned(try fold_expression(s, tree, body, returns, FoldMode.Scalar, state))
+                                    };
+                                    match outcome {
+                                        EvalFlow.Next => {},
+                                        EvalFlow.Returned(v) => return Result.Ok(EvalFlow.Returned(v)),
+                                        EvalFlow.Break => return Result.Ok(EvalFlow.Break),
+                                        EvalFlow.Continue => return Result.Ok(EvalFlow.Continue),
+                                    }
+                                    break;
+                                } else {}
+                            } else {}
+                            arm = next_child(s, tree, statement, arm);
+                        }
+                    },
+                    _ => return Result.Err(at_anchor(s, tree, statement, ProblemKind.ComptimeEffect)),
+                }
+            },
             parser.Kind.Break => return Result.Ok(EvalFlow.Break),
             parser.Kind.Continue => return Result.Ok(EvalFlow.Continue),
             parser.Kind.ExpressionStatement => try execute_expression_statement(s, tree, first, state),
@@ -216,6 +289,22 @@ fn execute_condition(
     };
 }
 
+fn clone_comptime_value(value: FoldValue, state: &mut State) -> Result<FoldValue, Problem> {
+    return match value.data {
+        FoldData.Array(start, count) => {
+            const copy_start = vectors.len::<FoldValue>(&(*state).comptime_elements);
+            var i: usize = 0;
+            while i < count {
+                const elem = *vectors.get::<FoldValue>(&(*state).comptime_elements, start + i);
+                try push::<FoldValue>(&mut (*state).comptime_elements, elem);
+                i += 1;
+            }
+            Result.Ok(FoldValue { ty: value.ty, data: FoldData.Array(copy_start, count) })
+        },
+        _ => Result.Ok(value),
+    };
+}
+
 fn execute_expression_statement(
     s: Text,
     tree: &parser.Tree,
@@ -229,7 +318,54 @@ fn execute_expression_statement(
     try comptime_tick(s, tree, node, state);
     const lhs = first_child(s, tree, node);
     const operator = next_child(s, tree, node, lhs);
-    if node_kind(s, tree, lhs) != parser.Kind.Name || !same(node_text(s, tree, operator), "=") {
+    if !same(node_text(s, tree, operator), "=") {
+        return Result.Err(at_anchor(s, tree, node, ProblemKind.ComptimeEffect));
+    }
+    if node_kind(s, tree, lhs) == parser.Kind.Index {
+        const base = ungroup(s, tree, first_child(s, tree, lhs));
+        if node_kind(s, tree, base) != parser.Kind.Name {
+            return Result.Err(at_anchor(s, tree, node, ProblemKind.ComptimeEffect));
+        } else {}
+        const word = try state.intern(Shape.Word(false));
+        const idx_val = try fold_expression(s, tree, lhs - 1, word, FoldMode.Scalar, state);
+        const offset = match idx_val.data {
+            FoldData.Integer(num) => if num.negative {
+                return Result.Err(at_anchor(s, tree, lhs, ProblemKind.ComptimeArrayBounds));
+            } else {
+                core.num.assert_exact(usize, num.magnitude)
+            },
+            _ => return Result.Err(at_anchor(s, tree, lhs - 1, ProblemKind.NotConstant)),
+        };
+        var index = vectors.len::<Binding>(&(*state).locals);
+        while index > (*state).evaluation_floor {
+            index = index - 1;
+            const binding = *vectors.get::<Binding>(&(*state).locals, index);
+            if same(node_text(s, tree, binding.name), node_text(s, tree, base)) {
+                const slot = match binding.fold {
+                    Option.Some(fv) => fv,
+                    Option.None => return Result.Err(at_anchor(s, tree, base, ProblemKind.ComptimeRuntimeLocal)),
+                };
+                return match slot.data {
+                    FoldData.Array(start, count) => {
+                        if offset >= count {
+                            return Result.Err(at_anchor(s, tree, lhs, ProblemKind.ComptimeArrayBounds));
+                        } else {}
+                        const elem_ty = match state.shape(slot.ty) {
+                            Shape.Array(t, _) => t,
+                            _ => END,
+                        };
+                        const raw_val = try fold_expression(s, tree, node - 1, elem_ty, FoldMode.Scalar, state);
+                        const val = try clone_comptime_value(raw_val, state);
+                        *vectors.get_mut::<FoldValue>(&mut (*state).comptime_elements, start + offset) = val;
+                        Result.Ok()
+                    },
+                    _ => Result.Err(at_anchor(s, tree, node, ProblemKind.ComptimeEffect)),
+                };
+            } else {}
+        }
+        return Result.Err(at_anchor(s, tree, node, ProblemKind.ComptimeRuntimeLocal));
+    } else {}
+    if node_kind(s, tree, lhs) != parser.Kind.Name {
         return Result.Err(at_anchor(s, tree, node, ProblemKind.ComptimeEffect));
     }
     var index = vectors.len::<Binding>(&(*state).locals);
@@ -237,7 +373,8 @@ fn execute_expression_statement(
         index = index - 1;
         const binding = *vectors.get::<Binding>(&(*state).locals, index);
         if same(node_text(s, tree, binding.name), node_text(s, tree, lhs)) {
-            const value = try fold_expression(s, tree, node - 1, binding.ty, FoldMode.Scalar, state);
+            const raw_value = try fold_expression(s, tree, node - 1, binding.ty, FoldMode.Scalar, state);
+            const value = try clone_comptime_value(raw_value, state);
             var changed = binding;
             changed.fold = Option.Some(value);
             *vectors.get_mut::<Binding>(&mut (*state).locals, index) = changed;

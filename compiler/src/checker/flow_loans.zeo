@@ -1283,6 +1283,61 @@ fn flow_place(
     const cell = match flow_cell(&*flow, current, info.binding) {
         Option.Some(value) => value,
         Option.None => {
+            const anchor = static_place_anchor(s, tree, place, root);
+            const static_decl = anchor.0;
+            const global = tree.len() - 1;
+            if static_decl != global {
+                const is_mut = static_storage(s, tree, static_decl).0;
+                if is_mut && !cx.unsafe_block {
+                    return Result.Err(flow_token(s, tree, site, ProblemKind.MutableStaticUnsafe));
+                } else {}
+                if use_as == FlowUse.Move && noncopy {
+                    return Result.Err(flow_token(s, tree, site, ProblemKind.FlowStaticMove));
+                } else {}
+                if !is_mut && use_as == FlowUse.Exclusive {
+                    return Result.Err(flow_token(s, tree, site, ProblemKind.FlowExclusive));
+                } else {}
+                if is_mut {
+                    var static_field = NO_NODE;
+                    var static_proj = NO_NODE;
+                    if place != anchor.1 {
+                        static_proj = flow_place_projection(s, tree, place, anchor.1);
+                        var walk = place;
+                        while walk != anchor.1 {
+                            const parent = ungroup(s, tree, first_child(s, tree, walk));
+                            if parent == anchor.1 && (node_kind(s, tree, walk) == parser.Kind.Member || (node_kind(s, tree, walk) == parser.Kind.Index && static_proj != NO_NODE)) {
+                                static_field = ungroup(s, tree, walk - 1);
+                            } else {}
+                            walk = parent;
+                        }
+                    } else {}
+                    const mut_path = FlowPath {
+                        root: FlowRoot.Local(static_decl),
+                        field: static_field,
+                        projection: static_proj,
+                        region_slot: NO_NODE,
+                        opaque: false,
+                    };
+                    try flow_access(
+                        s,
+                        tree,
+                        site,
+                        mut_path,
+                        0,
+                        flow_writing(use_as) && (use_as != FlowUse.Move || noncopy),
+                        cx,
+                        current,
+                        &*flow,
+                        &*state,
+                    );
+                    const loan = if use_as == FlowUse.Shared || use_as == FlowUse.Exclusive {
+                        try flow_loan(flow, FlowLoan.Place(mut_path, use_as == FlowUse.Exclusive, 0, cx.scope))
+                    } else {
+                        0
+                    };
+                    return Result.Ok(FlowValue { version: current, loan, stop: FlowStop.None });
+                } else {}
+            } else {}
             if use_as == FlowUse.Move && noncopy {
                 return Result.Err(flow_token(s, tree, site, ProblemKind.FlowStaticMove));
             }

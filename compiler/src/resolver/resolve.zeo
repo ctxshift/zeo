@@ -223,6 +223,67 @@ pub fn resolve_check_directory<'a>(path: Text, format: diagnostic.Format, heap: 
     return Result.Ok(Program { pool: move pool, graph: move graph, modules: move state, selected: move selected, mode: Mode.CheckProduction });
 }
 
+pub fn resolve_loose_file<'a>(path: Text, format: diagnostic.Format, heap: &'a HeapAllocator) -> Result<Program<'a>, Error> {
+    var parent: Text = ".";
+    var basename = path;
+    const pbytes = core.text.bytes(path);
+    var split = length(path);
+    var idx = length(path);
+    while idx > 0 {
+        idx -= 1;
+        if pbytes[idx] == b'/' || (core.comptime.is_windows() && pbytes[idx] == b'\\') {
+            split = idx;
+            break;
+        } else {}
+    }
+    if split < length(path) {
+        parent = if split == 0 { "/" } else { fragment(path, 0, split) };
+        basename = fragment(path, split + 1, length(path) - split - 1);
+    } else {}
+    var spelling = try core.mem.allocate_heap(heap, ENTRY_CAPACITY, 0).map_err(storage);
+    defer core.mem.release(move spelling);
+    const canonical = try directory_identity(parent, &mut spelling);
+    if length(canonical) == 0 { return Result.Err(Error.Read); }
+
+    var pool = try text_pool(heap);
+    errdefer release_text_pool(move pool);
+    var graph = try packages(heap);
+    errdefer release_packages(move graph);
+    var state = try modules(heap, Option.Some(format));
+    errdefer release_modules(move state);
+    var selected = try vectors.heap::<Target>(heap, 0).map_err(storage);
+    errdefer vectors.release::<Target>(move selected);
+    const empty = try put(&mut pool, "");
+    const directory = try put(&mut pool, canonical);
+    try append::<Package>(&mut graph.entries, Package {
+        id: empty, directory, source_root: empty, name: empty, namespace: empty,
+        lock_entry: 0, editable: true, version: empty, origin: empty, location: empty, integrity: empty,
+        active: false, wasi_backend: false,
+    });
+    const kind = try put(&mut pool, "executable");
+    try append::<Target>(&mut selected, Target {
+        owner: 0, name: empty, root: empty, physical: directory, kind, platform: empty, world: empty, bindings: empty,
+        integration: false, law: false, single_threaded: false,
+    });
+    try append::<Module>(&mut state.modules, Module {
+        package: 0, name: empty, physical: directory, discovery_name: empty, active: true, exports_c: false,
+    });
+    const root_req = ModuleRequest { package: 0, name: empty, law: false, depth: 0 };
+    const file_name = try put(&mut pool, basename);
+    try load_source(heap, Mode.CheckProduction, Discovery.CheckProduction, root_req, 0, file_name, canonical, &mut state, &mut pool);
+    var logical = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move logical);
+    try strings.append(&mut logical, "/").map_err(storage);
+    try strings.append(&mut logical, basename).map_err(storage);
+    const logical_id = try put(&mut pool, try strings.view(&logical).map_err(text_error));
+    (*vectors.get_mut::<Source>(&mut state.files, 0)).logical_path = logical_id;
+    const selection = Selection { mode: Mode.CheckProduction, target: "", units: false, inline_laws: false, check_tests: false };
+    try load_imports(&graph, heap, selection, root_req, 0, 0, 1, &mut state, &mut pool);
+    (*vectors.get_mut::<Module>(&mut state.modules, 0)).active = false;
+    try bind_references(&graph, &mut state, &pool, HiddenFunctions.Reject, heap);
+    return Result.Ok(Program { pool: move pool, graph: move graph, modules: move state, selected: move selected, mode: Mode.CheckProduction });
+}
+
 pub fn release_program(program: Program) -> void {
     release_modules(move program.modules);
     vectors.release::<Target>(move program.selected);

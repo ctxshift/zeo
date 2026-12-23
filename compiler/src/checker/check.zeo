@@ -1456,6 +1456,142 @@ fn report_signature_result(
     return Result.Ok(index);
 }
 
+fn type_contains_result(
+    s: Text,
+    tree: &parser.Tree,
+    ty: usize,
+    depth: usize,
+    state: &mut State,
+) -> Result<bool, Problem> {
+    if depth > MAX_LAYOUT_DEPTH {
+        return Result.Ok(false);
+    } else {}
+    return match state.shape(ty) {
+        Shape.Result(_, _) => Result.Ok(true),
+        Shape.Optional(inner) => type_contains_result(s, tree, inner, depth + 1, state),
+        Shape.Array(element, _) => type_contains_result(s, tree, element, depth + 1, state),
+        Shape.Tuple(items) => type_contains_result(s, tree, items, depth + 1, state),
+        Shape.Pair(first, rest) => {
+            if try type_contains_result(s, tree, first, depth + 1, state) {
+                Result.Ok(true)
+            } else {
+                type_contains_result(s, tree, rest, depth + 1, state)
+            }
+        },
+        Shape.Sync(kind) => match kind {
+            SyncKind.SpinLock(inner) => type_contains_result(s, tree, inner, depth + 1, state),
+            _ => Result.Ok(false),
+        },
+        Shape.Nominal(owner, args) => {
+            if node_kind(s, tree, owner) == parser.Kind.Struct {
+                const fields = child_kind(s, tree, owner, parser.Kind.Fields);
+                if fields == owner {
+                    return Result.Ok(false);
+                } else {}
+                var member = first_child(s, tree, fields);
+                while member != fields {
+                    const field_ty = try field_type_with(s, tree, owner, args, member, Resolution.Shape, state);
+                    if try type_contains_result(s, tree, field_ty, depth + 1, state) {
+                        return Result.Ok(true);
+                    } else {}
+                    member = next_child(s, tree, fields, member);
+                }
+                return Result.Ok(false);
+            } else {}
+            var variant = first_child(s, tree, owner);
+            while variant != owner {
+                if node_kind(s, tree, variant) == parser.Kind.Variant {
+                    const fields = child_kind(s, tree, variant, parser.Kind.Fields);
+                    if fields != variant {
+                        var member = first_child(s, tree, fields);
+                        while member != fields {
+                            const field_ty = try field_type_with(s, tree, owner, args, member, Resolution.Shape, state);
+                            if try type_contains_result(s, tree, field_ty, depth + 1, state) {
+                                return Result.Ok(true);
+                            } else {}
+                            member = next_child(s, tree, fields, member);
+                        }
+                    } else {}
+                } else {}
+                variant = next_child(s, tree, owner, variant);
+            }
+            Result.Ok(false)
+        },
+        _ => Result.Ok(false),
+    };
+}
+
+fn static_shared_permitted(
+    s: Text,
+    tree: &parser.Tree,
+    state: &mut State,
+    ty: usize,
+    depth: usize,
+) -> Result<bool, Problem> {
+    if depth > MAX_LAYOUT_DEPTH {
+        return Result.Ok(false);
+    } else {}
+    return match state.shape(ty) {
+        Shape.RawPointer => Result.Ok(true),
+        Shape.RawPtr(_) => Result.Ok(true),
+        Shape.Array(element, count) => {
+            if count == 0 {
+                Result.Ok(true)
+            } else {
+                static_shared_permitted(s, tree, state, element, depth + 1)
+            }
+        },
+        Shape.Optional(inner) => static_shared_permitted(s, tree, state, inner, depth + 1),
+        Shape.Tuple(items) => static_shared_permitted(s, tree, state, items, depth + 1),
+        Shape.Pair(first, rest) => {
+            if !try static_shared_permitted(s, tree, state, first, depth + 1) {
+                Result.Ok(false)
+            } else {
+                static_shared_permitted(s, tree, state, rest, depth + 1)
+            }
+        },
+        Shape.Nominal(owner, args) => {
+            if has_local_modifier(s, tree, owner) {
+                return Result.Ok(false);
+            } else {}
+            if node_kind(s, tree, owner) == parser.Kind.Struct {
+                const fields = child_kind(s, tree, owner, parser.Kind.Fields);
+                if fields == owner {
+                    return Result.Ok(true);
+                } else {}
+                var member = first_child(s, tree, fields);
+                while member != fields {
+                    const field_ty = try field_type_with(s, tree, owner, args, member, Resolution.Shape, state);
+                    if !try static_shared_permitted(s, tree, state, field_ty, depth + 1) {
+                        return Result.Ok(false);
+                    } else {}
+                    member = next_child(s, tree, fields, member);
+                }
+                return Result.Ok(true);
+            } else {}
+            var variant = first_child(s, tree, owner);
+            while variant != owner {
+                if node_kind(s, tree, variant) == parser.Kind.Variant {
+                    const fields = child_kind(s, tree, variant, parser.Kind.Fields);
+                    if fields != variant {
+                        var member = first_child(s, tree, fields);
+                        while member != fields {
+                            const field_ty = try field_type_with(s, tree, owner, args, member, Resolution.Shape, state);
+                            if !try static_shared_permitted(s, tree, state, field_ty, depth + 1) {
+                                return Result.Ok(false);
+                            } else {}
+                            member = next_child(s, tree, fields, member);
+                        }
+                    } else {}
+                } else {}
+                variant = next_child(s, tree, owner, variant);
+            }
+            Result.Ok(true)
+        },
+        _ => type_permitted(s, tree, state, ty, true, depth),
+    };
+}
+
 fn global(s: Text, tree: &parser.Tree, node: usize, state: &mut State) -> Result<void, Problem> {
     const root = tree.len() - 1;
     const name = name_node(s, tree, node);
@@ -1495,6 +1631,9 @@ fn global(s: Text, tree: &parser.Tree, node: usize, state: &mut State) -> Result
     // The static job interprets the initializer, including any nested eval.
     restore::<Row>(&mut (*state).evaluation_jobs, jobs);
     if node_kind(s, tree, node) == parser.Kind.Static {
+        if try derive_payload_owns(s, tree, root, ty, state) || try type_contains_result(s, tree, ty, 0, state) {
+            return Result.Err(at_node(s, tree, name_node(s, tree, node), ProblemKind.StaticResource));
+        } else {}
         match state.shape(ty) {
             Shape.Interior(kind) if !kind.is_atomic() => {
                 return Result.Err(at_node(s, tree, node, ProblemKind.NotSync));
@@ -1504,13 +1643,17 @@ fn global(s: Text, tree: &parser.Tree, node: usize, state: &mut State) -> Result
                     if !try type_permitted(s, tree, state, inner, false, 0) {
                         return Result.Err(at_node(s, tree, node, ProblemKind.NotSync));
                     } else {}
-                    if try derive_payload_owns(s, tree, tree.len() - 1, inner, state) {
-                        return Result.Err(at_node(s, tree, node, ProblemKind.Unsupported));
+                    if try derive_payload_owns(s, tree, root, inner, state) {
+                        return Result.Err(at_node(s, tree, name_node(s, tree, node), ProblemKind.StaticResource));
                     } else {}
                 },
                 _ => return Result.Err(at_node(s, tree, node, ProblemKind.Unsupported)),
             },
-            _ => {},
+            _ => {
+                if !static_storage(s, tree, node).0 && !try static_shared_permitted(s, tree, state, ty, 0) {
+                    return Result.Err(at_node(s, tree, name_node(s, tree, node), ProblemKind.NotSync));
+                } else {}
+            },
         }
     }
     if !static_fold_supported(&*state, ty) {
@@ -2591,6 +2734,9 @@ fn render_type(
             render_type(s, tree, state, target, form, buffer)
         },
         Shape.Function(parameters, returns) => {
+            if form == TypeText.Diagnostic {
+                return add(buffer, "C callback");
+            } else {}
             try add(buffer, "fn(");
             try render_list(s, tree, state, parameters, form, buffer);
             try add(buffer, ") -> ");

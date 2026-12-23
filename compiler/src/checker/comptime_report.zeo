@@ -52,6 +52,10 @@ fn write_folds(
             }),
             FoldData.Integer(value) => try write_integer_fold(value, &mut digits, buffer),
             FoldData.Literal(node) => try add(buffer, node_text(s, tree, node)),
+            FoldData.FloatBits(_) => try add(buffer, "<float-bits>"),
+            FoldData.Callback(_) => try add(buffer, "<callback>"),
+            FoldData.Array(_, _) => try add(buffer, "<array>"),
+            FoldData.Optional(_, _) => try add(buffer, "<option>"),
         }
         try write(&*buffer);
     }

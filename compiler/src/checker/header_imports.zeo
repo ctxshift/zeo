@@ -832,7 +832,15 @@ fn apply_header_call(
     for slot in binding.first + 1..binding.end {
         const formal = (*vectors.get::<HeaderType>(&(*state).headers.types, slot)).ty;
         const actual_type = try expression(s, tree, cx, arg, formal, state);
-        try require_expression_type(s, tree, arg, &*state, actual_type, formal);
+        match require_expression_type(s, tree, arg, &*state, actual_type, formal) {
+            Result.Ok(_) => {},
+            Result.Err(issue) => {
+                if !has_related(issue) {
+                    return Result.Err(related(issue, tree, binding.selection, RelatedLabel.ParameterType));
+                } else {}
+                return Result.Err(issue);
+            },
+        }
         arg = next_child(s, tree, node, arg);
     }
     try state.row(RowKind.Call, node, binding.selection, binding.result);

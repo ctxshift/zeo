@@ -663,6 +663,15 @@ fn native_build(heap: &HeapAllocator, parsed: BuildRequest, format: diagnostic.F
         }
         const stem = native_basename(native_trim_directory(parent));
         return native_output(heap, request, format, stem, Option.Some(&program), Option.None(), &prefix, timings);
+    } else if loose_file_has_local_import(heap, request.path, &mut local_dir) {
+        const program = try resolver.resolve_loose_file(request.path, format, heap).map_err(resolver_message);
+        defer resolver.release_program(move program);
+        if request.list_tests {
+            return native_emit(heap, request, format, "", "", Option.Some(&program), checker.WasmOutput.None);
+        }
+        const name = native_basename(request.path);
+        const stem = native_part(name, 0, native_length(name) - 4);
+        return native_output(heap, request, format, stem, Option.Some(&program), Option.None(), &prefix, timings);
     } else {}
     if request.list_tests {
         return native_emit(heap, request, format, "", "", Option.None(), checker.WasmOutput.None);
@@ -1017,11 +1026,15 @@ fn native_emit(
     heap: &HeapAllocator, request: BuildRequest, format: diagnostic.Format, directory: Text, destination: Text,
     program: Option<&resolver.Program>, wasm: checker.WasmOutput,
 ) -> Result<Exit, NativeError> {
-    const layout = match program {
-        Option.None if request.mode == BuildMode.EmitC => checker.CLayout.SingleFile,
-        Option.Some(_) if request.mode == BuildMode.EmitC && (request.kind == NativeKind.Static || request.kind == NativeKind.Shared) => checker.CLayout.SingleFile,
-        Option.Some(_) if request.mode == BuildMode.EmitC => checker.CLayout.PublicUnits,
-        _ => checker.CLayout.Units,
+    const layout = if request.mode == BuildMode.EmitC && !manifest_path(request.path) {
+        checker.CLayout.SingleFile
+    } else {
+        match program {
+            Option.None if request.mode == BuildMode.EmitC => checker.CLayout.SingleFile,
+            Option.Some(_) if request.mode == BuildMode.EmitC && (request.kind == NativeKind.Static || request.kind == NativeKind.Shared) => checker.CLayout.SingleFile,
+            Option.Some(_) if request.mode == BuildMode.EmitC => checker.CLayout.PublicUnits,
+            _ => checker.CLayout.Units,
+        }
     };
     const emission = checker.COutput {
         directory, layout, loose_site_path: Option.None(), checks: request.checks, locations: request.profile == BuildProfile.Debug,

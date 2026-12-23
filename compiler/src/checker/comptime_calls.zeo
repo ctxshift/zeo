@@ -123,16 +123,38 @@ fn fold_call(
         },
         Option.None => {},
     }
+    const arg = next_child(s, tree, node, head);
     const op = match comptime_operation(s, tree, head) {
         Option.Some(value) => value,
         Option.None => {
             if (*state).executing && mode == FoldMode.Scalar {
+                if node_kind(s, tree, head) == parser.Kind.Member {
+                    const mpath = node_text(s, tree, head);
+                    if same(mpath, "Option.Some") && arg != node && next_child(s, tree, node, arg) == node {
+                        const inner_expected = match state.shape(expected) {
+                            Shape.Optional(t) => t,
+                            _ => END,
+                        };
+                        const elem = try fold_expression(s, tree, arg, inner_expected, mode, state);
+                        const opt_ty = try state.intern(Shape.Optional(elem.ty));
+                        const elem_idx = vectors.len::<FoldValue>(&(*state).comptime_elements);
+                        try push::<FoldValue>(&mut (*state).comptime_elements, elem);
+                        return Result.Ok(FoldValue { ty: opt_ty, data: FoldData.Optional(true, elem_idx) });
+                    } else if (same(mpath, "intrinsic.ffi.callback") || same(mpath, "core.ffi.callback")) && arg != node && next_child(s, tree, node, arg) == node && node_kind(s, tree, arg) == parser.Kind.Name {
+                        const fn_decl = top_named(s, tree, arg, parser.Kind.Function, node_text(s, tree, arg));
+                        if fn_decl != tree.len() - 1 {
+                            const cb_ty = try comptime_function_type(s, tree, fn_decl, state);
+                            return Result.Ok(FoldValue { ty: cb_ty, data: FoldData.Callback(fn_decl) });
+                        } else {}
+                    } else if same(mpath, "intrinsic.ffi.callback_null") || same(mpath, "core.ffi.callback_null") {
+                        return Result.Ok(FoldValue { ty: expected, data: FoldData.Callback(NO_NODE) });
+                    } else {}
+                } else {}
                 return execute_call(s, tree, node, head, expected, state);
             }
             return Result.Err(at_anchor(s, tree, node, ProblemKind.NotConstant));
         },
     };
-    const arg = next_child(s, tree, node, head);
     const platform = (*state).target.platform;
     const arch = (*state).target.architecture;
     const wasm = arch == Architecture.Wasm;
@@ -173,31 +195,7 @@ fn fold_call(
         boolean_fold((*state).target.single_threaded)
     } else {
         if mode == FoldMode.Scalar {
-            if same(op, "comptime.eval") {
-                if (*state).condition_phase == ComptimeConditionPhase.Probe {
-                    return Result.Err(at_anchor(s, tree, node, ProblemKind.ComptimeEvalNeedsCheck));
-                }
-                if arg == node || next_child(s, tree, node, arg) != node {
-                    return Result.Err(at_anchor(s, tree, node, ProblemKind.ComptimeEvalArity));
-                }
-                return fold_expression(s, tree, arg, expected, mode, state);
-            }
-            match numeric_operation(op) {
-                Option.Some(operation) => return fold_numeric_operation(s, tree, node, expected, operation, state),
-                Option.None => {
-                },
-            };
-            match bitop_operation(op) {
-                Option.Some(operation) => return fold_bitop(s, tree, node, expected, operation, state),
-                Option.None => {
-                },
-            };
-        }
-        if (*state).executing && mode == FoldMode.Scalar {
-            if same(op, "num.truncate") || same(op, "num.assert_exact") {
-                return fold_integer_conversion(s, tree, node, same(op, "num.truncate"), state);
-            }
-            return execute_call(s, tree, node, head, expected, state);
+            return fold_scalar_builtin_call(s, tree, node, head, arg, expected, op, state);
         }
         return Result.Err(at_anchor(s, tree, node, ProblemKind.NotConstant));
     };
@@ -218,6 +216,159 @@ fn fold_call(
         );
     }
     return Result.Ok(result);
+}
+
+fn fold_scalar_builtin_call(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    head: usize,
+    arg: usize,
+    expected: usize,
+    op: Text,
+    state: &mut State,
+) -> Result<FoldValue, Problem> {
+    if same(op, "comptime.eval") {
+        if (*state).condition_phase == ComptimeConditionPhase.Probe {
+            return Result.Err(at_anchor(s, tree, node, ProblemKind.ComptimeEvalNeedsCheck));
+        } else {}
+        if arg == node || next_child(s, tree, node, arg) != node {
+            return Result.Err(at_anchor(s, tree, node, ProblemKind.ComptimeEvalArity));
+        } else {}
+        return fold_expression(s, tree, arg, expected, FoldMode.Scalar, state);
+    } else {}
+    match numeric_operation(op) {
+        Option.Some(operation) => return fold_numeric_operation(s, tree, node, expected, operation, state),
+        Option.None => {},
+    }
+    match bitop_operation(op) {
+        Option.Some(operation) => return fold_bitop(s, tree, node, expected, operation, state),
+        Option.None => {},
+    }
+    if same(op, "num.from_bits") {
+        const args = numeric_arguments(s, tree, node);
+        const ty = try named_type(s, tree, node, args.0, node_text(s, tree, args.0), state);
+        const width = match state.shape(ty) {
+            Shape.Float(bits) => bits,
+            _ => return Result.Err(at_node(s, tree, args.0, ProblemKind.FromBitsType)),
+        };
+        const bits_ty = try state.intern(Shape.Integer(false, width));
+        const raw = try fold_expression(s, tree, args.1, bits_ty, FoldMode.Scalar, state);
+        return match raw.data {
+            FoldData.Integer(v) if !v.negative => Result.Ok(FoldValue { ty, data: FoldData.FloatBits(core.num.truncate(u64, v.magnitude)) }),
+            _ => Result.Err(at_anchor(s, tree, args.1, ProblemKind.NotConstant)),
+        };
+    } else if same(op, "num.to_bits") {
+        const val = try fold_expression(s, tree, arg, END, FoldMode.Scalar, state);
+        const width = match state.shape(val.ty) {
+            Shape.Float(bits) => bits,
+            _ => return Result.Err(at_node(s, tree, arg, ProblemKind.FloatBitsType)),
+        };
+        const bits = try fold_float_bits(s, tree, val, width);
+        const out_ty = try state.intern(Shape.Integer(false, width));
+        return Result.Ok(integer_fold(out_ty, folded_integer(core.num.assert_exact(u128, bits), false)));
+    } else if same(op, "num.signbit") || same(op, "num.is_nan") || same(op, "num.is_inf") {
+        const val = try fold_expression(s, tree, arg, END, FoldMode.Scalar, state);
+        const width = match state.shape(val.ty) {
+            Shape.Float(bits) => bits,
+            _ => return Result.Err(at_node(s, tree, arg, ProblemKind.FloatBitsType)),
+        };
+        const bits = try fold_float_bits(s, tree, val, width);
+        const flag = if same(op, "num.signbit") {
+            fold_float_signbit(bits, width)
+        } else if same(op, "num.is_nan") {
+            fold_float_is_nan(bits, width)
+        } else {
+            fold_float_is_inf(bits, width)
+        };
+        return Result.Ok(boolean_fold(flag));
+    } else if same(op, "num.fma") {
+        const first = arg;
+        const second = next_child(s, tree, node, first);
+        const third = next_child(s, tree, node, second);
+        const a = try fold_expression(s, tree, first, expected, FoldMode.Scalar, state);
+        const width = match state.shape(a.ty) {
+            Shape.Float(bits) => bits,
+            _ => return Result.Err(at_node(s, tree, first, ProblemKind.FloatBitsType)),
+        };
+        const b = try fold_expression(s, tree, second, a.ty, FoldMode.Scalar, state);
+        const c = try fold_expression(s, tree, third, a.ty, FoldMode.Scalar, state);
+        const ab = try fold_float_bits(s, tree, a, width);
+        const bb = try fold_float_bits(s, tree, b, width);
+        const cb = try fold_float_bits(s, tree, c, width);
+        return Result.Ok(FoldValue { ty: a.ty, data: FoldData.FloatBits(fold_float_fma(ab, bb, cb, width)) });
+    } else if same(op, "num.is_ok") {
+        const opt = try fold_expression(s, tree, arg, END, FoldMode.Scalar, state);
+        return match opt.data {
+            FoldData.Optional(present, _) => Result.Ok(boolean_fold(present)),
+            _ => Result.Err(at_node(s, tree, head, ProblemKind.NumericIsOk)),
+        };
+    } else if same(op, "num.value_or") {
+        const args = numeric_arguments(s, tree, node);
+        const opt = try fold_expression(s, tree, args.0, END, FoldMode.Scalar, state);
+        const inner_ty = match state.shape(opt.ty) {
+            Shape.Optional(t) => t,
+            _ => END,
+        };
+        const fallback = try fold_expression(s, tree, args.1, inner_ty, FoldMode.Scalar, state);
+        return match opt.data {
+            FoldData.Optional(present, elem_idx) => if present {
+                Result.Ok(*vectors.get::<FoldValue>(&(*state).comptime_elements, elem_idx))
+            } else {
+                Result.Ok(fallback)
+            },
+            _ => Result.Err(at_node(s, tree, head, ProblemKind.NumericValueOr)),
+        };
+    } else if same(op, "num.round") {
+        const first = arg;
+        const second = next_child(s, tree, node, first);
+        const third = next_child(s, tree, node, second);
+        const dst_ty = try named_type(s, tree, node, first, node_text(s, tree, first), state);
+        const src = try fold_expression(s, tree, second, END, FoldMode.Scalar, state);
+        const width = match state.shape(src.ty) {
+            Shape.Float(bits) => bits,
+            _ => return Result.Err(at_node(s, tree, second, ProblemKind.FloatBitsType)),
+        };
+        const rmode = match numeric_rounding_mode(s, tree, third) {
+            Option.Some(m) => m,
+            Option.None => return Result.Err(at_node(s, tree, head, ProblemKind.UnknownRoundingMode)),
+        };
+        const bits = try fold_float_bits(s, tree, src, width);
+        return fold_float_to_int_option(bits, width, dst_ty, rmode, state);
+    } else if same(op, "num.exact") {
+        const args = numeric_arguments(s, tree, node);
+        const dst_ty = try named_type(s, tree, node, args.0, node_text(s, tree, args.0), state);
+        const src = try fold_expression(s, tree, args.1, END, FoldMode.Scalar, state);
+        if is_float(&*state, src.ty) && is_integer(&*state, dst_ty) {
+            const width = match state.shape(src.ty) { Shape.Float(bits) => bits, _ => 64 };
+            return fold_float_to_int_option(try fold_float_bits(s, tree, src, width), width, dst_ty, ConversionMode.Exact, state);
+        } else if is_integer(&*state, src.ty) && is_float(&*state, dst_ty) {
+            const width = match state.shape(dst_ty) { Shape.Float(bits) => bits, _ => 64 };
+            return match src.data {
+                FoldData.Integer(v) => fold_int_to_float_option(v, width, dst_ty, state),
+                _ => Result.Err(at_node(s, tree, args.1, ProblemKind.NotConstant)),
+            };
+        } else if is_integer(&*state, src.ty) && is_integer(&*state, dst_ty) {
+            const opt_ty = try state.intern(Shape.Optional(dst_ty));
+            return match src.data {
+                FoldData.Integer(v) => if integer_fits(&*state, dst_ty, v) {
+                    const elem_idx = vectors.len::<FoldValue>(&(*state).comptime_elements);
+                    try push::<FoldValue>(&mut (*state).comptime_elements, integer_fold(dst_ty, v));
+                    Result.Ok(FoldValue { ty: opt_ty, data: FoldData.Optional(true, elem_idx) })
+                } else {
+                    Result.Ok(FoldValue { ty: opt_ty, data: FoldData.Optional(false, 0) })
+                },
+                _ => Result.Err(at_node(s, tree, args.1, ProblemKind.NotConstant)),
+            };
+        } else {}
+    } else {}
+    if (*state).executing {
+        if same(op, "num.truncate") || same(op, "num.assert_exact") {
+            return fold_integer_conversion(s, tree, node, same(op, "num.truncate"), state);
+        } else {}
+        return execute_call(s, tree, node, head, expected, state);
+    } else {}
+    return Result.Err(at_anchor(s, tree, node, ProblemKind.NotConstant));
 }
 
 fn fold_input(
@@ -449,8 +600,8 @@ fn comptime_call_type(
         const jobs = vectors.len::<Row>(&(*state).evaluation_jobs);
         const ty = try expression(s, tree, cx, first, expected, state);
         restore::<Row>(&mut (*state).evaluation_jobs, jobs);
-        if !is_integer(&*state, ty) && ty != BOOL {
-            return Result.Err(at_anchor(s, tree, node, ProblemKind.Unsupported));
+        if !comptime_eval_result_type(&*state, ty) {
+            return Result.Err(at_anchor(s, tree, node, ProblemKind.ComptimeEvalResult));
         }
         // Conditional selection folds the typed expression in its specialized scope.
         if (*state).condition_phase != ComptimeConditionPhase.Validate {
@@ -480,6 +631,34 @@ fn comptime_call_type(
         return Result.Ok(value.ty);
     }
     return Result.Ok(END);
+}
+
+fn comptime_eval_result_type(state: &State, ty: usize) -> bool {
+    return match state.shape(ty) {
+        Shape.Bool => true,
+        Shape.Float(_) => true,
+        Shape.RawPointer => true,
+        Shape.RawPtr(_) => true,
+        Shape.Function(_, _) => true,
+        Shape.Array(elem, _) => comptime_eval_result_type(state, elem),
+        _ => is_integer(state, ty),
+    };
+}
+
+fn comptime_value_type(state: &State, ty: usize) -> bool {
+    return match state.shape(ty) {
+        Shape.Optional(inner) => comptime_value_type(state, inner),
+        Shape.Array(elem, _) => comptime_value_type(state, elem),
+        _ => comptime_eval_result_type(state, ty),
+    };
+}
+
+fn comptime_function_type(s: Text, tree: &parser.Tree, fn_decl: usize, state: &mut State) -> Result<usize, Problem> {
+    const params = child_kind(s, tree, fn_decl, parser.Kind.Parameters);
+    const reverse = try parameter_types(s, tree, fn_decl, params, FunctionPhase.Complete, state);
+    const parameters = try reverse_type_list(s, tree, params, reverse, state);
+    const returns = try resolve_annotation(s, tree, fn_decl, annotation(s, tree, fn_decl), state);
+    return state.intern(Shape.Function(parameters, returns));
 }
 
 fn queue_eval(node: usize, ty: usize, state: &mut State) -> Result<void, Problem> {

@@ -76,6 +76,17 @@ fn c_expression(
             try w.put(";\n");
             return Result.Ok(CExpression.Value(result));
         },
+        CheckedOperation.FloatBits(bits) => {
+            const width = match (*state).shape(node.ty) {
+                Shape.Float(size) => size,
+                _ => return Result.Err(checked_invariant()),
+            };
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.put(" = ");
+            try c_float_bits_literal(w, width, bits);
+            try w.put(";\n");
+            return Result.Ok(CExpression.Value(result));
+        },
         CheckedOperation.Boolean(value) => {
             const result = try c_temp(w, input, tree, state, node.ty);
             try w.put(if value {
@@ -768,7 +779,7 @@ fn c_statics(
         if !definition {
             try w.put("extern ");
         }
-        if !item.mutable && !static_is_interior_mutable(state, item.ty) {
+        if !item.mutable && !static_is_interior_mutable(state, item.ty, 0) {
             try w.put("const ");
         }
         try c_type(w, input, tree, state, item.ty);
@@ -795,6 +806,30 @@ fn c_initializer(
         CheckedOperation.Float(value) => return match (*state).shape(item.ty) {
             Shape.Float(width) => c_float_literal(w, width, value),
             _ => Result.Err(checked_invariant()),
+        },
+        CheckedOperation.FloatBits(bits) => return match (*state).shape(item.ty) {
+            Shape.Float(width) => c_float_bits_literal(w, width, bits),
+            _ => Result.Err(checked_invariant()),
+        },
+        CheckedOperation.Raw(op, _) => return match op {
+            RawOperation.Callback(function) => {
+                try w.put("&");
+                c_symbol(w, input, tree, state, try c_find_function(input, tree, state, function, END))
+            },
+            RawOperation.CallbackNull => w.put("NULL"),
+            _ => Result.Err(checked_invariant()),
+        },
+        CheckedOperation.Variant(tag, payload) => {
+            try w.ids("{ .tag = @, .payload = { ", tag, 0, 0, 0);
+            match payload {
+                Option.None => try w.put(".empty = 0"),
+                Option.Some(inner) => {
+                    try w.ids(".v@ = { .f0 = ", tag, 0, 0, 0);
+                    try c_initializer(w, input, tree, state, inner);
+                    try w.put(" }");
+                },
+            }
+            return w.put(" } }");
         },
         CheckedOperation.Boolean(value) => return w.put(if value {
             "true"
@@ -876,7 +911,13 @@ fn c_is_zero_init(
     };
     return match item.operation {
         CheckedOperation.Integer(value) => value.magnitude == 0,
+        CheckedOperation.Float(value) => value.significand == 0 && !value.negative,
+        CheckedOperation.FloatBits(bits) => bits == 0,
         CheckedOperation.Boolean(value) => !value,
+        CheckedOperation.Variant(tag, payload) => tag == 0 && match payload {
+            Option.None => true,
+            Option.Some(inner) => c_is_zero_init(input, tree, state, inner),
+        },
         CheckedOperation.Array(_, all_zero) => all_zero,
         CheckedOperation.Repeat(_, _, all_zero) => all_zero,
         CheckedOperation.Aggregate(fields) => {
@@ -903,18 +944,47 @@ fn c_is_zero_init(
     };
 }
 
-fn static_is_interior_mutable(state: &State, ty: usize) -> bool {
+fn static_is_interior_mutable(state: &State, ty: usize, depth: usize) -> bool {
+    if depth > MAX_LAYOUT_DEPTH {
+        return false;
+    } else {}
     return match (*state).shape(ty) {
         Shape.Interior(_) => true,
         Shape.Sync(kind) => match kind {
             SyncKind.SpinLock(_) => true,
             _ => false,
         },
-        Shape.Array(element, count) => count != 0 && static_is_interior_mutable(state, element),
-        Shape.Optional(inner) => static_is_interior_mutable(state, inner),
-        Shape.Result(ok, err) => static_is_interior_mutable(state, ok) || static_is_interior_mutable(state, err),
-        Shape.Pair(first, rest) => static_is_interior_mutable(state, first) || static_is_interior_mutable(state, rest),
-        Shape.Tuple(items) => static_is_interior_mutable(state, items),
+        Shape.Array(element, count) => count != 0 && static_is_interior_mutable(state, element, depth + 1),
+        Shape.Optional(inner) => static_is_interior_mutable(state, inner, depth + 1),
+        Shape.Result(ok, err) => static_is_interior_mutable(state, ok, depth + 1) || static_is_interior_mutable(state, err, depth + 1),
+        Shape.Pair(first, rest) => static_is_interior_mutable(state, first, depth + 1) || static_is_interior_mutable(state, rest, depth + 1),
+        Shape.Tuple(items) => static_is_interior_mutable(state, items, depth + 1),
+        Shape.Nominal(_, _) => {
+            const count = vectors.len::<Row>(&(*state).checked.layouts);
+            var i: usize = 0;
+            while i < count {
+                const row = *vectors.get::<Row>(&(*state).checked.layouts, i);
+                i += 1;
+                if row.ty != ty {
+                    continue;
+                } else {}
+                match row.flow {
+                    Option.Some(entry) => match entry {
+                        FlowEntry.CheckedLayout(layout) => match layout {
+                            CheckedLayout.Field(_, _, _, _, field_ty) => {
+                                if static_is_interior_mutable(state, field_ty, depth + 1) {
+                                    return true;
+                                } else {}
+                            },
+                            _ => {},
+                        },
+                        _ => {},
+                    },
+                    Option.None => {},
+                }
+            }
+            false
+        },
         _ => false,
     };
 }

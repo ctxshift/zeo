@@ -382,12 +382,16 @@ pub derive(Eq) enum ProblemKind {
     ComptimePropertyArity,
     ComptimeEvalArity,
     ComptimeEvalNeedsCheck,
+    ComptimeEvalResult,
     ComptimeRuntimeLocal,
     ComptimeIntegerOperand,
     ComptimeConversion,
     ComptimeForeign,
     ComptimeDepth,
     ComptimeEffect,
+    ComptimeArrayBounds,
+    MutableStaticUnsafe,
+    StaticResource,
     ComptimeInput,
     ComptimeInputInteger,
     ComptimeConditionInputInteger,
@@ -685,6 +689,10 @@ impl ProblemKind {
             ProblemKind.Width => "E0302",
             ProblemKind.ComptimeCondition => "E0302",
             ProblemKind.ComptimeConditionInputInteger => "E0302",
+            ProblemKind.ComptimeEvalResult => "E0302",
+            ProblemKind.ComptimeArrayBounds => "E0302",
+            ProblemKind.MutableStaticUnsafe => "E0302",
+            ProblemKind.StaticResource => "E0302",
             ProblemKind.FloatWidth => "E0302",
             ProblemKind.MalformedFloat => "E0302",
             ProblemKind.MalformedInteger => "E0302",
@@ -1082,12 +1090,16 @@ impl ProblemKind {
             ProblemKind.ComptimePropertyArity => "comptime property expects no arguments",
             ProblemKind.ComptimeEvalArity => "comptime.eval expects one argument",
             ProblemKind.ComptimeEvalNeedsCheck => "comptime.eval needs type checking",
+            ProblemKind.ComptimeEvalResult => "comptime currently returns an integer, float, boolean, raw pointer, callback, or fixed-size array",
             ProblemKind.ComptimeRuntimeLocal => "comptime cannot read runtime locals",
             ProblemKind.ComptimeIntegerOperand => "numeric intrinsic requires matching integer operands",
             ProblemKind.ComptimeConversion => "comptime numeric conversion failed",
             ProblemKind.ComptimeForeign => "foreign calls are unavailable during comptime evaluation",
             ProblemKind.ComptimeDepth => "comptime call depth limit exceeded (128)",
             ProblemKind.ComptimeEffect => "operation is not eligible for comptime; native calls, memory effects and non-scalar values are unavailable",
+            ProblemKind.ComptimeArrayBounds => "comptime array index out of bounds",
+            ProblemKind.MutableStaticUnsafe => "raw mutable-static access requires unsafe; uphold synchronization and aliasing contracts",
+            ProblemKind.StaticResource => "static storage cannot own resources or unhandled results; initialize and release application owners explicitly",
             ProblemKind.ComptimeInput => "undeclared comptime input",
             ProblemKind.ComptimeInputInteger => "malformed compile-time integer",
             ProblemKind.ComptimeConditionInputInteger => "malformed compile-time integer",
@@ -1418,6 +1430,10 @@ enum FoldData {
     Integer(FoldInteger),
     Boolean(bool),
     Literal(usize),
+    FloatBits(u64),
+    Callback(usize),
+    Array(usize, usize),
+    Optional(bool, usize),
 }
 
 struct FoldValue {
@@ -1955,6 +1971,7 @@ enum CheckedOperation {
     Static(usize),
     Integer(FoldInteger),
     Float(CheckedFloat),
+    FloatBits(u64),
     Boolean(bool),
     Bytes(CheckedSequence),
     Void,
@@ -2171,6 +2188,7 @@ resource struct State<'a> {
     evaluation_limit: usize,
     evaluation_depth: usize,
     folds: vectors.Vec<Row>,
+    comptime_elements: vectors.Vec<FoldValue>,
     evaluation_jobs: vectors.Vec<Row>,
     constant_stack: [usize; CONSTANT_REFERENCE_LIMIT],
     constant_depth: usize,
@@ -2227,6 +2245,8 @@ fn state<'a>(
     errdefer vectors.release::<Row>(move evaluation_jobs);
     var folds = try vectors.heap::<Row>(heap, 0).map_err(storage);
     errdefer vectors.release::<Row>(move folds);
+    var comptime_elements = try vectors.heap::<FoldValue>(heap, 0).map_err(storage);
+    errdefer vectors.release::<FoldValue>(move comptime_elements);
     var shapes = try vectors.heap::<Shape>(heap, 0).map_err(storage);
     errdefer vectors.release::<Shape>(move shapes);
     var finite_layouts = try vectors.heap::<Shape>(heap, 0).map_err(storage);
@@ -2276,6 +2296,7 @@ fn state<'a>(
         evaluation_limit: END,
         evaluation_depth: 0,
         folds: move folds,
+        comptime_elements: move comptime_elements,
         evaluation_jobs: move evaluation_jobs,
         constant_stack: [0; CONSTANT_REFERENCE_LIMIT],
         constant_depth: 0,
@@ -2298,6 +2319,7 @@ fn release(state: State) -> void {
     vectors.release::<Row>(move state.flow_facts);
     release_inputs(move state.inputs);
     vectors.release::<Row>(move state.folds);
+    vectors.release::<FoldValue>(move state.comptime_elements);
     vectors.release::<Row>(move state.evaluation_jobs);
     vectors.release::<Shape>(move state.shapes);
     vectors.release::<Shape>(move state.finite_layouts);

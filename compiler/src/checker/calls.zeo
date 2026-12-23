@@ -247,7 +247,7 @@ fn call(
         }
         return method_call(s, tree, cx, node, written, head, expected, state);
     }
-    if kind == parser.Kind.Call {
+    if kind == parser.Kind.Call || kind == parser.Kind.Index {
         return indirect_call(s, tree, cx, node, written, head, state);
     }
     return Result.Err(at_node(

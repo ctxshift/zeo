@@ -604,6 +604,10 @@ fn write_checked_operation(
             try add(buffer, "\t");
             try render_integer_value(core.num.assert_exact(u128, if value.exponent < 0 { -value.exponent } else { value.exponent }), value.exponent < 0, buffer);
         },
+        CheckedOperation.FloatBits(bits) => {
+            try add(buffer, "\tfloat-bits\t");
+            try render_integer_value(core.num.assert_exact(u128, bits), false, buffer);
+        },
         CheckedOperation.Boolean(value) => {
             try add(buffer, "\tboolean");
             try add(buffer, if value {

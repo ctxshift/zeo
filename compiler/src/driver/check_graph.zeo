@@ -123,10 +123,18 @@ fn loose_file_local_dir(
     path: Text,
     out_dir: &mut strings.StringBuilder,
 ) -> bool {
-    const base = native_basename(path);
-    if !equals(base, "main.zeo") {
+    if !equals(native_basename(path), "main.zeo") {
         return false;
     } else {}
+    return loose_file_has_local_import(heap, path, out_dir);
+}
+
+fn loose_file_has_local_import(
+    heap: &HeapAllocator,
+    path: Text,
+    out_dir: &mut strings.StringBuilder,
+) -> bool {
+    const base = native_basename(path);
     const parent = if native_length(path) > native_length(base) {
         native_trim_directory(native_part(path, 0, native_length(path) - native_length(base)))
     } else {

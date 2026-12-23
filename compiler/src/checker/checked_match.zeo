@@ -218,6 +218,12 @@ fn lower_member(
     state: &mut State,
 ) -> Result<usize, Problem> {
     const receiver = first_child(s, tree, node);
+    match tree.bound(node) {
+        Option.Some(binding) if node_kind(s, tree, binding) == parser.Kind.Static => {
+            return checked_add(state, CheckedOperation.Static(binding), ty, tree.node(node).span, Option.None());
+        },
+        _ => {},
+    }
     const actual = flow_info(&*state, cx.facts, ungroup(s, tree, receiver), FlowFactKind.Typed).ty;
     if actual == END {
         const operation = try checked_constant(s, tree, node, ty, state);

@@ -205,6 +205,13 @@ fn fold_inner(
             if declaration != root {
                 return fold_constant_reference(s, tree, node, declaration, expected, state);
             }
+            if (*state).executing && mode == FoldMode.Scalar {
+                const fn_decl = top_named(s, tree, node, parser.Kind.Function, node_text(s, tree, node));
+                if fn_decl != root {
+                    const fn_ty = try comptime_function_type(s, tree, fn_decl, state);
+                    return Result.Ok(FoldValue { ty: fn_ty, data: FoldData.Callback(fn_decl) });
+                } else {}
+            } else {}
             if mode != FoldMode.Scalar && !has_external_types(s, tree) {
                 return Result.Err(at_anchor(s, tree, node, ProblemKind.UnknownConstant));
             }
@@ -219,6 +226,27 @@ fn fold_inner(
                 Option.None => {
                 },
             }
+            if (*state).executing && mode == FoldMode.Scalar && same(node_text(s, tree, node), "Option.None") {
+                match state.shape(expected) {
+                    Shape.Optional(_) => return Result.Ok(FoldValue { ty: expected, data: FoldData.Optional(false, 0) }),
+                    _ => {},
+                }
+            } else {}
+        },
+        parser.Kind.Array => {
+            if (*state).executing && mode == FoldMode.Scalar {
+                return fold_array_literal(s, tree, node, first, expected, mode, state);
+            } else {}
+        },
+        parser.Kind.Repeat => {
+            if (*state).executing && mode == FoldMode.Scalar {
+                return fold_repeat_literal(s, tree, node, first, expected, mode, state);
+            } else {}
+        },
+        parser.Kind.Index => {
+            if (*state).executing && mode == FoldMode.Scalar {
+                return fold_index_expr(s, tree, node, first, mode, state);
+            } else {}
         },
         parser.Kind.Unary => return fold_unary(s, tree, node, expected, mode, state),
         parser.Kind.Binary => return fold_binary(s, tree, node, expected, mode, state),
@@ -250,6 +278,110 @@ fn fold_inner(
         },
     }
     return Result.Err(at_anchor(s, tree, node, ProblemKind.NotConstant));
+}
+
+fn fold_array_literal(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    first: usize,
+    expected: usize,
+    mode: FoldMode,
+    state: &mut State,
+) -> Result<FoldValue, Problem> {
+    const hint_elem = match state.shape(expected) {
+        Shape.Array(t, _) => t,
+        _ => END,
+    };
+    var count: usize = 0;
+    var scan = first;
+    while scan != node {
+        count += 1;
+        scan = next_child(s, tree, node, scan);
+    }
+    const start = vectors.len::<FoldValue>(&(*state).comptime_elements);
+    var elem_ty = hint_elem;
+    var fill: usize = 0;
+    while fill < count {
+        try push::<FoldValue>(&mut (*state).comptime_elements, FoldValue { ty: END, data: FoldData.Boolean(false) });
+        fill += 1;
+    }
+    var cursor = first;
+    var i: usize = 0;
+    while cursor != node {
+        const elem = try fold_expression(s, tree, cursor, elem_ty, mode, state);
+        if elem_ty == END {
+            elem_ty = elem.ty;
+        } else {}
+        *vectors.get_mut::<FoldValue>(&mut (*state).comptime_elements, start + i) = elem;
+        i += 1;
+        cursor = next_child(s, tree, node, cursor);
+    }
+    if elem_ty == END {
+        return Result.Err(at_anchor(s, tree, node, ProblemKind.NotConstant));
+    } else {}
+    const arr_ty = try state.intern(Shape.Array(elem_ty, count));
+    return Result.Ok(FoldValue { ty: arr_ty, data: FoldData.Array(start, count) });
+}
+
+fn fold_repeat_literal(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    first: usize,
+    expected: usize,
+    mode: FoldMode,
+    state: &mut State,
+) -> Result<FoldValue, Problem> {
+    const hint_elem = match state.shape(expected) {
+        Shape.Array(t, _) => t,
+        _ => END,
+    };
+    const size = try array_length(s, tree, tree.len() - 1, node - 1, END, state);
+    if size > STATIC_REPEAT_LIMIT {
+        return Result.Err(at_anchor(s, tree, node, ProblemKind.StaticRepeatLimit));
+    } else {}
+    const elem = try fold_expression(s, tree, first, hint_elem, mode, state);
+    const bytes = core.num.saturating_mul(STATIC_NODE_BYTES, core.num.assert_exact(u64, size));
+    (*state).comptime_memory = core.num.saturating_add((*state).comptime_memory, bytes);
+    if (*state).comptime_memory > (*state).limits.memory {
+        return Result.Err(at_anchor(s, tree, node, ProblemKind.ComptimeMemory));
+    } else {}
+    const start = vectors.len::<FoldValue>(&(*state).comptime_elements);
+    var fill: usize = 0;
+    while fill < size {
+        try push::<FoldValue>(&mut (*state).comptime_elements, elem);
+        fill += 1;
+    }
+    const arr_ty = try state.intern(Shape.Array(elem.ty, size));
+    return Result.Ok(FoldValue { ty: arr_ty, data: FoldData.Array(start, size) });
+}
+
+fn fold_index_expr(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    first: usize,
+    mode: FoldMode,
+    state: &mut State,
+) -> Result<FoldValue, Problem> {
+    const arr = try fold_expression(s, tree, first, END, mode, state);
+    const word = try state.intern(Shape.Word(false));
+    const idx_val = try fold_expression(s, tree, node - 1, word, mode, state);
+    return match arr.data {
+        FoldData.Array(start, count) => match idx_val.data {
+            FoldData.Integer(num) => {
+                if num.negative || num.magnitude >= core.num.assert_exact(u128, count) {
+                    Result.Err(at_anchor(s, tree, node, ProblemKind.ComptimeArrayBounds))
+                } else {
+                    const offset = core.num.assert_exact(usize, num.magnitude);
+                    Result.Ok(*vectors.get::<FoldValue>(&(*state).comptime_elements, start + offset))
+                }
+            },
+            _ => Result.Err(at_anchor(s, tree, node - 1, ProblemKind.NotConstant)),
+        },
+        _ => Result.Err(at_anchor(s, tree, first, ProblemKind.NotConstant)),
+    };
 }
 
 fn fold_literal(
@@ -375,6 +507,19 @@ fn fold_unary(
             if op == b'~' && mode == FoldMode.Scalar {
                 return Result.Ok(integer_fold(inner.ty, from_bits(&*state, inner.ty, ~integer_bits(value))));
             }
+        },
+        FoldData.FloatBits(bits) => {
+            if op == b'-' {
+                const width = match state.shape(inner.ty) { Shape.Float(w) => w, _ => 64 };
+                return Result.Ok(FoldValue { ty: inner.ty, data: FoldData.FloatBits(bits ^ (core.num.assert_exact(u64, 1) << (width - 1))) });
+            } else {}
+        },
+        FoldData.Literal(lit) => {
+            if op == b'-' && is_float(&*state, inner.ty) {
+                const width = match state.shape(inner.ty) { Shape.Float(w) => w, _ => 64 };
+                const bits = try fold_float_bits(s, tree, FoldValue { ty: inner.ty, data: FoldData.Literal(lit) }, width);
+                return Result.Ok(FoldValue { ty: inner.ty, data: FoldData.FloatBits(bits ^ (core.num.assert_exact(u64, 1) << (width - 1))) });
+            } else {}
         },
         _ => {
         },
@@ -559,6 +704,18 @@ fn fold_binary(
             },
         },
         _ => {
+            if is_float(&*state, left.ty) && left.ty == right.ty && mode == FoldMode.Scalar {
+                const width = match state.shape(left.ty) { Shape.Float(w) => w, _ => 64 };
+                const a_bits = try fold_float_bits(s, tree, left, width);
+                const b_bits = try fold_float_bits(s, tree, right, width);
+                if comparison {
+                    return Result.Ok(boolean_fold(fold_float_compare(a_bits, b_bits, width, op)));
+                } else {}
+                match fold_float_binary(a_bits, b_bits, width, op) {
+                    Option.Some(res) => return Result.Ok(FoldValue { ty: left.ty, data: FoldData.FloatBits(res) }),
+                    Option.None => {},
+                }
+            } else {}
         },
     }
     return Result.Err(at_anchor(s, tree, operator, ProblemKind.NotConstant));

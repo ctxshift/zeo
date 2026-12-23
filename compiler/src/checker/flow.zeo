@@ -2944,7 +2944,7 @@ fn flow_member(
 ) -> Result<FlowValue, Problem> {
     const root = place_root(s, tree, node);
     const owner = flow_info(&*state, (*flow).floor, root, FlowFactKind.Typed);
-    if owner.binding != NO_NODE || node_kind(s, tree, root) == parser.Kind.Dereference || (node_kind(s, tree, root) == parser.Kind.Name && static_declaration(s, tree, root) != tree.len() - 1) || (owner.binding == NO_NODE && node_kind(s, tree, root) != parser.Kind.Name && place_reference(&*state, owner.ty) != PlaceReference.Value) {
+    if owner.binding != NO_NODE || node_kind(s, tree, root) == parser.Kind.Dereference || static_place_declaration(s, tree, node, root) != tree.len() - 1 || (owner.binding == NO_NODE && node_kind(s, tree, root) != parser.Kind.Name && place_reference(&*state, owner.ty) != PlaceReference.Value) {
         return flow_place(s, tree, node, node - 1, use_as, cx, version, flow, state);
     }
     if node_kind(s, tree, root) == parser.Kind.Name {

@@ -26,6 +26,52 @@ fn c_float_literal(w: &mut CWriter, width: u32, value: CheckedFloat) -> Result<v
     return w.put(if width == 32 { "f" } else { "" });
 }
 
+fn c_float_bits_literal(w: &mut CWriter, width: u32, bits: u64) -> Result<void, Problem> {
+    const frac_bits: u32 = if width == 32 { 23 } else { 52 };
+    const bias: i32 = if width == 32 { 127 } else { 1023 };
+    const exp_mask: u64 = if width == 32 { 255 } else { 2047 };
+    const sign_bit: u64 = core.num.assert_exact(u64, 1) << (width - 1);
+    const negative = (bits & sign_bit) != 0;
+    const exp_bits = (bits >> frac_bits) & exp_mask;
+    const frac = bits & ((core.num.assert_exact(u64, 1) << frac_bits) - 1);
+    const suffix = if width == 32 { "f" } else { "" };
+    if exp_bits == exp_mask {
+        if frac == 0 {
+            return w.put(if negative { "-INFINITY" } else { "INFINITY" });
+        } else {}
+        return w.put(if negative { "(-NAN)" } else { "NAN" });
+    } else {}
+    if negative {
+        try w.put("-");
+    } else {}
+    if exp_bits == 0 && frac == 0 {
+        try w.put("0x0p+0");
+        return w.put(suffix);
+    } else {}
+    const hex = "0123456789abcdef";
+    const scaled = if width == 32 { frac << 1 } else { frac };
+    const nibbles: u32 = if width == 32 { 6 } else { 13 };
+    try w.put(if exp_bits == 0 { "0x0." } else { "0x1." });
+    var idx: u32 = 0;
+    while idx < nibbles {
+        const shift = (nibbles - 1 - idx) * 4;
+        const digit = core.num.assert_exact(usize, (scaled >> shift) & 15);
+        try w.put(fragment(hex, digit, digit + 1));
+        idx += 1;
+    }
+    const exp: i32 = if exp_bits == 0 {
+        1 - bias
+    } else {
+        core.num.assert_exact(i32, exp_bits) - bias
+    };
+    if exp < 0 {
+        try w.ids("p-@", core.num.assert_exact(usize, -exp), 0, 0, 0);
+    } else {
+        try w.ids("p+@", core.num.assert_exact(usize, exp), 0, 0, 0);
+    }
+    return w.put(suffix);
+}
+
 fn c_float_operation(
     w: &mut CWriter,
     width: u32,
