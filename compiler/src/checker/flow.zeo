@@ -848,7 +848,7 @@ fn flow_reserve_assignment_place(
     state: &State,
 ) -> Result<usize, Problem> {
     const kind = node_kind(s, tree, place);
-    if kind != parser.Kind.Member && kind != parser.Kind.Index {
+    if kind != parser.Kind.Member && kind != parser.Kind.Index && kind != parser.Kind.Dereference {
         return Result.Ok(0);
     } else {}
     const root = place_root(s, tree, place);
@@ -895,10 +895,20 @@ fn flow_reserve_assignment_place(
         if info.binding == NO_NODE {
             return Result.Ok(0);
         } else {}
-        return match flow_cell(&*flow, version, info.binding) {
-            Option.Some(cell) => flow_project_reserved_loan(flow, cell.loan, field, projection, cx.scope),
-            Option.None => Result.Ok(0),
+        const referent_loan = match flow_cell(&*flow, version, info.binding) {
+            Option.Some(cell) => try flow_project_reserved_loan(flow, cell.loan, field, projection, cx.scope),
+            Option.None => 0,
         };
+        const holder_loan = try flow_loan(
+            flow,
+            FlowLoan.Place(
+                FlowPath { root: FlowRoot.Local(info.binding), field: NO_NODE, projection: NO_NODE, region_slot: NO_NODE, opaque: false },
+                false,
+                0,
+                cx.scope,
+            ),
+        );
+        return flow_union(flow, referent_loan, holder_loan);
     } else {}
     return Result.Ok(0);
 }
@@ -1136,12 +1146,6 @@ fn flow_assign_field(
     };
     if flow_outside(tree, cell.scope, loan, &*flow) {
         return Result.Err(flow_token(s, tree, place, ProblemKind.FlowRebind));
-    }
-    if cx.loop_scope != NO_NODE && !flow_within(tree, cell.scope, cx.loop_scope) {
-        var remaining = tree.len();
-        if !try flow_invariant_origin(s, tree, value, cx.outer_loop, 0, &mut remaining, &*flow, state) {
-            return Result.Err(flow_token(s, tree, place, ProblemKind.Unsupported));
-        }
     }
     const remaining = try flow_remove_slot(flow, cell.loan, index);
     const selected = try flow_slot(flow, index, loan);
@@ -1435,19 +1439,18 @@ fn flow_loop(
     flow: &mut Flow,
     state: &mut State,
 ) -> Result<FlowValue, Problem> {
-    const first = try flow_loop_pass(s, tree, node, cx, version, LoopPass.Initial, flow, state);
-    if !flow_loop_widened(&*flow, first.entry, first.head) {
-        return Result.Ok(first.exit);
+    var pass_result = try flow_loop_pass(s, tree, node, cx, version, LoopPass.Initial, flow, state);
+    var exit = pass_result.exit;
+    var iter: usize = 0;
+    while flow_loop_widened(&*flow, pass_result.entry, pass_result.head) {
+        if iter >= 16 {
+            return Result.Err(flow_token(s, tree, node, ProblemKind.Unsupported));
+        } else {}
+        iter += 1;
+        pass_result = try flow_loop_pass(s, tree, node, cx, pass_result.head, LoopPass.Recheck, flow, state);
+        exit = try flow_join(s, tree, &*state, flow, version, exit, pass_result.exit);
     }
-
-    // A back edge may add origins that were unavailable when the body was
-    // first checked. Replay the ordinary checks from the widened head, then
-    // require that this head already accounts for the next back edges.
-    const replay = try flow_loop_pass(s, tree, node, cx, first.head, LoopPass.Recheck, flow, state);
-    if flow_loop_widened(&*flow, replay.entry, replay.head) {
-        return Result.Err(flow_token(s, tree, node, ProblemKind.Unsupported));
-    }
-    return flow_join(s, tree, &*state, flow, version, first.exit, replay.exit);
+    return Result.Ok(exit);
 }
 
 derive(Eq) enum LoopPass {
@@ -1604,18 +1607,18 @@ fn flow_origins_within(flow: &Flow, loan: usize, incoming: usize) -> bool {
     }
     return match flow_entry_loan(&(*flow).loans, loan) {
         FlowLoan.None => true,
-        FlowLoan.Place(path, _, _, _) => flow_has_origin(flow, incoming, path),
+        FlowLoan.Place(path, exclusive, _, _) => flow_has_origin(flow, incoming, path, exclusive),
         FlowLoan.Join(left, right) => flow_origins_within(flow, left, incoming) && flow_origins_within(flow, right, incoming),
         FlowLoan.Aggregate(inner) => flow_origins_within(flow, inner, incoming),
         FlowLoan.Slot(index, inner) => flow_slot_origins_within(flow, index, inner, incoming),
     };
 }
 
-fn flow_has_origin(flow: &Flow, loan: usize, path: FlowPath) -> bool {
+fn flow_has_origin(flow: &Flow, loan: usize, path: FlowPath, exclusive: bool) -> bool {
     return match flow_entry_loan(&(*flow).loans, loan) {
         FlowLoan.None => false,
-        FlowLoan.Place(other, _, _, _) => other.root == path.root && other.field == path.field && other.projection == path.projection && other.region_slot == path.region_slot,
-        FlowLoan.Join(left, right) => flow_has_origin(flow, left, path) || flow_has_origin(flow, right, path),
+        FlowLoan.Place(other, other_exclusive, _, _) => other_exclusive == exclusive && other.opaque == path.opaque && other.root == path.root && other.field == path.field && other.projection == path.projection && other.region_slot == path.region_slot,
+        FlowLoan.Join(left, right) => flow_has_origin(flow, left, path, exclusive) || flow_has_origin(flow, right, path, exclusive),
         FlowLoan.Aggregate(_) => false,
         FlowLoan.Slot(_, _) => false,
     };
@@ -1668,17 +1671,6 @@ fn flow_loop_join(
                 return Result.Err(flow_token(s, tree, site, ProblemKind.FlowLoopMove));
             } else {}
             return Result.Err(flow_token(s, tree, site, ProblemKind.Unsupported));
-        }
-        if before.loan != after.loan {
-            const ty = flow_info(state, (*flow).floor, name, FlowFactKind.Typed).ty;
-            const stable = match state.shape(ty) {
-                Shape.Text => flow_stable_text(after.loan, flow) && flow_stable_text(before.loan, flow),
-                Shape.Nominal(_, _) => !after.owner && !after.pending && (after.loan == 0 || flow_stable_text(after.loan, flow)) && (before.loan == 0 || flow_stable_text(before.loan, flow)),
-                _ => false,
-            };
-            if !stable {
-                return Result.Err(flow_token(s, tree, site, ProblemKind.Unsupported));
-            }
         }
     }
     return Result.Ok();
