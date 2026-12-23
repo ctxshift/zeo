@@ -47,6 +47,22 @@ extern C fn zdev_foreign_name(header: RawPointer, data: RawPointer, capacity: us
 
 extern C fn zdev_foreign_path(header: RawPointer, data: RawPointer, capacity: usize) -> usize;
 
+extern C fn zdev_foreign_decl_file(header: RawPointer, data: RawPointer, capacity: usize) -> usize;
+
+extern C fn zdev_foreign_decl_location(
+    header: RawPointer,
+    line_out: RawPointer,
+    col_out: RawPointer,
+    offset_out: RawPointer,
+) -> u32;
+
+extern C fn zdev_foreign_param_name(
+    header: RawPointer,
+    index: usize,
+    data: RawPointer,
+    capacity: usize,
+) -> usize;
+
 extern C fn zdev_foreign_arity(header: RawPointer) -> usize;
 
 extern C fn zdev_foreign_type(header: RawPointer, slot: usize) -> u32;
@@ -90,6 +106,10 @@ struct HeaderBinding {
     selection: usize,
     alias: usize,
     symbol: HeaderText,
+    decl_file: HeaderText,
+    decl_line: u32,
+    decl_col: u32,
+    decl_offset: u32,
     first: usize,
     end: usize,
     result: usize,
@@ -99,6 +119,7 @@ struct HeaderBinding {
 struct HeaderType {
     ty: usize,
     spelling: HeaderText,
+    param_name: HeaderText,
 }
 
 resource struct HeaderBindings {
@@ -649,6 +670,28 @@ fn bind_header_function(
         return Result.Err(at_node(s, tree, selection.node, ProblemKind.HeaderType));
     }
     const saved_symbol = try store_header_text(&mut (*state).headers, try header_buffer(&*scratch, name_size));
+    const decl_file_size: usize;
+    var decl_line: u32 = 0;
+    var decl_col: u32 = 0;
+    var decl_offset: u32 = 0;
+    {
+        const out = core.mem.slice_mut(&mut *scratch);
+        // SAFETY: The selected declaration is live and the outputs are bounded.
+        unsafe {
+            decl_file_size = zdev_foreign_decl_file((*header).handle, core.mem.raw_slice_mut(&out), core.mem.len(out));
+            _ = zdev_foreign_decl_location(
+                (*header).handle,
+                core.mem.raw_ref_mut(&mut decl_line),
+                core.mem.raw_ref_mut(&mut decl_col),
+                core.mem.raw_ref_mut(&mut decl_offset),
+            );
+        }
+    }
+    const saved_decl_file = if decl_file_size != 0 {
+        try store_header_text(&mut (*state).headers, try header_buffer(&*scratch, decl_file_size))
+    } else {
+        HeaderText { start: 0, end: 0 }
+    };
     const count: usize;
     // SAFETY: Selection succeeded and the header remains live.
     unsafe {
@@ -670,6 +713,10 @@ fn bind_header_function(
             selection: selection.node,
             alias: selection.alias,
             symbol: saved_symbol,
+            decl_file: saved_decl_file,
+            decl_line,
+            decl_col,
+            decl_offset,
             first: first_type,
             end: first_type + count + 1,
             result: return_type,
@@ -704,7 +751,21 @@ fn save_header_type(
         return Result.Err(checked_invariant());
     }
     const spelling = try store_header_text(&mut (*state).headers, try header_buffer(&*scratch, count));
-    return push::<HeaderType>(&mut (*state).headers.types, HeaderType { ty, spelling });
+    var param_name = HeaderText { start: 0, end: 0 };
+    if slot != 0 {
+        const pname_size: usize;
+        {
+            const out = core.mem.slice_mut(&mut *scratch);
+            // SAFETY: slot - 1 is within the selected declaration's parameter count.
+            unsafe {
+                pname_size = zdev_foreign_param_name((*header).handle, slot - 1, core.mem.raw_slice_mut(&out), core.mem.len(out));
+            }
+        }
+        if pname_size != 0 {
+            param_name = try store_header_text(&mut (*state).headers, try header_buffer(&*scratch, pname_size));
+        } else {}
+    } else {}
+    return push::<HeaderType>(&mut (*state).headers.types, HeaderType { ty, spelling, param_name });
 }
 
 fn header_callback_type(

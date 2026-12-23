@@ -103,29 +103,42 @@ fn check_input(
     }
     var state = try state(heap, input.program, target, limits, move inputs);
     defer release(move state);
-    state.proof = proof_mode(mode);
+    return run_check_body(input, tree, heap, mode, format, &mut state, inspection, graph);
+}
+
+fn run_check_body(
+    input: CheckInput,
+    tree: &parser.Tree,
+    heap: &HeapAllocator,
+    mode: Mode,
+    format: diagnostic.Format,
+    state: &mut State,
+    inspection: Inspection,
+    graph: &mut strings.StringBuilder,
+) -> Result<bool, Problem> {
+    (*state).proof = proof_mode(mode);
     var buffer = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move buffer);
     var message = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move message);
     var batch = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move batch);
-    if tree.file_count() == 0 && !input.analysis {
-        const imports = try loose_import_failures(input, tree, heap, mode, format, &state, &mut message, &mut batch);
+    if tree.file_count() == 0 {
+        const imports = try loose_import_failures(input, tree, heap, mode, format, &*state, &mut message, &mut batch);
         if imports != 0 {
             try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
             return Result.Ok(false);
         }
     }
-    match collect_headers(input, tree, heap, &mut state) {
+    match collect_headers(input, tree, heap, &mut *state) {
         Result.Ok => {},
         Result.Err(issue) => {
-            try report_issue(input, tree, heap, format, &state, issue, &mut message, &mut batch, 0);
+            try report_issue(input, tree, heap, format, &*state, issue, &mut message, &mut batch, 0);
             try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
             return Result.Ok(false);
         },
     }
-    var failures = try report_hidden_bindings(input, tree, heap, format, &state, &mut message, &mut batch);
+    var failures = try report_hidden_bindings(input, tree, heap, format, &*state, &mut message, &mut batch);
     if failures != 0 {
         try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
         return Result.Ok(false);
@@ -152,12 +165,12 @@ fn check_input(
     // Loose generic declarations have no concrete ABI until a caller supplies
     // their type arguments. Reuse the package instance walk for code generation.
     const specialize = mode == Mode.Checked && tree.file_count() == 0 && requires_generic_expansion(s, tree);
-    state.inspect_graph = inspection == Inspection.Graph;
-    state.record_evidence = package_inventory || closed || specialize;
+    (*state).inspect_graph = inspection == Inspection.Graph;
+    (*state).record_evidence = package_inventory || closed || specialize;
     const root = tree.len() - 1;
-    match constant_problem(s, tree, root, &mut state) {
+    match constant_problem(s, tree, root, &mut *state) {
         Option.Some(issue) => {
-            try report_issue(input, tree, heap, format, &state, issue, &mut message, &mut batch, 0);
+            try report_issue(input, tree, heap, format, &*state, issue, &mut message, &mut batch, 0);
             try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
             return Result.Ok(false);
         },
@@ -167,7 +180,7 @@ fn check_input(
     if requires_generic_expansion(s, tree) {
         match expansion_callable_conflict(s, tree, root) {
             Option.Some(issue) => {
-                try report_issue(input, tree, heap, format, &state, issue, &mut message, &mut batch, 0);
+                try report_issue(input, tree, heap, format, &*state, issue, &mut message, &mut batch, 0);
                 try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
                 return Result.Ok(false);
             },
@@ -179,7 +192,7 @@ fn check_input(
     while declaration_node != root && failures < MAX_CHECK_DIAGNOSTICS {
         match duplicate_callable(s, tree, root, declaration_node) {
             Option.Some(issue) => {
-                try report_issue(input, tree, heap, format, &state, issue, &mut message, &mut batch, failures);
+                try report_issue(input, tree, heap, format, &*state, issue, &mut message, &mut batch, failures);
                 failures = failures + 1;
             },
             Option.None => {
@@ -191,27 +204,27 @@ fn check_input(
         try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
         return Result.Ok(false);
     }
-    match interface_expansion_problem(s, tree, root, &mut state) {
+    match interface_expansion_problem(s, tree, root, &mut *state) {
         Option.Some(issue) => {
-            try report_issue(input, tree, heap, format, &state, issue, &mut message, &mut batch, 0);
+            try report_issue(input, tree, heap, format, &*state, issue, &mut message, &mut batch, 0);
             try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
             return Result.Ok(false);
         },
         Option.None => {
         },
     }
-    match default_rewrite_problem(s, tree, root, &mut state) {
+    match default_rewrite_problem(s, tree, root, &mut *state) {
         Option.Some(issue) => {
-            try report_issue(input, tree, heap, format, &state, issue, &mut message, &mut batch, 0);
+            try report_issue(input, tree, heap, format, &*state, issue, &mut message, &mut batch, 0);
             try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
             return Result.Ok(false);
         },
         Option.None => {
         },
     }
-    match template_aggregate_problem(s, tree, root, &mut state) {
+    match template_aggregate_problem(s, tree, root, &mut *state) {
         Option.Some(issue) => {
-            try report_issue(input, tree, heap, format, &state, issue, &mut message, &mut batch, 0);
+            try report_issue(input, tree, heap, format, &*state, issue, &mut message, &mut batch, 0);
             try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
             return Result.Ok(false);
         },
@@ -219,40 +232,40 @@ fn check_input(
         },
     }
     if has_template_method_collisions(s, tree, root) {
-        match template_rewrite_problem(s, tree, root, &mut state) {
-            Option.Some(issue) => try report_issue(input, tree, heap, format, &state, issue, &mut message, &mut batch, 0),
-            Option.None => try report_template_collisions(input, tree, heap, format, &mut state, &mut message, &mut batch),
+        match template_rewrite_problem(s, tree, root, &mut *state) {
+            Option.Some(issue) => try report_issue(input, tree, heap, format, &*state, issue, &mut message, &mut batch, 0),
+            Option.None => try report_template_collisions(input, tree, heap, format, &mut *state, &mut message, &mut batch),
         }
         try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
         return Result.Ok(false);
     }
-    match generic_rewrite_problem(s, tree, root, &mut state) {
+    match generic_rewrite_problem(s, tree, root, &mut *state) {
         Option.Some(issue) => {
-            try report_issue(input, tree, heap, format, &state, issue, &mut message, &mut batch, 0);
+            try report_issue(input, tree, heap, format, &*state, issue, &mut message, &mut batch, 0);
             try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
             return Result.Ok(false);
         },
         Option.None => {
         },
     }
-    match declaration_problem(s, tree, root, &mut state) {
+    match declaration_problem(s, tree, root, &mut *state) {
         Option.Some(issue) => {
-            try report_issue(input, tree, heap, format, &state, issue, &mut message, &mut batch, 0);
+            try report_issue(input, tree, heap, format, &*state, issue, &mut message, &mut batch, 0);
             try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
             return Result.Ok(false);
         },
         Option.None => {
         },
     }
-    failures = try signature_diagnostics(input, tree, heap, format, &mut state, &mut message, &mut batch);
+    failures = try signature_diagnostics(input, tree, heap, format, &mut *state, &mut message, &mut batch);
     if failures != 0 {
         try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
         return Result.Ok(false);
     }
-    const rows = vectors.len::<Row>(&state.rows);
-    failures = try report_expansion_bodies(input, tree, heap, mode, format, &mut state, &mut message, &mut batch);
-    restore::<Row>(&mut state.rows, rows);
-    restore::<Row>(&mut state.evaluation_jobs, 0);
+    const rows = vectors.len::<Row>(&(*state).rows);
+    failures = try report_expansion_bodies(input, tree, heap, mode, format, &mut *state, &mut message, &mut batch);
+    restore::<Row>(&mut (*state).rows, rows);
+    restore::<Row>(&mut (*state).evaluation_jobs, 0);
     if failures != 0 && !package_inventory {
         try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
         return Result.Ok(false);
@@ -260,7 +273,7 @@ fn check_input(
     var first_unsupported: Option<Problem> = if closed {
         Option.None()
     } else {
-        state.unsupported_instance
+        (*state).unsupported_instance
     };
     const expansion_failed = failures != 0;
     var node = first_child(s, tree, root);
@@ -272,8 +285,8 @@ fn check_input(
             node = next_child(s, tree, root, node);
             continue;
         }
-        const scope = vectors.len::<Row>(&state.rows);
-        const jobs = vectors.len::<Row>(&state.evaluation_jobs);
+        const scope = vectors.len::<Row>(&(*state).rows);
+        const jobs = vectors.len::<Row>(&(*state).evaluation_jobs);
         const kind = node_kind(s, tree, node);
         const test = kind == parser.Kind.Test && checks_named_tests(input, mode) && test_selected(input, node);
         if kind == parser.Kind.Test && !test {
@@ -281,37 +294,37 @@ fn check_input(
             continue;
         }
         const proof_template = proof_mode(mode) && kind == parser.Kind.Function && has_type_parameters(s, tree, node);
-        if state.proof { state.proof_owner = if proof_template { NO_NODE } else { node }; }
-        state.lower = (mode == Mode.Checked && tree.file_count() == 0 && !wasm_library && !specialize) || (proof_mode(mode) && !proof_template);
+        if (*state).proof { (*state).proof_owner = if proof_template { NO_NODE } else { node }; }
+        (*state).lower = (mode == Mode.Checked && tree.file_count() == 0 && !wasm_library && !specialize) || (proof_mode(mode) && !proof_template);
         if proof_template {
-            remember_lowering_problem(&mut state, at_node(s, tree, node, ProblemKind.LoweringUnsupported));
+            remember_lowering_problem(&mut *state, at_node(s, tree, node, ProblemKind.LoweringUnsupported));
         }
         if test && !emission_tests(input) {
-            state.lower = false;
+            (*state).lower = false;
         }
-        if mode == Mode.Checked && state.lower && !test && kind != parser.Kind.Function && kind != parser.Kind.Constant && kind != parser.Kind.Static && kind != parser.Kind.Struct && kind != parser.Kind.Enum && kind != parser.Kind.Law &&
+        if mode == Mode.Checked && (*state).lower && !test && kind != parser.Kind.Function && kind != parser.Kind.Constant && kind != parser.Kind.Static && kind != parser.Kind.Struct && kind != parser.Kind.Enum && kind != parser.Kind.Law &&
             kind != parser.Kind.Import && kind != parser.Kind.CImport && kind != parser.Kind.CppImport {
-            remember_lowering_problem(&mut state, at_node(s, tree, node, ProblemKind.LoweringUnsupported));
+            remember_lowering_problem(&mut *state, at_node(s, tree, node, ProblemKind.LoweringUnsupported));
         }
-        const checked = if state.record_evidence && kind == parser.Kind.Implementation {
-            package_methods(input, tree, node, package_inventory, &mut state, &mut buffer)
+        const checked = if (*state).record_evidence && kind == parser.Kind.Implementation {
+            package_methods(input, tree, node, package_inventory, &mut *state, &mut buffer)
         } else if test {
-            check_named_test(s, tree, node, &mut state)
+            check_named_test(s, tree, node, &mut *state)
         } else if (mode == Mode.Analyze || mode == Mode.Proof) && kind == parser.Kind.Law {
-            check_law(s, tree, node, &mut state)
+            check_law(s, tree, node, &mut *state)
         } else if kind == parser.Kind.Law {
             Result.Ok()
-        } else if state.proof && tree.file_count() == 0 && kind == parser.Kind.Import {
-            check_loose_proof_import(s, tree, node, heap, &mut state)
+        } else if (*state).proof && tree.file_count() == 0 && kind == parser.Kind.Import {
+            check_loose_proof_import(s, tree, node, heap, &mut *state)
         } else {
-            declaration(s, tree, node, &mut state)
+            declaration(s, tree, node, &mut *state)
         };
-        state.lower = false;
+        (*state).lower = false;
         match checked {
             Result.Ok => {
-                if state.record_evidence && (test || (kind == parser.Kind.Function && !has_type_parameters(s, tree, node))) {
-                    try retain_instance(node, END, Option.None(), &mut state);
-                    try retain_calls(node, END, scope, &mut state);
+                if (*state).record_evidence && (test || (kind == parser.Kind.Function && !has_type_parameters(s, tree, node))) {
+                    try retain_instance(node, END, Option.None(), &mut *state);
+                    try retain_calls(node, END, scope, &mut *state);
                     if package_inventory && c_import(s, tree, node) {
                         try inventory_site(input, tree, node, "c-import", &mut buffer);
                         try add(&mut buffer, "\tC\t");
@@ -339,10 +352,10 @@ fn check_input(
                 }
             },
             Result.Err(problem) => {
-                restore::<Row>(&mut state.rows, scope);
-                restore::<Row>(&mut state.evaluation_jobs, jobs);
-                if state.record_evidence && kind == parser.Kind.Function && !has_type_parameters(s, tree, node) {
-                    try retain_instance(node, END, Option.Some(problem), &mut state);
+                restore::<Row>(&mut (*state).rows, scope);
+                restore::<Row>(&mut (*state).evaluation_jobs, jobs);
+                if (*state).record_evidence && kind == parser.Kind.Function && !has_type_parameters(s, tree, node) {
+                    try retain_instance(node, END, Option.Some(problem), &mut *state);
                 }
                 if package_inventory {
                     try inventory_problem(input, tree, node, problem, &mut buffer);
@@ -352,7 +365,7 @@ fn check_input(
                         try disposition(input, tree, node, "rejected", &mut buffer);
                     }
                     if !expansion_failed && failures < MAX_CHECK_DIAGNOSTICS {
-                        try report_issue(input, tree, heap, format, &state, problem, &mut message, &mut batch, failures);
+                        try report_issue(input, tree, heap, format, &*state, problem, &mut message, &mut batch, failures);
                         failures = failures + 1;
                     }
                     if !package_inventory && (problem.kind == ProblemKind.Recursive || problem.kind == ProblemKind.DuplicateType || problem.kind == ProblemKind.AggregateStorage) {
@@ -382,7 +395,7 @@ fn check_input(
                         Option.None if specialize && !closed => top_named(s, tree, first_child(s, tree, root), parser.Kind.Function, "main"),
                         Option.None => root,
                     };
-                    first_unsupported = try check_package_closure(input, tree, main, mode, heap, &mut state, &mut buffer);
+                    first_unsupported = try check_package_closure(input, tree, main, mode, heap, &mut *state, &mut buffer);
                 }
             },
             Option.Some(_) => {
@@ -390,13 +403,13 @@ fn check_input(
         }
     }
     if package_inventory {
-        try write_package_evidence(input, tree, &state, &mut buffer);
+        try write_package_evidence(input, tree, &*state, &mut buffer);
         try write(&buffer);
     }
     if failures == 0 {
         match first_unsupported {
             Option.Some(issue) => {
-                try report_issue(input, tree, heap, format, &state, issue, &mut message, &mut batch, 0);
+                try report_issue(input, tree, heap, format, &*state, issue, &mut message, &mut batch, 0);
                 failures = 1;
             },
             Option.None => {
@@ -407,63 +420,63 @@ fn check_input(
         try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
         return Result.Ok(false);
     }
-    state.proof_owner = NO_NODE;
-    match run_comptime_jobs(s, tree, mode == Mode.Checked, &mut state) {
+    (*state).proof_owner = NO_NODE;
+    match run_comptime_jobs(s, tree, mode == Mode.Checked, &mut *state) {
         Result.Ok => {
         },
         Result.Err(issue) => {
-            try report_issue(input, tree, heap, format, &state, issue, &mut message, &mut batch, 0);
+            try report_issue(input, tree, heap, format, &*state, issue, &mut message, &mut batch, 0);
             try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
             return Result.Ok(false);
         },
     }
-    if state.inspect_graph {
-        try write_check_graph(input, tree, &state, heap, graph);
+    if (*state).inspect_graph {
+        try write_check_graph(input, tree, &*state, heap, graph);
     }
     if proof_mode(mode) {
-        try write_proof_program(input, tree, &state, heap, &mut buffer);
+        try write_proof_program(input, tree, &*state, heap, &mut buffer);
         try write(&buffer);
         return Result.Ok(true);
     }
     if mode == Mode.Checked {
         if tree.file_count() != 0 && !closed {
-            remember_lowering_problem(&mut state, at_node(s, tree, root, ProblemKind.LoweringUnsupported));
+            remember_lowering_problem(&mut *state, at_node(s, tree, root, ProblemKind.LoweringUnsupported));
         }
-        match state.lowering_problem {
+        match (*state).lowering_problem {
             Option.Some(issue) => {
                 const problem = direct_wasm_lowering_problem(input, issue);
-                try report_issue(input, tree, heap, format, &state, problem, &mut message, &mut batch, 0);
+                try report_issue(input, tree, heap, format, &*state, problem, &mut message, &mut batch, 0);
                 try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
                 return Result.Ok(false);
             },
             Option.None => {
-                try lower_header_functions(tree, &mut state);
-                match collect_checked_layouts(s, tree, &mut state) {
+                try lower_header_functions(tree, &mut *state);
+                match collect_checked_layouts(s, tree, &mut *state) {
                     Result.Ok => {
                     },
                     Result.Err(issue) => {
-                        try report_issue(input, tree, heap, format, &state, issue, &mut message, &mut batch, 0);
+                        try report_issue(input, tree, heap, format, &*state, issue, &mut message, &mut batch, 0);
                         try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
                         return Result.Ok(false);
                     },
                 }
                 match input.output {
                     Option.Some(output) => {
-                        const emitted = emit_build_output(input, tree, &state, heap, output);
+                        const emitted = emit_build_output(input, tree, &*state, heap, output);
                         match emitted {
                             Result.Ok => {},
                             Result.Err(issue) => {
                                 if !wasm_problem_with_span(issue) {
                                     return Result.Err(issue);
                                 }
-                                try report_issue(input, tree, heap, format, &state, issue, &mut message, &mut batch, 0);
+                                try report_issue(input, tree, heap, format, &*state, issue, &mut message, &mut batch, 0);
                                 try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
                                 return Result.Ok(false);
                             },
                         }
                     },
                     Option.None => {
-                        try write_checked_program(input, tree, &state, &mut buffer);
+                        try write_checked_program(input, tree, &*state, &mut buffer);
                         try write(&buffer);
                     },
                 }
@@ -472,7 +485,7 @@ fn check_input(
         }
     }
     if mode == Mode.Folds {
-        try write_folds(s, tree, &state, heap, &mut buffer);
+        try write_folds(s, tree, &*state, heap, &mut buffer);
     } else if mode != Mode.Check && mode != Mode.Analyze {
         if package_inventory {
             return Result.Ok(true);
@@ -486,8 +499,8 @@ fn check_input(
             },
             Result.Err(_) => return Result.Err(storage(AllocError.OutOfMemory)),
         }
-        for index in 0..vectors.len::<Row>(&state.rows) {
-            try write_row(s, tree, &state, *vectors.get::<Row>(&state.rows, index), &mut buffer);
+        for index in 0..vectors.len::<Row>(&(*state).rows) {
+            try write_row(s, tree, &*state, *vectors.get::<Row>(&(*state).rows, index), &mut buffer);
         }
     }
     return Result.Ok(true);

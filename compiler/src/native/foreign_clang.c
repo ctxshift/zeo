@@ -71,6 +71,8 @@ extern uint32_t zdev_source_identity(uint8_t *path, uintptr_t length, uint8_t *o
     X(Cursor, getOverloadedDecl, (Cursor, unsigned)) \
     X(Cursor, getCursorDefinition, (Cursor)) \
     X(Cursor, Cursor_getArgument, (Cursor, unsigned)) \
+    X(SourceLocation, getCursorLocation, (Cursor)) \
+    X(void, getSpellingLocation, (SourceLocation, void **, unsigned *, unsigned *, unsigned *)) \
     X(int, Cursor_isNull, (Cursor)) \
     X(Cursor, getNullCursor, (void)) \
     X(unsigned, isFunctionTypeVariadic, (Type)) \
@@ -1355,6 +1357,54 @@ uintptr_t zdev_foreign_name(uint8_t *opaque, uint8_t *out, uintptr_t capacity) {
 uintptr_t zdev_foreign_path(uint8_t *opaque, uint8_t *out, uintptr_t capacity) {
     Header *header = (Header *)opaque;
     return copy_output(header->path, out, capacity);
+}
+
+uintptr_t zdev_foreign_decl_file(uint8_t *opaque, uint8_t *out, uintptr_t capacity) {
+    Header *header = (Header *)opaque;
+    const Api *api = &header->api;
+    void *file = NULL;
+    unsigned line = 0, col = 0, offset = 0;
+    api->getSpellingLocation(api->getCursorLocation(header->declaration), &file, &line, &col, &offset);
+    if (!file) return copy_output(header->path, out, capacity);
+    String name_str = api->getFileName(file);
+    const char *name = api->getCString(name_str);
+    uintptr_t length = 0;
+    if (name && *name) {
+        char *resolved = absolute_path(name);
+        if (resolved) {
+            length = copy_output(resolved, out, capacity);
+            free(resolved);
+        } else {
+            length = copy_output(name, out, capacity);
+        }
+    } else {
+        length = copy_output(header->path, out, capacity);
+    }
+    api->disposeString(name_str);
+    return length;
+}
+
+uint32_t zdev_foreign_decl_location(uint8_t *opaque, uint32_t *line_out, uint32_t *col_out, uint32_t *offset_out) {
+    Header *header = (Header *)opaque;
+    const Api *api = &header->api;
+    void *file = NULL;
+    unsigned line = 0, col = 0, offset = 0;
+    api->getSpellingLocation(api->getCursorLocation(header->declaration), &file, &line, &col, &offset);
+    if (line_out) *line_out = (uint32_t)line;
+    if (col_out) *col_out = (uint32_t)col;
+    if (offset_out) *offset_out = (uint32_t)offset;
+    return file != NULL ? 1u : 0u;
+}
+
+uintptr_t zdev_foreign_param_name(uint8_t *opaque, uintptr_t index, uint8_t *out, uintptr_t capacity) {
+    Header *header = (Header *)opaque;
+    const Api *api = &header->api;
+    Cursor arg = api->Cursor_getArgument(header->declaration, (unsigned)index);
+    if (cursor_missing(api, arg)) return 0;
+    String spelling = api->getCursorSpelling(arg);
+    uintptr_t length = copy_output(api->getCString(spelling), out, capacity);
+    api->disposeString(spelling);
+    return length;
 }
 
 uintptr_t zdev_foreign_spelling(uint8_t *opaque, uintptr_t slot, uint8_t *out, uintptr_t capacity) {

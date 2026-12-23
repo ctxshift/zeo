@@ -277,16 +277,104 @@ fn join_path(output: &mut strings.StringBuilder, base: Text, path: Text) -> Resu
     return append(output, path);
 }
 
+struct ComptimeInputEntry {
+    name: lexer.Span,
+    file: lexer.Span,
+}
+
+struct ProjectConfig {
+    root: lexer.Span,
+    target: lexer.Span,
+    cache: lexer.Span,
+    manifest_relative_cache: bool,
+    manifest: lexer.Span,
+    pointer_bits: u32,
+    comptime_steps: u64,
+    comptime_memory: u64,
+    comptime_ms: u64,
+    inputs_start: usize,
+    inputs_end: usize,
+}
+
+fn path_trim_slash(path: Text) -> Text {
+    const len = length(path);
+    if len > 1 && core.text.bytes(path)[len - 1] == b'/' {
+        return match part(path, 0, len - 1) {
+            Result.Ok(value) => value,
+            Result.Err(_) => path,
+        };
+    } else {}
+    return path;
+}
+
+fn path_within_dir(path: Text, dir: Text) -> bool {
+    const root = path_trim_slash(dir);
+    const rlen = length(root);
+    if rlen == 0 {
+        return false;
+    } else {}
+    if resolver.same_source_path(path, root) {
+        return true;
+    } else {}
+    if length(path) <= rlen {
+        return false;
+    } else {}
+    const pbytes = core.text.bytes(path);
+    if rlen == 1 && core.text.bytes(root)[0] == b'/' {
+        return pbytes[0] == b'/';
+    } else {}
+    if pbytes[rlen] != b'/' {
+        return false;
+    } else {}
+    return match part(path, 0, rlen) {
+        Result.Ok(prefix) => resolver.same_source_path(prefix, root),
+        Result.Err(_) => false,
+    };
+}
+
+fn project_root_for_path<'a>(state: &'a Server, path: Text) -> Result<Text<'a>, Failure> {
+    var best = lexer.Span { start: 0, end: 0 };
+    var best_len: usize = 0;
+    for index in 0..vectors.len::<lexer.Span>(&(*state).roots) {
+        const span = *vectors.get::<lexer.Span>(&(*state).roots, index);
+        const root = try stored(&(*state).settings, span);
+        if path_within_dir(path, root) && length(root) > best_len {
+            best = span;
+            best_len = length(root);
+        } else {}
+    }
+    if best_len == 0 {
+        return Result.Ok("");
+    } else {}
+    return stored(&(*state).settings, best);
+}
+
+fn project_config_for_path(state: &Server, path: Text) -> Result<ProjectConfig, Failure> {
+    var best = (*state).default_config;
+    var best_len: usize = 0;
+    for index in 0..vectors.len::<ProjectConfig>(&(*state).projects) {
+        const cfg = *vectors.get::<ProjectConfig>(&(*state).projects, index);
+        const root = try stored(&(*state).settings, cfg.root);
+        if path_within_dir(path, root) && length(root) > best_len {
+            best = cfg;
+            best_len = length(root);
+        } else {}
+    }
+    return Result.Ok(best);
+}
+
 fn project_manifest(state: &Server, path: Text, output: &mut strings.StringBuilder) -> Result<void, Failure> {
     strings.clear(output);
     if core.bytes.starts_with(core.text.bytes(path), b"untitled:") {
         return Result.Ok();
     }
-    const explicit = try stored(&(*state).settings, (*state).manifest);
+    const cfg = try project_config_for_path(state, path);
+    const explicit = try stored(&(*state).settings, cfg.manifest);
     if length(explicit) != 0 {
         return append(output, explicit);
     }
-    return manifest_path(path, output);
+    const root = try project_root_for_path(state, path);
+    return manifest_path_bounded(path, root, output);
 }
 
 fn refresh_projects(heap: &HeapAllocator, state: &mut Server) -> Result<void, Failure> {
@@ -305,7 +393,7 @@ fn refresh_projects(heap: &HeapAllocator, state: &mut Server) -> Result<void, Fa
         }
     }
     if changed {
-        // The old and new packages can each contain open siblings.
+        (*state).diagnostics_pending = true;
         for index in 0..vectors.len::<Document>(&(*state).documents) {
             (*vectors.get_mut::<Document>(&mut (*state).documents, index)).dirty = true;
         }
@@ -313,22 +401,27 @@ fn refresh_projects(heap: &HeapAllocator, state: &mut Server) -> Result<void, Fa
     return Result.Ok();
 }
 
-fn manifest_path(path: Text, output: &mut strings.StringBuilder) -> Result<void, Failure> {
+fn manifest_path_bounded(path: Text, root: Text, output: &mut strings.StringBuilder) -> Result<void, Failure> {
     if core.bytes.starts_with(core.text.bytes(path), b"untitled:") {
         return Result.Ok();
     }
+    const trimmed_root = path_trim_slash(root);
     var end = length(path);
     const bytes = core.text.bytes(path);
     while end != 0 {
         end -= 1;
         if bytes[end] != b'/' { continue; }
+        const dir = try part(path, 0, end + 1);
         strings.clear(output);
-        try append(output, try part(path, 0, end + 1));
+        try append(output, dir);
         try append(output, "package.toml");
         match file.metadata(try strings.view(&*output).map_err(invalid)) {
             Result.Ok(meta) if meta.kind == file.EntryKind.File => return Result.Ok(),
             _ => {},
         }
+        if length(trimmed_root) != 0 && resolver.same_source_path(path_trim_slash(dir), trimmed_root) {
+            break;
+        } else {}
     }
     strings.clear(output);
     return Result.Ok();

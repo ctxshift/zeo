@@ -78,7 +78,57 @@ pub struct ResolvedBinding {
     pub file_private: bool,
 }
 
+pub struct PackageNamespaceInfo<'a> {
+    pub name: Text<'a>,
+    pub namespace: Text<'a>,
+    pub directory: Text<'a>,
+    pub source_root: Text<'a>,
+    pub is_builtin_library: bool,
+}
+
 impl Program {
+    pub fn file_editable(self: &Self, index: usize) -> bool {
+        const file = *vectors.get::<Source>(&(*self).modules.files, index);
+        const module = *vectors.get::<Module>(&(*self).modules.modules, file.module);
+        const package = *vectors.get::<Package>(&(*self).graph.entries, module.package);
+        return package.editable;
+    }
+
+    pub fn package_namespace_dir<'a>(self: &'a Self, file_index: usize, alias: Text) -> Option<PackageNamespaceInfo<'a>> {
+        const file = *vectors.get::<Source>(&(*self).modules.files, file_index);
+        const module = *vectors.get::<Module>(&(*self).modules.modules, file.module);
+        const owner = module.package;
+        var found: Option<usize> = Option.None();
+        for index in 0..vectors.len::<Edge>(&(*self).graph.edges) {
+            const edge = *vectors.get::<Edge>(&(*self).graph.edges, index);
+            if edge.owner == owner && same(get(&(*self).pool, edge.alias), alias) {
+                found = Option.Some(edge.child);
+                break;
+            } else {}
+        }
+        const target_pkg = match found {
+            Option.Some(child) => child,
+            Option.None => {
+                const own = *vectors.get::<Package>(&(*self).graph.entries, owner);
+                if length(alias) != 0 && same(get(&(*self).pool, own.namespace), alias) {
+                    owner
+                } else {
+                    return Option.None();
+                }
+            },
+        };
+        const package = *vectors.get::<Package>(&(*self).graph.entries, target_pkg);
+        const pkg_name = get(&(*self).pool, package.name);
+        const is_lib = same(pkg_name, "zeo-core") || same(pkg_name, "zeo-std");
+        return Option.Some(PackageNamespaceInfo {
+            name: pkg_name,
+            namespace: get(&(*self).pool, package.namespace),
+            directory: get(&(*self).pool, package.directory),
+            source_root: get(&(*self).pool, package.source_root),
+            is_builtin_library: is_lib,
+        });
+    }
+
     pub fn source_count(self: &Self) -> usize {
         return vectors.len::<Source>(&(*self).modules.files);
     }
@@ -224,6 +274,16 @@ pub fn resolve_check_directory<'a>(path: Text, format: diagnostic.Format, heap: 
 }
 
 pub fn resolve_loose_file<'a>(path: Text, format: diagnostic.Format, heap: &'a HeapAllocator) -> Result<Program<'a>, Error> {
+    return resolve_loose_file_inner(path, format, Option.None(), HiddenFunctions.Reject, heap);
+}
+
+pub fn resolve_loose_file_overlays<'a>(path: Text, format: diagnostic.Format, overlays: &Overlays, heap: &'a HeapAllocator) -> Result<Program<'a>, Error> {
+    return resolve_loose_file_inner(path, format, Option.Some(overlays), HiddenFunctions.Retain, heap);
+}
+
+fn resolve_loose_file_inner<'a>(
+    path: Text, format: diagnostic.Format, overlays: Option<&Overlays>, visibility: HiddenFunctions, heap: &'a HeapAllocator,
+) -> Result<Program<'a>, Error> {
     var parent: Text = ".";
     var basename = path;
     const pbytes = core.text.bytes(path);
@@ -251,6 +311,7 @@ pub fn resolve_loose_file<'a>(path: Text, format: diagnostic.Format, heap: &'a H
     errdefer release_packages(move graph);
     var state = try modules(heap, Option.Some(format));
     errdefer release_modules(move state);
+    try copy_overlays(&mut state.overlays, overlays);
     var selected = try vectors.heap::<Target>(heap, 0).map_err(storage);
     errdefer vectors.release::<Target>(move selected);
     const empty = try put(&mut pool, "");
@@ -280,7 +341,7 @@ pub fn resolve_loose_file<'a>(path: Text, format: diagnostic.Format, heap: &'a H
     const selection = Selection { mode: Mode.CheckProduction, target: "", units: false, inline_laws: false, check_tests: false };
     try load_imports(&graph, heap, selection, root_req, 0, 0, 1, &mut state, &mut pool);
     (*vectors.get_mut::<Module>(&mut state.modules, 0)).active = false;
-    try bind_references(&graph, &mut state, &pool, HiddenFunctions.Reject, heap);
+    try bind_references(&graph, &mut state, &pool, visibility, heap);
     return Result.Ok(Program { pool: move pool, graph: move graph, modules: move state, selected: move selected, mode: Mode.CheckProduction });
 }
 

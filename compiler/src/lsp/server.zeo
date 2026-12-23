@@ -10,9 +10,9 @@ use resolver;
 use std.console;
 use std.process;
 
-const CAPABILITIES: Text = "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,\"change\":2},\"documentSymbolProvider\":true,\"definitionProvider\":true,\"codeActionProvider\":true,\"documentFormattingProvider\":true,\"semanticTokensProvider\":{\"full\":true,\"legend\":{\"tokenTypes\":[\"keyword\",\"string\",\"number\",\"variable\"],\"tokenModifiers\":[]}}},\"serverInfo\":{\"name\":\"zeo-lsp\",\"version\":\"";
+const CAPABILITIES: Text = "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":{\"openClose\":true,\"change\":2,\"save\":{\"includeText\":false}},\"hoverProvider\":true,\"definitionProvider\":true,\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"],\"retriggerCharacters\":[\",\"]},\"documentSymbolProvider\":true,\"workspaceSymbolProvider\":true,\"codeActionProvider\":{\"codeActionKinds\":[\"quickfix\"]},\"documentFormattingProvider\":true,\"semanticTokensProvider\":{\"full\":true,\"legend\":{\"tokenTypes\":[\"keyword\",\"string\",\"number\",\"variable\"],\"tokenModifiers\":[]}},\"workspace\":{\"workspaceFolders\":{\"supported\":true,\"changeNotifications\":true}}},\"serverInfo\":{\"name\":\"zeo-lsp\",\"version\":\"";
 
-derive(Eq) enum Method { Symbols, Definition, CodeAction, Format, Tokens }
+derive(Eq) enum Method { Symbols, WorkspaceSymbols, Definition, Hover, SignatureHelp, CodeAction, Format, Tokens }
 derive(Eq) enum Status { Ready, Stale, Cancelled }
 derive(Eq) enum Phase { Starting, Running, ShuttingDown, Shutdown }
 derive(Eq) enum Input { Available, Waiting, Closed }
@@ -34,13 +34,33 @@ resource struct Server {
     ids: strings.StringBuilder,
     next_job: usize,
     settings: strings.StringBuilder,
-    target: lexer.Span,
-    cache: lexer.Span,
-    manifest_relative_cache: bool,
-    manifest: lexer.Span,
+    roots: vectors.Vec<lexer.Span>,
+    projects: vectors.Vec<ProjectConfig>,
+    comptime_inputs: vectors.Vec<ComptimeInputEntry>,
+    default_config: ProjectConfig,
+    published_uris: vectors.Vec<lexer.Span>,
+    published_text: strings.StringBuilder,
+    diagnostics_pending: bool,
     shutdown_id: lexer.Span,
-    check_target: checker.Target,
     mode: resolver.Mode,
+}
+
+fn default_project_config() -> ProjectConfig {
+    const empty = lexer.Span { start: 0, end: 0 };
+    const limits = checker.default_limits();
+    return ProjectConfig {
+        root: empty,
+        target: empty,
+        cache: empty,
+        manifest_relative_cache: false,
+        manifest: empty,
+        pointer_bits: checker.host_target().bits,
+        comptime_steps: limits.steps,
+        comptime_memory: limits.memory,
+        comptime_ms: limits.milliseconds,
+        inputs_start: 0,
+        inputs_end: 0,
+    };
 }
 
 fn server(heap: &HeapAllocator) -> Result<Server, Failure> {
@@ -53,12 +73,24 @@ fn server(heap: &HeapAllocator) -> Result<Server, Failure> {
     const ids = try strings.heap(heap, 0).map_err(storage);
     errdefer strings.release(move ids);
     const settings = try strings.heap(heap, 0).map_err(storage);
+    errdefer strings.release(move settings);
+    const roots = try vectors.heap::<lexer.Span>(heap, 0).map_err(storage);
+    errdefer vectors.release::<lexer.Span>(move roots);
+    const projects = try vectors.heap::<ProjectConfig>(heap, 0).map_err(storage);
+    errdefer vectors.release::<ProjectConfig>(move projects);
+    const comptime_inputs = try vectors.heap::<ComptimeInputEntry>(heap, 0).map_err(storage);
+    errdefer vectors.release::<ComptimeInputEntry>(move comptime_inputs);
+    const published_uris = try vectors.heap::<lexer.Span>(heap, 0).map_err(storage);
+    errdefer vectors.release::<lexer.Span>(move published_uris);
+    const published_text = try strings.heap(heap, 0).map_err(storage);
     const empty = lexer.Span { start: 0, end: 0 };
     return Result.Ok(Server {
         phase: Phase.Starting, documents: move documents, documents_text: move documents_text,
         jobs: move jobs, ids: move ids, next_job: 0,
-        settings: move settings, target: empty, cache: empty, manifest_relative_cache: false, manifest: empty, shutdown_id: empty,
-        check_target: checker.host_target(), mode: resolver.Mode.Build,
+        settings: move settings, roots: move roots, projects: move projects,
+        comptime_inputs: move comptime_inputs, default_config: default_project_config(),
+        published_uris: move published_uris, published_text: move published_text,
+        diagnostics_pending: false, shutdown_id: empty, mode: resolver.Mode.Build,
     });
 }
 
@@ -68,6 +100,11 @@ fn release_server(state: Server) -> void {
     vectors.release::<Job>(move state.jobs);
     strings.release(move state.ids);
     strings.release(move state.settings);
+    vectors.release::<lexer.Span>(move state.roots);
+    vectors.release::<ProjectConfig>(move state.projects);
+    vectors.release::<ComptimeInputEntry>(move state.comptime_inputs);
+    vectors.release::<lexer.Span>(move state.published_uris);
+    strings.release(move state.published_text);
 }
 
 pub fn run(heap: &HeapAllocator, count: usize, first: usize) -> i32 {
@@ -109,10 +146,10 @@ fn serve_inner(heap: &HeapAllocator, count: usize, first: usize, state: &mut Ser
                 else { return Result.Err(Failure.Invalid); };
         } else if equal(flag, "--target") {
             const target = try store_text(&mut (*state).settings, value);
-            (*state).target = target;
+            (*state).default_config.target = target;
         } else if equal(flag, "--package-cache") {
             const cache = try store_text(&mut (*state).settings, value);
-            (*state).cache = cache;
+            (*state).default_config.cache = cache;
         } else {
             return Result.Err(Failure.Invalid);
         }
@@ -139,8 +176,7 @@ fn event_loop(heap: &HeapAllocator, state: &mut Server) -> Result<i32, Failure> 
             continue;
         }
         const pending = (*state).next_job < vectors.len::<Job>(&(*state).jobs);
-        const diagnostic = next_diagnostic(&*state);
-        const wait = !pending && !has_diagnostic(diagnostic);
+        const wait = !pending && !((*state).phase == Phase.Running && (*state).diagnostics_pending);
         if try receive(heap, state, wait) == Input.Closed {
             return Result.Ok(if (*state).phase == Phase.Shutdown { 0 } else { 1 });
         }
@@ -155,16 +191,11 @@ fn event_loop(heap: &HeapAllocator, state: &mut Server) -> Result<i32, Failure> 
             if try complete_job(heap, state) == Input.Closed {
                 return Result.Ok(if (*state).phase == Phase.Shutdown { 0 } else { 1 });
             }
-        } else {
-            match next_diagnostic(&*state) {
-                Option.Some(index) => {
-                    if try complete_diagnostic(heap, state, index) == Input.Closed {
-                        return Result.Ok(if (*state).phase == Phase.Shutdown { 0 } else { 1 });
-                    }
-                },
-                Option.None => {},
+        } else if (*state).phase == Phase.Running && (*state).diagnostics_pending {
+            if try run_diagnostic_sweep(heap, state) == Input.Closed {
+                return Result.Ok(if (*state).phase == Phase.Shutdown { 0 } else { 1 });
             }
-        }
+        } else {}
         try compact_documents(heap, state);
     }
     return Result.Ok(1);
@@ -298,42 +329,82 @@ fn handle(heap: &HeapAllocator, state: &mut Server, value: &json.Value, root: us
     }
     if !rpc.request && equal(method, "workspace/didChangeWatchedFiles") {
         try refresh_projects(heap, state);
+        (*state).diagnostics_pending = true;
         for index in 0..vectors.len::<Document>(&(*state).documents) {
             (*vectors.get_mut::<Document>(&mut (*state).documents, index)).dirty = true;
         }
         for index in (*state).next_job..vectors.len::<Job>(&(*state).jobs) {
             const job = *vectors.get::<Job>(&(*state).jobs, index);
-            if (job.method == Method.Definition || job.method == Method.CodeAction) && job.status == Status.Ready {
+            if (job.method == Method.Definition || job.method == Method.Hover || job.method == Method.SignatureHelp || job.method == Method.CodeAction || job.method == Method.WorkspaceSymbols) && job.status == Status.Ready {
                 (*vectors.get_mut::<Job>(&mut (*state).jobs, index)).status = Status.Stale;
             }
+        }
+        return Result.Ok();
+    }
+    if !rpc.request && equal(method, "workspace/didChangeWorkspaceFolders") {
+        try change_workspace_folders(heap, state, value, params);
+        return Result.Ok();
+    }
+    if !rpc.request && equal(method, "workspace/didChangeConfiguration") {
+        match field(value, params, "settings") {
+            Option.Some(settings_node) => match field(value, settings_node, "zeo") {
+                Option.Some(zeo_node) => match json.kind(value, zeo_node) {
+                    json.Kind.Object => {
+                        const base = (*state).default_config;
+                        const updated = try parse_project_config(heap, state, value, zeo_node, "", false, base);
+                        (*state).default_config = updated;
+                        (*state).diagnostics_pending = true;
+                        try refresh_projects(heap, state);
+                    },
+                    _ => {},
+                },
+                Option.None => {},
+            },
+            Option.None => {},
         }
         return Result.Ok();
     }
     if !rpc.request {
         if equal(method, "textDocument/didOpen") || equal(method, "textDocument/didChange") || equal(method, "textDocument/didClose") {
             return edit_document(heap, state, value, params, method);
-        }
+        } else if equal(method, "textDocument/didSave") {
+            (*state).diagnostics_pending = true;
+        } else {}
         return Result.Ok();
     }
     const operation = if equal(method, "textDocument/documentSymbol") { Method.Symbols }
+        else if equal(method, "workspace/symbol") { Method.WorkspaceSymbols }
         else if equal(method, "textDocument/definition") { Method.Definition }
+        else if equal(method, "textDocument/hover") { Method.Hover }
+        else if equal(method, "textDocument/signatureHelp") { Method.SignatureHelp }
         else if equal(method, "textDocument/codeAction") { Method.CodeAction }
         else if equal(method, "textDocument/formatting") { Method.Format }
         else if equal(method, "textDocument/semanticTokens/full") { Method.Tokens }
         else { return rpc_error(heap, rpc.id, -32601, "Unknown method"); };
+    if (*state).diagnostics_pending && operation != Method.Format {
+        return rpc_error(heap, rpc.id, -32801, "Content modified");
+    } else {}
+    if operation == Method.WorkspaceSymbols {
+        const query = optional_string(value, params, "query");
+        var output = try strings.heap(heap, 0).map_err(storage);
+        defer strings.release(move output);
+        try workspace_symbols(heap, &*state, query, &mut output);
+        return reply(heap, rpc.id, "result", try strings.view(&output).map_err(invalid));
+    } else {}
     const uri = try string_field(value, try required(value, params, "textDocument"), "uri");
-    const point = if operation == Method.Definition {
+    const needs_pos = operation == Method.Definition || operation == Method.Hover || operation == Method.SignatureHelp;
+    const point = if needs_pos {
         try position(value, try required(value, params, "position"))
     } else {
         Position { line: 0, column: 0 }
     };
     const index = match try locate(heap, &*state, uri) {
         Option.Some(index) => index,
-        Option.None => return reply(heap, rpc.id, "result", if operation == Method.CodeAction { "[]" } else { "null" }),
+        Option.None => return reply(heap, rpc.id, "result", if operation == Method.CodeAction || operation == Method.Symbols { "[]" } else { "null" }),
     };
     const doc = *vectors.get::<Document>(&(*state).documents, index);
     var end_byte: usize = 0;
-    const byte = if operation == Method.Definition {
+    const byte = if needs_pos {
         try offset(try stored(&(*state).documents_text, doc.content), point)
     } else if operation == Method.CodeAction {
         const range_node = try required(value, params, "range");
@@ -441,15 +512,245 @@ fn pointer_width(input: &json.Value, options: usize, default_width: u32) -> Resu
     return Result.Ok(core.num.value_or(core.num.exact(u32, width), default_width));
 }
 
-fn initialize_options(heap: &HeapAllocator, state: &mut Server, input: &json.Value, params: usize) -> Result<void, Failure> {
-    const uri = try workspace_uri(input, params);
-    const file_workspace = core.bytes.starts_with(core.text.bytes(uri), b"file:");
-    var root = try buffers.heap(heap, 0).map_err(storage);
-    defer buffers.release(move root);
-    if file_workspace {
-        try uri_path(uri, &mut root);
+fn span_storage(_: lexer.Span) -> Failure { return Failure.Storage; }
+fn project_storage(_: ProjectConfig) -> Failure { return Failure.Storage; }
+fn input_storage(_: ComptimeInputEntry) -> Failure { return Failure.Storage; }
+
+fn add_workspace_root(heap: &HeapAllocator, state: &mut Server, uri: Text) -> Result<void, Failure> {
+    if !core.bytes.starts_with(core.text.bytes(uri), b"file:") {
+        return Result.Ok();
+    } else {}
+    var decoded = try buffers.heap(heap, 0).map_err(storage);
+    defer buffers.release(move decoded);
+    try uri_path(uri, &mut decoded);
+    const path = try core.text.validate(buffers.view(&decoded)).map_err(invalid);
+    for idx in 0..vectors.len::<lexer.Span>(&(*state).roots) {
+        const existing = try stored(&(*state).settings, *vectors.get::<lexer.Span>(&(*state).roots, idx));
+        if resolver.same_source_path(existing, path) {
+            return Result.Ok();
+        } else {}
     }
-    const directory = try core.text.validate(buffers.view(&root)).map_err(invalid);
+    const span = try store_text(&mut (*state).settings, path);
+    return vectors.push::<lexer.Span>(&mut (*state).roots, span).map_err(span_storage);
+}
+
+fn change_workspace_folders(heap: &HeapAllocator, state: &mut Server, input: &json.Value, params: usize) -> Result<void, Failure> {
+    const event = match field(input, params, "event") {
+        Option.Some(node) => node,
+        Option.None => return Result.Ok(),
+    };
+    match field(input, event, "removed") {
+        Option.Some(removed) => {
+            var cursor = json.first(input, removed);
+            while true {
+                const item = match cursor {
+                    Option.Some(node) => node,
+                    Option.None => break,
+                };
+                cursor = json.next(input, item);
+                const uri = optional_string(input, item, "uri");
+                if !core.bytes.starts_with(core.text.bytes(uri), b"file:") {
+                    continue;
+                } else {}
+                var decoded = try buffers.heap(heap, 0).map_err(storage);
+                defer buffers.release(move decoded);
+                try uri_path(uri, &mut decoded);
+                const removed_path = try core.text.validate(buffers.view(&decoded)).map_err(invalid);
+                var ridx: usize = 0;
+                while ridx < vectors.len::<lexer.Span>(&(*state).roots) {
+                    const existing = try stored(&(*state).settings, *vectors.get::<lexer.Span>(&(*state).roots, ridx));
+                    if resolver.same_source_path(existing, removed_path) {
+                        (*vectors.get_mut::<lexer.Span>(&mut (*state).roots, ridx)) = lexer.Span { start: 0, end: 0 };
+                    } else {}
+                    ridx += 1;
+                }
+                var didx: usize = 0;
+                while didx < vectors.len::<Document>(&(*state).documents) {
+                    const doc = *vectors.get::<Document>(&(*state).documents, didx);
+                    if doc.open && path_within_dir(try stored(&(*state).documents_text, doc.path), removed_path) {
+                        (*vectors.get_mut::<Document>(&mut (*state).documents, didx)).open = false;
+                    } else {}
+                    didx += 1;
+                }
+            }
+        },
+        Option.None => {},
+    }
+    match field(input, event, "added") {
+        Option.Some(added) => {
+            var cursor = json.first(input, added);
+            while true {
+                const item = match cursor {
+                    Option.Some(node) => node,
+                    Option.None => break,
+                };
+                cursor = json.next(input, item);
+                const uri = optional_string(input, item, "uri");
+                try add_workspace_root(heap, state, uri);
+            }
+        },
+        Option.None => {},
+    }
+    try refresh_projects(heap, state);
+    (*state).diagnostics_pending = true;
+    return Result.Ok();
+}
+
+fn clamped_limit(input: &json.Value, options: usize, name: Text, current: u64, ceiling: u64) -> Result<u64, Failure> {
+    const node = match field(input, options, name) {
+        Option.Some(value) => value,
+        Option.None => return Result.Ok(current),
+    };
+    const raw = try integer(input, node);
+    if raw < 0 {
+        return Result.Err(Failure.Invalid);
+    } else {}
+    const parsed = core.num.value_or(core.num.exact(u64, raw), ceiling);
+    return Result.Ok(if parsed > ceiling { ceiling } else { parsed });
+}
+
+fn parse_project_config(
+    heap: &HeapAllocator,
+    state: &mut Server,
+    input: &json.Value,
+    options: usize,
+    directory: Text,
+    file_workspace: bool,
+    base: ProjectConfig,
+) -> Result<ProjectConfig, Failure> {
+    const target = try nullable_string(input, options, "target");
+    const cache = try nullable_string(input, options, "packageCache");
+    const manifest = try nullable_string(input, options, "manifest");
+    const width = try pointer_width(input, options, base.pointer_bits);
+    const steps = try clamped_limit(input, options, "comptimeSteps", base.comptime_steps, 100_000);
+    const memory = try clamped_limit(input, options, "comptimeMemory", base.comptime_memory, 16_777_216);
+    const ms = try clamped_limit(input, options, "comptimeMilliseconds", base.comptime_ms, 1_000);
+    var path = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move path);
+    if length(manifest) != 0 {
+        if length(directory) != 0 && !file_workspace && !fully_qualified_path(manifest) {
+            return Result.Err(Failure.Invalid);
+        } else {}
+        try join_path(&mut path, directory, manifest);
+    } else {}
+    var inputs_start = base.inputs_start;
+    var inputs_end = base.inputs_end;
+    match field(input, options, "comptimeInputs") {
+        Option.Some(node) => match json.kind(input, node) {
+            json.Kind.Object => {
+                inputs_start = vectors.len::<ComptimeInputEntry>(&(*state).comptime_inputs);
+                var cursor = json.first(input, node);
+                while true {
+                    const entry = match cursor {
+                        Option.Some(item) => item,
+                        Option.None => break,
+                    };
+                    cursor = json.next(input, entry);
+                    const key = match json.key(input, entry) {
+                        Result.Ok(item) => match item {
+                            Option.Some(text) => text,
+                            Option.None => continue,
+                        },
+                        Result.Err(_) => continue,
+                    };
+                    match json.kind(input, entry) {
+                        json.Kind.String => {
+                            const file_text = try spelling(input, entry);
+                            const name_span = try store_text(&mut (*state).settings, key);
+                            const file_span = try store_text(&mut (*state).settings, file_text);
+                            try vectors.push::<ComptimeInputEntry>(
+                                &mut (*state).comptime_inputs,
+                                ComptimeInputEntry { name: name_span, file: file_span },
+                            ).map_err(input_storage);
+                        },
+                        _ => {},
+                    }
+                }
+                inputs_end = vectors.len::<ComptimeInputEntry>(&(*state).comptime_inputs);
+            },
+            json.Kind.Null => {
+                inputs_start = 0;
+                inputs_end = 0;
+            },
+            _ => return Result.Err(Failure.Invalid),
+        },
+        Option.None => {},
+    }
+    const root_span = if length(directory) != 0 {
+        try store_text(&mut (*state).settings, directory)
+    } else {
+        base.root
+    };
+    const target_span = if length(target) != 0 {
+        try store_text(&mut (*state).settings, target)
+    } else {
+        base.target
+    };
+    const cache_span = if length(cache) != 0 {
+        try store_text(&mut (*state).settings, cache)
+    } else {
+        base.cache
+    };
+    const manifest_span = if length(manifest) != 0 {
+        try store_text(&mut (*state).settings, try strings.view(&path).map_err(invalid))
+    } else {
+        base.manifest
+    };
+    return Result.Ok(ProjectConfig {
+        root: root_span,
+        target: target_span,
+        cache: cache_span,
+        manifest_relative_cache: length(cache) != 0 || base.manifest_relative_cache,
+        manifest: manifest_span,
+        pointer_bits: width,
+        comptime_steps: steps,
+        comptime_memory: memory,
+        comptime_ms: ms,
+        inputs_start,
+        inputs_end,
+    });
+}
+
+fn initialize_options(heap: &HeapAllocator, state: &mut Server, input: &json.Value, params: usize) -> Result<void, Failure> {
+    var has_folders = false;
+    match field(input, params, "workspaceFolders") {
+        Option.Some(folders) => match json.kind(input, folders) {
+            json.Kind.Array => {
+                has_folders = true;
+                var cursor = json.first(input, folders);
+                while true {
+                    const folder = match cursor {
+                        Option.Some(node) => node,
+                        Option.None => break,
+                    };
+                    cursor = json.next(input, folder);
+                    const uri = try string_field(input, folder, "uri");
+                    try add_workspace_root(heap, state, uri);
+                }
+            },
+            json.Kind.Null => {},
+            _ => return Result.Err(Failure.Invalid),
+        },
+        Option.None => {},
+    }
+    var primary_dir = try buffers.heap(heap, 0).map_err(storage);
+    defer buffers.release(move primary_dir);
+    var file_workspace = false;
+    if !has_folders {
+        const uri = try nullable_string(input, params, "rootUri");
+        if length(uri) != 0 {
+            try add_workspace_root(heap, state, uri);
+            if core.bytes.starts_with(core.text.bytes(uri), b"file:") {
+                file_workspace = true;
+                try uri_path(uri, &mut primary_dir);
+            } else {}
+        } else {}
+    } else if vectors.len::<lexer.Span>(&(*state).roots) == 1 {
+        const root = try stored(&(*state).settings, *vectors.get::<lexer.Span>(&(*state).roots, 0));
+        try buffers.append(&mut primary_dir, core.text.bytes(root)).map_err(storage);
+        file_workspace = true;
+    } else {}
+    const directory = try core.text.validate(buffers.view(&primary_dir)).map_err(invalid);
     const options = match field(input, params, "initializationOptions") {
         Option.Some(value) => value,
         Option.None => return Result.Ok(),
@@ -459,34 +760,47 @@ fn initialize_options(heap: &HeapAllocator, state: &mut Server, input: &json.Val
         json.Kind.Object => {},
         _ => return Result.Err(Failure.Invalid),
     }
-    const target = try nullable_string(input, options, "target");
-    const cache = try nullable_string(input, options, "packageCache");
-    const manifest = try nullable_string(input, options, "manifest");
-    const width = try pointer_width(input, options, (*state).check_target.bits);
-    var path = try strings.heap(heap, 0).map_err(storage);
-    defer strings.release(move path);
-    if length(manifest) != 0 {
-        if length(uri) != 0 && !file_workspace && !fully_qualified_path(manifest) {
-            return Result.Err(Failure.Invalid);
-        }
-        try join_path(&mut path, directory, manifest);
+    const base = (*state).default_config;
+    const updated_default = try parse_project_config(heap, state, input, options, directory, file_workspace, base);
+    (*state).default_config = updated_default;
+    match field(input, options, "projects") {
+        Option.Some(projects_node) => match json.kind(input, projects_node) {
+            json.Kind.Object => {
+                var cursor = json.first(input, projects_node);
+                while true {
+                    const entry = match cursor {
+                        Option.Some(node) => node,
+                        Option.None => break,
+                    };
+                    cursor = json.next(input, entry);
+                    const uri = match json.key(input, entry) {
+                        Result.Ok(item) => match item {
+                            Option.Some(text) => text,
+                            Option.None => continue,
+                        },
+                        Result.Err(_) => continue,
+                    };
+                    match json.kind(input, entry) {
+                        json.Kind.Object => {
+                            if core.bytes.starts_with(core.text.bytes(uri), b"file:") {
+                                var pdir = try buffers.heap(heap, 0).map_err(storage);
+                                defer buffers.release(move pdir);
+                                try uri_path(uri, &mut pdir);
+                                const ppath = try core.text.validate(buffers.view(&pdir)).map_err(invalid);
+                                const def_cfg = (*state).default_config;
+                                const pcfg = try parse_project_config(heap, state, input, entry, ppath, true, def_cfg);
+                                try vectors.push::<ProjectConfig>(&mut (*state).projects, pcfg).map_err(project_storage);
+                            } else {}
+                        },
+                        _ => {},
+                    }
+                }
+            },
+            json.Kind.Null => {},
+            _ => return Result.Err(Failure.Invalid),
+        },
+        Option.None => {},
     }
-
-    // Publish the settings together only after validation and storage succeed.
-    const target_span = if length(target) != 0 {
-        try store_text(&mut (*state).settings, target)
-    } else { (*state).target };
-    const cache_span = if length(cache) != 0 {
-        try store_text(&mut (*state).settings, cache)
-    } else { (*state).cache };
-    const manifest_span = if length(manifest) != 0 {
-        try store_text(&mut (*state).settings, try strings.view(&path).map_err(invalid))
-    } else { (*state).manifest };
-    (*state).target = target_span;
-    (*state).cache = cache_span;
-    (*state).manifest = manifest_span;
-    (*state).manifest_relative_cache = length(cache) != 0 || (*state).manifest_relative_cache;
-    (*state).check_target.bits = width;
     return Result.Ok();
 }
 
@@ -528,7 +842,6 @@ fn edit_document(heap: &HeapAllocator, state: &mut Server, input: &json.Value, p
     var doc = previous;
     if equal(method, "textDocument/didClose") {
         doc.open = false;
-        try publish(heap, try stored(&(*state).documents_text, doc.uri), Option.None(), "[]");
     } else {
         const version = try integer(input, try required(input, item, "version"));
         if version <= previous.version { return Result.Ok(); }
@@ -552,15 +865,16 @@ fn same_group(state: &Server, a: usize, b: usize) -> Result<bool, Failure> {
 }
 
 fn invalidate_document(state: &mut Server, changed: usize) -> Result<void, Failure> {
+    (*state).diagnostics_pending = true;
     for index in 0..vectors.len::<Document>(&(*state).documents) {
         const other = *vectors.get::<Document>(&(*state).documents, index);
-        if other.open && try same_group(&*state, index, changed) {
+        if other.open {
             (*vectors.get_mut::<Document>(&mut (*state).documents, index)).dirty = true;
         }
     }
     for index in (*state).next_job..vectors.len::<Job>(&(*state).jobs) {
         const job = *vectors.get::<Job>(&(*state).jobs, index);
-        if job.status == Status.Ready && (job.doc == changed || ((job.method == Method.Definition || job.method == Method.CodeAction) && try same_group(&*state, job.doc, changed))) {
+        if job.status == Status.Ready && (job.doc == changed || ((job.method == Method.Definition || job.method == Method.Hover || job.method == Method.SignatureHelp || job.method == Method.CodeAction || job.method == Method.WorkspaceSymbols) && try same_group(&*state, job.doc, changed))) {
             (*vectors.get_mut::<Job>(&mut (*state).jobs, index)).status = Status.Stale;
         }
     }
@@ -615,44 +929,58 @@ fn finish_shutdown(heap: &HeapAllocator, state: &mut Server) -> Result<void, Fai
     return Result.Ok();
 }
 
-fn has_diagnostic(index: Option<usize>) -> bool {
-    return match index {
-        Option.Some(_) => true,
-        Option.None => false,
-    };
-}
-
-fn next_diagnostic(state: &Server) -> Option<usize> {
-    if (*state).phase == Phase.Running {
-        for index in 0..vectors.len::<Document>(&(*state).documents) {
-            const doc = *vectors.get::<Document>(&(*state).documents, index);
-            if doc.open && doc.dirty { return Option.Some(index); }
-        }
-    }
-    return Option.None();
-}
-
-fn complete_diagnostic(heap: &HeapAllocator, state: &mut Server, index: usize) -> Result<Input, Failure> {
-    (*vectors.get_mut::<Document>(&mut (*state).documents, index)).dirty = false;
-    var output = try strings.heap(heap, 0).map_err(storage);
-    defer strings.release(move output);
-    var log = try strings.heap(heap, 0).map_err(storage);
-    defer strings.release(move log);
-    match diagnostic_result(heap, &*state, index, &mut output, &mut log) {
+fn run_diagnostic_sweep(heap: &HeapAllocator, state: &mut Server) -> Result<Input, Failure> {
+    (*state).diagnostics_pending = false;
+    var uris = try vectors.heap::<lexer.Span>(heap, 0).map_err(storage);
+    defer vectors.release::<lexer.Span>(move uris);
+    var bodies = try vectors.heap::<lexer.Span>(heap, 0).map_err(storage);
+    defer vectors.release::<lexer.Span>(move bodies);
+    var pool = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move pool);
+    match collect_sweep_diagnostics(heap, &*state, &mut uris, &mut bodies, &mut pool) {
         Result.Ok => {},
-        Result.Err(_) => {
-            strings.clear(&mut output);
-            try append(&mut output, "[]");
-        },
+        Result.Err(_) => {},
     }
     const status = try drain(heap, state);
-    if status == Input.Closed || (*state).phase != Phase.Running { return Result.Ok(status); }
-    const doc = *vectors.get::<Document>(&(*state).documents, index);
-    if doc.open && !doc.dirty {
-        const uri = try stored(&(*state).documents_text, doc.uri);
-        const diagnostics = try strings.view(&output).map_err(invalid);
-        if strings.len(&log) != 0 { try log_message(heap, try strings.view(&log).map_err(invalid)); }
-        try publish(heap, uri, Option.Some(doc.version), diagnostics);
+    if status == Input.Closed || (*state).phase != Phase.Running || (*state).diagnostics_pending {
+        return Result.Ok(status);
+    } else {}
+    const count = vectors.len::<lexer.Span>(&uris);
+    for idx in 0..count {
+        const uri = try stored(&pool, *vectors.get::<lexer.Span>(&uris, idx));
+        const body = try stored(&pool, *vectors.get::<lexer.Span>(&bodies, idx));
+        var version: Option<i64> = Option.None();
+        for didx in 0..vectors.len::<Document>(&(*state).documents) {
+            const doc = *vectors.get::<Document>(&(*state).documents, didx);
+            if doc.open && equal(try stored(&(*state).documents_text, doc.uri), uri) {
+                version = Option.Some(doc.version);
+                break;
+            } else {}
+        }
+        try publish(heap, uri, version, body);
+    }
+    for pidx in 0..vectors.len::<lexer.Span>(&(*state).published_uris) {
+        const old_uri = try stored(&(*state).published_text, *vectors.get::<lexer.Span>(&(*state).published_uris, pidx));
+        var still_present = false;
+        for idx in 0..count {
+            if equal(old_uri, try stored(&pool, *vectors.get::<lexer.Span>(&uris, idx))) {
+                still_present = true;
+                break;
+            } else {}
+        }
+        if !still_present {
+            try publish(heap, old_uri, Option.None(), "[]");
+        } else {}
+    }
+    vectors.clear::<lexer.Span>(&mut (*state).published_uris);
+    strings.clear(&mut (*state).published_text);
+    for idx in 0..count {
+        const uri = try stored(&pool, *vectors.get::<lexer.Span>(&uris, idx));
+        const stored_uri = try store_text(&mut (*state).published_text, uri);
+        try vectors.push::<lexer.Span>(&mut (*state).published_uris, stored_uri).map_err(span_storage);
+    }
+    for didx in 0..vectors.len::<Document>(&(*state).documents) {
+        (*vectors.get_mut::<Document>(&mut (*state).documents, didx)).dirty = false;
     }
     return Result.Ok(status);
 }

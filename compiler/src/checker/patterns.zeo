@@ -484,6 +484,16 @@ fn bind_variant_pattern(
     if variant == owner {
         return Result.Err(at_node(s, tree, first_child(s, tree, pattern), ProblemKind.UnknownVariant));
     }
+    if (*state).inspect_editor {
+        const nominal = try state.intern(Shape.Nominal(owner, args));
+        try push::<EditorRef>(&mut (*state).editor_refs, EditorRef {
+            node: token,
+            target: variant,
+            owner,
+            kind: EditorRefKind.Variant,
+            ty: nominal,
+        });
+    } else {}
     const fields = child_kind(s, tree, variant, parser.Kind.Fields);
     var binding = next_child(s, tree, pattern, first_child(s, tree, pattern));
     if fields == variant {

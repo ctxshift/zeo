@@ -9,12 +9,15 @@ use lexer;
 use parser;
 use resolver;
 use source;
+use std.file;
 
 fn source_request(heap: &HeapAllocator, state: &Server, job: Job, output: &mut strings.StringBuilder) -> Result<void, Failure> {
     const doc = *vectors.get::<Document>(&(*state).documents, job.doc);
     const text = try stored(&(*state).documents_text, doc.content);
     if job.method == Method.Tokens { return semantic_tokens(text, output); }
-    if job.method == Method.Definition { return definition(heap, state, job, output); }
+    if job.method == Method.Definition { return editor_feature(heap, state, job, checker.EditorQueryKind.Definition, output); }
+    if job.method == Method.Hover { return editor_feature(heap, state, job, checker.EditorQueryKind.Hover, output); }
+    if job.method == Method.SignatureHelp { return signature_help(heap, state, job, output); }
     if job.method == Method.CodeAction { return code_actions(heap, state, job, output); }
     const tree = try parser.parse(text, heap).map_err(parse_storage);
     defer parser.release(move tree);
@@ -200,70 +203,592 @@ fn formatting(heap: &HeapAllocator, text: Text, tree: &parser.Tree, output: &mut
     return append(output, "}]");
 }
 
-fn request<'a>(state: &'a Server, doc: Document, cache_path: &'a mut strings.StringBuilder) -> Result<resolver.Request<'a>, Failure> {
+fn doc_target(cfg: ProjectConfig) -> checker.Target {
+    var target = checker.host_target();
+    target.bits = cfg.pointer_bits;
+    return target;
+}
+
+fn doc_limits(cfg: ProjectConfig) -> checker.Limits {
+    return checker.Limits {
+        steps: cfg.comptime_steps,
+        memory: cfg.comptime_memory,
+        milliseconds: cfg.comptime_ms,
+    };
+}
+
+fn load_doc_comptime_inputs<'a>(
+    heap: &'a HeapAllocator,
+    state: &Server,
+    doc: Document,
+    cfg: ProjectConfig,
+    error_out: &mut strings.StringBuilder,
+) -> Result<checker.ComptimeInputs<'a>, Failure> {
+    var inputs = try checker.comptime_inputs(heap).map_err(check_error);
+    errdefer checker.release_inputs(move inputs);
+    if cfg.inputs_start >= cfg.inputs_end {
+        return Result.Ok(move inputs);
+    } else {}
     const manifest = try stored(&(*state).documents_text, doc.manifest);
-    const cache_option = try stored(&(*state).settings, (*state).cache);
-    const cache = if (*state).manifest_relative_cache && length(cache_option) != 0 && !absolute_path(cache_option) {
+    const doc_path = try stored(&(*state).documents_text, doc.path);
+    const root_dir = try project_root_for_path(state, doc_path);
+    var base_dir = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move base_dir);
+    if length(manifest) != 0 {
+        try append(&mut base_dir, try parent_path(manifest));
+    } else if length(root_dir) != 0 {
+        try append(&mut base_dir, root_dir);
+    } else if !core.bytes.starts_with(core.text.bytes(doc_path), b"untitled:") {
+        try append(&mut base_dir, try parent_path(doc_path));
+    } else {}
+    const base_text = try strings.view(&base_dir).map_err(invalid);
+    var full_path = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move full_path);
+    var idx = cfg.inputs_start;
+    while idx < cfg.inputs_end {
+        const entry = *vectors.get::<ComptimeInputEntry>(&(*state).comptime_inputs, idx);
+        const name = try stored(&(*state).settings, entry.name);
+        const rel = try stored(&(*state).settings, entry.file);
+        strings.clear(&mut full_path);
+        try join_path(&mut full_path, base_text, rel);
+        const path = try strings.view(&full_path).map_err(invalid);
+        var contents = match file.read_whole(path, heap, checker.COMPTIME_INPUT_MAX_BYTES) {
+            Result.Ok(value) => move value,
+            Result.Err(_) => {
+                strings.clear(error_out);
+                try append(error_out, "could not read declared comptime input");
+                return Result.Ok(move inputs);
+            },
+        };
+        defer file.release_contents(move contents);
+        const text = match core.text.validate(file.contents_view(&contents)) {
+            Result.Ok(value) => value,
+            Result.Err(_) => {
+                strings.clear(error_out);
+                try append(error_out, "comptime input must be UTF-8");
+                return Result.Ok(move inputs);
+            },
+        };
+        match inputs.insert(name, text) {
+            Result.Ok => {},
+            Result.Err(_) => {
+                strings.clear(error_out);
+                try append(error_out, "invalid comptime input");
+                return Result.Ok(move inputs);
+            },
+        }
+        idx += 1;
+    }
+    return Result.Ok(move inputs);
+}
+
+fn request<'a>(state: &'a Server, doc: Document, cfg: ProjectConfig, cache_path: &'a mut strings.StringBuilder) -> Result<resolver.Request<'a>, Failure> {
+    const manifest = try stored(&(*state).documents_text, doc.manifest);
+    const cache_option = try stored(&(*state).settings, cfg.cache);
+    const cache = if cfg.manifest_relative_cache && length(cache_option) != 0 && !absolute_path(cache_option) {
         try join_path(cache_path, try parent_path(manifest), cache_option);
         try strings.view(&*cache_path).map_err(invalid)
     } else { cache_option };
     return Result.Ok(resolver.Request {
         manifest,
-        target: try stored(&(*state).settings, (*state).target),
+        target: try stored(&(*state).settings, cfg.target),
         cache,
         mode: (*state).mode,
         lock: resolver.LockPolicy.IfPresent,
     });
 }
 
-fn group_overlays<'a>(heap: &'a HeapAllocator, state: &Server, doc: usize) -> Result<resolver.Overlays<'a>, Failure> {
+fn all_overlays<'a>(heap: &'a HeapAllocator, state: &Server) -> Result<resolver.Overlays<'a>, Failure> {
     var overlays = try resolver.overlays(heap).map_err(resolver_error);
     errdefer resolver.release_overlays(move overlays);
     for index in 0..vectors.len::<Document>(&(*state).documents) {
         const file = *vectors.get::<Document>(&(*state).documents, index);
-        if file.open && try same_group(state, doc, index) {
-            try resolver.overlay_add(
-                &mut overlays,
-                try stored(&(*state).documents_text, file.path),
-                try stored(&(*state).documents_text, file.content),
-            ).map_err(resolver_error);
-        }
+        if file.open {
+            const path = try stored(&(*state).documents_text, file.path);
+            if !core.bytes.starts_with(core.text.bytes(path), b"untitled:") {
+                try resolver.overlay_add(
+                    &mut overlays,
+                    path,
+                    try stored(&(*state).documents_text, file.content),
+                ).map_err(resolver_error);
+            } else {}
+        } else {}
     }
     return Result.Ok(move overlays);
 }
 
-fn definition(heap: &HeapAllocator, state: &Server, job: Job, output: &mut strings.StringBuilder) -> Result<void, Failure> {
-    const doc = *vectors.get::<Document>(&(*state).documents, job.doc);
-    const path = try stored(&(*state).documents_text, doc.path);
-    var cache_path = try strings.heap(heap, 0).map_err(storage);
-    defer strings.release(move cache_path);
-    const config = try request(state, doc, &mut cache_path);
-    if length(config.manifest) == 0 {
-        return loose_definition(heap, state, doc, job.offset, output);
-    } else {}
-    const overlays = try group_overlays(heap, state, job.doc);
-    defer resolver.release_overlays(move overlays);
-    const capture = open_capture();
-    defer close_capture(capture);
-    const program = match resolver.analyze_overlays(config, diagnostic.Format.Captured(capture), &overlays, heap) {
-        Result.Ok(value) => move value,
-        Result.Err(_) => return loose_definition(heap, state, doc, job.offset, output),
-    };
-    defer resolver.release_program(move program);
-    for index in 0..program.source_count() {
-        const file = program.source_file(index);
-        match file.physical_path {
-            Option.Some(file_path) if resolver.same_source_path(file_path, path) => {
-                if try bound_definition(heap, &program, index, job.offset, output) {
-                    return Result.Ok();
-                } else {
-                    return loose_definition(heap, state, doc, job.offset, output);
-                }
-            },
+fn program_contains_path(program: &resolver.Program, path: Text) -> bool {
+    for idx in 0..program.source_count() {
+        match program.source_file(idx).physical_path {
+            Option.Some(value) if resolver.same_source_path(value, path) => return true,
             _ => {},
         }
     }
-    return loose_definition(heap, state, doc, job.offset, output);
+    return false;
+}
+
+fn program_file_index(program: &resolver.Program, path: Text) -> usize {
+    for idx in 0..program.source_count() {
+        match program.source_file(idx).physical_path {
+            Option.Some(value) if resolver.same_source_path(value, path) => return idx,
+            _ => {},
+        }
+    }
+    return program.source_count();
+}
+
+fn load_program_for_doc<'a>(
+    heap: &'a HeapAllocator,
+    state: &Server,
+    doc: Document,
+    cfg: ProjectConfig,
+    overlays: &resolver.Overlays,
+    format: diagnostic.Format,
+    project_error: &mut strings.StringBuilder,
+) -> Result<Option<resolver.Program<'a>>, Failure> {
+    const path = try stored(&(*state).documents_text, doc.path);
+    if core.bytes.starts_with(core.text.bytes(path), b"untitled:") {
+        return Result.Ok(Option.None());
+    } else {}
+    var cache_path = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move cache_path);
+    const config = try request(state, doc, cfg, &mut cache_path);
+    if length(config.manifest) == 0 {
+        return match resolver.resolve_loose_file_overlays(path, format, overlays, heap) {
+            Result.Ok(value) => Result.Ok(Option.Some(move value)),
+            Result.Err(problem) => {
+                if problem != resolver.Error.Reported && problem != resolver.Error.Read {
+                    strings.clear(&mut *project_error);
+                    try append(&mut *project_error, problem.message());
+                } else {}
+                Result.Ok(Option.None())
+            },
+        };
+    } else {}
+    const automatic = length(config.target) == 0 && config.mode == resolver.Mode.Build;
+    match resolver.analyze_overlays(config, format, overlays, heap) {
+        Result.Ok(value) => {
+            if !automatic || program_contains_path(&value, path) {
+                return Result.Ok(Option.Some(move value));
+            } else {
+                resolver.release_program(move value);
+            }
+        },
+        Result.Err(problem) => {
+            if !(automatic && (problem == resolver.Error.Target || problem == resolver.Error.NoTests)) {
+                if problem != resolver.Error.Reported {
+                    strings.clear(&mut *project_error);
+                    try append(&mut *project_error, problem.message());
+                } else {}
+                return Result.Ok(Option.None());
+            } else {}
+        },
+    }
+    var tests = config;
+    tests.mode = resolver.Mode.Test;
+    return match resolver.analyze_overlays(tests, format, overlays, heap) {
+        Result.Ok(value) => {
+            if program_contains_path(&value, path) {
+                Result.Ok(Option.Some(move value))
+            } else {
+                resolver.release_program(move value);
+                Result.Ok(Option.None())
+            }
+        },
+        Result.Err(problem) => {
+            if !(automatic && (problem == resolver.Error.Target || problem == resolver.Error.NoTests)) &&
+                problem != resolver.Error.Reported {
+                strings.clear(&mut *project_error);
+                try append(&mut *project_error, problem.message());
+            } else {}
+            Result.Ok(Option.None())
+        },
+    };
+}
+
+fn editor_feature(
+    heap: &HeapAllocator,
+    state: &Server,
+    job: Job,
+    kind: checker.EditorQueryKind,
+    output: &mut strings.StringBuilder,
+) -> Result<void, Failure> {
+    const doc = *vectors.get::<Document>(&(*state).documents, job.doc);
+    var handled = try run_editor_query(heap, state, doc, kind, job.offset, output);
+    if !handled && kind == checker.EditorQueryKind.Definition {
+        try loose_definition(heap, state, doc, job.offset, output);
+        return Result.Ok();
+    } else if !handled {
+        return append(output, "null");
+    } else {}
+    return Result.Ok();
+}
+
+fn run_editor_query(
+    heap: &HeapAllocator,
+    state: &Server,
+    doc: Document,
+    kind: checker.EditorQueryKind,
+    byte: usize,
+    output: &mut strings.StringBuilder,
+) -> Result<bool, Failure> {
+    const path = try stored(&(*state).documents_text, doc.path);
+    const text = try stored(&(*state).documents_text, doc.content);
+    const cfg = try project_config_for_path(state, path);
+    const overlays = try all_overlays(heap, state);
+    defer resolver.release_overlays(move overlays);
+    const capture = open_capture();
+    defer close_capture(capture);
+    var input_err = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move input_err);
+    var proj_err = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move proj_err);
+    const program_opt = try load_program_for_doc(heap, state, doc, cfg, &overlays, diagnostic.Format.Captured(capture), &mut proj_err);
+    const query = checker.EditorQuery { kind, path, byte };
+    match move program_opt {
+        Option.Some(program) => {
+            defer resolver.release_program(move program);
+            const inputs = try load_doc_comptime_inputs(heap, state, doc, cfg, &mut input_err);
+            const answered = match checker.inspect_editor_program(&program, query, heap, doc_target(cfg), doc_limits(cfg), move inputs, output) {
+                Result.Ok(value) => value,
+                Result.Err(_) => false,
+            };
+            if answered {
+                return Result.Ok(true);
+            } else {}
+            if kind != checker.EditorQueryKind.Signature {
+                const file_idx = program_file_index(&program, path);
+                if file_idx < program.source_count() {
+                    return std_feature(heap, text, Option.Some(&program), file_idx, kind == checker.EditorQueryKind.Hover, byte, output);
+                } else {}
+            } else {}
+            return Result.Ok(false);
+        },
+        Option.None => {
+            const tree = try parser.parse(text, heap).map_err(parse_storage);
+            defer parser.release(move tree);
+            const inputs = try load_doc_comptime_inputs(heap, state, doc, cfg, &mut input_err);
+            const view = source.from_text(source.SourceId.new(path), text);
+            const answered = match checker.inspect_editor_single(view, &tree, query, heap, doc_target(cfg), doc_limits(cfg), move inputs, output) {
+                Result.Ok(value) => value,
+                Result.Err(_) => false,
+            };
+            if answered {
+                return Result.Ok(true);
+            } else {}
+            if kind != checker.EditorQueryKind.Signature {
+                return std_feature(heap, text, Option.None(), 0, kind == checker.EditorQueryKind.Hover, byte, output);
+            } else {}
+            return Result.Ok(false);
+        },
+    }
+}
+
+struct SigFrame {
+    delim: u8,
+    callee: usize,
+    has_callee: bool,
+    commas: usize,
+}
+
+fn sig_frame_storage(_: SigFrame) -> Failure { return Failure.Storage; }
+
+fn signature_help(heap: &HeapAllocator, state: &Server, job: Job, output: &mut strings.StringBuilder) -> Result<void, Failure> {
+    const doc = *vectors.get::<Document>(&(*state).documents, job.doc);
+    const text = try stored(&(*state).documents_text, doc.content);
+    if job.offset > length(text) {
+        return append(output, "null");
+    } else {}
+    const prefix = try part(text, 0, job.offset);
+    var frames = try vectors.heap::<SigFrame>(heap, 0).map_err(storage);
+    defer vectors.release::<SigFrame>(move frames);
+    var scan = lexer.Scanner.new(prefix);
+    var prev_ident_start: usize = 0;
+    var has_prev_ident = false;
+    while true {
+        const tok = match scan.next() {
+            lexer.Item.Token(value) => value,
+            lexer.Item.Error(_) => continue,
+        };
+        if tok.kind == lexer.Kind.Eof {
+            break;
+        } else {}
+        const spelling = try part(prefix, tok.span.start, tok.span.end);
+        if equal(spelling, "(") {
+            try vectors.push::<SigFrame>(&mut frames, SigFrame {
+                delim: b'(',
+                callee: prev_ident_start,
+                has_callee: has_prev_ident,
+                commas: 0,
+            }).map_err(sig_frame_storage);
+            has_prev_ident = false;
+        } else if equal(spelling, "[") {
+            try vectors.push::<SigFrame>(&mut frames, SigFrame {
+                delim: b'[',
+                callee: 0,
+                has_callee: false,
+                commas: 0,
+            }).map_err(sig_frame_storage);
+            has_prev_ident = false;
+        } else if equal(spelling, "{") {
+            try vectors.push::<SigFrame>(&mut frames, SigFrame {
+                delim: b'{',
+                callee: 0,
+                has_callee: false,
+                commas: 0,
+            }).map_err(sig_frame_storage);
+            has_prev_ident = false;
+        } else if equal(spelling, ")") || equal(spelling, "]") || equal(spelling, "}") {
+            _ = vectors.pop::<SigFrame>(&mut frames);
+            has_prev_ident = false;
+        } else if equal(spelling, ",") {
+            const flen = vectors.len::<SigFrame>(&frames);
+            if flen > 0 {
+                const top = *vectors.get::<SigFrame>(&frames, flen - 1);
+                if top.delim == b'(' {
+                    (*vectors.get_mut::<SigFrame>(&mut frames, flen - 1)).commas = top.commas + 1;
+                } else {}
+            } else {}
+            has_prev_ident = false;
+        } else if tok.kind == lexer.Kind.Identifier {
+            prev_ident_start = tok.span.start;
+            has_prev_ident = true;
+        } else {
+            has_prev_ident = false;
+        }
+    }
+    var found = false;
+    var callee: usize = 0;
+    var arg_idx: usize = 0;
+    var fidx = vectors.len::<SigFrame>(&frames);
+    while fidx > 0 {
+        fidx -= 1;
+        const frame = *vectors.get::<SigFrame>(&frames, fidx);
+        if frame.delim == b'(' && frame.has_callee {
+            callee = frame.callee;
+            arg_idx = frame.commas;
+            found = true;
+            break;
+        } else {}
+    }
+    if !found {
+        return append(output, "null");
+    } else {}
+    var label = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move label);
+    if !try run_editor_query(heap, state, doc, checker.EditorQueryKind.Signature, callee, &mut label) {
+        return append(output, "null");
+    } else {}
+    const sig_text = try strings.view(&label).map_err(invalid);
+    try append(output, "{\"signatures\":[{\"label\":");
+    try quote(output, sig_text);
+    try append(output, ",\"parameters\":[");
+    const param_count = try write_signature_parameters(sig_text, output);
+    const active: usize = if param_count == 0 { 0 } else if arg_idx >= param_count { param_count - 1 } else { arg_idx };
+    try append(output, "]}],\"activeSignature\":0,\"activeParameter\":");
+    try number(output, active);
+    return append(output, "}");
+}
+
+fn write_signature_parameters(label: Text, output: &mut strings.StringBuilder) -> Result<usize, Failure> {
+    const bytes = core.text.bytes(label);
+    const total = length(label);
+    var open: usize = total;
+    for idx in 0..total {
+        if bytes[idx] == b'(' {
+            open = idx;
+            break;
+        } else {}
+    }
+    if open == total {
+        return Result.Ok(0);
+    } else {}
+    var depth: usize = 0;
+    var close: usize = total;
+    var idx = open + 1;
+    while idx < total {
+        const ch = bytes[idx];
+        if ch == b'(' || ch == b'<' || ch == b'[' {
+            depth += 1;
+        } else if ch == b')' && depth == 0 {
+            close = idx;
+            break;
+        } else if ch == b')' || ch == b'>' || ch == b']' {
+            if depth > 0 { depth -= 1; } else {}
+        } else {}
+        idx += 1;
+    }
+    if close == total {
+        return Result.Ok(0);
+    } else {}
+    var pstart = open + 1;
+    var pend = close;
+    while pstart < pend && (bytes[pstart] == b' ' || bytes[pstart] == b'\t') { pstart += 1; }
+    while pend > pstart && (bytes[pend - 1] == b' ' || bytes[pend - 1] == b'\t') { pend -= 1; }
+    if pstart == pend {
+        return Result.Ok(0);
+    } else {}
+    var count: usize = 0;
+    var seg_start = pstart;
+    depth = 0;
+    idx = pstart;
+    while idx <= pend {
+        const at_end = idx == pend;
+        const ch = if at_end { b',' } else { bytes[idx] };
+        if !at_end && (ch == b'(' || ch == b'<' || ch == b'[') {
+            depth += 1;
+        } else if !at_end && (ch == b')' || ch == b'>' || ch == b']') {
+            if depth > 0 { depth -= 1; } else {}
+        } else if ch == b',' && depth == 0 {
+            var s = seg_start;
+            var e = idx;
+            while s < e && (bytes[s] == b' ' || bytes[s] == b'\t') { s += 1; }
+            while e > s && (bytes[e - 1] == b' ' || bytes[e - 1] == b'\t') { e -= 1; }
+            if count > 0 { try append(output, ","); } else {}
+            try append(output, "{\"label\":");
+            try quote(output, try part(label, s, e));
+            try append(output, "}");
+            count += 1;
+            seg_start = idx + 1;
+        } else {}
+        idx += 1;
+    }
+    return Result.Ok(count);
+}
+
+fn contains_ci(haystack: Text, needle: Text) -> bool {
+    const hlen = length(haystack);
+    const nlen = length(needle);
+    if nlen == 0 { return true; } else {}
+    if nlen > hlen { return false; } else {}
+    const h = core.text.bytes(haystack);
+    const n = core.text.bytes(needle);
+    var start: usize = 0;
+    while start + nlen <= hlen {
+        var matched = true;
+        for idx in 0..nlen {
+            if core.ascii.to_lower(h[start + idx]) != core.ascii.to_lower(n[idx]) {
+                matched = false;
+                break;
+            } else {}
+        }
+        if matched { return true; } else {}
+        start += 1;
+    }
+    return false;
+}
+
+fn append_workspace_file_symbols(
+    heap: &HeapAllocator,
+    uri: Text,
+    text: Text,
+    query: Text,
+    seen: &mut strings.StringBuilder,
+    output: &mut strings.StringBuilder,
+    first: &mut bool,
+) -> Result<void, Failure> {
+    const tree = match parser.parse(text, heap) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return Result.Ok(),
+    };
+    defer parser.release(move tree);
+    var decls = try vectors.heap::<DeclarationSymbol>(heap, 0).map_err(storage);
+    defer vectors.release::<DeclarationSymbol>(move decls);
+    const root = tree.len() - 1;
+    var child = root;
+    while child > tree.node(root).first {
+        const decl = child - 1;
+        const node = tree.node(decl);
+        match symbol_kind(node.kind) {
+            Option.Some(kind) => try vectors.push::<DeclarationSymbol>(&mut decls, DeclarationSymbol { declaration: decl, kind }).map_err(symbol_storage),
+            Option.None => {},
+        }
+        child = node.first;
+    }
+    var item_buf = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move item_buf);
+    while true {
+        const symbol = match vectors.pop::<DeclarationSymbol>(&mut decls) {
+            Option.Some(value) => value,
+            Option.None => break,
+        };
+        const name_span = match parser.direct_name(&tree, symbol.declaration) {
+            Option.Some(value) => value,
+            Option.None => continue,
+        };
+        const name = try part(text, name_span.start, name_span.end);
+        if !contains_ci(name, query) {
+            continue;
+        } else {}
+        strings.clear(&mut item_buf);
+        try append(&mut item_buf, "{\"name\":");
+        try quote(&mut item_buf, name);
+        try append(&mut item_buf, ",\"kind\":");
+        try number(&mut item_buf, wire_symbol_kind(symbol.kind));
+        try append(&mut item_buf, ",\"location\":{\"uri\":");
+        try quote(&mut item_buf, uri);
+        try append(&mut item_buf, ",\"range\":");
+        try write_range(&mut item_buf, text, name_span);
+        try append(&mut item_buf, "}}");
+        const entry = try strings.view(&item_buf).map_err(invalid);
+        if !contains_line(try strings.view(&*seen).map_err(invalid), entry) {
+            if !*first { try append(output, ","); } else {}
+            try append(output, entry);
+            try append(&mut *seen, entry);
+            try append(&mut *seen, "\n");
+            *first = false;
+        } else {}
+    }
+    return Result.Ok();
+}
+
+fn workspace_symbols(heap: &HeapAllocator, state: &Server, query: Text, output: &mut strings.StringBuilder) -> Result<void, Failure> {
+    try append(output, "[");
+    var seen = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move seen);
+    var first = true;
+    const overlays = try all_overlays(heap, state);
+    defer resolver.release_overlays(move overlays);
+    var uri_buf = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move uri_buf);
+    for didx in 0..vectors.len::<Document>(&(*state).documents) {
+        const doc = *vectors.get::<Document>(&(*state).documents, didx);
+        if !doc.open { continue; } else {}
+        const uri = try stored(&(*state).documents_text, doc.uri);
+        const text = try stored(&(*state).documents_text, doc.content);
+        try append_workspace_file_symbols(heap, uri, text, query, &mut seen, output, &mut first);
+        const path = try stored(&(*state).documents_text, doc.path);
+        const cfg = try project_config_for_path(state, path);
+        const capture = open_capture();
+        defer close_capture(capture);
+        var proj_err = try strings.heap(heap, 0).map_err(storage);
+        defer strings.release(move proj_err);
+        const prog_opt = try load_program_for_doc(heap, state, doc, cfg, &overlays, diagnostic.Format.Captured(capture), &mut proj_err);
+        match move prog_opt {
+            Option.Some(program) => {
+                defer resolver.release_program(move program);
+                var fidx: usize = 0;
+                while fidx < program.source_count() {
+                    if program.file_editable(fidx) {
+                        const file = program.source_file(fidx);
+                        match file.physical_path {
+                            Option.Some(fpath) => {
+                                strings.clear(&mut uri_buf);
+                                try write_file_uri(&mut uri_buf, fpath);
+                                const quoted_uri = try strings.view(&uri_buf).map_err(invalid);
+                                const raw_uri = try part(quoted_uri, 1, length(quoted_uri) - 1);
+                                try append_workspace_file_symbols(heap, raw_uri, file.text, query, &mut seen, output, &mut first);
+                            },
+                            Option.None => {},
+                        }
+                    } else {}
+                    fidx += 1;
+                }
+            },
+            Option.None => {},
+        }
+    }
+    return append(output, "]");
 }
 
 fn bound_definition(heap: &HeapAllocator, program: &resolver.Program, file: usize, byte: usize, output: &mut strings.StringBuilder) -> Result<bool, Failure> {
@@ -615,6 +1140,8 @@ fn capture_diagnostics_data(
     captured: &mut strings.StringBuilder, log: &mut strings.StringBuilder,
 ) -> Result<void, Failure> {
     const doc = *vectors.get::<Document>(&(*state).documents, index);
+    const path = try stored(&(*state).documents_text, doc.path);
+    const cfg = try project_config_for_path(state, path);
     const capture = open_capture();
     defer close_capture(capture);
     const format = diagnostic.Format.Captured(capture);
@@ -627,20 +1154,36 @@ fn capture_diagnostics_data(
         }
     }
     if !syntax_failed {
-        var cache_path = try strings.heap(heap, 0).map_err(storage);
-        defer strings.release(move cache_path);
-        const config = try request(state, doc, &mut cache_path);
-        const covered = length(config.manifest) != 0 && try package_diagnostics(heap, state, index, config, format, log);
-        if !covered {
-            const input = try document_source(state, doc);
-            const tree = try parser.parse(input.text(), heap).map_err(parse_storage);
-            defer parser.release(move tree);
-            const inputs = try checker.comptime_inputs(heap).map_err(check_error);
-            match checker.check(input, &tree, heap, checker.Mode.Analyze, format, (*state).check_target,
-                checker.default_limits(), move inputs, Option.None()) {
-                Result.Ok(_) => {},
-                Result.Err(problem) => try append(log, problem.kind.message()),
-            }
+        const overlays = try all_overlays(heap, state);
+        defer resolver.release_overlays(move overlays);
+        var input_err = try strings.heap(heap, 0).map_err(storage);
+        defer strings.release(move input_err);
+        var proj_err = try strings.heap(heap, 0).map_err(storage);
+        defer strings.release(move proj_err);
+        const prog_opt = try load_program_for_doc(heap, state, doc, cfg, &overlays, format, &mut proj_err);
+        match move prog_opt {
+            Option.Some(program) => {
+                defer resolver.release_program(move program);
+                const inputs = try load_doc_comptime_inputs(heap, state, doc, cfg, &mut input_err);
+                match checker.check_program_with_options(&program, heap, format, checker.Mode.Analyze, Option.None(), doc_target(cfg), doc_limits(cfg), move inputs) {
+                    Result.Ok(_) => {},
+                    Result.Err(problem) => try append(log, problem.kind.message()),
+                }
+            },
+            Option.None => {
+                if strings.len(&proj_err) != 0 {
+                    try append(log, try strings.view(&proj_err).map_err(invalid));
+                } else {
+                    const input = try document_source(state, doc);
+                    const tree = try parser.parse(input.text(), heap).map_err(parse_storage);
+                    defer parser.release(move tree);
+                    const inputs = try load_doc_comptime_inputs(heap, state, doc, cfg, &mut input_err);
+                    match checker.check(input, &tree, heap, checker.Mode.Analyze, format, doc_target(cfg), doc_limits(cfg), move inputs, Option.None()) {
+                        Result.Ok(_) => {},
+                        Result.Err(problem) => try append(log, problem.kind.message()),
+                    }
+                }
+            },
         }
     }
     const size = diagnostic.capture_size(capture);
@@ -654,15 +1197,316 @@ fn capture_diagnostics_data(
     return append(captured, try core.text.validate(core.mem.slice(&data)).map_err(invalid));
 }
 
-fn diagnostic_result(
-    heap: &HeapAllocator, state: &Server, index: usize,
-    output: &mut strings.StringBuilder, log: &mut strings.StringBuilder,
+struct SweepItem {
+    uri: lexer.Span,
+    diag: lexer.Span,
+}
+
+fn sweep_item_storage(_: SweepItem) -> Failure { return Failure.Storage; }
+fn usize_storage(_: usize) -> Failure { return Failure.Storage; }
+
+fn path_depth(path: Text) -> usize {
+    const bytes = core.text.bytes(path);
+    var depth: usize = 0;
+    for idx in 0..core.mem.len(bytes) {
+        if bytes[idx] == b'/' { depth += 1; } else {}
+    }
+    return depth;
+}
+
+fn add_sweep_uri(uris: &mut vectors.Vec<lexer.Span>, pool: &mut strings.StringBuilder, uri: Text) -> Result<usize, Failure> {
+    for idx in 0..vectors.len::<lexer.Span>(&*uris) {
+        if equal(try stored(&*pool, *vectors.get::<lexer.Span>(&*uris, idx)), uri) {
+            return Result.Ok(idx);
+        } else {}
+    }
+    const span = try store_text(pool, uri);
+    const index = vectors.len::<lexer.Span>(&*uris);
+    try vectors.push::<lexer.Span>(uris, span).map_err(span_storage);
+    return Result.Ok(index);
+}
+
+fn add_sweep_diag(
+    uris: &mut vectors.Vec<lexer.Span>,
+    items: &mut vectors.Vec<SweepItem>,
+    pool: &mut strings.StringBuilder,
+    uri: Text,
+    diag_json: Text,
 ) -> Result<void, Failure> {
-    const doc = *vectors.get::<Document>(&(*state).documents, index);
+    const uri_idx = try add_sweep_uri(uris, pool, uri);
+    const uri_span = *vectors.get::<lexer.Span>(&*uris, uri_idx);
+    for idx in 0..vectors.len::<SweepItem>(&*items) {
+        const existing = *vectors.get::<SweepItem>(&*items, idx);
+        if existing.uri.start == uri_span.start && existing.uri.end == uri_span.end &&
+            equal(try stored(&*pool, existing.diag), diag_json) {
+            return Result.Ok();
+        } else {}
+    }
+    const diag_span = try store_text(pool, diag_json);
+    return vectors.push::<SweepItem>(items, SweepItem { uri: uri_span, diag: diag_span }).map_err(sweep_item_storage);
+}
+
+fn write_zero_diagnostic(output: &mut strings.StringBuilder, message: Text) -> Result<void, Failure> {
+    try append(output, "{\"source\":\"zeo\",\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":0}},\"severity\":1,\"code\":\"E0001\",\"message\":");
+    try quote(output, message);
+    return append(output, ",\"relatedInformation\":[]}");
+}
+
+fn resolve_diagnostic_uri_and_text(
+    heap: &HeapAllocator,
+    state: &Server,
+    program_opt: Option<&resolver.Program>,
+    path: Text,
+    uri_out: &mut strings.StringBuilder,
+    disk_out: &mut strings.StringBuilder,
+) -> Result<bool, Failure> {
+    strings.clear(uri_out);
+    strings.clear(disk_out);
+    for idx in 0..vectors.len::<Document>(&(*state).documents) {
+        const cand = *vectors.get::<Document>(&(*state).documents, idx);
+        if cand.open && resolver.same_source_path(path, try stored(&(*state).documents_text, cand.path)) {
+            try append(uri_out, try stored(&(*state).documents_text, cand.uri));
+            try append(disk_out, try stored(&(*state).documents_text, cand.content));
+            return Result.Ok(true);
+        } else {}
+    }
+    match program_opt {
+        Option.Some(program) => {
+            const fidx = program_file_index(program, path);
+            if fidx < program.source_count() {
+                try write_file_uri(uri_out, path);
+                const quoted = try strings.view(&*uri_out).map_err(invalid);
+                const raw = try part(quoted, 1, length(quoted) - 1);
+                var tmp = try strings.heap(heap, 0).map_err(storage);
+                defer strings.release(move tmp);
+                try append(&mut tmp, raw);
+                strings.clear(uri_out);
+                try append(uri_out, try strings.view(&tmp).map_err(invalid));
+                try append(disk_out, program.source_file(fidx).text);
+                return Result.Ok(true);
+            } else {}
+        },
+        Option.None => {},
+    }
+    const loaded = match source.load(path, heap) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return Result.Ok(false),
+    };
+    defer source.release(move loaded);
+    const view = match source.view(&loaded, source.SourceId.new(path)) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return Result.Ok(false),
+    };
+    var tmp = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move tmp);
+    try write_file_uri(&mut tmp, path);
+    const quoted = try strings.view(&tmp).map_err(invalid);
+    try append(uri_out, try part(quoted, 1, length(quoted) - 1));
+    try append(disk_out, view.text());
+    return Result.Ok(true);
+}
+
+fn collect_captured_diagnostics(
+    heap: &HeapAllocator,
+    state: &Server,
+    owner_uri: Text,
+    program_opt: Option<&resolver.Program>,
+    serialized: Text,
+    uris: &mut vectors.Vec<lexer.Span>,
+    items: &mut vectors.Vec<SweepItem>,
+    pool: &mut strings.StringBuilder,
+) -> Result<void, Failure> {
+    var uri_buf = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move uri_buf);
+    var text_buf = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move text_buf);
+    var diag_buf = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move diag_buf);
+    var start: usize = 0;
+    const bytes = core.text.bytes(serialized);
+    for end in 0..length(serialized) {
+        if bytes[end] != b'\n' { continue; } else {}
+        const row = try parse_json(heap, try part(serialized, start, end));
+        defer json.release(move row);
+        start = end + 1;
+        const root = match json.root(&row) {
+            Option.Some(value) => value,
+            Option.None => continue,
+        };
+        var messages = json.first(&row, try required(&row, root, "diagnostics"));
+        while true {
+            const item = match messages {
+                Option.Some(value) => value,
+                Option.None => break,
+            };
+            messages = json.next(&row, item);
+            const primary = try required(&row, item, "primary");
+            const path = optional_string(&row, primary, "path");
+            strings.clear(&mut diag_buf);
+            if length(path) == 0 {
+                try write_zero_diagnostic(&mut diag_buf, try string_field(&row, item, "message"));
+                try add_sweep_diag(uris, items, pool, owner_uri, try strings.view(&diag_buf).map_err(invalid));
+            } else if try resolve_diagnostic_uri_and_text(heap, state, program_opt, path, &mut uri_buf, &mut text_buf) {
+                try write_diagnostic(heap, state, &row, item, primary, try strings.view(&text_buf).map_err(invalid), &mut diag_buf);
+                try add_sweep_diag(uris, items, pool, try strings.view(&uri_buf).map_err(invalid), try strings.view(&diag_buf).map_err(invalid));
+            } else {}
+        }
+    }
+    return Result.Ok();
+}
+
+fn collect_sweep_diagnostics(
+    heap: &HeapAllocator,
+    state: &Server,
+    uris: &mut vectors.Vec<lexer.Span>,
+    bodies: &mut vectors.Vec<lexer.Span>,
+    pool: &mut strings.StringBuilder,
+) -> Result<void, Failure> {
+    var order = try vectors.heap::<usize>(heap, 0).map_err(storage);
+    defer vectors.release::<usize>(move order);
+    var items = try vectors.heap::<SweepItem>(heap, 0).map_err(storage);
+    defer vectors.release::<SweepItem>(move items);
+    for didx in 0..vectors.len::<Document>(&(*state).documents) {
+        const doc = *vectors.get::<Document>(&(*state).documents, didx);
+        if !doc.open { continue; } else {}
+        _ = try add_sweep_uri(uris, pool, try stored(&(*state).documents_text, doc.uri));
+        const depth = path_depth(try stored(&(*state).documents_text, doc.path));
+        var pos = vectors.len::<usize>(&order);
+        try vectors.push::<usize>(&mut order, didx).map_err(usize_storage);
+        while pos > 0 {
+            const prev_idx = *vectors.get::<usize>(&order, pos - 1);
+            const prev_doc = *vectors.get::<Document>(&(*state).documents, prev_idx);
+            if path_depth(try stored(&(*state).documents_text, prev_doc.path)) <= depth {
+                break;
+            } else {}
+            *vectors.get_mut::<usize>(&mut order, pos) = prev_idx;
+            pos -= 1;
+        }
+        *vectors.get_mut::<usize>(&mut order, pos) = didx;
+    }
+    const overlays = try all_overlays(heap, state);
+    defer resolver.release_overlays(move overlays);
     var captured = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move captured);
-    try capture_diagnostics_data(heap, state, index, &mut captured, log);
-    return write_diagnostics(heap, state, doc, try strings.view(&captured).map_err(invalid), output, log);
+    var input_err = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move input_err);
+    var zero_buf = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move zero_buf);
+    for oidx in 0..vectors.len::<usize>(&order) {
+        const didx = *vectors.get::<usize>(&order, oidx);
+        const doc = *vectors.get::<Document>(&(*state).documents, didx);
+        const owner_uri = try stored(&(*state).documents_text, doc.uri);
+        const doc_path = try stored(&(*state).documents_text, doc.path);
+        const cfg = try project_config_for_path(state, doc_path);
+        const capture = open_capture();
+        defer close_capture(capture);
+        const format = diagnostic.Format.Captured(capture);
+        var syntax_failed = false;
+        const manifest = try stored(&(*state).documents_text, doc.manifest);
+        if length(manifest) != 0 {
+            var member: usize = 0;
+            while member < vectors.len::<Document>(&(*state).documents) {
+                const other = *vectors.get::<Document>(&(*state).documents, member);
+                if other.open && try same_group(state, didx, member) {
+                    const input = try document_source(state, other);
+                    if try report_syntax(heap, input, format) { syntax_failed = true; } else {}
+                } else {}
+                member += 1;
+            }
+        } else {
+            const input = try document_source(state, doc);
+            if try report_syntax(heap, input, format) { syntax_failed = true; } else {}
+        }
+        var proj_err = try strings.heap(heap, 0).map_err(storage);
+        defer strings.release(move proj_err);
+        if syntax_failed {
+            strings.clear(&mut captured);
+            try copy_capture(heap, capture, &mut captured);
+            try collect_captured_diagnostics(heap, state, owner_uri, Option.None(), try strings.view(&captured).map_err(invalid), uris, &mut items, pool);
+        } else {
+            const prog_opt = try load_program_for_doc(heap, state, doc, cfg, &overlays, format, &mut proj_err);
+            match move prog_opt {
+                Option.Some(program) => {
+                    defer resolver.release_program(move program);
+                    strings.clear(&mut input_err);
+                    const inputs = try load_doc_comptime_inputs(heap, state, doc, cfg, &mut input_err);
+                    if strings.len(&input_err) != 0 {
+                        checker.release_inputs(move inputs);
+                        strings.clear(&mut zero_buf);
+                        try write_zero_diagnostic(&mut zero_buf, try strings.view(&input_err).map_err(invalid));
+                        try add_sweep_diag(uris, &mut items, pool, owner_uri, try strings.view(&zero_buf).map_err(invalid));
+                    } else {
+                        match checker.check_program_with_options(&program, heap, format, checker.Mode.Analyze, Option.None(), doc_target(cfg), doc_limits(cfg), move inputs) {
+                            Result.Ok(_) => {},
+                            Result.Err(_) => {},
+                        }
+                        strings.clear(&mut captured);
+                        try copy_capture(heap, capture, &mut captured);
+                        try collect_captured_diagnostics(heap, state, owner_uri, Option.Some(&program), try strings.view(&captured).map_err(invalid), uris, &mut items, pool);
+                    }
+                },
+                Option.None => {
+                    if strings.len(&proj_err) != 0 {
+                        strings.clear(&mut zero_buf);
+                        try write_zero_diagnostic(&mut zero_buf, try strings.view(&proj_err).map_err(invalid));
+                        try add_sweep_diag(uris, &mut items, pool, owner_uri, try strings.view(&zero_buf).map_err(invalid));
+                    } else {
+                        const input = try document_source(state, doc);
+                        const tree = try parser.parse(input.text(), heap).map_err(parse_storage);
+                        defer parser.release(move tree);
+                        strings.clear(&mut input_err);
+                        const inputs = try load_doc_comptime_inputs(heap, state, doc, cfg, &mut input_err);
+                        if strings.len(&input_err) != 0 {
+                            checker.release_inputs(move inputs);
+                            strings.clear(&mut zero_buf);
+                            try write_zero_diagnostic(&mut zero_buf, try strings.view(&input_err).map_err(invalid));
+                            try add_sweep_diag(uris, &mut items, pool, owner_uri, try strings.view(&zero_buf).map_err(invalid));
+                        } else {
+                            match checker.check(input, &tree, heap, checker.Mode.Analyze, format, doc_target(cfg), doc_limits(cfg), move inputs, Option.None()) {
+                                Result.Ok(_) => {},
+                                Result.Err(_) => {},
+                            }
+                            strings.clear(&mut captured);
+                            try copy_capture(heap, capture, &mut captured);
+                            try collect_captured_diagnostics(heap, state, owner_uri, Option.None(), try strings.view(&captured).map_err(invalid), uris, &mut items, pool);
+                        }
+                    }
+                },
+            }
+        }
+    }
+    var arr_buf = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move arr_buf);
+    for uidx in 0..vectors.len::<lexer.Span>(&*uris) {
+        const uri_span = *vectors.get::<lexer.Span>(&*uris, uidx);
+        strings.clear(&mut arr_buf);
+        try append(&mut arr_buf, "[");
+        var first = true;
+        for iidx in 0..vectors.len::<SweepItem>(&items) {
+            const item = *vectors.get::<SweepItem>(&items, iidx);
+            if item.uri.start == uri_span.start && item.uri.end == uri_span.end {
+                if !first { try append(&mut arr_buf, ","); } else {}
+                try append(&mut arr_buf, try stored(&*pool, item.diag));
+                first = false;
+            } else {}
+        }
+        try append(&mut arr_buf, "]");
+        const body_span = try store_text(pool, try strings.view(&arr_buf).map_err(invalid));
+        try vectors.push::<lexer.Span>(bodies, body_span).map_err(span_storage);
+    }
+    return Result.Ok();
+}
+
+fn copy_capture(heap: &HeapAllocator, capture: RawPointer, out: &mut strings.StringBuilder) -> Result<void, Failure> {
+    const size = diagnostic.capture_size(capture);
+    var data = try core.mem.allocate_heap(heap, size, 0).map_err(storage);
+    defer core.mem.release(move data);
+    {
+        const bytes = core.mem.slice_mut(&mut data);
+        // SAFETY: size is the exact byte count in this capture.
+        unsafe { diagnostic.capture_copy(capture, core.mem.raw_slice_mut(&bytes)); }
+    }
+    return append(out, try core.text.validate(core.mem.slice(&data)).map_err(invalid));
 }
 
 fn document_source<'a>(state: &'a Server, doc: Document) -> Result<source.View<'a>, Failure> {
@@ -682,103 +1526,6 @@ fn report_syntax(heap: &HeapAllocator, input: source.View, format: diagnostic.Fo
     try diagnostic.append_parse_problems(heap, input, &tree, format, &mut scratch, &mut batch, 0).map_err(diagnostic_error);
     try diagnostic.finish_check_report(format, &mut batch).map_err(diagnostic_error);
     return Result.Ok(true);
-}
-
-derive(Eq) enum OverlaySelection { Automatic, Explicit }
-
-fn package_diagnostics(
-    heap: &HeapAllocator, state: &Server, index: usize, config: resolver.Request,
-    format: diagnostic.Format, log: &mut strings.StringBuilder,
-) -> Result<bool, Failure> {
-    const overlays = try group_overlays(heap, state, index);
-    defer resolver.release_overlays(move overlays);
-    const doc = *vectors.get::<Document>(&(*state).documents, index);
-    const path = try stored(&(*state).documents_text, doc.path);
-    const selection = if length(config.target) == 0 && config.mode == resolver.Mode.Build {
-        OverlaySelection.Automatic
-    } else {
-        OverlaySelection.Explicit
-    };
-    if try check_overlay_program(heap, state, path, config, &overlays, format, log, selection) {
-        return Result.Ok(true);
-    }
-    // The build graph can omit test targets and modules reachable only from tests.
-    if selection == OverlaySelection.Automatic {
-        var tests = config;
-        tests.mode = resolver.Mode.Test;
-        return check_overlay_program(heap, state, path, tests, &overlays, format, log, selection);
-    }
-    return Result.Ok(true);
-}
-
-fn check_overlay_program(
-    heap: &HeapAllocator, state: &Server, path: Text, config: resolver.Request,
-    overlays: &resolver.Overlays, format: diagnostic.Format, log: &mut strings.StringBuilder, selection: OverlaySelection,
-) -> Result<bool, Failure> {
-    const program = match resolver.analyze_overlays(config, format, overlays, heap) {
-        Result.Ok(value) => move value,
-        Result.Err(problem) => {
-            if selection == OverlaySelection.Automatic && (problem == resolver.Error.Target || problem == resolver.Error.NoTests) {
-                return Result.Ok(false);
-            }
-            if problem != resolver.Error.Reported { try append(log, problem.message()); }
-            return Result.Ok(true);
-        },
-    };
-    defer resolver.release_program(move program);
-    var included = false;
-    for file in 0..program.source_count() {
-        match program.source_file(file).physical_path {
-            Option.Some(value) if resolver.same_source_path(value, path) => { included = true; break; },
-            _ => {},
-        }
-    }
-    if !included { return Result.Ok(false); }
-    match checker.check_program_for_target(&program, heap, format, checker.Mode.Analyze, Option.None(), (*state).check_target) {
-        Result.Ok(_) => {},
-        Result.Err(problem) => try append(log, problem.kind.message()),
-    }
-    return Result.Ok(true);
-}
-
-fn write_diagnostics(
-    heap: &HeapAllocator, state: &Server, doc: Document, serialized: Text,
-    output: &mut strings.StringBuilder, log: &mut strings.StringBuilder,
-) -> Result<void, Failure> {
-    const input = try document_source(state, doc);
-    try append(output, "[");
-    var first = true;
-    var start: usize = 0;
-    const bytes = core.text.bytes(serialized);
-    for end in 0..length(serialized) {
-        if bytes[end] != b'\n' { continue; }
-        const row = try parse_json(heap, try part(serialized, start, end));
-        defer json.release(move row);
-        start = end + 1;
-        const root = match json.root(&row) {
-            Option.Some(value) => value,
-            Option.None => continue,
-        };
-        var messages = json.first(&row, try required(&row, root, "diagnostics"));
-        while true {
-            const item = match messages {
-                Option.Some(value) => value,
-                Option.None => break,
-            };
-            messages = json.next(&row, item);
-            const primary = try required(&row, item, "primary");
-            const path = optional_string(&row, primary, "path");
-            if length(path) == 0 {
-                if strings.len(&*log) != 0 { try append(log, "\n"); }
-                try append(log, try string_field(&row, item, "message"));
-            } else if resolver.same_source_path(path, try stored(&(*state).documents_text, doc.path)) {
-                if !first { try append(output, ","); }
-                try write_diagnostic(heap, state, &row, item, primary, input.text(), output);
-                first = false;
-            }
-        }
-    }
-    return append(output, "]");
 }
 
 fn diagnostic_span(value: &json.Value, node: usize) -> Result<lexer.Span, Failure> {

@@ -2159,6 +2159,23 @@ derive(Eq) enum ComptimeConditionPhase {
     Validate,
 }
 
+derive(Eq) enum EditorRefKind {
+    Field,
+    Variant,
+    Static,
+    Constant,
+    Local,
+    Parameter,
+}
+
+struct EditorRef {
+    node: usize,
+    target: usize,
+    owner: usize,
+    kind: EditorRefKind,
+    ty: usize,
+}
+
 resource struct State<'a> {
     program: Option<&'a resolver.Program>,
     headers: HeaderBindings,
@@ -2174,6 +2191,8 @@ resource struct State<'a> {
     unsupported_instance: Option<Problem>,
     record_evidence: bool,
     inspect_graph: bool,
+    inspect_editor: bool,
+    editor_refs: vectors.Vec<EditorRef>,
     evidence: vectors.Vec<Row>,
     target: Target,
     limits: Limits,
@@ -2263,6 +2282,8 @@ fn state<'a>(
     errdefer vectors.release::<Row>(move rows);
     var evidence = try vectors.heap::<Row>(heap, 0).map_err(storage);
     errdefer vectors.release::<Row>(move evidence);
+    var editor_refs = try vectors.heap::<EditorRef>(heap, 0).map_err(storage);
+    errdefer vectors.release::<EditorRef>(move editor_refs);
     try push::<Shape>(&mut shapes, Shape.End);
     try push::<Shape>(&mut shapes, Shape.Void);
     try push::<Shape>(&mut shapes, Shape.Never);
@@ -2282,6 +2303,8 @@ fn state<'a>(
         unsupported_instance: Option.None(),
         record_evidence: false,
         inspect_graph: false,
+        inspect_editor: false,
+        editor_refs: move editor_refs,
         evidence: move evidence,
         target,
         limits,
@@ -2314,6 +2337,7 @@ fn state<'a>(
 fn release(state: State) -> void {
     release_checked_program(move state.checked);
     release_header_bindings(move state.headers);
+    vectors.release::<EditorRef>(move state.editor_refs);
     vectors.release::<Row>(move state.evidence);
     vectors.release::<LoopFrame>(move state.loops);
     vectors.release::<Row>(move state.flow_facts);

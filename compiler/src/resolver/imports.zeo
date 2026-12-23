@@ -685,6 +685,32 @@ fn missing_reference(
     } else {
         "E0201"
     };
+    if problem == Error.MissingDeclaration &&
+        (reference.kind == ReferenceKind.Call || reference.kind == ReferenceKind.SpecializedCall) {
+        var message = match strings.heap(heap, 0) {
+            Result.Ok(value) => move value,
+            Result.Err(_) => return problem,
+        };
+        defer strings.release(move message);
+        match strings.append(&mut message, "unknown function '") {
+            Result.Ok => {},
+            Result.Err(_) => return problem,
+        }
+        match strings.append(&mut message, get(pool, reference.path)) {
+            Result.Ok => {},
+            Result.Err(_) => return problem,
+        }
+        match strings.append(&mut message, "'") {
+            Result.Ok => {},
+            Result.Err(_) => return problem,
+        }
+        const text = match strings.view(&message) {
+            Result.Ok(value) => value,
+            Result.Err(_) => return problem,
+        };
+        diagnostic.report(heap, diagnostic.at_span(span, code, text), format);
+        return Error.Reported;
+    } else {}
     diagnostic.report(heap, diagnostic.at_span(span, code, problem.message()), format);
     return Error.Reported;
 }

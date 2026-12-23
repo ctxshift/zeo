@@ -137,7 +137,17 @@ fn member(
             if kind == parser.Kind.Enum {
                 owner = binding;
             } else if kind == parser.Kind.Constant || kind == parser.Kind.Static {
-                return resolve_type(s, tree, binding, annotation(s, tree, binding), state);
+                const resolved = try resolve_type(s, tree, binding, annotation(s, tree, binding), state);
+                if (*state).inspect_editor {
+                    try push::<EditorRef>(&mut (*state).editor_refs, EditorRef {
+                        node,
+                        target: binding,
+                        owner: 0,
+                        kind: if kind == parser.Kind.Constant { EditorRefKind.Constant } else { EditorRefKind.Static },
+                        ty: resolved,
+                    });
+                } else {}
+                return Result.Ok(resolved);
             } else {}
         },
         Option.None => {
@@ -193,6 +203,15 @@ fn member(
         try verify_type_arity(s, tree, owner, node, args, &*state);
         const ty = try state.intern(Shape.Nominal(owner, args));
         try state.row(RowKind.Call, node, variant, ty);
+        if (*state).inspect_editor {
+            try push::<EditorRef>(&mut (*state).editor_refs, EditorRef {
+                node,
+                target: variant,
+                owner,
+                kind: EditorRefKind.Variant,
+                ty,
+            });
+        } else {}
         return Result.Ok(ty);
     }
     try reject_bare_intrinsic(s, tree, node, &*state);
@@ -259,7 +278,17 @@ fn project_member(
                     };
                     return Result.Err(related(issue, tree, name_node(s, tree, field), RelatedLabel.PrivateField));
                 }
-                try field_type(s, tree, owner, args, field, state)
+                const field_ty = try field_type(s, tree, owner, args, field, state);
+                if (*state).inspect_editor {
+                    try push::<EditorRef>(&mut (*state).editor_refs, EditorRef {
+                        node,
+                        target: field,
+                        owner,
+                        kind: EditorRefKind.Field,
+                        ty: field_ty,
+                    });
+                } else {}
+                field_ty
             },
             Shape.Bool => return Result.Err(projection_problem(s, tree, node, ProblemKind.FieldAccess)),
             Shape.Integer(_, _) => return Result.Err(projection_problem(s, tree, node, ProblemKind.FieldAccess)),

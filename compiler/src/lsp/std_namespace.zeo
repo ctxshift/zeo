@@ -1,0 +1,575 @@
+use core;
+use core.string_builder as strings;
+use lexer;
+use resolver;
+use source;
+use std.file;
+use std.process;
+
+const STD_FFI_API: Text = "// Editor reference for compiler-provided intrinsic.ffi operations.\n// CallbackType is the exact Callback<ParameterTypes..., ResultType> supplied.\n\nfn callback(function: ExportedCFunction) -> CallbackType;\nfn callback_null(callback_type: CallbackType) -> CallbackType;\n";
+
+const STD_MEM_API: Text = "// Editor reference for compiler-provided intrinsic.mem operations.\n// These are API declarations, not executable Zeo definitions.\n// The compiler enforces ownership, bounds, and unsafe requirements.\n\nfn heap() -> HeapAllocator;\nfn fixed(storage: &mut [u8; N]) -> FixedAllocator;\nfn allocate(allocator: &mut FixedAllocator, length: usize, fill: u8) -> Result<Buffer, AllocError>;\nfn allocate_or_panic(allocator: &mut FixedAllocator, length: usize, fill: u8) -> Buffer;\nfn allocate_uninit(allocator: &mut FixedAllocator, length: usize) -> Result<UninitBuffer, AllocError>;\nfn allocate_uninit_or_panic(allocator: &mut FixedAllocator, length: usize) -> UninitBuffer;\nfn allocate_heap(allocator: &HeapAllocator, length: usize, fill: u8) -> Result<Buffer, AllocError>;\nfn allocate_heap_or_panic(allocator: &HeapAllocator, length: usize, fill: u8) -> Buffer;\nfn resize(buffer: &mut Buffer, length: usize, fill: u8) -> Result<void, AllocError>;\nfn end(allocator: FixedAllocator | HeapAllocator) -> void;\nfn release(buffer: Buffer | UninitBuffer) -> void;\nunsafe fn assume_init(buffer: UninitBuffer) -> Buffer;\nfn lease(owner: &'a T) -> Lease<'a>;\nfn lease_mut(owner: &'a mut T) -> LeaseMut<'a>;\nfn slice(buffer: &Buffer) -> Slice;\nfn slice_mut(buffer: &mut Buffer) -> SliceMut;\nfn slice_from_array(array: &[T; N]) -> Slice<T>;\nfn slice_mut_from_array(array: &mut [T; N]) -> SliceMut<T>;\nfn slice_as_const(source: &SliceMut<T>) -> Slice<T>;\nfn slice_as_mut(source: &mut SliceMut<T>) -> SliceMut<T>;\nfn subslice(source: Slice<T>, offset: usize, length: usize) -> Slice<T>;\nfn subslice_mut(source: SliceMut<T>, offset: usize, length: usize) -> SliceMut<T>;\nfn split_at(source: Slice<T>, mid: usize) -> (Slice<T>, Slice<T>);\nfn split_at_mut(source: SliceMut<T>, mid: usize) -> (SliceMut<T>, SliceMut<T>);\nfn len(source: Slice<T> | SliceMut<T>) -> usize;\nfn copy(destination: SliceMut<T>, source: Slice<T>) -> void;\nfn ascii_prefix_len(source: Slice) -> usize;\nfn find_byte(source: Slice, byte: u8) -> Option<usize>;\nfn find_any_byte2(source: Slice, a: u8, b: u8) -> Option<usize>;\nfn find_any_byte3(source: Slice, a: u8, b: u8, c: u8) -> Option<usize>;\nfn find_any_byte4(source: Slice, a: u8, b: u8, c: u8, d: u8) -> Option<usize>;\nfn index_of(source: Slice, needle: Slice) -> Option<usize>;\nfn cmp(a: Slice, b: Slice) -> i32;\nfn fill(destination: SliceMut<T>, value: T) -> void;\nfn slices_equal(a: Slice, b: Slice) -> bool;\nfn raw(buffer: &mut Buffer | &mut UninitBuffer) -> RawPointer;\nunsafe fn raw_slice(source: Slice<T>) -> RawPointer;\nunsafe fn slice_from_raw(lease: Lease<'a>, data: RawPointer, len: usize) -> Slice<'a> | (lease: Lease<'a>, data: RawPtr<T>, len: usize) -> Slice<'a, T>;\nunsafe fn slice_mut_from_raw(lease: LeaseMut<'a>, data: RawPointer, len: usize) -> SliceMut<'a> | (lease: LeaseMut<'a>, data: RawPtr<T>, len: usize) -> SliceMut<'a, T>;\nunsafe fn borrow_slice_raw(data: RawPointer, len: usize) -> Slice | (data: RawPtr<T>, len: usize) -> Slice<T>;\nunsafe fn borrow_slice_raw_mut(data: RawPointer, len: usize) -> SliceMut | (data: RawPtr<T>, len: usize) -> SliceMut<T>;\nunsafe fn raw_slice_mut(source: &SliceMut<T>) -> RawPointer;\nunsafe fn raw_ref(value: &T) -> RawPointer;\nunsafe fn raw_ref_mut(value: &mut T) -> RawPointer;\nfn raw_null() -> RawPointer;\nfn raw_is_null(pointer: RawPointer) -> bool;\nunsafe fn raw_copy(destination: RawPointer, source: RawPointer, length: usize) -> void;\nunsafe fn raw_read(pointer: RawPointer, offset: usize) -> u8;\nunsafe fn raw_write(pointer: RawPointer, offset: usize, value: u8) -> void;\nunsafe fn raw_from_addr(addr: usize) -> RawPointer;\nunsafe fn raw_addr(pointer: RawPointer) -> usize;\nunsafe fn raw_read_usize(pointer: RawPointer, offset: usize) -> usize;\nunsafe fn raw_write_usize(pointer: RawPointer, offset: usize, value: usize) -> void;\nunsafe fn raw_read_u64(pointer: RawPointer, offset: usize) -> u64;\nunsafe fn raw_write_u64(pointer: RawPointer, offset: usize, value: u64) -> void;\nunsafe fn raw_read_u32(pointer: RawPointer, offset: usize) -> u32;\nunsafe fn raw_write_u32(pointer: RawPointer, offset: usize, value: u32) -> void;\nfn alloc_exec(size: usize) -> Result<ExecBuffer, AllocError>;\nfn exec_ptr(buffer: &ExecBuffer) -> RawPointer;\nfn exec_slice_mut(buffer: &mut ExecBuffer) -> SliceMut;\nfn protect_exec(buffer: &mut ExecBuffer) -> Result<void, AllocError>;\nfn free_exec(buffer: ExecBuffer) -> void;\n// The Callback arguments can contain any sequence of parameter types followed by the result type.\nunsafe fn raw_to_callback(ty: Callback<A, R>, ptr: RawPointer) -> Callback<A, R>;\nunsafe fn slice_as_raw_ptr(ty: T, source: Slice<U>) -> RawPtr<T>;\nunsafe fn slice_mut_as_raw_ptr(ty: T, source: &mut SliceMut<U>) -> RawPtr<T>;\nunsafe fn raw_ptr_from_addr(ty: T, addr: usize) -> RawPtr<T>;\nunsafe fn raw_ptr_addr(pointer: RawPtr<T>) -> usize;\nunsafe fn raw_ptr_null(ty: T) -> RawPtr<T>;\nunsafe fn raw_ptr_is_null(pointer: RawPtr<T>) -> bool;\nunsafe fn raw_ptr_read(pointer: RawPtr<T>) -> T;\nunsafe fn raw_ptr_write(pointer: RawPtr<T>, value: T) -> void;\nunsafe fn raw_ptr_offset(pointer: RawPtr<T>, count: isize) -> RawPtr<T>;\nunsafe fn raw_ptr_cast(ty: U, pointer: RawPtr<T>) -> RawPtr<U>;\nunsafe fn raw_ptr_to_raw(pointer: RawPtr<T>) -> RawPointer;\nunsafe fn raw_ptr_from_raw(ty: T, pointer: RawPointer) -> RawPtr<T>;\nunsafe fn borrow_raw(pointer: RawPtr<T>) -> &T;\nunsafe fn borrow_raw_mut(pointer: RawPtr<T>) -> &mut T;\nunsafe fn ref_from_raw(lease: Lease<'a>, pointer: RawPtr<T>) -> &'a T;\nunsafe fn mut_from_raw(lease: LeaseMut<'a>, pointer: RawPtr<T>) -> &'a mut T;\nfn size_of(ty: T) -> usize;\nfn align_of(ty: T) -> usize;\n";
+
+const STD_TEXT_API: Text = "// Editor reference for compiler-provided intrinsic.text operations.\n// The capacity of c_string_small may also be inferred from the expected result.\n\nfn validate(source: Slice | &[u8; N]) -> Result<Text, TextError>;\nfn bytes(source: Text) -> Slice;\nfn len(source: Text) -> usize;\nfn copy(allocator: &mut FixedAllocator, source: Text) -> Result<OwnedString, TextError>;\nfn c_string(allocator: &mut FixedAllocator, source: Text) -> Result<CString, TextError>;\nfn copy_heap(allocator: &HeapAllocator, source: Text) -> Result<OwnedString, TextError>;\nfn c_string_heap(allocator: &HeapAllocator, source: Text) -> Result<CString, TextError>;\nfn c_string_into(destination: &mut [u8; N] | &mut SliceMut, source: Text) -> Result<Slice, TextError>;\nfn c_string_small(capacity: usize, allocator: &'a HeapAllocator, source: Text) -> Result<SmallCString<'a, N>, TextError>;\nfn view(source: &OwnedString) -> Text;\nfn c_bytes(source: &CString | &SmallCString<'a, N>) -> Slice;\nfn c_ptr(source: &CString | &SmallCString<'a, N>) -> RawPointer;\nfn release(source: OwnedString | CString | SmallCString<'a, N>) -> void;\nfn equals(a: Text, b: Text) -> bool;\nfn is_ascii(source: Text) -> bool;\nfn starts_with(source: Text, prefix: Text) -> bool;\nfn ends_with(source: Text, suffix: Text) -> bool;\nfn find(source: Text, needle: Text) -> Option<usize>;\nfn find_byte(source: Text, byte: u8) -> Option<usize>;\nfn parse_i64(source: Text) -> Option<i64>;\nfn parse_u64(source: Text) -> Option<u64>;\n";
+
+fn comptime_detail(name: Text) -> Option<Text<'static>> {
+    if equal(name, "pointer_bits") { return Option.Some("comptime fn pointer_bits() -> usize"); } else {}
+    if equal(name, "is_host") { return Option.Some("comptime fn is_host() -> bool"); } else {}
+    if equal(name, "is_wasm") { return Option.Some("comptime fn is_wasm() -> bool"); } else {}
+    if equal(name, "is_wasi") { return Option.Some("comptime fn is_wasi() -> bool"); } else {}
+    if equal(name, "is_freestanding") { return Option.Some("comptime fn is_freestanding() -> bool"); } else {}
+    if equal(name, "is_windows") { return Option.Some("comptime fn is_windows() -> bool"); } else {}
+    if equal(name, "is_unix") { return Option.Some("comptime fn is_unix() -> bool"); } else {}
+    if equal(name, "is_linux") { return Option.Some("comptime fn is_linux() -> bool"); } else {}
+    if equal(name, "is_macos") { return Option.Some("comptime fn is_macos() -> bool"); } else {}
+    if equal(name, "is_x86_64") { return Option.Some("comptime fn is_x86_64() -> bool"); } else {}
+    if equal(name, "is_aarch64") { return Option.Some("comptime fn is_aarch64() -> bool"); } else {}
+    if equal(name, "single_threaded") { return Option.Some("comptime fn single_threaded() -> bool"); } else {}
+    if equal(name, "has_atomics") { return Option.Some("comptime fn has_atomics() -> bool"); } else {}
+    if equal(name, "eval") { return Option.Some("comptime fn eval(value: T) -> T"); } else {}
+    return Option.None();
+}
+
+fn namespace_description(name: Text) -> Option<Text<'static>> {
+    if equal(name, "mem") { return Option.Some("memory and storage operations"); } else {}
+    if equal(name, "num") { return Option.Some("numeric operations"); } else {}
+    if equal(name, "arena") { return Option.Some("arena allocation"); } else {}
+    if equal(name, "region") { return Option.Some("region lifetimes"); } else {}
+    if equal(name, "storage") { return Option.Some("storage capabilities"); } else {}
+    if equal(name, "map") { return Option.Some("hash map capabilities"); } else {}
+    if equal(name, "text") { return Option.Some("text operations"); } else {}
+    if equal(name, "atomic") { return Option.Some("atomic operations"); } else {}
+    if equal(name, "cell") { return Option.Some("interior mutability"); } else {}
+    if equal(name, "sync") { return Option.Some("synchronization primitives"); } else {}
+    if equal(name, "env") { return Option.Some("process environment and arguments"); } else {}
+    if equal(name, "io") { return Option.Some("standard input and output streams"); } else {}
+    if equal(name, "fs") { return Option.Some("host filesystem operations"); } else {}
+    if equal(name, "os") { return Option.Some("OS processes, dynamic libraries, and randomness"); } else {}
+    if equal(name, "time") { return Option.Some("monotonic clock and sleeping"); } else {}
+    if equal(name, "net") { return Option.Some("TCP networking"); } else {}
+    if equal(name, "poll") { return Option.Some("I/O readiness polling"); } else {}
+    if equal(name, "cpu") { return Option.Some("CPU worker tasks"); } else {}
+    if equal(name, "thread") { return Option.Some("thread operations"); } else {}
+    if equal(name, "cancel") { return Option.Some("cancellation"); } else {}
+    if equal(name, "task") { return Option.Some("asynchronous tasks"); } else {}
+    if equal(name, "view") { return Option.Some("interface views"); } else {}
+    if equal(name, "ffi") { return Option.Some("foreign function support"); } else {}
+    if equal(name, "ownership") { return Option.Some("resource ownership"); } else {}
+    if equal(name, "closure") { return Option.Some("closure operations"); } else {}
+    if equal(name, "comptime") { return Option.Some("compile-time evaluation"); } else {}
+    if equal(name, "test") { return Option.Some("test assertions"); } else {}
+    return Option.None();
+}
+
+fn is_ns_segment(text: Text) -> bool {
+    if length(text) == 0 {
+        return false;
+    } else {}
+    if equal(text, "comptime") || equal(text, "test") {
+        return true;
+    } else {}
+    const bytes = core.text.bytes(text);
+    const first = bytes[0];
+    if first != b'_' && !core.ascii.is_alpha(first) {
+        return false;
+    } else {}
+    for idx in 1..core.mem.len(bytes) {
+        const ch = bytes[idx];
+        if ch != b'_' && !core.ascii.is_alphanumeric(ch) {
+            return false;
+        } else {}
+    }
+    return true;
+}
+
+fn imported_root(heap: &HeapAllocator, text: Text, alias: Text, out: &mut strings.StringBuilder) -> Result<bool, Failure> {
+    _ = heap;
+    var scan = lexer.Scanner.new(text);
+    while true {
+        const tok = match scan.next() {
+            lexer.Item.Token(value) => value,
+            lexer.Item.Error(_) => continue,
+        };
+        if tok.kind == lexer.Kind.Eof {
+            break;
+        } else {}
+        if tok.kind == lexer.Kind.Keyword && equal(try part(text, tok.span.start, tok.span.end), "use") {
+            const first = match scan.next() {
+                lexer.Item.Token(value) => value,
+                lexer.Item.Error(_) => continue,
+            };
+            if first.kind != lexer.Kind.Identifier && first.kind != lexer.Kind.Keyword {
+                continue;
+            } else {}
+            const root_name = try part(text, first.span.start, first.span.end);
+            const next = match scan.next() {
+                lexer.Item.Token(value) => value,
+                lexer.Item.Error(_) => continue,
+            };
+            if next.kind == lexer.Kind.Keyword && equal(try part(text, next.span.start, next.span.end), "as") {
+                const as_tok = match scan.next() {
+                    lexer.Item.Token(value) => value,
+                    lexer.Item.Error(_) => continue,
+                };
+                if equal(try part(text, as_tok.span.start, as_tok.span.end), alias) {
+                    strings.clear(out);
+                    try append(out, root_name);
+                    return Result.Ok(true);
+                } else {}
+            } else if equal(try part(text, next.span.start, next.span.end), ";") {
+                if equal(root_name, alias) {
+                    strings.clear(out);
+                    try append(out, root_name);
+                    return Result.Ok(true);
+                } else {}
+            } else {}
+        } else {}
+    }
+    return Result.Ok(false);
+}
+
+fn qualified_path_at(heap: &HeapAllocator, text: Text, byte: usize, out: &mut strings.StringBuilder) -> Result<bool, Failure> {
+    var starts = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move starts);
+    var scan = lexer.Scanner.new(text);
+    // Keep up to 8 previous identifier/dot segments for back-traversal.
+    var seg_starts: [usize; 16] = [0; 16];
+    var seg_ends: [usize; 16] = [0; 16];
+    var seg_is_dot: [bool; 16] = [false; 16];
+    var count: usize = 0;
+    var hit = false;
+    var done = false;
+    while !done {
+        const tok = match scan.next() {
+            lexer.Item.Token(value) => value,
+            lexer.Item.Error(_) => continue,
+        };
+        if tok.kind == lexer.Kind.Eof {
+            break;
+        } else {}
+        const spelling = try part(text, tok.span.start, tok.span.end);
+        const is_dot = equal(spelling, ".");
+        const is_seg = is_ns_segment(spelling);
+        if is_dot || is_seg {
+            if count == 16 {
+                for idx in 1..16 {
+                    seg_starts[idx - 1] = seg_starts[idx];
+                    seg_ends[idx - 1] = seg_ends[idx];
+                    seg_is_dot[idx - 1] = seg_is_dot[idx];
+                }
+                count = 15;
+            } else {}
+            seg_starts[count] = tok.span.start;
+            seg_ends[count] = tok.span.end;
+            seg_is_dot[count] = is_dot;
+            count += 1;
+            if is_seg && tok.span.start <= byte && byte < tok.span.end {
+                hit = true;
+                done = true;
+            } else {}
+        } else {
+            count = 0;
+        }
+    }
+    if !hit || count == 0 {
+        return Result.Ok(false);
+    } else {}
+    var first = count - 1;
+    while first >= 2 && seg_is_dot[first - 1] && !seg_is_dot[first - 2] {
+        first -= 2;
+    }
+    strings.clear(out);
+    var idx = first;
+    while idx < count {
+        if seg_is_dot[idx] {
+            try append(out, ".");
+        } else {
+            try append(out, try part(text, seg_starts[idx], seg_ends[idx]));
+        }
+        idx += 1;
+    }
+    return Result.Ok(true);
+}
+
+fn find_api_entry(api: Text, operation: Text, out_detail: &mut strings.StringBuilder) -> Result<Option<lexer.Span>, Failure> {
+    var line_start: usize = 0;
+    const bytes = core.text.bytes(api);
+    const total = length(api);
+    while line_start < total {
+        var line_end = line_start;
+        while line_end < total && bytes[line_end] != b'\n' {
+            line_end += 1;
+        }
+        var trim_end = line_end;
+        if trim_end > line_start && bytes[trim_end - 1] == b'\r' {
+            trim_end -= 1;
+        } else {}
+        if trim_end > line_start && bytes[trim_end - 1] == b';' {
+            trim_end -= 1;
+        } else {}
+        const line = try part(api, line_start, trim_end);
+        var decl_start = line_start;
+        var decl = line;
+        if core.bytes.starts_with(core.text.bytes(decl), b"unsafe ") {
+            decl_start += 7;
+            decl = try part(api, decl_start, trim_end);
+        } else {}
+        if core.bytes.starts_with(core.text.bytes(decl), b"fn ") {
+            const name_start = decl_start + 3;
+            const after_fn = try part(api, name_start, trim_end);
+            var paren: usize = 0;
+            const abytes = core.text.bytes(after_fn);
+            while paren < core.mem.len(abytes) && abytes[paren] != b'(' {
+                paren += 1;
+            }
+            if paren < core.mem.len(abytes) && equal(try part(after_fn, 0, paren), operation) {
+                strings.clear(out_detail);
+                try append(out_detail, line);
+                return Result.Ok(Option.Some(lexer.Span { start: name_start, end: name_start + paren }));
+            } else {}
+        } else {}
+        line_start = line_end + 1;
+    }
+    return Result.Ok(Option.None());
+}
+
+fn ensure_api_file(heap: &HeapAllocator, namespace: Text, api: Text, out_path: &mut strings.StringBuilder) -> Result<bool, Failure> {
+    var env_buf = try core.mem.allocate_heap(heap, 4096, 0).map_err(storage);
+    defer core.mem.release(move env_buf);
+    var env_buf2 = try core.mem.allocate_heap(heap, 4096, 0).map_err(storage);
+    defer core.mem.release(move env_buf2);
+    var base: Text = "";
+    comptime if core.comptime.is_windows() {
+        match process.environment("TEMP", &mut env_buf) {
+            Result.Ok(item) => match item {
+                Option.Some(value) => base = value,
+                Option.None => {},
+            },
+            Result.Err(_) => {},
+        }
+        if length(base) == 0 {
+            match process.environment("TMP", &mut env_buf2) {
+                Result.Ok(item) => match item {
+                    Option.Some(value) => base = value,
+                    Option.None => {},
+                },
+                Result.Err(_) => {},
+            }
+        } else {}
+    } else {
+        base = "/tmp";
+        match process.environment("TMPDIR", &mut env_buf) {
+            Result.Ok(item) => match item {
+                Option.Some(value) => base = value,
+                Option.None => {},
+            },
+            Result.Err(_) => {},
+        }
+    }
+    if length(base) == 0 {
+        return Result.Ok(false);
+    } else {}
+    var dir = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move dir);
+    try append(&mut dir, base);
+    const bbytes = core.text.bytes(base);
+    if bbytes[core.mem.len(bbytes) - 1] != b'/' && bbytes[core.mem.len(bbytes) - 1] != b'\\' {
+        try append(&mut dir, "/");
+    } else {}
+    try append(&mut dir, "zeo-lsp-api");
+    const dir_text = try strings.view(&dir).map_err(invalid);
+    _ = file.create_directory_all(dir_text);
+    strings.clear(out_path);
+    // Normalize backslashes for file:// URI output.
+    const dbytes = core.text.bytes(dir_text);
+    for idx in 0..core.mem.len(dbytes) {
+        if dbytes[idx] == b'\\' {
+            try append(out_path, "/");
+        } else {
+            try append(out_path, try part(dir_text, idx, idx + 1));
+        }
+    }
+    try append(out_path, "/std-");
+    try append(out_path, namespace);
+    try append(out_path, ".zeo");
+    const path = try strings.view(&*out_path).map_err(invalid);
+    const mode = comptime if core.comptime.is_windows() { file.Mode.ReadWrite } else { file.Mode.Write };
+    var handle = match file.open(path, mode) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return Result.Ok(false),
+    };
+    const bytes = core.text.bytes(api);
+    const written = file.write_all(&mut handle, bytes);
+    comptime if core.comptime.is_windows() {
+        _ = handle.set_len(core.num.assert_exact(u64, core.mem.len(bytes)));
+    }
+    const closed = file.close(move handle);
+    match written {
+        Result.Ok => {},
+        Result.Err(_) => {
+            _ = closed;
+            return Result.Ok(false);
+        },
+    }
+    match closed {
+        Result.Ok => return Result.Ok(true),
+        Result.Err(_) => return Result.Ok(false),
+    }
+}
+
+fn find_module_file(heap: &HeapAllocator, root: Text, name: Text, out_path: &mut strings.StringBuilder) -> Result<bool, Failure> {
+    var dir = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move dir);
+    try append(&mut dir, root);
+    if length(root) > 0 && core.text.bytes(root)[length(root) - 1] != b'/' {
+        try append(&mut dir, "/");
+    } else {}
+    try append(&mut dir, name);
+    const dir_text = try strings.view(&dir).map_err(invalid);
+    strings.clear(out_path);
+    try append(out_path, dir_text);
+    try append(out_path, "/");
+    try append(out_path, name);
+    try append(out_path, ".zeo");
+    match file.metadata(try strings.view(&*out_path).map_err(invalid)) {
+        Result.Ok(meta) if meta.kind == file.EntryKind.File => return Result.Ok(true),
+        _ => {},
+    }
+    var listing = match file.open_directory(dir_text) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return Result.Ok(false),
+    };
+    defer file.close_directory(move listing);
+    var name_buf = try core.mem.allocate_heap(heap, 4096, 0).map_err(storage);
+    defer core.mem.release(move name_buf);
+    while true {
+        const entry = match file.next_entry(&mut listing, &mut name_buf) {
+            Result.Ok(item) => match item {
+                Option.Some(value) => value,
+                Option.None => break,
+            },
+            Result.Err(_) => break,
+        };
+        const ebytes = core.text.bytes(entry);
+        if core.bytes.ends_with(ebytes, b".zeo") && !core.bytes.ends_with(ebytes, b"_test.zeo") {
+            strings.clear(out_path);
+            try append(out_path, dir_text);
+            try append(out_path, "/");
+            try append(out_path, entry);
+            return Result.Ok(true);
+        } else {}
+    }
+    return Result.Ok(false);
+}
+
+fn find_byte_offset(haystack: Text, needle: Text) -> Option<usize> {
+    const hlen = length(haystack);
+    const nlen = length(needle);
+    if nlen == 0 || nlen > hlen {
+        return Option.None();
+    } else {}
+    const h = core.text.bytes(haystack);
+    const n = core.text.bytes(needle);
+    var i: usize = 0;
+    while i + nlen <= hlen {
+        if core.bytes.compare(core.mem.subslice(h, i, nlen), n) == 0 {
+            return Option.Some(i);
+        } else {}
+        i += 1;
+    }
+    return Option.None();
+}
+
+fn std_feature(
+    heap: &HeapAllocator,
+    doc_text: Text,
+    program: Option<&resolver.Program>,
+    file_index: usize,
+    hover: bool,
+    byte: usize,
+    output: &mut strings.StringBuilder,
+) -> Result<bool, Failure> {
+    var path_buf = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move path_buf);
+    if !try qualified_path_at(heap, doc_text, byte, &mut path_buf) {
+        return Result.Ok(false);
+    } else {}
+    const qpath = try strings.view(&path_buf).map_err(invalid);
+    const qbytes = core.text.bytes(qpath);
+    var dot: usize = 0;
+    while dot < core.mem.len(qbytes) && qbytes[dot] != b'.' {
+        dot += 1;
+    }
+    const alias = try part(qpath, 0, dot);
+    const module = if dot < core.mem.len(qbytes) {
+        try part(qpath, dot + 1, core.mem.len(qbytes))
+    } else {
+        ""
+    };
+    var root_buf = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move root_buf);
+    if !try imported_root(heap, doc_text, alias, &mut root_buf) {
+        return Result.Ok(false);
+    } else {}
+    const root_name = try strings.view(&root_buf).map_err(invalid);
+    var pkg_name: Text = root_name;
+    var pkg_dir: Text = "";
+    var pkg_src: Text = "";
+    var has_pkg = false;
+    var is_builtin = equal(root_name, "intrinsic");
+    match program {
+        Option.Some(prog) => match prog.package_namespace_dir(file_index, root_name) {
+            Option.Some(info) => {
+                if !info.is_builtin_library && !equal(root_name, "intrinsic") {
+                    return Result.Ok(false);
+                } else {}
+                pkg_name = if length(info.namespace) != 0 { info.namespace } else { root_name };
+                pkg_dir = info.directory;
+                pkg_src = info.source_root;
+                has_pkg = true;
+                is_builtin = true;
+            },
+            Option.None => {},
+        },
+        Option.None => {},
+    }
+    if !is_builtin {
+        return Result.Ok(false);
+    } else {}
+    var detail = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move detail);
+    var dest = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move dest);
+    var span = lexer.Span { start: 0, end: 0 };
+    if length(module) == 0 {
+        if !has_pkg {
+            return Result.Ok(false);
+        } else {}
+        try append(&mut dest, pkg_dir);
+        if length(pkg_dir) > 0 && core.text.bytes(pkg_dir)[length(pkg_dir) - 1] != b'/' {
+            try append(&mut dest, "/");
+        } else {}
+        try append(&mut dest, "package.toml");
+        const manifest_path = try strings.view(&dest).map_err(invalid);
+        try append(&mut detail, "package ");
+        try append(&mut detail, pkg_name);
+        if hover {
+            try append(output, "{\"contents\":{\"kind\":\"plaintext\",\"value\":");
+            try quote(output, try strings.view(&detail).map_err(invalid));
+            try append(output, "}}");
+            return Result.Ok(true);
+        } else {}
+        const loaded = match source.load(manifest_path, heap) {
+            Result.Ok(value) => move value,
+            Result.Err(_) => return Result.Ok(false),
+        };
+        defer source.release(move loaded);
+        const text = match source.view(&loaded, source.SourceId.new(manifest_path)) {
+            Result.Ok(view) => view.text(),
+            Result.Err(_) => return Result.Ok(false),
+        };
+        var needle = try strings.heap(heap, 0).map_err(storage);
+        defer strings.release(move needle);
+        try append(&mut needle, "namespace = \"");
+        try append(&mut needle, pkg_name);
+        try append(&mut needle, "\"");
+        const start = match find_byte_offset(text, try strings.view(&needle).map_err(invalid)) {
+            Option.Some(at) => at + 13,
+            Option.None => 0,
+        };
+        span = lexer.Span { start, end: start + length(pkg_name) };
+        try append(output, "{\"uri\":");
+        try write_file_uri(output, manifest_path);
+        try append(output, ",\"range\":");
+        try write_range(output, text, span);
+        try append(output, "}");
+        return Result.Ok(true);
+    } else {}
+    const mbytes = core.text.bytes(module);
+    var mdot: usize = 0;
+    while mdot < core.mem.len(mbytes) && mbytes[mdot] != b'.' {
+        mdot += 1;
+    }
+    const first = try part(module, 0, mdot);
+    if has_pkg {
+        var src_dir = try strings.heap(heap, 0).map_err(storage);
+        defer strings.release(move src_dir);
+        try append(&mut src_dir, pkg_dir);
+        if length(pkg_dir) > 0 && core.text.bytes(pkg_dir)[length(pkg_dir) - 1] != b'/' {
+            try append(&mut src_dir, "/");
+        } else {}
+        try append(&mut src_dir, pkg_src);
+        if try find_module_file(heap, try strings.view(&src_dir).map_err(invalid), first, &mut dest) {
+            if !equal(module, first) {
+                return Result.Ok(false);
+            } else {}
+            if hover {
+                try append(&mut detail, "module ");
+                try append(&mut detail, alias);
+                try append(&mut detail, ".");
+                try append(&mut detail, first);
+                try append(output, "{\"contents\":{\"kind\":\"plaintext\",\"value\":");
+                try quote(output, try strings.view(&detail).map_err(invalid));
+                try append(output, "}}");
+                return Result.Ok(true);
+            } else {}
+            try append(output, "{\"uri\":");
+            try write_file_uri(output, try strings.view(&dest).map_err(invalid));
+            try append(output, ",\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":0}}}");
+            return Result.Ok(true);
+        } else {}
+    } else {}
+    if equal(first, "ffi") || equal(first, "mem") || equal(first, "text") {
+        const api = if equal(first, "ffi") { STD_FFI_API }
+            else if equal(first, "mem") { STD_MEM_API }
+            else { STD_TEXT_API };
+        if mdot < core.mem.len(mbytes) {
+            const op = try part(module, mdot + 1, core.mem.len(mbytes));
+            match try find_api_entry(api, op, &mut detail) {
+                Option.Some(found) => span = found,
+                Option.None => return Result.Ok(false),
+            }
+        } else {
+            const desc = match namespace_description(first) {
+                Option.Some(value) => value,
+                Option.None => return Result.Ok(false),
+            };
+            try append(&mut detail, alias);
+            try append(&mut detail, ".");
+            try append(&mut detail, first);
+            try append(&mut detail, ": ");
+            try append(&mut detail, desc);
+        }
+        if hover {
+            try append(output, "{\"contents\":{\"kind\":\"plaintext\",\"value\":");
+            try quote(output, try strings.view(&detail).map_err(invalid));
+            try append(output, "}}");
+            return Result.Ok(true);
+        } else {}
+        if !try ensure_api_file(heap, first, api, &mut dest) {
+            return Result.Ok(false);
+        } else {}
+        try append(output, "{\"uri\":");
+        try write_file_uri(output, try strings.view(&dest).map_err(invalid));
+        try append(output, ",\"range\":");
+        try write_range(output, api, span);
+        try append(output, "}");
+        return Result.Ok(true);
+    } else if (equal(first, "comptime") && hover) {
+        if mdot < core.mem.len(mbytes) {
+            const op = try part(module, mdot + 1, core.mem.len(mbytes));
+            match comptime_detail(op) {
+                Option.Some(text) => try append(&mut detail, text),
+                Option.None => return Result.Ok(false),
+            }
+        } else {
+            try append(&mut detail, alias);
+            try append(&mut detail, ".comptime: compile-time evaluation and target queries");
+        }
+        try append(output, "{\"contents\":{\"kind\":\"plaintext\",\"value\":");
+        try quote(output, try strings.view(&detail).map_err(invalid));
+        try append(output, "}}");
+        return Result.Ok(true);
+    } else {}
+    return Result.Ok(false);
+}

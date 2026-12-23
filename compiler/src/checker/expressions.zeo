@@ -69,6 +69,9 @@ fn infer_with(
     state: &mut State,
 ) -> Result<usize, Problem> {
     const ty = try infer_value(s, tree, cx, node, expected, mode, state);
+    if (*state).inspect_editor && node_kind(s, tree, node) == parser.Kind.Name {
+        try record_name_editor_ref(s, tree, node, ty, state);
+    } else {}
     if (*state).record_flow {
         const binding = if node_kind(s, tree, node) == parser.Kind.Name {
             match binding_at(s, tree, node, &*state, 0) {
@@ -81,6 +84,60 @@ fn infer_with(
         try flow_fact(state, node, ty, binding);
     }
     return Result.Ok(ty);
+}
+
+fn record_name_editor_ref(s: Text, tree: &parser.Tree, node: usize, ty: usize, state: &mut State) -> Result<void, Problem> {
+    match binding_at(s, tree, node, &*state, 0) {
+        Option.Some(item) => {
+            const owner_kind = if item.name < tree.len() - 1 {
+                // Local/Parameter declarations store their Name child directly under Local/Parameter.
+                var found = EditorRefKind.Local;
+                var scan = item.name + 1;
+                while scan < tree.len() {
+                    if tree.node(scan).first <= item.name {
+                        if tree.node(scan).kind == parser.Kind.Parameter {
+                            found = EditorRefKind.Parameter;
+                        } else {}
+                        break;
+                    } else {}
+                    scan += 1;
+                }
+                found
+            } else {
+                EditorRefKind.Local
+            };
+            return push::<EditorRef>(&mut (*state).editor_refs, EditorRef {
+                node,
+                target: item.name,
+                owner: 0,
+                kind: owner_kind,
+                ty: item.ty,
+            });
+        },
+        Option.None => {},
+    }
+    const root = tree.len() - 1;
+    const storage = static_declaration(s, tree, node);
+    if storage != root {
+        return push::<EditorRef>(&mut (*state).editor_refs, EditorRef {
+            node,
+            target: storage,
+            owner: 0,
+            kind: EditorRefKind.Static,
+            ty,
+        });
+    } else {}
+    const constant = top_named(s, tree, node, parser.Kind.Constant, node_text(s, tree, node));
+    if constant != root {
+        return push::<EditorRef>(&mut (*state).editor_refs, EditorRef {
+            node,
+            target: constant,
+            owner: 0,
+            kind: EditorRefKind.Constant,
+            ty,
+        });
+    } else {}
+    return Result.Ok();
 }
 
 fn infer_value(

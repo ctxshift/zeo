@@ -103,6 +103,31 @@ struct Dependency<'a> {
     version: Text<'a>,
 }
 
+fn dependency_add_field<'a>(dep: Dependency<'a>, name: Text, raw: Text<'a>) -> Result<Dependency<'a>, Error> {
+    var next = dep;
+    if same(name, "path") && length(next.path) == 0 {
+        next.path = try validate_toml_string_literal(raw);
+    } else if same(name, "registry") && length(next.registry) == 0 {
+        next.registry = try string_value(raw);
+    } else if same(name, "package") && length(next.name) == 0 {
+        next.name = try string_value(raw);
+    } else if same(name, "version") && length(next.version) == 0 {
+        next.version = try string_value(raw);
+    } else {
+        return Result.Err(Error.Manifest);
+    }
+    return Result.Ok(next);
+}
+
+fn dependency_validate(dep: Dependency) -> Result<Dependency, Error> {
+    const registry = length(dep.registry) != 0 && length(dep.name) != 0 && length(dep.version) != 0;
+    const editable = length(dep.path) != 0 && length(dep.registry) == 0 && length(dep.name) == 0 && length(dep.version) == 0;
+    if !editable && !(registry && length(dep.path) == 0 && component(dep.registry) && component(dep.name) && component(dep.version)) {
+        return Result.Err(Error.Manifest);
+    } else {}
+    return Result.Ok(dep);
+}
+
 fn dependency(value: Text) -> Result<Dependency, Error> {
     var cursor = Toml { input: value, offset: 0 };
     try cursor.require(b'{');
@@ -110,31 +135,46 @@ fn dependency(value: Text) -> Result<Dependency, Error> {
     while true {
         cursor.spaces();
         const entry = try cursor.assignment(0);
-        const text = try string_value(at(value, entry.value));
-        const name = at(value, entry.key);
-        if same(name, "path") && length(dep.path) == 0 {
-            dep.path = text;
-        } else if same(name, "registry") && length(dep.registry) == 0 {
-            dep.registry = text;
-        } else if same(name, "package") && length(dep.name) == 0 {
-            dep.name = text;
-        } else if same(name, "version") && length(dep.version) == 0 {
-            dep.version = text;
-        } else {
-            return Result.Err(Error.Manifest);
-        }
+        dep = try dependency_add_field(dep, at(value, entry.key), at(value, entry.value));
         cursor.spaces();
         if cursor.eat(b'}') {
             break;
-        }
+        } else {}
         try cursor.require(b',');
     }
-    const registry = length(dep.registry) != 0 && length(dep.name) != 0 && length(dep.version) != 0;
-    const editable = length(dep.path) != 0 && length(dep.registry) == 0 && length(dep.name) == 0 && length(dep.version) == 0;
-    if !editable && !(registry && length(dep.path) == 0 && component(dep.registry) && component(dep.name) && component(dep.version)) {
-        return Result.Err(Error.Manifest);
+    return dependency_validate(dep);
+}
+
+fn dependency_table<'a>(input: Text<'a>, fields: &vectors.Vec<Field>, section: Text) -> Result<Dependency<'a>, Error> {
+    var dep = Dependency { path: "", registry: "", name: "", version: "" };
+    for index in 0..vectors.len::<Field>(fields) {
+        const field = *vectors.get::<Field>(fields, index);
+        if field.key.len == 0 || !same(at(input, field.section), section) {
+            continue;
+        } else {}
+        dep = try dependency_add_field(dep, at(input, field.key), at(input, field.value));
     }
-    return Result.Ok(dep);
+    return dependency_validate(dep);
+}
+
+fn dependency_section_alias<'a>(section: Text<'a>) -> Text<'a> {
+    if !starts_with_text(section, "dependencies.") {
+        return "";
+    } else {}
+    return fragment(section, 13, length(section) - 13);
+}
+
+fn has_declared_dependency(input: Text, fields: &vectors.Vec<Field>, alias: Text) -> bool {
+    if length(field_value(input, fields, "dependencies", 0, alias)) != 0 {
+        return true;
+    } else {}
+    for index in 0..vectors.len::<Field>(fields) {
+        const field = *vectors.get::<Field>(fields, index);
+        if field.key.len == 0 && same(dependency_section_alias(at(input, field.section)), alias) {
+            return true;
+        } else {}
+    }
+    return false;
 }
 
 fn component(text: Text) -> bool {
@@ -316,7 +356,7 @@ fn validate_native_dependencies(
     while !cursor.eat(b']') {
         const start = cursor.offset;
         const alias = try string_value(at(value, try cursor.value(0)));
-        if length(field_value(input, fields, "dependencies", 0, alias)) == 0 {
+        if !has_declared_dependency(input, fields, alias) {
             return Result.Err(Error.Manifest);
         }
         var prior = Toml { input: value, offset: 1 };
@@ -631,14 +671,28 @@ fn dependencies(
     var count: usize = 0;
     for index in 0..vectors.len::<Field>(fields) {
         const field = *vectors.get::<Field>(fields, index);
-        if field.key.len == 0 || !same(at(input, field.section), "dependencies") {
+        const section = at(input, field.section);
+        var alias = "";
+        var is_table = false;
+        if field.key.len != 0 && same(section, "dependencies") {
+            alias = at(input, field.key);
+        } else if field.key.len == 0 && length(dependency_section_alias(section)) != 0 {
+            alias = dependency_section_alias(section);
+            is_table = true;
+            if length(field_value(input, fields, "dependencies", 0, alias)) != 0 {
+                return Result.Err(Error.Manifest);
+            } else {}
+        } else {
             continue;
         }
-        const alias = at(input, field.key);
         if same(alias, owner.namespace) || !module_path(alias) || separator(alias, b'.') != length(alias) {
             return Result.Err(Error.Manifest);
         }
-        const dep = try dependency(at(input, field.value));
+        const dep = if is_table {
+            try dependency_table(input, fields, section)
+        } else {
+            try dependency(at(input, field.value))
+        };
         const selection = if owner.writing {
             if length(dep.path) != 0 { PackageSelection.Editable } else { PackageSelection.Published(dep) }
         } else {
@@ -690,6 +744,8 @@ fn load_dependency(
 ) -> Result<usize, Error> {
     var scratch = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move scratch);
+    var decoded = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move decoded);
     var normalized = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move normalized);
     var physical = try core.mem.allocate_heap(heap, ENTRY_CAPACITY, 0).map_err(storage);
@@ -714,7 +770,8 @@ fn load_dependency(
         _ => {},
     }
     const directory = if editable {
-        const declared = try portable_path(dep.path, &mut normalized);
+        const raw_path = try decode_toml_string(dep.path, &mut decoded);
+        const declared = try portable_path(raw_path, &mut normalized);
         if absolute_prefix(declared) != 0 { declared } else {
             try build_text::<comptime 3>(&mut scratch, [parent, "/", declared])
         }
@@ -748,8 +805,14 @@ fn relative_source_root(value: Text) -> bool {
 fn validate_published_dependencies(input: Text, fields: &vectors.Vec<Field>) -> Result<void, Error> {
     for index in 0..vectors.len::<Field>(fields) {
         const field = *vectors.get::<Field>(fields, index);
-        if field.key.len != 0 && same(at(input, field.section), "dependencies") {
+        const section = at(input, field.section);
+        if field.key.len != 0 && same(section, "dependencies") {
             const dep = try dependency(at(input, field.value));
+            if length(dep.path) != 0 {
+                return Result.Err(Error.PublishedEditableDependency);
+            }
+        } else if field.key.len == 0 && length(dependency_section_alias(section)) != 0 {
+            const dep = try dependency_table(input, fields, section);
             if length(dep.path) != 0 {
                 return Result.Err(Error.PublishedEditableDependency);
             }

@@ -1,5 +1,6 @@
 use core;
 use core.bytes;
+use core.string_builder as strings;
 use core.vector as vectors;
 use lexer;
 
@@ -319,6 +320,92 @@ pub fn manifest_build_targets(input: Text, heap: &HeapAllocator, targets: &mut v
         }
     }
     return Result.Ok();
+}
+
+fn validate_toml_string_literal(value: Text) -> Result<Text, Error> {
+    const bytes = core.text.bytes(value);
+    const len = length(value);
+    if len < 2 || (bytes[0] != b'"' && bytes[0] != b'\'') || bytes[len - 1] != bytes[0] {
+        return Result.Err(Error.Manifest);
+    } else {}
+    const text = fragment(value, 1, len - 2);
+    if length(text) == 0 || separator(text, b'\t') < length(text) {
+        return Result.Err(Error.Manifest);
+    } else {}
+    if bytes[0] == b'"' {
+        const inner = core.text.bytes(text);
+        const inner_len = core.mem.len(inner);
+        var idx: usize = 0;
+        while idx < inner_len {
+            if inner[idx] == b'\\' {
+                if idx + 1 >= inner_len {
+                    return Result.Err(Error.Manifest);
+                } else {}
+                const next = inner[idx + 1];
+                if next != b'\\' && next != b'"' && next != b'n' && next != b'r' && next != b't' {
+                    return Result.Err(Error.Manifest);
+                } else {}
+                idx += 2;
+            } else {
+                idx += 1;
+            }
+        }
+    } else {}
+    return Result.Ok(value);
+}
+
+fn decode_toml_string<'a>(value: Text, out: &'a mut strings.StringBuilder) -> Result<Text<'a>, Error> {
+    const bytes = core.text.bytes(value);
+    const len = length(value);
+    if len < 2 || (bytes[0] != b'"' && bytes[0] != b'\'') || bytes[len - 1] != bytes[0] {
+        return Result.Err(Error.Manifest);
+    }
+    const text = fragment(value, 1, len - 2);
+    if length(text) == 0 || separator(text, b'\t') < length(text) {
+        return Result.Err(Error.Manifest);
+    }
+    strings.clear(&mut *out);
+    if bytes[0] == b'\'' {
+        try strings.append(&mut *out, text).map_err(storage);
+        return strings.view(&*out).map_err(text_error);
+    }
+    const inner = core.text.bytes(text);
+    const inner_len = core.mem.len(inner);
+    var idx: usize = 0;
+    var run_start: usize = 0;
+    while idx < inner_len {
+        const ch = inner[idx];
+        if ch == b'\\' {
+            if idx > run_start {
+                try strings.append(&mut *out, fragment(text, run_start, idx - run_start)).map_err(storage);
+            } else {}
+            if idx + 1 >= inner_len {
+                return Result.Err(Error.Manifest);
+            }
+            const next = inner[idx + 1];
+            if next == b'\\' {
+                try strings.append(&mut *out, "\\").map_err(storage);
+            } else if next == b'"' {
+                try strings.append(&mut *out, "\"").map_err(storage);
+            } else if next == b'n' {
+                try strings.append(&mut *out, "\n").map_err(storage);
+            } else if next == b'r' {
+                try strings.append(&mut *out, "\r").map_err(storage);
+            } else if next == b't' {
+                try strings.append(&mut *out, "\t").map_err(storage);
+            } else {
+                return Result.Err(Error.Manifest);
+            }
+            idx += 2;
+            run_start = idx;
+        } else {
+            idx += 1;
+        }
+    }
+    if idx > run_start {
+        try strings.append(&mut *out, fragment(text, run_start, idx - run_start)).map_err(storage);
+    } else {}
+    return strings.view(&*out).map_err(text_error);
 }
 
 fn manifest_string<'a>(

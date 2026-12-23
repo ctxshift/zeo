@@ -1,0 +1,1031 @@
+use core;
+use core.string_builder as strings;
+use core.vector as vectors;
+use diagnostic;
+use lexer;
+use parser;
+use resolver;
+use source;
+
+pub derive(Eq) enum EditorQueryKind {
+    Definition,
+    Hover,
+    Signature,
+}
+
+pub struct EditorQuery<'a> {
+    pub kind: EditorQueryKind,
+    pub path: Text<'a>,
+    pub byte: usize,
+}
+
+pub fn inspect_editor_program(
+    program: &resolver.Program,
+    query: EditorQuery,
+    heap: &HeapAllocator,
+    target: Target,
+    limits: Limits,
+    inputs: ComptimeInputs,
+    output: &mut strings.StringBuilder,
+) -> Result<bool, Problem> {
+    var input = match strings.heap(heap, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(issue) => {
+            release_inputs(move inputs);
+            return Result.Err(storage(issue));
+        },
+    };
+    defer strings.release(move input);
+    var tree = match parser.empty(heap, program.source_count()) {
+        Result.Ok(value) => move value,
+        Result.Err(issue) => {
+            release_inputs(move inputs);
+            return Result.Err(package_syntax_storage(issue));
+        },
+    };
+    defer parser.release(move tree);
+    match populate_program_syntax(program, heap, &mut input, &mut tree) {
+        Result.Ok => {},
+        Result.Err(issue) => {
+            release_inputs(move inputs);
+            return Result.Err(issue);
+        },
+    }
+    const text = match strings.view(&input) {
+        Result.Ok(value) => value,
+        Result.Err(issue) => {
+            release_inputs(move inputs);
+            return Result.Err(package_text_storage(issue));
+        },
+    };
+    var file_index: usize = program.source_count();
+    for idx in 0..program.source_count() {
+        match program.source_file(idx).physical_path {
+            Option.Some(file_path) if resolver.same_source_path(file_path, query.path) => {
+                file_index = idx;
+                break;
+            },
+            _ => {},
+        }
+    }
+    if file_index == program.source_count() {
+        release_inputs(move inputs);
+        return Result.Ok(false);
+    } else {}
+    const global_byte = tree.file_region(file_index).byte_start + query.byte;
+    const view = source.from_text(source.SourceId.new(""), text);
+    return inspect_checked(
+        CheckInput { view, program: Option.Some(program), output: Option.None(), analysis: true, selected_tests: Option.None() },
+        &tree, heap, target, limits, move inputs, query, global_byte, output,
+    );
+}
+
+pub fn inspect_editor_single(
+    input: source.View,
+    tree: &parser.Tree,
+    query: EditorQuery,
+    heap: &HeapAllocator,
+    target: Target,
+    limits: Limits,
+    inputs: ComptimeInputs,
+    output: &mut strings.StringBuilder,
+) -> Result<bool, Problem> {
+    return inspect_checked(
+        CheckInput { view: input, program: Option.None(), output: Option.None(), analysis: true, selected_tests: Option.None() },
+        tree, heap, target, limits, move inputs, query, query.byte, output,
+    );
+}
+
+fn inspect_checked(
+    input: CheckInput,
+    tree: &parser.Tree,
+    heap: &HeapAllocator,
+    target: Target,
+    limits: Limits,
+    inputs: ComptimeInputs,
+    query: EditorQuery,
+    global_byte: usize,
+    output: &mut strings.StringBuilder,
+) -> Result<bool, Problem> {
+    var scratch = match strings.heap(heap, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(issue) => {
+            release_inputs(move inputs);
+            return Result.Err(storage(issue));
+        },
+    };
+    defer strings.release(move scratch);
+    const capture = diagnostic.capture_open();
+    defer diagnostic.capture_close(capture);
+    var st = try state(heap, input.program, target, limits, move inputs);
+    defer release(move st);
+    st.inspect_editor = true;
+    _ = run_check_body(input, tree, heap, Mode.Analyze, diagnostic.Format.Captured(capture), &mut st, Inspection.Disabled, &mut scratch);
+    return answer_editor_query(input, tree, &st, query, global_byte, heap, output);
+}
+
+fn answer_editor_query(
+    input: CheckInput,
+    tree: &parser.Tree,
+    st: &State,
+    query: EditorQuery,
+    global_byte: usize,
+    heap: &HeapAllocator,
+    output: &mut strings.StringBuilder,
+) -> Result<bool, Problem> {
+    const s = input.text();
+    if try answer_header_query(s, tree, st, query.kind, global_byte, heap, output) {
+        return Result.Ok(true);
+    } else {}
+    if try answer_variant_query(input, s, tree, st, query.kind, global_byte, heap, output) {
+        return Result.Ok(true);
+    } else {}
+    if try answer_call_query(input, s, tree, st, query.kind, global_byte, heap, output) {
+        return Result.Ok(true);
+    } else {}
+    if try answer_editor_ref_query(input, s, tree, st, query.kind, global_byte, heap, output) {
+        return Result.Ok(true);
+    } else {}
+    if try answer_declaration_query(input, s, tree, st, query.kind, global_byte, heap, output) {
+        return Result.Ok(true);
+    } else {}
+    if try answer_type_ref_query(input, s, tree, st, query.kind, global_byte, heap, output) {
+        return Result.Ok(true);
+    } else {}
+    if try answer_resolver_binding_query(input, s, tree, st, query.kind, global_byte, heap, output) {
+        return Result.Ok(true);
+    } else {}
+    return Result.Ok(false);
+}
+
+fn span_contains(span: lexer.Span, byte: usize) -> bool {
+    return span.start <= byte && byte < span.end;
+}
+
+fn span_width(span: lexer.Span) -> usize {
+    return if span.end >= span.start { span.end - span.start } else { 0 };
+}
+
+fn answer_header_query(
+    s: Text,
+    tree: &parser.Tree,
+    st: &State,
+    kind: EditorQueryKind,
+    byte: usize,
+    heap: &HeapAllocator,
+    output: &mut strings.StringBuilder,
+) -> Result<bool, Problem> {
+    var matched_binding = vectors.len::<HeaderBinding>(&(*st).headers.functions);
+    for idx in 0..vectors.len::<HeaderBinding>(&(*st).headers.functions) {
+        const binding = *vectors.get::<HeaderBinding>(&(*st).headers.functions, idx);
+        if span_contains(tree.node(binding.selection).span, byte) {
+            matched_binding = idx;
+            break;
+        } else {}
+    }
+    if matched_binding == vectors.len::<HeaderBinding>(&(*st).headers.functions) {
+        var best_width: usize = 0;
+        for row_idx in 0..vectors.len::<Row>(&(*st).rows) {
+            const row = *vectors.get::<Row>(&(*st).rows, row_idx);
+            if row.kind != RowKind.Call {
+                continue;
+            } else {}
+            if node_kind(s, tree, row.node) != parser.Kind.Call {
+                continue;
+            } else {}
+            const head = ungroup(s, tree, first_child(s, tree, row.node));
+            const target_span = if node_kind(s, tree, head) == parser.Kind.Member {
+                tree.node(head - 1).span
+            } else {
+                tree.node(head).span
+            };
+            if !span_contains(target_span, byte) {
+                continue;
+            } else {}
+            for idx in 0..vectors.len::<HeaderBinding>(&(*st).headers.functions) {
+                const binding = *vectors.get::<HeaderBinding>(&(*st).headers.functions, idx);
+                if binding.selection == row.target {
+                    const width = span_width(target_span);
+                    if matched_binding == vectors.len::<HeaderBinding>(&(*st).headers.functions) || width < best_width {
+                        matched_binding = idx;
+                        best_width = width;
+                    } else {}
+                } else {}
+            }
+        }
+    } else {}
+    if matched_binding == vectors.len::<HeaderBinding>(&(*st).headers.functions) {
+        return Result.Ok(false);
+    } else {}
+    const binding = *vectors.get::<HeaderBinding>(&(*st).headers.functions, matched_binding);
+    if kind == EditorQueryKind.Definition {
+        const path = try header_text(&(*st).headers, binding.decl_file);
+        if length(path) == 0 {
+            return Result.Ok(false);
+        } else {}
+        const sym = try header_text(&(*st).headers, binding.symbol);
+        const tail = header_tail(sym);
+        try write_header_definition(heap, path, binding.decl_line, binding.decl_col, binding.decl_offset, length(tail), output);
+        return Result.Ok(true);
+    } else {}
+    var sig = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move sig);
+    const bname = try header_binding_name(s, tree, &(*st).headers, binding);
+    try add(&mut sig, "fn ");
+    try add(&mut sig, bname);
+    try add(&mut sig, "(");
+    for slot in binding.first + 1..binding.end {
+        if slot > binding.first + 1 {
+            try add(&mut sig, ", ");
+        } else {}
+        const entry = *vectors.get::<HeaderType>(&(*st).headers.types, slot);
+        const pname = try header_text(&(*st).headers, entry.param_name);
+        if length(pname) != 0 {
+            try add(&mut sig, pname);
+            try add(&mut sig, ": ");
+        } else {}
+        try render_type(s, tree, st, entry.ty, TypeText.Diagnostic, &mut sig);
+    }
+    try add(&mut sig, ") -> ");
+    try render_type(s, tree, st, binding.result, TypeText.Diagnostic, &mut sig);
+    const text = try strings.view(&sig).map_err(package_text_storage);
+    if kind == EditorQueryKind.Signature {
+        try add(output, text);
+    } else {
+        try write_hover(text, output);
+    }
+    return Result.Ok(true);
+}
+
+fn write_header_definition(
+    heap: &HeapAllocator,
+    path: Text,
+    line_one: u32,
+    col_one: u32,
+    byte_off: u32,
+    ident_len: usize,
+    output: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    const start_line: usize = if line_one > 0 { core.num.assert_exact(usize, line_one - 1) } else { 0 };
+    const start_col: usize = if col_one > 0 { core.num.assert_exact(usize, col_one - 1) } else { 0 };
+    try add(output, "{\"uri\":");
+    try eq_write_file_uri(output, path);
+    try add(output, ",\"range\":");
+    match source.load(path, heap) {
+        Result.Ok(buf) => {
+            const loaded = move buf;
+            defer source.release(move loaded);
+            match source.view(&loaded, source.SourceId.new(path)) {
+                Result.Ok(view) => {
+                    const text = view.text();
+                    const off = core.num.assert_exact(usize, byte_off);
+                    if off <= length(text) {
+                        const end_off = if off + ident_len <= length(text) { off + ident_len } else { off };
+                        try eq_write_range(output, text, lexer.Span { start: off, end: end_off });
+                        return add(output, "}");
+                    } else {}
+                },
+                Result.Err(_) => {},
+            }
+        },
+        Result.Err(_) => {},
+    }
+    try eq_write_pos_range(output, start_line, start_col, start_line, start_col + ident_len);
+    return add(output, "}");
+}
+
+struct LastTwoIdents {
+    count: usize,
+    prev: lexer.Span,
+    last: lexer.Span,
+}
+
+fn last_two_idents(s: Text, span: lexer.Span) -> LastTwoIdents {
+    var result = LastTwoIdents {
+        count: 0,
+        prev: lexer.Span { start: 0, end: 0 },
+        last: lexer.Span { start: 0, end: 0 },
+    };
+    const sub = fragment(s, span.start, span.end);
+    var scan = lexer.Scanner.new(sub);
+    while true {
+        const tok = match scan.next() {
+            lexer.Item.Token(value) => value,
+            lexer.Item.Error(_) => continue,
+        };
+        if tok.kind == lexer.Kind.Eof {
+            break;
+        } else {}
+        if tok.kind == lexer.Kind.Identifier {
+            result.prev = result.last;
+            result.last = lexer.Span { start: span.start + tok.span.start, end: span.start + tok.span.end };
+            result.count += 1;
+        } else {}
+    }
+    return result;
+}
+
+fn answer_variant_query(
+    input: CheckInput,
+    s: Text,
+    tree: &parser.Tree,
+    st: &State,
+    kind: EditorQueryKind,
+    byte: usize,
+    heap: &HeapAllocator,
+    output: &mut strings.StringBuilder,
+) -> Result<bool, Problem> {
+    if kind == EditorQueryKind.Signature {
+        return Result.Ok(false);
+    } else {}
+    var best_idx = vectors.len::<EditorRef>(&(*st).editor_refs);
+    var best_width: usize = 0;
+    for idx in 0..vectors.len::<EditorRef>(&(*st).editor_refs) {
+        const item = *vectors.get::<EditorRef>(&(*st).editor_refs, idx);
+        if item.kind != EditorRefKind.Variant {
+            continue;
+        } else {}
+        const span = tree.node(item.node).span;
+        if !span_contains(span, byte) {
+            continue;
+        } else {}
+        const width = span_width(span);
+        if best_idx == vectors.len::<EditorRef>(&(*st).editor_refs) || width < best_width {
+            best_idx = idx;
+            best_width = width;
+        } else {}
+    }
+    var ref_node: usize = 0;
+    var variant: usize = 0;
+    var owner: usize = 0;
+    var found = false;
+    if best_idx < vectors.len::<EditorRef>(&(*st).editor_refs) {
+        const item = *vectors.get::<EditorRef>(&(*st).editor_refs, best_idx);
+        ref_node = item.node;
+        variant = item.target;
+        owner = item.owner;
+        found = true;
+    } else {
+        var best_row = vectors.len::<Row>(&(*st).rows);
+        for row_idx in 0..vectors.len::<Row>(&(*st).rows) {
+            const row = *vectors.get::<Row>(&(*st).rows, row_idx);
+            if row.kind != RowKind.Call || node_kind(s, tree, row.target) != parser.Kind.Variant {
+                continue;
+            } else {}
+            const head = ungroup(s, tree, first_child(s, tree, row.node));
+            const span = tree.node(head).span;
+            if !span_contains(span, byte) {
+                continue;
+            } else {}
+            const width = span_width(span);
+            if best_row == vectors.len::<Row>(&(*st).rows) || width < best_width {
+                best_row = row_idx;
+                best_width = width;
+            } else {}
+        }
+        if best_row < vectors.len::<Row>(&(*st).rows) {
+            const row = *vectors.get::<Row>(&(*st).rows, best_row);
+            ref_node = ungroup(s, tree, first_child(s, tree, row.node));
+            variant = row.target;
+            owner = find_variant_owner(tree, variant);
+            found = owner < tree.len();
+        } else {}
+    }
+    if !found {
+        return Result.Ok(false);
+    } else {}
+    const idents = last_two_idents(s, tree.node(ref_node).span);
+    if idents.count >= 2 && span_contains(idents.prev, byte) {
+        if kind == EditorQueryKind.Definition {
+            return write_node_definition(input, tree, name_node(s, tree, owner), output);
+        } else {}
+        var label = try strings.heap(heap, 0).map_err(storage);
+        defer strings.release(move label);
+        try add(&mut label, "enum ");
+        try add(&mut label, node_text(s, tree, name_node(s, tree, owner)));
+        try write_hover(try strings.view(&label).map_err(package_text_storage), output);
+        return Result.Ok(true);
+    } else if idents.count >= 1 && span_contains(idents.last, byte) {
+        if kind == EditorQueryKind.Definition {
+            return write_node_definition(input, tree, name_node(s, tree, variant), output);
+        } else {}
+        var label = try strings.heap(heap, 0).map_err(storage);
+        defer strings.release(move label);
+        try add(&mut label, node_text(s, tree, name_node(s, tree, owner)));
+        try add(&mut label, ".");
+        try add(&mut label, node_text(s, tree, name_node(s, tree, variant)));
+        const fields = child_kind(s, tree, variant, parser.Kind.Fields);
+        if fields != variant {
+            const ftext = node_text(s, tree, fields);
+            if core.bytes.starts_with(core.text.bytes(ftext), b"(") {
+                try add(&mut label, "(");
+                var field = first_child(s, tree, fields);
+                var first = true;
+                while field != fields {
+                    if !first {
+                        try add(&mut label, ", ");
+                    } else {}
+                    const ann = annotation(s, tree, field);
+                    if ann != field {
+                        try append_trimmed(&mut label, node_text(s, tree, ann));
+                    } else {}
+                    first = false;
+                    field = next_child(s, tree, fields, field);
+                }
+                try add(&mut label, ")");
+            } else {}
+        } else {}
+        try write_hover(try strings.view(&label).map_err(package_text_storage), output);
+        return Result.Ok(true);
+    } else {}
+    return Result.Ok(false);
+}
+
+fn find_variant_owner(tree: &parser.Tree, variant: usize) -> usize {
+    var cursor = variant + 1;
+    while cursor < tree.len() {
+        if tree.node(cursor).first <= variant && tree.node(cursor).kind == parser.Kind.Enum {
+            return cursor;
+        } else {}
+        cursor += 1;
+    }
+    return tree.len();
+}
+
+fn answer_call_query(
+    input: CheckInput,
+    s: Text,
+    tree: &parser.Tree,
+    st: &State,
+    kind: EditorQueryKind,
+    byte: usize,
+    heap: &HeapAllocator,
+    output: &mut strings.StringBuilder,
+) -> Result<bool, Problem> {
+    var best_target = tree.len();
+    var best_width: usize = 0;
+    for row_idx in 0..vectors.len::<Row>(&(*st).rows) {
+        const row = *vectors.get::<Row>(&(*st).rows, row_idx);
+        if row.kind == RowKind.Call && node_kind(s, tree, row.target) == parser.Kind.Function {
+            if node_kind(s, tree, row.node) != parser.Kind.Call {
+                continue;
+            } else {}
+            const head = ungroup(s, tree, first_child(s, tree, row.node));
+            const target_span = callee_ident_span(s, tree, head);
+            if span_contains(target_span, byte) {
+                const width = span_width(target_span);
+                if best_target == tree.len() || width < best_width {
+                    best_target = row.target;
+                    best_width = width;
+                } else {}
+            } else {}
+        } else if row.kind == RowKind.MapError && node_kind(s, tree, row.target) == parser.Kind.Function {
+            const head = first_child(s, tree, row.node);
+            const arg = next_child(s, tree, row.node, head);
+            if arg != row.node {
+                const span = tree.node(arg).span;
+                if span_contains(span, byte) {
+                    const width = span_width(span);
+                    if best_target == tree.len() || width < best_width {
+                        best_target = row.target;
+                        best_width = width;
+                    } else {}
+                } else {}
+            } else {}
+        } else {}
+    }
+    if best_target == tree.len() {
+        return Result.Ok(false);
+    } else {}
+    if kind == EditorQueryKind.Definition {
+        return write_node_definition(input, tree, name_node(s, tree, best_target), output);
+    } else {}
+    var sig = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move sig);
+    try render_function_signature(s, tree, best_target, &mut sig);
+    const text = try strings.view(&sig).map_err(package_text_storage);
+    if kind == EditorQueryKind.Signature {
+        try add(output, text);
+    } else {
+        try write_hover(text, output);
+    }
+    return Result.Ok(true);
+}
+
+fn callee_ident_span(s: Text, tree: &parser.Tree, head: usize) -> lexer.Span {
+    const kind = node_kind(s, tree, head);
+    if kind == parser.Kind.Specialize {
+        return callee_ident_span(s, tree, ungroup(s, tree, first_child(s, tree, head)));
+    } else if kind == parser.Kind.Member {
+        return tree.node(head - 1).span;
+    } else {
+        return tree.node(head).span;
+    }
+}
+
+fn answer_editor_ref_query(
+    input: CheckInput,
+    s: Text,
+    tree: &parser.Tree,
+    st: &State,
+    kind: EditorQueryKind,
+    byte: usize,
+    heap: &HeapAllocator,
+    output: &mut strings.StringBuilder,
+) -> Result<bool, Problem> {
+    if kind == EditorQueryKind.Signature {
+        return Result.Ok(false);
+    } else {}
+    var best_idx = vectors.len::<EditorRef>(&(*st).editor_refs);
+    var best_width: usize = 0;
+    for idx in 0..vectors.len::<EditorRef>(&(*st).editor_refs) {
+        const item = *vectors.get::<EditorRef>(&(*st).editor_refs, idx);
+        if item.kind == EditorRefKind.Variant {
+            continue;
+        } else {}
+        const hit_span = if item.kind == EditorRefKind.Field || (node_kind(s, tree, item.node) == parser.Kind.Member) {
+            tree.node(item.node - 1).span
+        } else {
+            tree.node(item.node).span
+        };
+        if !span_contains(hit_span, byte) {
+            continue;
+        } else {}
+        const width = span_width(hit_span);
+        if best_idx == vectors.len::<EditorRef>(&(*st).editor_refs) || width < best_width {
+            best_idx = idx;
+            best_width = width;
+        } else {}
+    }
+    if best_idx == vectors.len::<EditorRef>(&(*st).editor_refs) {
+        return Result.Ok(false);
+    } else {}
+    const item = *vectors.get::<EditorRef>(&(*st).editor_refs, best_idx);
+    const dest_node = if node_kind(s, tree, item.target) == parser.Kind.Name {
+        item.target
+    } else {
+        name_node(s, tree, item.target)
+    };
+    if kind == EditorQueryKind.Definition {
+        return write_node_definition(input, tree, dest_node, output);
+    } else {}
+    var label = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move label);
+    if item.kind == EditorRefKind.Constant {
+        try add(&mut label, "const ");
+    } else if item.kind == EditorRefKind.Static {
+        try add(&mut label, "static ");
+    } else {}
+    try add(&mut label, node_text(s, tree, dest_node));
+    try add(&mut label, ": ");
+    try render_type(s, tree, st, item.ty, TypeText.Diagnostic, &mut label);
+    try write_hover(try strings.view(&label).map_err(package_text_storage), output);
+    return Result.Ok(true);
+}
+
+fn answer_declaration_query(
+    input: CheckInput,
+    s: Text,
+    tree: &parser.Tree,
+    st: &State,
+    kind: EditorQueryKind,
+    byte: usize,
+    heap: &HeapAllocator,
+    output: &mut strings.StringBuilder,
+) -> Result<bool, Problem> {
+    if kind == EditorQueryKind.Signature {
+        return Result.Ok(false);
+    } else {}
+    const root = tree.len() - 1;
+    var idx: usize = 0;
+    while idx < root {
+        const nk = node_kind(s, tree, idx);
+        if nk == parser.Kind.Function || nk == parser.Kind.Struct || nk == parser.Kind.Enum ||
+            nk == parser.Kind.Interface || nk == parser.Kind.Constant || nk == parser.Kind.Static ||
+            nk == parser.Kind.Parameter || nk == parser.Kind.Local || nk == parser.Kind.Field ||
+            nk == parser.Kind.Variant {
+            const nnode = name_node(s, tree, idx);
+            if nnode != idx && span_contains(tree.node(nnode).span, byte) {
+                if kind == EditorQueryKind.Definition {
+                    return write_node_definition(input, tree, nnode, output);
+                } else {}
+                var label = try strings.heap(heap, 0).map_err(storage);
+                defer strings.release(move label);
+                if nk == parser.Kind.Function {
+                    try render_function_signature(s, tree, idx, &mut label);
+                } else if nk == parser.Kind.Struct {
+                    try add(&mut label, "struct ");
+                    try add(&mut label, node_text(s, tree, nnode));
+                } else if nk == parser.Kind.Enum {
+                    try add(&mut label, "enum ");
+                    try add(&mut label, node_text(s, tree, nnode));
+                } else if nk == parser.Kind.Interface {
+                    try add(&mut label, "interface ");
+                    try add(&mut label, node_text(s, tree, nnode));
+                } else if nk == parser.Kind.Variant {
+                    const owner = find_variant_owner(tree, idx);
+                    if owner < tree.len() {
+                        try add(&mut label, node_text(s, tree, name_node(s, tree, owner)));
+                        try add(&mut label, ".");
+                    } else {}
+                    try add(&mut label, node_text(s, tree, nnode));
+                } else {
+                    if nk == parser.Kind.Constant {
+                        try add(&mut label, "const ");
+                    } else if nk == parser.Kind.Static {
+                        try add(&mut label, "static ");
+                    } else {}
+                    try add(&mut label, node_text(s, tree, nnode));
+                    const ann = annotation(s, tree, idx);
+                    if ann != idx {
+                        try add(&mut label, ": ");
+                        try append_trimmed(&mut label, node_text(s, tree, ann));
+                    } else {
+                        const ty = row_type_for_name(st, nnode);
+                        if ty != END {
+                            try add(&mut label, ": ");
+                            try render_type(s, tree, st, ty, TypeText.Diagnostic, &mut label);
+                        } else {}
+                    }
+                }
+                try write_hover(try strings.view(&label).map_err(package_text_storage), output);
+                return Result.Ok(true);
+            } else {}
+        } else {}
+        idx += 1;
+    }
+    return Result.Ok(false);
+}
+
+fn row_type_for_name(st: &State, name_idx: usize) -> usize {
+    for idx in 0..vectors.len::<Row>(&(*st).rows) {
+        const row = *vectors.get::<Row>(&(*st).rows, idx);
+        if (row.kind == RowKind.Local || row.kind == RowKind.Parameter) && row.node == name_idx {
+            return row.ty;
+        } else {}
+    }
+    return END;
+}
+
+fn answer_type_ref_query(
+    input: CheckInput,
+    s: Text,
+    tree: &parser.Tree,
+    st: &State,
+    kind: EditorQueryKind,
+    byte: usize,
+    heap: &HeapAllocator,
+    output: &mut strings.StringBuilder,
+) -> Result<bool, Problem> {
+    if kind == EditorQueryKind.Signature {
+        return Result.Ok(false);
+    } else {}
+    _ = st;
+    const root = tree.len() - 1;
+    var best_idx = root;
+    var best_width: usize = 0;
+    for idx in 0..root {
+        const nk = node_kind(s, tree, idx);
+        if nk != parser.Kind.TypeName && nk != parser.Kind.TypeApplied {
+            continue;
+        } else {}
+        const span = tree.node(idx).span;
+        if !span_contains(span, byte) {
+            continue;
+        } else {}
+        const width = span_width(span);
+        if best_idx == root || width < best_width {
+            best_idx = idx;
+            best_width = width;
+        } else {}
+    }
+    if best_idx == root {
+        return Result.Ok(false);
+    } else {}
+    const idents = last_two_idents(s, tree.node(best_idx).span);
+    if idents.count == 0 || !span_contains(idents.last, byte) {
+        return Result.Ok(false);
+    } else {}
+    const name_text = fragment(s, idents.last.start, idents.last.end);
+    var decl = root;
+    match tree.bound(best_idx) {
+        Option.Some(target) => {
+            decl = target;
+        },
+        Option.None => {
+            var cand = find_aggregate(s, tree, best_idx, name_text);
+            if cand == root {
+                cand = top_named(s, tree, best_idx, parser.Kind.Interface, name_text);
+            } else {}
+            decl = cand;
+        },
+    }
+    if decl >= root {
+        return Result.Ok(false);
+    } else {}
+    const dk = node_kind(s, tree, decl);
+    if dk != parser.Kind.Struct && dk != parser.Kind.Enum && dk != parser.Kind.Interface {
+        return Result.Ok(false);
+    } else {}
+    if kind == EditorQueryKind.Definition {
+        return write_node_definition(input, tree, name_node(s, tree, decl), output);
+    } else {}
+    var label = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move label);
+    if dk == parser.Kind.Struct {
+        try add(&mut label, "struct ");
+    } else if dk == parser.Kind.Enum {
+        try add(&mut label, "enum ");
+    } else {
+        try add(&mut label, "interface ");
+    }
+    try add(&mut label, node_text(s, tree, name_node(s, tree, decl)));
+    try write_hover(try strings.view(&label).map_err(package_text_storage), output);
+    return Result.Ok(true);
+}
+
+fn answer_resolver_binding_query(
+    input: CheckInput,
+    s: Text,
+    tree: &parser.Tree,
+    st: &State,
+    kind: EditorQueryKind,
+    byte: usize,
+    heap: &HeapAllocator,
+    output: &mut strings.StringBuilder,
+) -> Result<bool, Problem> {
+    const program = match input.program {
+        Option.Some(value) => value,
+        Option.None => return Result.Ok(false),
+    };
+    const file = match tree.file_of_byte(byte) {
+        Option.Some(value) => value,
+        Option.None => return Result.Ok(false),
+    };
+    const region = tree.file_region(file);
+    const local_byte = byte - region.byte_start;
+    for idx in 0..program.binding_count() {
+        const bound = program.binding(idx);
+        if !bound.visible || bound.occurrence.file != file || !span_contains(bound.span, local_byte) {
+            continue;
+        } else {}
+        const src = program.source_file(file);
+        const idents = last_two_idents(src.text, bound.span);
+        if idents.count == 0 || !span_contains(idents.last, local_byte) {
+            continue;
+        } else {}
+        const decl_region = tree.file_region(bound.declaration.file);
+        const decl_node = decl_region.first_node + bound.declaration.node;
+        const dk = node_kind(s, tree, decl_node);
+        if kind == EditorQueryKind.Definition {
+            return write_node_definition(input, tree, name_node(s, tree, decl_node), output);
+        } else {}
+        var label = try strings.heap(heap, 0).map_err(storage);
+        defer strings.release(move label);
+        if dk == parser.Kind.Function {
+            try render_function_signature(s, tree, decl_node, &mut label);
+        } else if dk == parser.Kind.Struct {
+            try add(&mut label, "struct ");
+            try add(&mut label, node_text(s, tree, name_node(s, tree, decl_node)));
+        } else if dk == parser.Kind.Enum {
+            try add(&mut label, "enum ");
+            try add(&mut label, node_text(s, tree, name_node(s, tree, decl_node)));
+        } else if dk == parser.Kind.Interface {
+            try add(&mut label, "interface ");
+            try add(&mut label, node_text(s, tree, name_node(s, tree, decl_node)));
+        } else if dk == parser.Kind.Constant || dk == parser.Kind.Static {
+            try add(&mut label, if dk == parser.Kind.Constant { "const " } else { "static " });
+            try add(&mut label, node_text(s, tree, name_node(s, tree, decl_node)));
+            const ann = annotation(s, tree, decl_node);
+            if ann != decl_node {
+                try add(&mut label, ": ");
+                try append_trimmed(&mut label, node_text(s, tree, ann));
+            } else {
+                const ty = row_type_for_name(st, name_node(s, tree, decl_node));
+                if ty != END {
+                    try add(&mut label, ": ");
+                    try render_type(s, tree, st, ty, TypeText.Diagnostic, &mut label);
+                } else {}
+            }
+        } else {
+            return Result.Ok(false);
+        }
+        const text = try strings.view(&label).map_err(package_text_storage);
+        if kind == EditorQueryKind.Signature {
+            if dk != parser.Kind.Function {
+                return Result.Ok(false);
+            } else {}
+            try add(output, text);
+        } else {
+            try write_hover(text, output);
+        }
+        return Result.Ok(true);
+    }
+    return Result.Ok(false);
+}
+
+fn render_function_signature(s: Text, tree: &parser.Tree, fn_node: usize, out: &mut strings.StringBuilder) -> Result<void, Problem> {
+    const nnode = name_node(s, tree, fn_node);
+    const prefix = fragment(s, tree.node(fn_node).span.start, tree.node(nnode).span.start);
+    if declaration_keyword(prefix, "unsafe") {
+        try add(out, "unsafe ");
+    } else {}
+    try add(out, "fn ");
+    try add(out, node_text(s, tree, nnode));
+    try add(out, "(");
+    const params = child_kind(s, tree, fn_node, parser.Kind.Parameters);
+    if params != fn_node {
+        var param = first_child(s, tree, params);
+        var first = true;
+        while param != params {
+            if node_kind(s, tree, param) == parser.Kind.Parameter {
+                if !first {
+                    try add(out, ", ");
+                } else {}
+                try add(out, node_text(s, tree, name_node(s, tree, param)));
+                const ann = annotation(s, tree, param);
+                if ann != param {
+                    try add(out, ": ");
+                    try append_trimmed(out, node_text(s, tree, ann));
+                } else {}
+                first = false;
+            } else {}
+            param = next_child(s, tree, params, param);
+        }
+    } else {}
+    try add(out, ")");
+    const ret = annotation(s, tree, fn_node);
+    if ret != fn_node {
+        try add(out, " -> ");
+        try append_trimmed(out, node_text(s, tree, ret));
+    } else {}
+    return Result.Ok();
+}
+
+fn append_trimmed(out: &mut strings.StringBuilder, text: Text) -> Result<void, Problem> {
+    var start: usize = 0;
+    var end = length(text);
+    const bytes = core.text.bytes(text);
+    while start < end && (bytes[start] == b' ' || bytes[start] == b'\t' || bytes[start] == b'\r' || bytes[start] == b'\n') {
+        start += 1;
+    }
+    while end > start && (bytes[end - 1] == b' ' || bytes[end - 1] == b'\t' || bytes[end - 1] == b'\r' || bytes[end - 1] == b'\n') {
+        end -= 1;
+    }
+    return add(out, fragment(text, start, end));
+}
+
+fn write_node_definition(input: CheckInput, tree: &parser.Tree, target: usize, output: &mut strings.StringBuilder) -> Result<bool, Problem> {
+    const raw = tree.node(target).span;
+    const loc = match located_span(input, tree, raw, SourceLocation.Physical) {
+        Result.Ok(value) => source.location(value),
+        Result.Err(_) => return Result.Ok(false),
+    };
+    const path = loc.id.path();
+    const text = match input.program {
+        Option.Some(program) => match tree.file_of_byte(raw.start) {
+            Option.Some(file_idx) => program.source_file(file_idx).text,
+            Option.None => input.text(),
+        },
+        Option.None => input.text(),
+    };
+    const local_span = match input.program {
+        Option.Some(_) => match tree.file_of_byte(raw.start) {
+            Option.Some(file_idx) => {
+                const region = tree.file_region(file_idx);
+                lexer.Span { start: raw.start - region.byte_start, end: raw.end - region.byte_start }
+            },
+            Option.None => raw,
+        },
+        Option.None => raw,
+    };
+    try add(output, "{\"uri\":");
+    try eq_write_file_uri(output, path);
+    try add(output, ",\"range\":");
+    try eq_write_range(output, text, local_span);
+    try add(output, "}");
+    return Result.Ok(true);
+}
+
+fn write_hover(value: Text, output: &mut strings.StringBuilder) -> Result<void, Problem> {
+    try add(output, "{\"contents\":{\"kind\":\"plaintext\",\"value\":");
+    try eq_quote(output, value);
+    return add(output, "}}");
+}
+
+fn eq_quote(output: &mut strings.StringBuilder, value: Text) -> Result<void, Problem> {
+    try add(output, "\"");
+    var start: usize = 0;
+    const bytes = core.text.bytes(value);
+    for idx in 0..core.mem.len(bytes) {
+        const byte = bytes[idx];
+        if byte == b'"' || byte == b'\\' || byte < 32 {
+            try add(output, fragment(value, start, idx));
+            if byte < 32 {
+                try add(output, "\\u00");
+                try eq_append_hex(output, byte);
+            } else {
+                try add(output, "\\");
+                try add(output, fragment(value, idx, idx + 1));
+            }
+            start = idx + 1;
+        } else {}
+    }
+    try add(output, fragment(value, start, length(value)));
+    return add(output, "\"");
+}
+
+const EQ_HEX: Text = "0123456789ABCDEF";
+
+fn eq_append_hex(output: &mut strings.StringBuilder, byte: u8) -> Result<void, Problem> {
+    const high: usize = core.num.value_or(core.num.exact(usize, byte >> 4), 0);
+    const low: usize = core.num.value_or(core.num.exact(usize, byte & 15), 0);
+    try add(output, fragment(EQ_HEX, high, high + 1));
+    return add(output, fragment(EQ_HEX, low, low + 1));
+}
+
+fn eq_write_file_uri(output: &mut strings.StringBuilder, path: Text) -> Result<void, Problem> {
+    if core.bytes.starts_with(core.text.bytes(path), b"untitled:") {
+        return eq_quote(output, path);
+    } else {}
+    const bytes = core.text.bytes(path);
+    try add(output, "\"file://");
+    comptime if core.comptime.is_windows() {
+        if core.bytes.starts_with(bytes, b"//") {
+            return eq_write_uri_path(output, path, 2);
+        } else {}
+        try add(output, "/");
+    }
+    return eq_write_uri_path(output, path, 0);
+}
+
+fn eq_write_uri_path(output: &mut strings.StringBuilder, path: Text, start: usize) -> Result<void, Problem> {
+    const bytes = core.text.bytes(path);
+    for idx in start..length(path) {
+        const byte = bytes[idx];
+        if (byte >= b'a' && byte <= b'z') || (byte >= b'A' && byte <= b'Z') ||
+            (byte >= b'0' && byte <= b'9') || byte == b'/' || byte == b':' ||
+            byte == b'-' || byte == b'_' || byte == b'.' || byte == b'~' {
+            try add(output, fragment(path, idx, idx + 1));
+        } else {
+            try add(output, "%");
+            try eq_append_hex(output, byte);
+        }
+    }
+    return add(output, "\"");
+}
+
+fn eq_position(text: Text, end: usize) -> (usize, usize) {
+    const bytes = core.text.bytes(text);
+    const limit = if end <= length(text) { end } else { length(text) };
+    var byte: usize = 0;
+    var line: usize = 0;
+    var col: usize = 0;
+    while byte < limit {
+        const ch = bytes[byte];
+        if ch == b'\r' || ch == b'\n' {
+            byte += 1;
+            if ch == b'\r' && byte < length(text) && bytes[byte] == b'\n' {
+                byte += 1;
+            } else {}
+            line += 1;
+            col = 0;
+        } else {
+            match core.text.next_scalar(text, byte) {
+                Result.Ok(item) => match item {
+                    Option.Some(scalar) => {
+                        byte = scalar.next_byte;
+                        col += if scalar.value > 65535 { 2 } else { 1 };
+                    },
+                    Option.None => break,
+                },
+                Result.Err(_) => break,
+            }
+        }
+    }
+    return (line, col);
+}
+
+fn eq_write_range(output: &mut strings.StringBuilder, text: Text, span: lexer.Span) -> Result<void, Problem> {
+    const start = eq_position(text, span.start);
+    const end = eq_position(text, span.end);
+    return eq_write_pos_range(output, start.0, start.1, end.0, end.1);
+}
+
+fn eq_write_pos_range(
+    output: &mut strings.StringBuilder,
+    sline: usize,
+    scol: usize,
+    eline: usize,
+    ecol: usize,
+) -> Result<void, Problem> {
+    try add(output, "{\"start\":{\"line\":");
+    try number(output, sline);
+    try add(output, ",\"character\":");
+    try number(output, scol);
+    try add(output, "},\"end\":{\"line\":");
+    try number(output, eline);
+    try add(output, ",\"character\":");
+    try number(output, ecol);
+    return add(output, "}}");
+}
