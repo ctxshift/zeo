@@ -264,6 +264,14 @@ fn emit_checked_c(
     if output.locations {
         try w.put("#define ZEO_REPORT_PANIC_LOCATION 1\n");
     }
+    if !wasm {
+        for index in 0..vectors.len::<Shape>(&(*state).shapes) {
+            if state.shape(index) == Shape.IoError {
+                try w.put("#define ZDEV_HOST_FS 1\n");
+                break;
+            }
+        }
+    }
     if floating {
         try w.put("#define ZDEV_FLOAT 1\n");
     }

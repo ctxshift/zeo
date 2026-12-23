@@ -244,6 +244,7 @@ fn require_storable_elements(
             Shape.Word(_) => break,
             Shape.Float(_) => break,
             Shape.Text => break,
+            Shape.IoError => break,
             Shape.TextError => break,
             Shape.AllocError => break,
             Shape.RawPointer => break,
@@ -631,6 +632,8 @@ fn builtin_type(
                 },
                 Shape.Text => {
                 },
+                Shape.IoError => {
+                },
                 Shape.TextError => {
                 },
                 Shape.AllocError => {
@@ -690,6 +693,8 @@ fn builtin_type(
         Shape.Float(_) => {
         },
         Shape.Text => {
+        },
+        Shape.IoError => {
         },
         Shape.TextError => {
         },
@@ -826,6 +831,7 @@ fn resolve_named_type(
         try verify_nominal_arity(s, tree, declaration, node, END, NominalArity.Ordinary, &*state);
         return state.intern(Shape.Nominal(declaration, END));
     }
+    if same(name, "IoError") { return state.intern(Shape.IoError); }
     if same(name, "TextError") {
         return state.intern(Shape.TextError);
     }
@@ -958,6 +964,7 @@ fn reverse_type_list(
             Shape.Word(_) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.Float(_) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.Text => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
+            Shape.IoError => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.TextError => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.AllocError => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.RawPointer => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
@@ -1146,6 +1153,8 @@ fn bind_arguments(
                 },
                 Shape.Text => {
                 },
+                Shape.IoError => {
+                },
                 Shape.TextError => {
                 },
                 Shape.AllocError => {
@@ -1246,6 +1255,7 @@ fn integer_limit(state: &State, ty: usize, negative: bool) -> Option<u128> {
         Shape.Bool => return Option.None(),
         Shape.Float(_) => return Option.None(),
         Shape.Text => return Option.None(),
+        Shape.IoError => return Option.None(),
         Shape.TextError => return Option.None(),
         Shape.AllocError => return Option.None(),
         Shape.RawPointer => return Option.None(),
@@ -1290,6 +1300,7 @@ fn is_integer(state: &State, ty: usize) -> bool {
         Shape.Bool => false,
         Shape.Float(_) => false,
         Shape.Text => false,
+        Shape.IoError => false,
         Shape.TextError => false,
         Shape.AllocError => false,
         Shape.RawPointer => false,
@@ -1409,6 +1420,7 @@ fn type_count(state: &State, list: usize) -> usize {
             Shape.Word(_) => break,
             Shape.Float(_) => break,
             Shape.Text => break,
+            Shape.IoError => break,
             Shape.TextError => break,
             Shape.AllocError => break,
             Shape.RawPointer => break,

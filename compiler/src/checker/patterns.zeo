@@ -31,6 +31,7 @@ fn match_expression(
             owner = id;
             args = types;
         },
+        Shape.IoError => { builtin = true; },
         Shape.TextError => { builtin = true; },
         Shape.AllocError => { builtin = true; },
         Shape.Optional(_) => { builtin = true; },
@@ -231,12 +232,22 @@ fn covered(s: Text, tree: &parser.Tree, node: usize, stop: usize, variant: usize
     return false;
 }
 
+// Tag order matches the host runtime's file operations.
+const IO_ERROR_COUNT: usize = 7;
+
 fn error_pattern_tag(s: Text, tree: &parser.Tree, pattern: usize, shape: Shape) -> Result<usize, Problem> {
     const name = first_child(s, tree, pattern);
     if node_kind(s, tree, pattern) != parser.Kind.Pattern || next_child(s, tree, pattern, name) != pattern {
         return Result.Err(at_node(s, tree, pattern, ProblemKind.Pattern));
     }
     const path = node_text(s, tree, name);
+    if shape == Shape.IoError {
+        const names: [Text; IO_ERROR_COUNT] = ["IoError.NotFound", "IoError.PermissionDenied", "IoError.AlreadyExists",
+            "IoError.InvalidInput", "IoError.UnexpectedEof", "IoError.BrokenPipe", "IoError.Other"];
+        for index in 0..IO_ERROR_COUNT {
+            if same(path, names[index]) { return Result.Ok(index); }
+        }
+    }
     if shape == Shape.TextError {
         if same(path, "TextError.InvalidUtf8") { return Result.Ok(0); }
         if same(path, "TextError.EmbeddedZero") { return Result.Ok(1); }
@@ -257,6 +268,22 @@ fn variants_covered(
 ) -> bool {
     if owner == node {
         const shape = state.shape(actual);
+        if shape == Shape.IoError {
+            var covered: [bool; IO_ERROR_COUNT] = [false; IO_ERROR_COUNT];
+            var arm = next_child(s, tree, node, first_child(s, tree, node));
+            while arm != stop {
+                const pattern = first_child(s, tree, arm);
+                if next_child(s, tree, arm, pattern) == arm - 1 {
+                    match error_pattern_tag(s, tree, pattern, shape) {
+                        Result.Ok(tag) => covered[tag] = true,
+                        Result.Err(_) => {},
+                    }
+                }
+                arm = next_child(s, tree, node, arm);
+            }
+            for index in 0..IO_ERROR_COUNT { if !covered[index] { return false; } }
+            return true;
+        }
         if shape == Shape.TextError || shape == Shape.AllocError {
             var utf8 = shape == Shape.AllocError;
             var zero = utf8;
@@ -323,7 +350,7 @@ fn match_arm(
             } else {
                 return Result.Err(at_node(s, tree, pattern, ProblemKind.Unsupported));
             }
-        } else if state.shape(actual) == Shape.TextError || state.shape(actual) == Shape.AllocError {
+        } else if state.shape(actual) == Shape.IoError || state.shape(actual) == Shape.TextError || state.shape(actual) == Shape.AllocError {
             _ = try error_pattern_tag(s, tree, pattern, state.shape(actual));
         } else if is_builtin_sum(&*state, actual) {
             try builtin_pattern(s, tree, pattern, actual, state);

@@ -56,6 +56,9 @@
 #include "release.c"
 #include "ascii.c"
 #include "utf8.c"
+#ifdef ZDEV_HOST_FS
+#include "host_os.c"
+#endif
 
 typedef struct { uint32_t tag; union { unsigned char empty; } payload; } zdev_error;
 typedef struct { uint8_t *data; uintptr_t capacity, length; bool heap; } zdev_vector;

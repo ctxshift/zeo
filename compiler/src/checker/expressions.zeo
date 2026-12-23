@@ -1773,6 +1773,7 @@ fn indexed_type_hint(base: usize, state: &mut State) -> usize {
         Shape.Word(_) => END,
         Shape.Float(_) => END,
         Shape.Text => END,
+        Shape.IoError => END,
         Shape.TextError => END,
         Shape.AllocError => END,
         Shape.RawPointer => END,
@@ -1931,6 +1932,7 @@ fn has_comparison_method(
         Shape.Word(_) => Result.Ok(false),
         Shape.Float(_) => Result.Ok(false),
         Shape.Text => Result.Ok(false),
+        Shape.IoError => Result.Ok(false),
         Shape.TextError => Result.Ok(false),
         Shape.AllocError => Result.Ok(false),
         Shape.RawPointer => Result.Ok(false),
@@ -1973,6 +1975,11 @@ fn require_builtin_comparison(
         Shape.Word(_) => return Result.Ok(),
         Shape.Float(_) => return Result.Ok(),
         Shape.Text => return Result.Ok(),
+        Shape.IoError => if equality {
+            return Result.Ok();
+        } else {
+            missing
+        },
         Shape.TextError => if equality {
             return Result.Ok();
         } else {

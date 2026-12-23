@@ -62,6 +62,7 @@ fn c_type(
         Shape.RawPointer => return w.put("uint8_t *"),
         Shape.Function(_, _) => return w.ids("zt@", ty, 0, 0, 0),
         Shape.AllocError => return w.put("zdev_error"),
+        Shape.IoError => return w.put("zdev_error"),
         Shape.TextError => return w.put("zdev_error"),
         Shape.MemoryOwner(kind) => return w.put(match kind {
             MemoryOwner.HeapAllocator => "zeo_heap_allocator",

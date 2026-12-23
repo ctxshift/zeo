@@ -18,6 +18,11 @@ fn c_intrinsic(
     const b = a + 1;
     const c = a + 2;
     match op {
+        BootstrapIntrinsic.FileSize => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = !zeo_fs_stat_size(zv@, &zv@.payload.v0.f0, &zv@.payload.v1.f0.tag);\n", result, a, result, result);
+            return Result.Ok(CExpression.Value(result));
+        },
         BootstrapIntrinsic.TestExpect => {
             const site = try located_span(input, tree, node.span, SourceLocation.Physical).map_err(test_span_error);
             const location = source.location(site);

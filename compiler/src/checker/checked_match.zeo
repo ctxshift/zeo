@@ -73,7 +73,7 @@ fn lower_match_pattern(
     if wildcard(s, tree, pattern) {
         return Result.Ok(CheckedPattern { selector: MatchSelector.Any, bindings });
     }
-    if state.shape(ty) == Shape.TextError || state.shape(ty) == Shape.AllocError {
+    if state.shape(ty) == Shape.IoError || state.shape(ty) == Shape.TextError || state.shape(ty) == Shape.AllocError {
         const tag = try error_pattern_tag(s, tree, pattern, state.shape(ty));
         return Result.Ok(CheckedPattern { selector: MatchSelector.Tag(tag), bindings });
     }

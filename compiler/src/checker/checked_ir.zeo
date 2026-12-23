@@ -92,6 +92,7 @@ fn checked_supported_type(state: &State, ty: usize) -> bool {
         Shape.Result(ok, err) => checked_supported_type(state, ok) && checked_supported_type(state, err),
         Shape.MemoryOwner(_) => true,
         Shape.AllocError => true,
+        Shape.IoError => true,
         Shape.TextError => true,
         Shape.Text => true,
         Shape.Slice => true,

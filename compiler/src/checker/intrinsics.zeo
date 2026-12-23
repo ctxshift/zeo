@@ -76,6 +76,8 @@ fn bootstrap_call(
     const memory_or_text = tree.file_count() != 0 || same(family, "intrinsic");
     const op = if same(family, "intrinsic") && same(path, "test.expect") {
         BootstrapIntrinsic.TestExpect
+    } else if same(family, "intrinsic") && same(path, "fs.stat_size") && (*state).target.architecture != Architecture.Wasm {
+        BootstrapIntrinsic.FileSize
     } else if same(path, "text.bytes") {
         BootstrapIntrinsic.Bytes
     } else if same(path, "text.validate") {
@@ -178,6 +180,7 @@ fn bootstrap_call(
         BootstrapIntrinsic.Bytes => 1,
         BootstrapIntrinsic.ValidateText => 1,
         BootstrapIntrinsic.TextLength => 1,
+        BootstrapIntrinsic.FileSize => 1,
         BootstrapIntrinsic.TestExpect => 1,
         BootstrapIntrinsic.ParseI64 => 1,
         BootstrapIntrinsic.ParseU64 => 1,
@@ -238,6 +241,12 @@ fn bootstrap_call(
             BOOL
         },
         BootstrapIntrinsic.TextAscii => { try expression(s, tree, cx, first, text, state); BOOL },
+        BootstrapIntrinsic.FileSize => {
+            try expression(s, tree, cx, first, text, state);
+            const size = try state.intern(Shape.Integer(false, 64));
+            const error = try state.intern(Shape.IoError);
+            try state.intern(Shape.Result(size, error))
+        },
         BootstrapIntrinsic.TestExpect => { try expression(s, tree, cx, first, BOOL, state); VOID },
         BootstrapIntrinsic.ParseI64 => {
             try expression(s, tree, cx, first, text, state);

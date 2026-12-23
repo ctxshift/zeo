@@ -1935,6 +1935,7 @@ fn derive_eq_field(
         Shape.Word(_) => Result.Ok(true),
         Shape.Float(_) => Result.Ok(true),
         Shape.Text => Result.Ok(true),
+        Shape.IoError => Result.Ok(true),
         Shape.TextError => Result.Ok(true),
         Shape.AllocError => Result.Ok(true),
         Shape.RawPointer => Result.Ok(true),
@@ -2007,6 +2008,7 @@ fn derive_payload_owns(
         Shape.Word(_) => Result.Ok(false),
         Shape.Float(_) => Result.Ok(false),
         Shape.Text => Result.Ok(false),
+        Shape.IoError => Result.Ok(false),
         Shape.TextError => Result.Ok(false),
         Shape.AllocError => Result.Ok(false),
         Shape.RawPointer => Result.Ok(false),
@@ -2440,6 +2442,7 @@ fn render_type(
             number(buffer, core.num.assert_exact(usize, bits))
         },
         Shape.Text => add(buffer, "Text"),
+        Shape.IoError => add(buffer, "IoError"),
         Shape.TextError => add(buffer, "TextError"),
         Shape.AllocError => add(buffer, "AllocError"),
         Shape.RawPointer => add(buffer, "RawPointer"),
