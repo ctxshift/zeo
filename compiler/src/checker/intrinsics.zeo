@@ -64,469 +64,15 @@ fn bootstrap_call(
         Option.None if intrinsic_family(prefix) => return Result.Err(at_node(s, tree, head, ProblemKind.UnknownCall)),
         Option.None => return Result.Ok(END),
     };
-    const path: Text = if same(module, "intrinsic.text") {
-        if !same(tail, "len") { return Result.Ok(END); }
-        "text.len"
-    } else if same(module, "intrinsic.mem") {
-        if !same(tail, "fixed") { return Result.Ok(END); }
-        "mem.fixed"
-    } else if same(module, "intrinsic.cell") {
-        if same(tail, "i32") { "cell.i32" }
-        else if same(tail, "get") { "cell.get" }
-        else if same(tail, "set") { "cell.set" }
-        else { return Result.Ok(END); }
-    } else if same(module, "intrinsic.atomic") {
-        if same(tail, "bool") { "atomic.bool" }
-        else if same(tail, "i32") { "atomic.i32" }
-        else if same(tail, "u32") { "atomic.u32" }
-        else if same(tail, "usize") { "atomic.usize" }
-        else if same(tail, "i64") { "atomic.i64" }
-        else if same(tail, "u64") { "atomic.u64" }
-        else if same(tail, "load") { "atomic.load" }
-        else if same(tail, "store") { "atomic.store" }
-        else if same(tail, "wrapping_fetch_add") { "atomic.wrapping_fetch_add" }
-        else if same(tail, "compare_exchange") { "atomic.compare_exchange" }
-        else if same(tail, "compare_exchange_weak") { "atomic.compare_exchange_weak" }
-        else { return Result.Ok(END); }
-    } else if same(module, "intrinsic.thread") {
-        if same(tail, "send_raw") { "thread.send_raw" }
-        else if same(tail, "raw_ptr") { "thread.raw_ptr" }
-        else if same(tail, "require_send") { "thread.require_send" }
-        else if same(tail, "require_sync") { "thread.require_sync" }
-        else { return Result.Ok(END); }
-    } else if same(module, "intrinsic.sync") {
-        if same(tail, "mutex") { "sync.mutex" }
-        else if same(tail, "rwlock") { "sync.rwlock" }
-        else if same(tail, "condvar") { "sync.condvar" }
-        else if same(tail, "spinlock") { "sync.spinlock" }
-        else if same(tail, "lock") { "sync.lock" }
-        else if same(tail, "try_lock") { "sync.try_lock" }
-        else if same(tail, "read_lock") { "sync.read_lock" }
-        else if same(tail, "try_read_lock") { "sync.try_read_lock" }
-        else if same(tail, "write_lock") { "sync.write_lock" }
-        else if same(tail, "try_write_lock") { "sync.try_write_lock" }
-        else if same(tail, "read_unlock") { "sync.read_unlock" }
-        else if same(tail, "write_unlock") { "sync.write_unlock" }
-        else if same(tail, "unlock") { "sync.unlock" }
-        else if same(tail, "guard_get") { "sync.guard_get" }
-        else if same(tail, "guard_get_mut") { "sync.guard_get_mut" }
-        else if same(tail, "into_inner") { "sync.into_inner" }
-        else if same(tail, "cond_signal") { "sync.cond_signal" }
-        else if same(tail, "cond_broadcast") { "sync.cond_broadcast" }
-        else if same(tail, "cond_wait") { "sync.cond_wait" }
-        else if same(tail, "cond_wait_timeout") { "sync.cond_wait_timeout" }
-        else if same(tail, "destroy") { "sync.destroy" }
-        else if same(tail, "destroy_rwlock") { "sync.destroy_rwlock" }
-        else if same(tail, "destroy_condvar") { "sync.destroy_condvar" }
-        else if same(tail, "arc") { "sync.arc" }
-        else if same(tail, "try_arc") { "sync.try_arc" }
-        else if same(tail, "arc_clone") { "sync.arc_clone" }
-        else if same(tail, "arc_get") { "sync.arc_get" }
-        else if same(tail, "arc_count") { "sync.arc_count" }
-        else if same(tail, "arc_release") { "sync.arc_release" }
-        else if same(tail, "arc_drop") { "sync.arc_drop" }
-        else if same(tail, "spawn_thread") { "sync.spawn_thread" }
-        else if same(tail, "join_thread") { "sync.join_thread" }
-        else if same(tail, "join") { "sync.join" }
-        else { return Result.Ok(END); }
-    } else if same(module, "intrinsic.net") {
-        if same(tail, "bind") { "net.bind" }
-        else if same(tail, "accept") { "net.accept" }
-        else if same(tail, "set_nonblocking") { "net.set_nonblocking" }
-        else if same(tail, "listener_fd") { "net.listener_fd" }
-        else if same(tail, "listener_port") { "net.listener_port" }
-        else if same(tail, "listener_addr4") { "net.listener_addr4" }
-        else if same(tail, "close_listener") { "net.close_listener" }
-        else if same(tail, "connect") { "net.connect" }
-        else if same(tail, "connect_nonblocking") { "net.connect_nonblocking" }
-        else if same(tail, "connect_addr4_nonblocking") { "net.connect_addr4_nonblocking" }
-        else if same(tail, "read") { "net.read" }
-        else if same(tail, "write") { "net.write" }
-        else if same(tail, "stream_set_nodelay") { "net.stream_set_nodelay" }
-        else if same(tail, "stream_set_keepalive") { "net.stream_set_keepalive" }
-        else if same(tail, "stream_set_send_buffer") { "net.stream_set_send_buffer" }
-        else if same(tail, "stream_set_recv_buffer") { "net.stream_set_recv_buffer" }
-        else if same(tail, "stream_error") { "net.stream_error" }
-        else if same(tail, "stream_shutdown") { "net.stream_shutdown" }
-        else if same(tail, "stream_local_addr4") { "net.stream_local_addr4" }
-        else if same(tail, "stream_peer_addr4") { "net.stream_peer_addr4" }
-        else if same(tail, "stream_fd") { "net.stream_fd" }
-        else if same(tail, "close_stream") { "net.close_stream" }
-        else if same(tail, "udp_bind") { "net.udp_bind" }
-        else if same(tail, "udp_send_to") { "net.udp_send_to" }
-        else if same(tail, "udp_recv") { "net.udp_recv" }
-        else if same(tail, "udp_fd") { "net.udp_fd" }
-        else if same(tail, "udp_port") { "net.udp_port" }
-        else if same(tail, "close_udp") { "net.close_udp" }
-        else if same(tail, "raw_open_tcp") { "net.raw_open_tcp" }
-        else if same(tail, "raw_bind4") { "net.raw_bind4" }
-        else if same(tail, "raw_listen") { "net.raw_listen" }
-        else if same(tail, "raw_accept") { "net.raw_accept" }
-        else if same(tail, "raw_connect4") { "net.raw_connect4" }
-        else if same(tail, "raw_recv") { "net.raw_recv" }
-        else if same(tail, "raw_send") { "net.raw_send" }
-        else if same(tail, "raw_addr4") { "net.raw_addr4" }
-        else if same(tail, "raw_shutdown") { "net.raw_shutdown" }
-        else if same(tail, "raw_close") { "net.raw_close" }
-        else { return Result.Ok(END); }
-    } else if same(module, "intrinsic.poll") {
-        if same(tail, "poll_fd") { "poll.poll_fd" }
-        else { return Result.Ok(END); }
-    } else {
-        tail
-    };
+    const path = resolve_bootstrap_path(module, tail);
+    if length(path) == 0 {
+        return Result.Ok(END);
+    }
     const family: Text = if same(module, "intrinsic.mem") || same(module, "intrinsic.text") || same(module, "intrinsic.cell") || same(module, "intrinsic.atomic") || same(module, "intrinsic.thread") || same(module, "intrinsic.sync") || same(module, "intrinsic.net") || same(module, "intrinsic.poll") { "intrinsic" } else { module };
     const memory_or_text = tree.file_count() != 0 || same(family, "intrinsic");
-    const op = if same(family, "intrinsic") && same(path, "test.expect") {
-        BootstrapIntrinsic.TestExpect
-    } else if same(family, "intrinsic") && same(path, "cell.i32") {
-        BootstrapIntrinsic.CellI32
-    } else if same(family, "intrinsic") && same(path, "cell.get") {
-        BootstrapIntrinsic.CellGet
-    } else if same(family, "intrinsic") && same(path, "cell.set") {
-        BootstrapIntrinsic.CellSet
-    } else if same(family, "intrinsic") && (
-        same(path, "atomic.bool") || same(path, "atomic.i32") || same(path, "atomic.u32")
-        || same(path, "atomic.usize") || same(path, "atomic.i64") || same(path, "atomic.u64")
-        || same(path, "atomic.load") || same(path, "atomic.store")
-        || same(path, "atomic.wrapping_fetch_add")
-        || same(path, "atomic.compare_exchange") || same(path, "atomic.compare_exchange_weak")
-    ) {
-        if !(*state).target.atomic32 && !(*state).target.single_threaded {
-            return Result.Err(at_node(s, tree, head, ProblemKind.NoAtomics32));
-        }
-        if same(path, "atomic.bool") { BootstrapIntrinsic.AtomicBool }
-        else if same(path, "atomic.i32") { BootstrapIntrinsic.AtomicI32 }
-        else if same(path, "atomic.u32") { BootstrapIntrinsic.AtomicU32 }
-        else if same(path, "atomic.usize") { BootstrapIntrinsic.AtomicUsize }
-        else if same(path, "atomic.i64") { BootstrapIntrinsic.AtomicI64 }
-        else if same(path, "atomic.u64") { BootstrapIntrinsic.AtomicU64 }
-        else if same(path, "atomic.load") { BootstrapIntrinsic.AtomicLoad }
-        else if same(path, "atomic.store") { BootstrapIntrinsic.AtomicStore }
-        else if same(path, "atomic.wrapping_fetch_add") { BootstrapIntrinsic.AtomicWrappingFetchAdd }
-        else if same(path, "atomic.compare_exchange") { BootstrapIntrinsic.AtomicCompareExchange }
-        else { BootstrapIntrinsic.AtomicCompareExchangeWeak }
-    } else if same(family, "intrinsic") && same(path, "thread.require_send") {
-        BootstrapIntrinsic.RequireSend
-    } else if same(family, "intrinsic") && same(path, "thread.require_sync") {
-        BootstrapIntrinsic.RequireSync
-    } else if same(family, "intrinsic") && same(path, "thread.send_raw") {
-        BootstrapIntrinsic.SendRaw
-    } else if same(family, "intrinsic") && same(path, "thread.raw_ptr") {
-        BootstrapIntrinsic.UnwrapRaw
-    } else if same(family, "intrinsic") && same(path, "sync.mutex") {
-        BootstrapIntrinsic.SyncMutex
-    } else if same(family, "intrinsic") && same(path, "sync.rwlock") {
-        BootstrapIntrinsic.SyncRwLock
-    } else if same(family, "intrinsic") && same(path, "sync.condvar") {
-        BootstrapIntrinsic.SyncCondvar
-    } else if same(family, "intrinsic") && same(path, "sync.spinlock") {
-        if !(*state).target.atomic32 && !(*state).target.single_threaded {
-            return Result.Err(at_node(s, tree, head, ProblemKind.NoAtomics32));
-        }
-        BootstrapIntrinsic.SyncSpinLock
-    } else if same(family, "intrinsic") && same(path, "sync.lock") {
-        BootstrapIntrinsic.SyncLock
-    } else if same(family, "intrinsic") && same(path, "sync.try_lock") {
-        BootstrapIntrinsic.SyncTryLock
-    } else if same(family, "intrinsic") && same(path, "sync.read_lock") {
-        BootstrapIntrinsic.SyncReadLock
-    } else if same(family, "intrinsic") && same(path, "sync.try_read_lock") {
-        BootstrapIntrinsic.SyncTryReadLock
-    } else if same(family, "intrinsic") && same(path, "sync.write_lock") {
-        BootstrapIntrinsic.SyncWriteLock
-    } else if same(family, "intrinsic") && same(path, "sync.try_write_lock") {
-        BootstrapIntrinsic.SyncTryWriteLock
-    } else if same(family, "intrinsic") && same(path, "sync.read_unlock") {
-        BootstrapIntrinsic.SyncReadUnlock
-    } else if same(family, "intrinsic") && same(path, "sync.write_unlock") {
-        BootstrapIntrinsic.SyncWriteUnlock
-    } else if same(family, "intrinsic") && same(path, "sync.unlock") {
-        BootstrapIntrinsic.SyncUnlock
-    } else if same(family, "intrinsic") && same(path, "sync.guard_get") {
-        BootstrapIntrinsic.SyncGuardGet
-    } else if same(family, "intrinsic") && same(path, "sync.guard_get_mut") {
-        BootstrapIntrinsic.SyncGuardGetMut
-    } else if same(family, "intrinsic") && same(path, "sync.into_inner") {
-        BootstrapIntrinsic.SyncIntoInner
-    } else if same(family, "intrinsic") && same(path, "sync.cond_signal") {
-        BootstrapIntrinsic.SyncCondSignal
-    } else if same(family, "intrinsic") && same(path, "sync.cond_broadcast") {
-        BootstrapIntrinsic.SyncCondBroadcast
-    } else if same(family, "intrinsic") && same(path, "sync.cond_wait") {
-        BootstrapIntrinsic.SyncCondWait
-    } else if same(family, "intrinsic") && same(path, "sync.cond_wait_timeout") {
-        BootstrapIntrinsic.SyncCondWaitTimeout
-    } else if same(family, "intrinsic") && same(path, "sync.destroy") {
-        BootstrapIntrinsic.SyncDestroyMutex
-    } else if same(family, "intrinsic") && same(path, "sync.destroy_rwlock") {
-        BootstrapIntrinsic.SyncDestroyRwLock
-    } else if same(family, "intrinsic") && same(path, "sync.destroy_condvar") {
-        BootstrapIntrinsic.SyncDestroyCondvar
-    } else if same(family, "intrinsic") && same(path, "sync.arc") {
-        BootstrapIntrinsic.SyncArc
-    } else if same(family, "intrinsic") && same(path, "sync.try_arc") {
-        BootstrapIntrinsic.SyncTryArc
-    } else if same(family, "intrinsic") && same(path, "sync.arc_clone") {
-        BootstrapIntrinsic.SyncArcClone
-    } else if same(family, "intrinsic") && same(path, "sync.arc_get") {
-        BootstrapIntrinsic.SyncArcGet
-    } else if same(family, "intrinsic") && same(path, "sync.arc_count") {
-        BootstrapIntrinsic.SyncArcCount
-    } else if same(family, "intrinsic") && same(path, "sync.arc_release") {
-        BootstrapIntrinsic.SyncArcRelease
-    } else if same(family, "intrinsic") && same(path, "sync.arc_drop") {
-        BootstrapIntrinsic.SyncArcDrop
-    } else if same(family, "intrinsic") && same(path, "sync.spawn_thread") {
-        BootstrapIntrinsic.SyncSpawnThread
-    } else if same(family, "intrinsic") && same(path, "sync.join_thread") {
-        BootstrapIntrinsic.SyncJoinThread
-    } else if same(family, "intrinsic") && same(path, "sync.join") {
-        BootstrapIntrinsic.SyncJoinClosure
-    } else if same(family, "intrinsic") && core.bytes.starts_with(core.text.bytes(path), b"net.") {
-        if (*state).target.architecture == Architecture.Wasm {
-            return Result.Err(at_node(s, tree, head, ProblemKind.HostWasmNet));
-        } else {}
-        if same(path, "net.bind") { BootstrapIntrinsic.NetBind }
-        else if same(path, "net.accept") { BootstrapIntrinsic.NetAccept }
-        else if same(path, "net.set_nonblocking") { BootstrapIntrinsic.NetListenerSetNonblocking }
-        else if same(path, "net.listener_fd") { BootstrapIntrinsic.NetListenerFd }
-        else if same(path, "net.listener_port") { BootstrapIntrinsic.NetListenerPort }
-        else if same(path, "net.listener_addr4") { BootstrapIntrinsic.NetListenerAddr4 }
-        else if same(path, "net.close_listener") { BootstrapIntrinsic.NetCloseListener }
-        else if same(path, "net.connect") { BootstrapIntrinsic.NetConnect }
-        else if same(path, "net.connect_nonblocking") { BootstrapIntrinsic.NetConnectNonblocking }
-        else if same(path, "net.connect_addr4_nonblocking") { BootstrapIntrinsic.NetConnectAddr4Nonblocking }
-        else if same(path, "net.read") { BootstrapIntrinsic.NetRead }
-        else if same(path, "net.write") { BootstrapIntrinsic.NetWrite }
-        else if same(path, "net.stream_set_nodelay") { BootstrapIntrinsic.NetStreamSetNodelay }
-        else if same(path, "net.stream_set_keepalive") { BootstrapIntrinsic.NetStreamSetKeepalive }
-        else if same(path, "net.stream_set_send_buffer") { BootstrapIntrinsic.NetStreamSetSendBuffer }
-        else if same(path, "net.stream_set_recv_buffer") { BootstrapIntrinsic.NetStreamSetRecvBuffer }
-        else if same(path, "net.stream_error") { BootstrapIntrinsic.NetStreamError }
-        else if same(path, "net.stream_shutdown") { BootstrapIntrinsic.NetStreamShutdown }
-        else if same(path, "net.stream_local_addr4") { BootstrapIntrinsic.NetStreamLocalAddr4 }
-        else if same(path, "net.stream_peer_addr4") { BootstrapIntrinsic.NetStreamPeerAddr4 }
-        else if same(path, "net.stream_fd") { BootstrapIntrinsic.NetStreamFd }
-        else if same(path, "net.close_stream") { BootstrapIntrinsic.NetCloseStream }
-        else if same(path, "net.udp_bind") { BootstrapIntrinsic.NetUdpBind }
-        else if same(path, "net.udp_send_to") { BootstrapIntrinsic.NetUdpSendTo }
-        else if same(path, "net.udp_recv") { BootstrapIntrinsic.NetUdpRecv }
-        else if same(path, "net.udp_fd") { BootstrapIntrinsic.NetUdpFd }
-        else if same(path, "net.udp_port") { BootstrapIntrinsic.NetUdpPort }
-        else if same(path, "net.close_udp") { BootstrapIntrinsic.NetCloseUdp }
-        else if same(path, "net.raw_open_tcp") { BootstrapIntrinsic.NetRawOpenTcp }
-        else if same(path, "net.raw_bind4") { BootstrapIntrinsic.NetRawBind4 }
-        else if same(path, "net.raw_listen") { BootstrapIntrinsic.NetRawListen }
-        else if same(path, "net.raw_accept") { BootstrapIntrinsic.NetRawAccept }
-        else if same(path, "net.raw_connect4") { BootstrapIntrinsic.NetRawConnect4 }
-        else if same(path, "net.raw_recv") { BootstrapIntrinsic.NetRawRecv }
-        else if same(path, "net.raw_send") { BootstrapIntrinsic.NetRawSend }
-        else if same(path, "net.raw_addr4") { BootstrapIntrinsic.NetRawAddr4 }
-        else if same(path, "net.raw_shutdown") { BootstrapIntrinsic.NetRawShutdown }
-        else if same(path, "net.raw_close") { BootstrapIntrinsic.NetRawClose }
-        else { return Result.Err(at_node(s, tree, head, ProblemKind.NetUnknownOp)); }
-    } else if same(family, "intrinsic") && core.bytes.starts_with(core.text.bytes(path), b"poll.") {
-        if (*state).target.architecture == Architecture.Wasm {
-            return Result.Err(at_node(s, tree, head, ProblemKind.HostWasmPoll));
-        } else {}
-        if same(path, "poll.poll_fd") { BootstrapIntrinsic.PollFd }
-        else { return Result.Err(at_node(s, tree, head, ProblemKind.PollUnknownOp)); }
-    } else if same(family, "intrinsic") && (same(path, "env.arg_count") || same(path, "env.arg_at") || same(path, "env.var")) {
-        if (*state).target.architecture == Architecture.Wasm {
-            return Result.Err(at_node(s, tree, head, ProblemKind.HostWasmEnv));
-        }
-        if same(path, "env.arg_count") { BootstrapIntrinsic.EnvArgCount }
-        else if same(path, "env.arg_at") { BootstrapIntrinsic.EnvArgAt }
-        else { BootstrapIntrinsic.EnvVar }
-    } else if same(family, "intrinsic") && (same(path, "io.stdout_write") || same(path, "io.stderr_write") || same(path, "io.stdin_read")) {
-        if (*state).target.architecture == Architecture.Wasm {
-            return Result.Err(at_node(s, tree, head, ProblemKind.HostWasmIo));
-        }
-        if same(path, "io.stdout_write") { BootstrapIntrinsic.IoStdoutWrite }
-        else if same(path, "io.stderr_write") { BootstrapIntrinsic.IoStderrWrite }
-        else { BootstrapIntrinsic.IoStdinRead }
-    } else if same(family, "intrinsic") && (same(path, "time.monotonic_ns") || same(path, "time.sleep_ms")) {
-        if (*state).target.architecture == Architecture.Wasm {
-            return Result.Err(at_node(s, tree, head, ProblemKind.HostWasmTime));
-        }
-        if same(path, "time.monotonic_ns") { BootstrapIntrinsic.TimeMonotonicNs }
-        else { BootstrapIntrinsic.TimeSleepMs }
-    } else if same(family, "intrinsic") && (
-        same(path, "fs.open_read") || same(path, "fs.open_write") || same(path, "fs.read") || same(path, "fs.write")
-        || same(path, "fs.size") || same(path, "fs.exists") || same(path, "fs.is_dir") || same(path, "fs.is_file")
-        || same(path, "fs.stat_size") || same(path, "fs.read_dir") || same(path, "fs.close") || same(path, "fs.mmap_read")
-        || same(path, "fs.mapped_slice") || same(path, "fs.mapped_len") || same(path, "fs.unmap")
-    ) {
-        if (*state).target.architecture == Architecture.Wasm {
-            return Result.Err(at_node(s, tree, head, ProblemKind.HostWasmFs));
-        }
-        if same(path, "fs.open_read") { BootstrapIntrinsic.FsOpenRead }
-        else if same(path, "fs.open_write") { BootstrapIntrinsic.FsOpenWrite }
-        else if same(path, "fs.read") { BootstrapIntrinsic.FsRead }
-        else if same(path, "fs.write") { BootstrapIntrinsic.FsWrite }
-        else if same(path, "fs.size") { BootstrapIntrinsic.FsSize }
-        else if same(path, "fs.exists") { BootstrapIntrinsic.FsExists }
-        else if same(path, "fs.is_dir") { BootstrapIntrinsic.FsIsDir }
-        else if same(path, "fs.is_file") { BootstrapIntrinsic.FsIsFile }
-        else if same(path, "fs.stat_size") { BootstrapIntrinsic.FileSize }
-        else if same(path, "fs.read_dir") { BootstrapIntrinsic.FsReadDir }
-        else if same(path, "fs.close") { BootstrapIntrinsic.FsClose }
-        else if same(path, "fs.mmap_read") { BootstrapIntrinsic.FsMmapRead }
-        else if same(path, "fs.mapped_slice") { BootstrapIntrinsic.FsMappedSlice }
-        else if same(path, "fs.mapped_len") { BootstrapIntrinsic.FsMappedLen }
-        else { BootstrapIntrinsic.FsUnmap }
-    } else if same(family, "intrinsic") && (
-        same(path, "os.cpu_count") || same(path, "os.current_exe") || same(path, "os.dlopen")
-        || same(path, "os.dlsym") || same(path, "os.dlclose") || same(path, "os.random_bytes")
-    ) {
-        if (*state).target.architecture == Architecture.Wasm {
-            return Result.Err(at_node(s, tree, head, ProblemKind.HostWasmOs));
-        }
-        if same(path, "os.cpu_count") { BootstrapIntrinsic.OsCpuCount }
-        else if same(path, "os.current_exe") { BootstrapIntrinsic.OsCurrentExe }
-        else if same(path, "os.dlopen") { BootstrapIntrinsic.OsDlopen }
-        else if same(path, "os.dlsym") { BootstrapIntrinsic.OsDlsym }
-        else if same(path, "os.dlclose") { BootstrapIntrinsic.OsDlclose }
-        else { BootstrapIntrinsic.OsRandomBytes }
-    } else if same(family, "intrinsic") && same(path, "mem.alloc_exec") {
-        if (*state).target.architecture == Architecture.Wasm {
-            return Result.Err(at_node(s, tree, head, ProblemKind.WasmAllocExec));
-        }
-        BootstrapIntrinsic.AllocExec
-    } else if same(family, "intrinsic") && same(path, "mem.exec_ptr") {
-        BootstrapIntrinsic.ExecPtr
-    } else if same(family, "intrinsic") && same(path, "mem.exec_slice_mut") {
-        BootstrapIntrinsic.ExecSliceMut
-    } else if same(family, "intrinsic") && same(path, "mem.protect_exec") {
-        BootstrapIntrinsic.ProtectExec
-    } else if same(family, "intrinsic") && same(path, "mem.free_exec") {
-        BootstrapIntrinsic.FreeExec
-    } else if same(family, "intrinsic") && same(path, "mem.raw_to_callback") {
-        if (*state).target.architecture == Architecture.Wasm {
-            return Result.Err(at_node(s, tree, head, ProblemKind.WasmRawToCallback));
-        }
-        BootstrapIntrinsic.RawToCallback
-    } else if same(path, "text.bytes") {
-        BootstrapIntrinsic.Bytes
-    } else if same(path, "text.validate") {
-        BootstrapIntrinsic.ValidateText
-    } else if memory_or_text && same(path, "text.len") {
-        BootstrapIntrinsic.TextLength
-    } else if same(path, "mem.len") {
-        BootstrapIntrinsic.Length
-    } else if same(path, "text.equals") {
-        BootstrapIntrinsic.TextEquals
-    } else if same(path, "text.is_ascii") {
-        BootstrapIntrinsic.TextAscii
-    } else if same(path, "text.parse_i64") {
-        BootstrapIntrinsic.ParseI64
-    } else if same(path, "text.parse_u64") {
-        BootstrapIntrinsic.ParseU64
-    } else if same(path, "text.find") {
-        BootstrapIntrinsic.TextFind
-    } else if same(path, "text.find_byte") {
-        BootstrapIntrinsic.TextFindByte
-    } else if same(path, "text.compare") {
-        BootstrapIntrinsic.TextCompare
-    } else if same(path, "bytes.compare") {
-        BootstrapIntrinsic.BytesCompare
-    } else if same(path, "bytes.starts_with") || same(path, "text.starts_with") {
-        BootstrapIntrinsic.StartsWith
-    } else if same(path, "bytes.ends_with") || same(path, "text.ends_with") {
-        BootstrapIntrinsic.EndsWith
-    } else if same(path, "mem.subslice") {
-        BootstrapIntrinsic.Subslice
-    } else if same(path, "mem.subslice_mut") {
-        BootstrapIntrinsic.MutableSubslice
-    } else if same(path, "mem.heap") {
-        BootstrapIntrinsic.Heap
-    } else if same(path, "arena.init") {
-        BootstrapIntrinsic.ArenaInit
-    } else if same(path, "arena.begin") {
-        BootstrapIntrinsic.ArenaBegin
-    } else if same(path, "arena.end") {
-        BootstrapIntrinsic.ArenaEnd
-    } else if same(path, "region.allocate") {
-        BootstrapIntrinsic.RegionAllocate
-    } else if same(path, "region.reset") {
-        BootstrapIntrinsic.RegionReset
-    } else if same(path, "region.end") {
-        BootstrapIntrinsic.RegionEnd
-    } else if memory_or_text && same(path, "mem.fixed") {
-        BootstrapIntrinsic.Fixed
-    } else if memory_or_text && same(path, "mem.allocate") {
-        BootstrapIntrinsic.FixedAllocate
-    } else if memory_or_text && same(path, "mem.allocate_or_panic") {
-        BootstrapIntrinsic.FixedAllocateOrPanic
-    } else if same(path, "mem.allocate_heap") {
-        BootstrapIntrinsic.HeapAllocate
-    } else if same(path, "mem.allocate_heap_or_panic") {
-        BootstrapIntrinsic.HeapAllocateOrPanic
-    } else if same(path, "mem.resize") {
-        BootstrapIntrinsic.Resize
-    } else if same(path, "mem.end") {
-        BootstrapIntrinsic.EndHeap
-    } else if same(path, "mem.release") {
-        BootstrapIntrinsic.ReleaseBuffer
-    } else if same(path, "mem.slice") {
-        BootstrapIntrinsic.BufferSlice
-    } else if same(path, "mem.slice_mut") {
-        BootstrapIntrinsic.MutableBufferSlice
-    } else if memory_or_text && same(path, "mem.slice_from_array") {
-        BootstrapIntrinsic.ArraySlice
-    } else if memory_or_text && same(path, "mem.slice_mut_from_array") {
-        BootstrapIntrinsic.MutableArraySlice
-    } else if memory_or_text && same(path, "mem.slice_as_const") {
-        BootstrapIntrinsic.SharedSliceView
-    } else if memory_or_text && same(path, "mem.slice_as_mut") {
-        BootstrapIntrinsic.MutableSliceView
-    } else if memory_or_text && same(path, "mem.fill") {
-        BootstrapIntrinsic.Fill
-    } else if same(path, "mem.copy") {
-        BootstrapIntrinsic.Copy
-    } else if memory_or_text && same(path, "mem.allocate_uninit") {
-        BootstrapIntrinsic.AllocateUninit
-    } else if memory_or_text && same(path, "mem.allocate_uninit_or_panic") {
-        BootstrapIntrinsic.AllocateUninitOrPanic
-    } else if memory_or_text && same(path, "mem.assume_init") {
-        BootstrapIntrinsic.AssumeInit
-    } else if same(path, "mem.slices_equal") {
-        BootstrapIntrinsic.SlicesEqual
-    } else if same(path, "mem.cmp") {
-        BootstrapIntrinsic.SliceCompare
-    } else if same(path, "mem.find_byte") {
-        BootstrapIntrinsic.SliceFindByte
-    } else if same(path, "mem.find_any_byte2") {
-        BootstrapIntrinsic.SliceFindAny2
-    } else if same(path, "mem.find_any_byte3") {
-        BootstrapIntrinsic.SliceFindAny3
-    } else if same(path, "mem.find_any_byte4") {
-        BootstrapIntrinsic.SliceFindAny4
-    } else if same(path, "mem.index_of") {
-        BootstrapIntrinsic.SliceIndexOf
-    } else if same(path, "mem.ascii_prefix_len") {
-        BootstrapIntrinsic.SliceAsciiPrefixLen
-    } else if memory_or_text && same(path, "text.copy") {
-        BootstrapIntrinsic.TextCopy
-    } else if memory_or_text && same(path, "text.c_string") {
-        BootstrapIntrinsic.TextCString
-    } else if memory_or_text && same(path, "text.copy_heap") {
-        BootstrapIntrinsic.TextCopyHeap
-    } else if memory_or_text && same(path, "text.c_string_heap") {
-        BootstrapIntrinsic.TextCStringHeap
-    } else if memory_or_text && same(path, "text.c_string_into") {
-        BootstrapIntrinsic.TextCStringInto
-    } else if memory_or_text && same(path, "text.view") {
-        BootstrapIntrinsic.TextView
-    } else if memory_or_text && same(path, "text.c_bytes") {
-        BootstrapIntrinsic.TextCBytes
-    } else if memory_or_text && same(path, "text.c_ptr") {
-        BootstrapIntrinsic.TextCPtr
-    } else if memory_or_text && same(path, "text.release") {
-        BootstrapIntrinsic.TextRelease
-    } else {
-        return Result.Ok(END);
+    const op = match try resolve_bootstrap_op(s, tree, head, family, path, memory_or_text, &*state) {
+        Option.Some(value) => value,
+        Option.None => return Result.Ok(END),
     };
     if !same(family, "intrinsic") && !same(family, "core") && !(tree.file_count() != 0 && same(family, "std")) {
         return Result.Ok(END);
@@ -545,185 +91,7 @@ fn bootstrap_call(
     const second = next_child(s, tree, node, first);
     const third = next_child(s, tree, node, second);
     const count = child_count(s, tree, node, first);
-    const arity: usize = match op {
-        BootstrapIntrinsic.Bytes => 1,
-        BootstrapIntrinsic.ValidateText => 1,
-        BootstrapIntrinsic.TextLength => 1,
-        BootstrapIntrinsic.FileSize => 1,
-        BootstrapIntrinsic.TestExpect => 1,
-        BootstrapIntrinsic.RequireSend => 1,
-        BootstrapIntrinsic.RequireSync => 1,
-        BootstrapIntrinsic.EnvArgCount => 0,
-        BootstrapIntrinsic.EnvArgAt => 2,
-        BootstrapIntrinsic.EnvVar => 2,
-        BootstrapIntrinsic.IoStdoutWrite => 1,
-        BootstrapIntrinsic.IoStderrWrite => 1,
-        BootstrapIntrinsic.IoStdinRead => 1,
-        BootstrapIntrinsic.FsOpenRead => 1,
-        BootstrapIntrinsic.FsOpenWrite => 1,
-        BootstrapIntrinsic.FsRead => 2,
-        BootstrapIntrinsic.FsWrite => 2,
-        BootstrapIntrinsic.FsSize => 1,
-        BootstrapIntrinsic.FsExists => 1,
-        BootstrapIntrinsic.FsIsDir => 1,
-        BootstrapIntrinsic.FsIsFile => 1,
-        BootstrapIntrinsic.FsReadDir => 2,
-        BootstrapIntrinsic.FsClose => 1,
-        BootstrapIntrinsic.FsMmapRead => 1,
-        BootstrapIntrinsic.FsMappedSlice => 1,
-        BootstrapIntrinsic.FsMappedLen => 1,
-        BootstrapIntrinsic.FsUnmap => 1,
-        BootstrapIntrinsic.OsCpuCount => 0,
-        BootstrapIntrinsic.OsCurrentExe => 1,
-        BootstrapIntrinsic.OsDlopen => 1,
-        BootstrapIntrinsic.OsDlsym => 2,
-        BootstrapIntrinsic.OsDlclose => 1,
-        BootstrapIntrinsic.OsRandomBytes => 1,
-        BootstrapIntrinsic.TimeMonotonicNs => 0,
-        BootstrapIntrinsic.TimeSleepMs => 1,
-        BootstrapIntrinsic.AllocExec => 1,
-        BootstrapIntrinsic.ExecPtr => 1,
-        BootstrapIntrinsic.ExecSliceMut => 1,
-        BootstrapIntrinsic.ProtectExec => 1,
-        BootstrapIntrinsic.FreeExec => 1,
-        BootstrapIntrinsic.RawToCallback => 2,
-        BootstrapIntrinsic.AllocateUninit => 2,
-        BootstrapIntrinsic.AllocateUninitOrPanic => 2,
-        BootstrapIntrinsic.AssumeInit => 1,
-        BootstrapIntrinsic.SlicesEqual => 2,
-        BootstrapIntrinsic.SliceCompare => 2,
-        BootstrapIntrinsic.SliceFindByte => 2,
-        BootstrapIntrinsic.SliceFindAny2 => 3,
-        BootstrapIntrinsic.SliceFindAny3 => 4,
-        BootstrapIntrinsic.SliceFindAny4 => 5,
-        BootstrapIntrinsic.SliceIndexOf => 2,
-        BootstrapIntrinsic.SliceAsciiPrefixLen => 1,
-        BootstrapIntrinsic.TextCopy => 2,
-        BootstrapIntrinsic.TextCString => 2,
-        BootstrapIntrinsic.TextCopyHeap => 2,
-        BootstrapIntrinsic.TextCStringHeap => 2,
-        BootstrapIntrinsic.TextCStringInto => 2,
-        BootstrapIntrinsic.TextView => 1,
-        BootstrapIntrinsic.TextCBytes => 1,
-        BootstrapIntrinsic.TextCPtr => 1,
-        BootstrapIntrinsic.TextRelease => 1,
-        BootstrapIntrinsic.ParseI64 => 1,
-        BootstrapIntrinsic.ParseU64 => 1,
-        BootstrapIntrinsic.TextAscii => 1,
-        BootstrapIntrinsic.Length => 1,
-        BootstrapIntrinsic.Subslice => 3,
-        BootstrapIntrinsic.MutableSubslice => 3,
-        BootstrapIntrinsic.Heap => 0,
-        BootstrapIntrinsic.ArenaInit => 1,
-        BootstrapIntrinsic.ArenaBegin => 1,
-        BootstrapIntrinsic.ArenaEnd => 1,
-        BootstrapIntrinsic.RegionAllocate => 3,
-        BootstrapIntrinsic.RegionReset => 1,
-        BootstrapIntrinsic.RegionEnd => 1,
-        BootstrapIntrinsic.Fixed => 1,
-        BootstrapIntrinsic.FixedAllocate => 3,
-        BootstrapIntrinsic.FixedAllocateOrPanic => 3,
-        BootstrapIntrinsic.HeapAllocate => 3,
-        BootstrapIntrinsic.HeapAllocateOrPanic => 3,
-        BootstrapIntrinsic.Resize => 3,
-        BootstrapIntrinsic.EndHeap => 1,
-        BootstrapIntrinsic.ReleaseBuffer => 1,
-        BootstrapIntrinsic.BufferSlice => 1,
-        BootstrapIntrinsic.MutableBufferSlice => 1,
-        BootstrapIntrinsic.ArraySlice => 1,
-        BootstrapIntrinsic.MutableArraySlice => 1,
-        BootstrapIntrinsic.SharedSliceView => 1,
-        BootstrapIntrinsic.MutableSliceView => 1,
-        BootstrapIntrinsic.CellI32 => 1,
-        BootstrapIntrinsic.CellGet => 1,
-        BootstrapIntrinsic.CellSet => 2,
-        BootstrapIntrinsic.AtomicBool => 1,
-        BootstrapIntrinsic.AtomicI32 => 1,
-        BootstrapIntrinsic.AtomicU32 => 1,
-        BootstrapIntrinsic.AtomicUsize => 1,
-        BootstrapIntrinsic.AtomicI64 => 1,
-        BootstrapIntrinsic.AtomicU64 => 1,
-        BootstrapIntrinsic.AtomicLoad => count,
-        BootstrapIntrinsic.AtomicStore => count,
-        BootstrapIntrinsic.AtomicWrappingFetchAdd => count,
-        BootstrapIntrinsic.AtomicCompareExchange => count,
-        BootstrapIntrinsic.AtomicCompareExchangeWeak => count,
-        BootstrapIntrinsic.SendRaw => 1,
-        BootstrapIntrinsic.UnwrapRaw => 1,
-        BootstrapIntrinsic.SyncMutex => count,
-        BootstrapIntrinsic.SyncRwLock => count,
-        BootstrapIntrinsic.SyncCondvar => 0,
-        BootstrapIntrinsic.SyncSpinLock => 1,
-        BootstrapIntrinsic.SyncLock => 1,
-        BootstrapIntrinsic.SyncTryLock => 1,
-        BootstrapIntrinsic.SyncReadLock => 1,
-        BootstrapIntrinsic.SyncTryReadLock => 1,
-        BootstrapIntrinsic.SyncWriteLock => 1,
-        BootstrapIntrinsic.SyncTryWriteLock => 1,
-        BootstrapIntrinsic.SyncReadUnlock => 1,
-        BootstrapIntrinsic.SyncWriteUnlock => 1,
-        BootstrapIntrinsic.SyncUnlock => 1,
-        BootstrapIntrinsic.SyncGuardGet => 1,
-        BootstrapIntrinsic.SyncGuardGetMut => 1,
-        BootstrapIntrinsic.SyncIntoInner => 1,
-        BootstrapIntrinsic.SyncCondSignal => 1,
-        BootstrapIntrinsic.SyncCondBroadcast => 1,
-        BootstrapIntrinsic.SyncCondWait => 2,
-        BootstrapIntrinsic.SyncCondWaitTimeout => 3,
-        BootstrapIntrinsic.SyncDestroyMutex => 1,
-        BootstrapIntrinsic.SyncDestroyRwLock => 1,
-        BootstrapIntrinsic.SyncDestroyCondvar => 1,
-        BootstrapIntrinsic.SyncArc => 1,
-        BootstrapIntrinsic.SyncTryArc => 1,
-        BootstrapIntrinsic.SyncArcClone => 1,
-        BootstrapIntrinsic.SyncArcGet => 1,
-        BootstrapIntrinsic.SyncArcCount => 1,
-        BootstrapIntrinsic.SyncArcRelease => 1,
-        BootstrapIntrinsic.SyncArcDrop => 1,
-        BootstrapIntrinsic.SyncSpawnThread => 2,
-        BootstrapIntrinsic.SyncJoinThread => 1,
-        BootstrapIntrinsic.SyncJoinClosure => 1,
-        BootstrapIntrinsic.NetBind => 2,
-        BootstrapIntrinsic.NetAccept => 1,
-        BootstrapIntrinsic.NetListenerSetNonblocking => 2,
-        BootstrapIntrinsic.NetListenerFd => 1,
-        BootstrapIntrinsic.NetListenerPort => 1,
-        BootstrapIntrinsic.NetListenerAddr4 => 1,
-        BootstrapIntrinsic.NetCloseListener => 1,
-        BootstrapIntrinsic.NetConnect => 2,
-        BootstrapIntrinsic.NetConnectNonblocking => 2,
-        BootstrapIntrinsic.NetConnectAddr4Nonblocking => 2,
-        BootstrapIntrinsic.NetRead => 2,
-        BootstrapIntrinsic.NetWrite => 2,
-        BootstrapIntrinsic.NetStreamSetNodelay => 2,
-        BootstrapIntrinsic.NetStreamSetKeepalive => 2,
-        BootstrapIntrinsic.NetStreamSetSendBuffer => 2,
-        BootstrapIntrinsic.NetStreamSetRecvBuffer => 2,
-        BootstrapIntrinsic.NetStreamError => 1,
-        BootstrapIntrinsic.NetStreamShutdown => 2,
-        BootstrapIntrinsic.NetStreamLocalAddr4 => 1,
-        BootstrapIntrinsic.NetStreamPeerAddr4 => 1,
-        BootstrapIntrinsic.NetStreamFd => 1,
-        BootstrapIntrinsic.NetCloseStream => 1,
-        BootstrapIntrinsic.NetUdpBind => 2,
-        BootstrapIntrinsic.NetUdpSendTo => 4,
-        BootstrapIntrinsic.NetUdpRecv => 2,
-        BootstrapIntrinsic.NetUdpFd => 1,
-        BootstrapIntrinsic.NetUdpPort => 1,
-        BootstrapIntrinsic.NetCloseUdp => 1,
-        BootstrapIntrinsic.NetRawOpenTcp => 0,
-        BootstrapIntrinsic.NetRawBind4 => 3,
-        BootstrapIntrinsic.NetRawListen => 2,
-        BootstrapIntrinsic.NetRawAccept => 1,
-        BootstrapIntrinsic.NetRawConnect4 => 3,
-        BootstrapIntrinsic.NetRawRecv => 3,
-        BootstrapIntrinsic.NetRawSend => 3,
-        BootstrapIntrinsic.NetRawAddr4 => 2,
-        BootstrapIntrinsic.NetRawShutdown => 2,
-        BootstrapIntrinsic.NetRawClose => 1,
-        BootstrapIntrinsic.PollFd => 3,
-        _ => 2,
-    };
+    const arity = bootstrap_arity(op, count);
     const valid_interior_arity = if op == BootstrapIntrinsic.AtomicLoad {
         count == 1 || count == 2
     } else if op == BootstrapIntrinsic.AtomicStore || op == BootstrapIntrinsic.AtomicWrappingFetchAdd {
@@ -748,262 +116,40 @@ fn bootstrap_call(
         return Result.Err(at_node(s, tree, head, ProblemKind.Call));
     }
     var resolved_op = op;
-    const ty = match op {
-        BootstrapIntrinsic.Bytes => { try expression(s, tree, cx, first, text, state); bytes },
-        BootstrapIntrinsic.ValidateText => {
-            const value = try expression(s, tree, cx, first, END, state);
-            if value != bytes && !shared_byte_array(&*state, value) {
-                try require_expression_type(s, tree, first, &*state, value, bytes);
-            }
-            const error = try state.intern(Shape.TextError);
-            try state.intern(Shape.Result(text, error))
-        },
-        BootstrapIntrinsic.TextLength => { try expression(s, tree, cx, first, text, state); word },
-        BootstrapIntrinsic.Length => {
-            const value = try expression(s, tree, cx, first, END, state);
-            if value != bytes && state.shape(value) != Shape.SliceMut {
-                return Result.Err(memory_call_problem(s, tree, node, ProblemKind.MemoryLengthSource));
-            }
-            word
-        },
-        BootstrapIntrinsic.TextEquals => {
-            try expression(s, tree, cx, first, text, state);
-            try expression(s, tree, cx, second, text, state);
-            BOOL
-        },
-        BootstrapIntrinsic.TextAscii => { try expression(s, tree, cx, first, text, state); BOOL },
-        BootstrapIntrinsic.FileSize => {
-            try expression(s, tree, cx, first, text, state);
-            const size = try state.intern(Shape.Integer(false, 64));
-            const error = try state.intern(Shape.IoError);
-            try state.intern(Shape.Result(size, error))
-        },
-        BootstrapIntrinsic.TestExpect => { try expression(s, tree, cx, first, BOOL, state); VOID },
-        BootstrapIntrinsic.RequireSend => try check_permission_call(s, tree, cx, node, head, first, false, state),
-        BootstrapIntrinsic.RequireSync => try check_permission_call(s, tree, cx, node, head, first, true, state),
-        BootstrapIntrinsic.EnvArgCount => word,
-        BootstrapIntrinsic.OsCpuCount => word,
-        BootstrapIntrinsic.EnvArgAt => {
-            const slice_mut = try state.intern(Shape.SliceMut);
-            try expression(s, tree, cx, first, word, state);
-            try expression(s, tree, cx, second, slice_mut, state);
-            try state.intern(Shape.Optional(word))
-        },
-        BootstrapIntrinsic.EnvVar => {
-            const slice_mut = try state.intern(Shape.SliceMut);
-            try expression(s, tree, cx, first, text, state);
-            try expression(s, tree, cx, second, slice_mut, state);
-            try state.intern(Shape.Optional(word))
-        },
-        BootstrapIntrinsic.IoStdoutWrite => {
-            try expression(s, tree, cx, first, bytes, state);
-            const error = try state.intern(Shape.IoError);
-            try state.intern(Shape.Result(word, error))
-        },
-        BootstrapIntrinsic.IoStderrWrite => {
-            try expression(s, tree, cx, first, bytes, state);
-            const error = try state.intern(Shape.IoError);
-            try state.intern(Shape.Result(word, error))
-        },
-        BootstrapIntrinsic.IoStdinRead => {
-            const slice_mut = try state.intern(Shape.SliceMut);
-            try expression(s, tree, cx, first, slice_mut, state);
-            const error = try state.intern(Shape.IoError);
-            try state.intern(Shape.Result(word, error))
-        },
-        BootstrapIntrinsic.OsCurrentExe => {
-            const slice_mut = try state.intern(Shape.SliceMut);
-            try expression(s, tree, cx, first, slice_mut, state);
-            const error = try state.intern(Shape.IoError);
-            try state.intern(Shape.Result(word, error))
-        },
-        BootstrapIntrinsic.FsOpenRead => {
-            try expression(s, tree, cx, first, text, state);
-            const file = try state.intern(Shape.MemoryOwner(MemoryOwner.File));
-            const error = try state.intern(Shape.IoError);
-            try state.intern(Shape.Result(file, error))
-        },
-        BootstrapIntrinsic.FsOpenWrite => {
-            try expression(s, tree, cx, first, text, state);
-            const file = try state.intern(Shape.MemoryOwner(MemoryOwner.File));
-            const error = try state.intern(Shape.IoError);
-            try state.intern(Shape.Result(file, error))
-        },
-        BootstrapIntrinsic.FsRead => {
-            const file = try state.intern(Shape.MemoryOwner(MemoryOwner.File));
-            const formal = try state.intern(Shape.Reference(true, file));
-            const slice_mut = try state.intern(Shape.SliceMut);
-            try expression(s, tree, cx, first, formal, state);
-            try expression(s, tree, cx, second, slice_mut, state);
-            const error = try state.intern(Shape.IoError);
-            const result = try state.intern(Shape.Result(word, error));
-            const tail = try state.intern(Shape.Pair(slice_mut, END));
-            const params = try state.intern(Shape.Pair(formal, tail));
-            const sig = try state.intern(Shape.Function(params, result));
-            try state.row(RowKind.Signature, node, head, sig);
-            result
-        },
-        BootstrapIntrinsic.FsWrite => {
-            const file = try state.intern(Shape.MemoryOwner(MemoryOwner.File));
-            const formal = try state.intern(Shape.Reference(true, file));
-            try expression(s, tree, cx, first, formal, state);
-            try expression(s, tree, cx, second, bytes, state);
-            const error = try state.intern(Shape.IoError);
-            const result = try state.intern(Shape.Result(word, error));
-            const tail = try state.intern(Shape.Pair(bytes, END));
-            const params = try state.intern(Shape.Pair(formal, tail));
-            const sig = try state.intern(Shape.Function(params, result));
-            try state.row(RowKind.Signature, node, head, sig);
-            result
-        },
-        BootstrapIntrinsic.FsSize => {
-            const file = try state.intern(Shape.MemoryOwner(MemoryOwner.File));
-            const formal = try state.intern(Shape.Reference(false, file));
-            try expression(s, tree, cx, first, formal, state);
-            const size = try state.intern(Shape.Integer(false, 64));
-            const error = try state.intern(Shape.IoError);
-            const result = try state.intern(Shape.Result(size, error));
-            const params = try state.intern(Shape.Pair(formal, END));
-            const sig = try state.intern(Shape.Function(params, result));
-            try state.row(RowKind.Signature, node, head, sig);
-            result
-        },
-        BootstrapIntrinsic.FsExists => { try expression(s, tree, cx, first, text, state); BOOL },
-        BootstrapIntrinsic.FsIsDir => { try expression(s, tree, cx, first, text, state); BOOL },
-        BootstrapIntrinsic.FsIsFile => { try expression(s, tree, cx, first, text, state); BOOL },
-        BootstrapIntrinsic.FsReadDir => {
-            const slice_mut = try state.intern(Shape.SliceMut);
-            try expression(s, tree, cx, first, text, state);
-            try expression(s, tree, cx, second, slice_mut, state);
-            const error = try state.intern(Shape.IoError);
-            try state.intern(Shape.Result(word, error))
-        },
-        BootstrapIntrinsic.FsClose => {
-            const file = try state.intern(Shape.MemoryOwner(MemoryOwner.File));
-            try expression(s, tree, cx, first, file, state);
-            VOID
-        },
-        BootstrapIntrinsic.FsMmapRead => {
-            try expression(s, tree, cx, first, text, state);
-            const mapped = try state.intern(Shape.MemoryOwner(MemoryOwner.MappedFile));
-            const error = try state.intern(Shape.IoError);
-            try state.intern(Shape.Result(mapped, error))
-        },
-        BootstrapIntrinsic.FsMappedSlice => {
-            const mapped = try state.intern(Shape.MemoryOwner(MemoryOwner.MappedFile));
-            const formal = try state.intern(Shape.Reference(false, mapped));
-            try expression(s, tree, cx, first, formal, state);
-            const params = try state.intern(Shape.Pair(formal, END));
-            const sig = try state.intern(Shape.Function(params, bytes));
-            try state.row(RowKind.Signature, node, head, sig);
-            bytes
-        },
-        BootstrapIntrinsic.FsMappedLen => {
-            const mapped = try state.intern(Shape.MemoryOwner(MemoryOwner.MappedFile));
-            const formal = try state.intern(Shape.Reference(false, mapped));
-            try expression(s, tree, cx, first, formal, state);
-            const params = try state.intern(Shape.Pair(formal, END));
-            const sig = try state.intern(Shape.Function(params, word));
-            try state.row(RowKind.Signature, node, head, sig);
-            word
-        },
-        BootstrapIntrinsic.FsUnmap => {
-            const mapped = try state.intern(Shape.MemoryOwner(MemoryOwner.MappedFile));
-            try expression(s, tree, cx, first, mapped, state);
-            VOID
-        },
-        BootstrapIntrinsic.OsDlopen => {
-            try expression(s, tree, cx, first, text, state);
-            const lib = try state.intern(Shape.MemoryOwner(MemoryOwner.DynLib));
-            const error = try state.intern(Shape.IoError);
-            try state.intern(Shape.Result(lib, error))
-        },
-        BootstrapIntrinsic.OsDlsym => {
-            const lib = try state.intern(Shape.MemoryOwner(MemoryOwner.DynLib));
-            const formal = try state.intern(Shape.Reference(false, lib));
-            try expression(s, tree, cx, first, formal, state);
-            try expression(s, tree, cx, second, text, state);
-            const raw_ptr = try state.intern(Shape.RawPointer);
-            const result = try state.intern(Shape.Optional(raw_ptr));
-            const tail = try state.intern(Shape.Pair(text, END));
-            const params = try state.intern(Shape.Pair(formal, tail));
-            const sig = try state.intern(Shape.Function(params, result));
-            try state.row(RowKind.Signature, node, head, sig);
-            result
-        },
-        BootstrapIntrinsic.OsDlclose => {
-            const lib = try state.intern(Shape.MemoryOwner(MemoryOwner.DynLib));
-            try expression(s, tree, cx, first, lib, state);
-            VOID
-        },
-        BootstrapIntrinsic.OsRandomBytes => {
-            const slice_mut = try state.intern(Shape.SliceMut);
-            try expression(s, tree, cx, first, slice_mut, state);
-            const error = try state.intern(Shape.IoError);
-            try state.intern(Shape.Result(VOID, error))
-        },
-        BootstrapIntrinsic.TimeMonotonicNs => try state.intern(Shape.Integer(false, 64)),
-        BootstrapIntrinsic.TimeSleepMs => {
-            const u64_ty = try state.intern(Shape.Integer(false, 64));
-            try expression(s, tree, cx, first, u64_ty, state);
-            VOID
-        },
-        BootstrapIntrinsic.AllocExec => {
-            try expression(s, tree, cx, first, word, state);
-            const exec_buf = try state.intern(Shape.MemoryOwner(MemoryOwner.ExecBuffer));
-            const error = try state.intern(Shape.AllocError);
-            try state.intern(Shape.Result(exec_buf, error))
-        },
-        BootstrapIntrinsic.ExecPtr => {
-            const exec_buf = try state.intern(Shape.MemoryOwner(MemoryOwner.ExecBuffer));
-            const formal = try state.intern(Shape.Reference(false, exec_buf));
-            try expression(s, tree, cx, first, formal, state);
-            const raw_ptr = try state.intern(Shape.RawPointer);
-            const params = try state.intern(Shape.Pair(formal, END));
-            const sig = try state.intern(Shape.Function(params, raw_ptr));
-            try state.row(RowKind.Signature, node, head, sig);
-            raw_ptr
-        },
-        BootstrapIntrinsic.ExecSliceMut => {
-            const exec_buf = try state.intern(Shape.MemoryOwner(MemoryOwner.ExecBuffer));
-            const formal = try state.intern(Shape.Reference(true, exec_buf));
-            try expression(s, tree, cx, first, formal, state);
-            const slice_mut = try state.intern(Shape.SliceMut);
-            const params = try state.intern(Shape.Pair(formal, END));
-            const sig = try state.intern(Shape.Function(params, slice_mut));
-            try state.row(RowKind.Signature, node, head, sig);
-            slice_mut
-        },
-        BootstrapIntrinsic.ProtectExec => {
-            const exec_buf = try state.intern(Shape.MemoryOwner(MemoryOwner.ExecBuffer));
-            const formal = try state.intern(Shape.Reference(true, exec_buf));
-            try expression(s, tree, cx, first, formal, state);
-            const error = try state.intern(Shape.AllocError);
-            const result = try state.intern(Shape.Result(VOID, error));
-            const params = try state.intern(Shape.Pair(formal, END));
-            const sig = try state.intern(Shape.Function(params, result));
-            try state.row(RowKind.Signature, node, head, sig);
-            result
-        },
-        BootstrapIntrinsic.FreeExec => {
-            const exec_buf = try state.intern(Shape.MemoryOwner(MemoryOwner.ExecBuffer));
-            try expression(s, tree, cx, first, exec_buf, state);
-            VOID
-        },
-        BootstrapIntrinsic.RawToCallback => {
-            if node_kind(s, tree, first) != parser.Kind.Specialize || !same(node_text(s, tree, first_child(s, tree, first)), "Callback") {
-                return Result.Err(at_node(s, tree, first, ProblemKind.RawToCallbackType));
-            }
-            const cb_args = child_kind(s, tree, first, parser.Kind.GenericArguments);
-            const cb_types = try type_list(s, tree, cx.owner, cb_args, state);
-            const cb_ty = try callback_annotation(s, tree, first, cb_types, state);
-            const raw_ptr = try state.intern(Shape.RawPointer);
-            try expression(s, tree, cx, second, raw_ptr, state);
-            const params = try state.intern(Shape.Pair(raw_ptr, END));
-            const sig = try state.intern(Shape.Function(params, cb_ty));
-            try state.row(RowKind.Signature, node, head, sig);
-            cb_ty
-        },
+    const ty = if is_net_op(op) {
+        try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state)
+    } else if op == BootstrapIntrinsic.PollFd {
+        try check_poll_fd(s, tree, cx, node, head, first, second, third, state)
+    } else if is_sync_or_interior_op(op) {
+        try check_sync_or_interior_op(s, tree, cx, node, head, first, second, third, count, expected, op, &mut resolved_op, state)
+    } else if is_host_os_op(op) {
+        try check_host_os_op(s, tree, cx, node, head, first, second, op, state)
+    } else {
+        match op {
+            BootstrapIntrinsic.Bytes => { try expression(s, tree, cx, first, text, state); bytes },
+            BootstrapIntrinsic.ValidateText => {
+                const value = try expression(s, tree, cx, first, END, state);
+                if value != bytes && !shared_byte_array(&*state, value) {
+                    try require_expression_type(s, tree, first, &*state, value, bytes);
+                } else {}
+                const error = try state.intern(Shape.TextError);
+                try state.intern(Shape.Result(text, error))
+            },
+            BootstrapIntrinsic.TextLength => { try expression(s, tree, cx, first, text, state); word },
+            BootstrapIntrinsic.Length => {
+                const value = try expression(s, tree, cx, first, END, state);
+                if value != bytes && state.shape(value) != Shape.SliceMut {
+                    return Result.Err(memory_call_problem(s, tree, node, ProblemKind.MemoryLengthSource));
+                } else {}
+                word
+            },
+            BootstrapIntrinsic.TextEquals => {
+                try expression(s, tree, cx, first, text, state);
+                try expression(s, tree, cx, second, text, state);
+                BOOL
+            },
+            BootstrapIntrinsic.TextAscii => { try expression(s, tree, cx, first, text, state); BOOL },
+            BootstrapIntrinsic.TestExpect => { try expression(s, tree, cx, first, BOOL, state); VOID },
         BootstrapIntrinsic.ParseI64 => {
             try expression(s, tree, cx, first, text, state);
             const parsed = try state.intern(Shape.Integer(true, 64));
@@ -1299,160 +445,8 @@ fn bootstrap_call(
             try expression(s, tree, cx, second, bytes, state);
             VOID
         },
-        BootstrapIntrinsic.CellI32 => try check_interior_create(s, tree, cx, node, head, first, InteriorKind.CellI32, state),
-        BootstrapIntrinsic.AtomicBool => try check_interior_create(s, tree, cx, node, head, first, InteriorKind.AtomicBool, state),
-        BootstrapIntrinsic.AtomicI32 => try check_interior_create(s, tree, cx, node, head, first, InteriorKind.AtomicI32, state),
-        BootstrapIntrinsic.AtomicU32 => try check_interior_create(s, tree, cx, node, head, first, InteriorKind.AtomicU32, state),
-        BootstrapIntrinsic.AtomicUsize => try check_interior_create(s, tree, cx, node, head, first, InteriorKind.AtomicUsize, state),
-        BootstrapIntrinsic.AtomicI64 => try check_interior_create(s, tree, cx, node, head, first, InteriorKind.AtomicI64, state),
-        BootstrapIntrinsic.AtomicU64 => try check_interior_create(s, tree, cx, node, head, first, InteriorKind.AtomicU64, state),
-        BootstrapIntrinsic.CellGet => try check_interior_op(s, tree, cx, node, head, first, count, false, op, state),
-        BootstrapIntrinsic.CellSet => try check_interior_op(s, tree, cx, node, head, first, count, false, op, state),
-        BootstrapIntrinsic.AtomicLoad => try check_interior_op(s, tree, cx, node, head, first, count, true, op, state),
-        BootstrapIntrinsic.AtomicStore => try check_interior_op(s, tree, cx, node, head, first, count, true, op, state),
-        BootstrapIntrinsic.AtomicWrappingFetchAdd => try check_interior_op(s, tree, cx, node, head, first, count, true, op, state),
-        BootstrapIntrinsic.AtomicCompareExchange => try check_interior_op(s, tree, cx, node, head, first, count, true, op, state),
-        BootstrapIntrinsic.AtomicCompareExchangeWeak => try check_interior_op(s, tree, cx, node, head, first, count, true, op, state),
-        BootstrapIntrinsic.SendRaw => {
-            const raw_ty = try state.intern(Shape.RawPointer);
-            const actual = try infer(s, tree, cx, first, raw_ty, state);
-            if actual != NEVER && actual != raw_ty {
-                return Result.Err(at_node(s, tree, head, ProblemKind.SendRawType));
-            } else {}
-            const send_ty = try state.intern(Shape.SendRawPtr);
-            const params = try state.intern(Shape.Pair(raw_ty, END));
-            const sig = try state.intern(Shape.Function(params, send_ty));
-            try state.row(RowKind.Signature, node, head, sig);
-            send_ty
-        },
-        BootstrapIntrinsic.UnwrapRaw => {
-            const send_ty = try state.intern(Shape.SendRawPtr);
-            const actual = try infer(s, tree, cx, first, send_ty, state);
-            if actual != NEVER && actual != send_ty {
-                return Result.Err(at_node(s, tree, head, ProblemKind.RawPtrSendType));
-            } else {}
-            const raw_ty = try state.intern(Shape.RawPointer);
-            const params = try state.intern(Shape.Pair(send_ty, END));
-            const sig = try state.intern(Shape.Function(params, raw_ty));
-            try state.row(RowKind.Signature, node, head, sig);
-            raw_ty
-        },
-        BootstrapIntrinsic.SyncMutex => {
-            if count == 0 {
-                try state.intern(Shape.Sync(SyncKind.Mutex))
-            } else {
-                resolved_op = BootstrapIntrinsic.SyncMutexValue;
-                try check_sync_typed_create(s, tree, cx, node, head, first, expected, op, state)
-            }
-        },
-        BootstrapIntrinsic.SyncRwLock => {
-            if count == 0 {
-                try state.intern(Shape.Sync(SyncKind.RwLock))
-            } else {
-                resolved_op = BootstrapIntrinsic.SyncRwLockValue;
-                try check_sync_typed_create(s, tree, cx, node, head, first, expected, op, state)
-            }
-        },
-        BootstrapIntrinsic.SyncCondvar => try state.intern(Shape.Sync(SyncKind.Condvar)),
-        BootstrapIntrinsic.SyncSpinLock => try check_sync_typed_create(s, tree, cx, node, head, first, expected, op, state),
-        BootstrapIntrinsic.SyncArc => try check_sync_typed_create(s, tree, cx, node, head, first, expected, op, state),
-        BootstrapIntrinsic.SyncTryArc => try check_sync_typed_create(s, tree, cx, node, head, first, expected, op, state),
-        BootstrapIntrinsic.SyncLock => try check_sync_lock(s, tree, cx, node, head, first, false, &mut resolved_op, state),
-        BootstrapIntrinsic.SyncTryLock => try check_sync_lock(s, tree, cx, node, head, first, true, &mut resolved_op, state),
-        BootstrapIntrinsic.SyncReadLock => try check_sync_rwlock(s, tree, cx, node, head, first, false, false, &mut resolved_op, state),
-        BootstrapIntrinsic.SyncTryReadLock => try check_sync_rwlock(s, tree, cx, node, head, first, false, true, &mut resolved_op, state),
-        BootstrapIntrinsic.SyncWriteLock => try check_sync_rwlock(s, tree, cx, node, head, first, true, false, &mut resolved_op, state),
-        BootstrapIntrinsic.SyncTryWriteLock => try check_sync_rwlock(s, tree, cx, node, head, first, true, true, &mut resolved_op, state),
-        BootstrapIntrinsic.SyncReadUnlock => try check_sync_rw_unlock(s, tree, cx, node, head, first, state),
-        BootstrapIntrinsic.SyncWriteUnlock => try check_sync_rw_unlock(s, tree, cx, node, head, first, state),
-        BootstrapIntrinsic.SyncUnlock => try check_sync_unlock(s, tree, cx, node, head, first, &mut resolved_op, state),
-        BootstrapIntrinsic.SyncGuardGet => try check_sync_guard_get(s, tree, cx, node, head, first, false, state),
-        BootstrapIntrinsic.SyncGuardGetMut => try check_sync_guard_get(s, tree, cx, node, head, first, true, state),
-        BootstrapIntrinsic.SyncIntoInner => try check_sync_into_inner(s, tree, cx, node, head, first, state),
-        BootstrapIntrinsic.SyncCondSignal => try check_sync_cond_notify(s, tree, cx, node, head, first, state),
-        BootstrapIntrinsic.SyncCondBroadcast => try check_sync_cond_notify(s, tree, cx, node, head, first, state),
-        BootstrapIntrinsic.SyncCondWait => try check_sync_cond_wait(s, tree, cx, node, head, first, second, third, false, &mut resolved_op, state),
-        BootstrapIntrinsic.SyncCondWaitTimeout => try check_sync_cond_wait(s, tree, cx, node, head, first, second, third, true, &mut resolved_op, state),
-        BootstrapIntrinsic.SyncDestroyMutex => try check_sync_destroy(s, tree, cx, node, head, first, false, &mut resolved_op, state),
-        BootstrapIntrinsic.SyncDestroyRwLock => try check_sync_destroy(s, tree, cx, node, head, first, true, &mut resolved_op, state),
-        BootstrapIntrinsic.SyncDestroyCondvar => {
-            const cv = try state.intern(Shape.Sync(SyncKind.Condvar));
-            try expression(s, tree, cx, first, cv, state);
-            const params = try state.intern(Shape.Pair(cv, END));
-            const sig = try state.intern(Shape.Function(params, VOID));
-            try state.row(RowKind.Signature, node, head, sig);
-            VOID
-        },
-        BootstrapIntrinsic.SyncArcClone => try check_sync_arc_ref(s, tree, cx, node, head, first, op, state),
-        BootstrapIntrinsic.SyncArcGet => try check_sync_arc_ref(s, tree, cx, node, head, first, op, state),
-        BootstrapIntrinsic.SyncArcCount => try check_sync_arc_ref(s, tree, cx, node, head, first, op, state),
-        BootstrapIntrinsic.SyncArcRelease => try check_sync_arc_move(s, tree, cx, node, head, first, false, state),
-        BootstrapIntrinsic.SyncArcDrop => try check_sync_arc_move(s, tree, cx, node, head, first, true, state),
-        BootstrapIntrinsic.SyncSpawnThread => {
-            const raw_ty = try state.intern(Shape.RawPointer);
-            const i32_ty = try state.intern(Shape.Integer(true, 32));
-            const cb_params = try state.intern(Shape.Pair(raw_ty, END));
-            const cb_ty = try state.intern(Shape.Function(cb_params, i32_ty));
-            const send_ty = try state.intern(Shape.SendRawPtr);
-            try expression(s, tree, cx, first, cb_ty, state);
-            try expression(s, tree, cx, second, send_ty, state);
-            const th_ty = try state.intern(Shape.Sync(SyncKind.Thread));
-            const tail = try state.intern(Shape.Pair(send_ty, END));
-            const params = try state.intern(Shape.Pair(cb_ty, tail));
-            const sig = try state.intern(Shape.Function(params, th_ty));
-            try state.row(RowKind.Signature, node, head, sig);
-            th_ty
-        },
-        BootstrapIntrinsic.SyncJoinThread => {
-            const th_ty = try state.intern(Shape.Sync(SyncKind.Thread));
-            try expression(s, tree, cx, first, th_ty, state);
-            const i32_ty = try state.intern(Shape.Integer(true, 32));
-            const params = try state.intern(Shape.Pair(th_ty, END));
-            const sig = try state.intern(Shape.Function(params, i32_ty));
-            try state.row(RowKind.Signature, node, head, sig);
-            i32_ty
-        },
-        BootstrapIntrinsic.SyncJoinClosure => try check_sync_join(s, tree, cx, node, head, first, &mut resolved_op, state),
-        BootstrapIntrinsic.NetBind => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
-        BootstrapIntrinsic.NetAccept => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
-        BootstrapIntrinsic.NetListenerSetNonblocking => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
-        BootstrapIntrinsic.NetListenerFd => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
-        BootstrapIntrinsic.NetListenerPort => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
-        BootstrapIntrinsic.NetListenerAddr4 => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
-        BootstrapIntrinsic.NetCloseListener => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
-        BootstrapIntrinsic.NetConnect => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
-        BootstrapIntrinsic.NetConnectNonblocking => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
-        BootstrapIntrinsic.NetConnectAddr4Nonblocking => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
-        BootstrapIntrinsic.NetRead => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
-        BootstrapIntrinsic.NetWrite => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
-        BootstrapIntrinsic.NetStreamSetNodelay => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
-        BootstrapIntrinsic.NetStreamSetKeepalive => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
-        BootstrapIntrinsic.NetStreamSetSendBuffer => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
-        BootstrapIntrinsic.NetStreamSetRecvBuffer => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
-        BootstrapIntrinsic.NetStreamError => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
-        BootstrapIntrinsic.NetStreamShutdown => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
-        BootstrapIntrinsic.NetStreamLocalAddr4 => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
-        BootstrapIntrinsic.NetStreamPeerAddr4 => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
-        BootstrapIntrinsic.NetStreamFd => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
-        BootstrapIntrinsic.NetCloseStream => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
-        BootstrapIntrinsic.NetUdpBind => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
-        BootstrapIntrinsic.NetUdpSendTo => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
-        BootstrapIntrinsic.NetUdpRecv => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
-        BootstrapIntrinsic.NetUdpFd => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
-        BootstrapIntrinsic.NetUdpPort => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
-        BootstrapIntrinsic.NetCloseUdp => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
-        BootstrapIntrinsic.NetRawOpenTcp => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
-        BootstrapIntrinsic.NetRawBind4 => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
-        BootstrapIntrinsic.NetRawListen => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
-        BootstrapIntrinsic.NetRawAccept => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
-        BootstrapIntrinsic.NetRawConnect4 => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
-        BootstrapIntrinsic.NetRawRecv => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
-        BootstrapIntrinsic.NetRawSend => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
-        BootstrapIntrinsic.NetRawAddr4 => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
-        BootstrapIntrinsic.NetRawShutdown => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
-        BootstrapIntrinsic.NetRawClose => try check_net_op(s, tree, cx, node, head, first, second, third, op, &mut resolved_op, state),
-        BootstrapIntrinsic.PollFd => try check_poll_fd(s, tree, cx, node, head, first, second, third, state),
         _ => return Result.Err(checked_invariant()),
+        }
     };
     try push::<Row>(
         &mut (*state).rows,
@@ -2943,6 +1937,1176 @@ fn check_net_op(
         BootstrapIntrinsic.NetRawClose => {
             try expression(s, tree, cx, first, usize_ty, state);
             record_net_sig_1(node, head, usize_ty, VOID, state)
+        },
+        _ => Result.Err(checked_invariant()),
+    };
+}
+
+fn resolve_bootstrap_path<'a>(module: Text, tail: Text<'a>) -> Text<'a> {
+    if same(module, "intrinsic.text") {
+        if !same(tail, "len") { return ""; }
+        return "text.len";
+    } else if same(module, "intrinsic.mem") {
+        if !same(tail, "fixed") { return ""; }
+        return "mem.fixed";
+    } else if same(module, "intrinsic.cell") {
+        if same(tail, "i32") { return "cell.i32"; }
+        else if same(tail, "get") { return "cell.get"; }
+        else if same(tail, "set") { return "cell.set"; }
+        else { return ""; }
+    } else if same(module, "intrinsic.atomic") {
+        if same(tail, "bool") { return "atomic.bool"; }
+        else if same(tail, "i32") { return "atomic.i32"; }
+        else if same(tail, "u32") { return "atomic.u32"; }
+        else if same(tail, "usize") { return "atomic.usize"; }
+        else if same(tail, "i64") { return "atomic.i64"; }
+        else if same(tail, "u64") { return "atomic.u64"; }
+        else if same(tail, "load") { return "atomic.load"; }
+        else if same(tail, "store") { return "atomic.store"; }
+        else if same(tail, "wrapping_fetch_add") { return "atomic.wrapping_fetch_add"; }
+        else if same(tail, "compare_exchange") { return "atomic.compare_exchange"; }
+        else if same(tail, "compare_exchange_weak") { return "atomic.compare_exchange_weak"; }
+        else { return ""; }
+    } else if same(module, "intrinsic.thread") {
+        if same(tail, "send_raw") { return "thread.send_raw"; }
+        else if same(tail, "raw_ptr") { return "thread.raw_ptr"; }
+        else if same(tail, "require_send") { return "thread.require_send"; }
+        else if same(tail, "require_sync") { return "thread.require_sync"; }
+        else { return ""; }
+    } else if same(module, "intrinsic.sync") {
+        if same(tail, "mutex") { return "sync.mutex"; }
+        else if same(tail, "rwlock") { return "sync.rwlock"; }
+        else if same(tail, "condvar") { return "sync.condvar"; }
+        else if same(tail, "spinlock") { return "sync.spinlock"; }
+        else if same(tail, "lock") { return "sync.lock"; }
+        else if same(tail, "try_lock") { return "sync.try_lock"; }
+        else if same(tail, "read_lock") { return "sync.read_lock"; }
+        else if same(tail, "try_read_lock") { return "sync.try_read_lock"; }
+        else if same(tail, "write_lock") { return "sync.write_lock"; }
+        else if same(tail, "try_write_lock") { return "sync.try_write_lock"; }
+        else if same(tail, "read_unlock") { return "sync.read_unlock"; }
+        else if same(tail, "write_unlock") { return "sync.write_unlock"; }
+        else if same(tail, "unlock") { return "sync.unlock"; }
+        else if same(tail, "guard_get") { return "sync.guard_get"; }
+        else if same(tail, "guard_get_mut") { return "sync.guard_get_mut"; }
+        else if same(tail, "into_inner") { return "sync.into_inner"; }
+        else if same(tail, "cond_signal") { return "sync.cond_signal"; }
+        else if same(tail, "cond_broadcast") { return "sync.cond_broadcast"; }
+        else if same(tail, "cond_wait") { return "sync.cond_wait"; }
+        else if same(tail, "cond_wait_timeout") { return "sync.cond_wait_timeout"; }
+        else if same(tail, "destroy") { return "sync.destroy"; }
+        else if same(tail, "destroy_rwlock") { return "sync.destroy_rwlock"; }
+        else if same(tail, "destroy_condvar") { return "sync.destroy_condvar"; }
+        else if same(tail, "arc") { return "sync.arc"; }
+        else if same(tail, "try_arc") { return "sync.try_arc"; }
+        else if same(tail, "arc_clone") { return "sync.arc_clone"; }
+        else if same(tail, "arc_get") { return "sync.arc_get"; }
+        else if same(tail, "arc_count") { return "sync.arc_count"; }
+        else if same(tail, "arc_release") { return "sync.arc_release"; }
+        else if same(tail, "arc_drop") { return "sync.arc_drop"; }
+        else if same(tail, "spawn_thread") { return "sync.spawn_thread"; }
+        else if same(tail, "join_thread") { return "sync.join_thread"; }
+        else if same(tail, "join") { return "sync.join"; }
+        else { return ""; }
+    } else if same(module, "intrinsic.net") {
+        if same(tail, "bind") { return "net.bind"; }
+        else if same(tail, "accept") { return "net.accept"; }
+        else if same(tail, "set_nonblocking") { return "net.set_nonblocking"; }
+        else if same(tail, "listener_fd") { return "net.listener_fd"; }
+        else if same(tail, "listener_port") { return "net.listener_port"; }
+        else if same(tail, "listener_addr4") { return "net.listener_addr4"; }
+        else if same(tail, "close_listener") { return "net.close_listener"; }
+        else if same(tail, "connect") { return "net.connect"; }
+        else if same(tail, "connect_nonblocking") { return "net.connect_nonblocking"; }
+        else if same(tail, "connect_addr4_nonblocking") { return "net.connect_addr4_nonblocking"; }
+        else if same(tail, "read") { return "net.read"; }
+        else if same(tail, "write") { return "net.write"; }
+        else if same(tail, "stream_set_nodelay") { return "net.stream_set_nodelay"; }
+        else if same(tail, "stream_set_keepalive") { return "net.stream_set_keepalive"; }
+        else if same(tail, "stream_set_send_buffer") { return "net.stream_set_send_buffer"; }
+        else if same(tail, "stream_set_recv_buffer") { return "net.stream_set_recv_buffer"; }
+        else if same(tail, "stream_error") { return "net.stream_error"; }
+        else if same(tail, "stream_shutdown") { return "net.stream_shutdown"; }
+        else if same(tail, "stream_local_addr4") { return "net.stream_local_addr4"; }
+        else if same(tail, "stream_peer_addr4") { return "net.stream_peer_addr4"; }
+        else if same(tail, "stream_fd") { return "net.stream_fd"; }
+        else if same(tail, "close_stream") { return "net.close_stream"; }
+        else if same(tail, "udp_bind") { return "net.udp_bind"; }
+        else if same(tail, "udp_send_to") { return "net.udp_send_to"; }
+        else if same(tail, "udp_recv") { return "net.udp_recv"; }
+        else if same(tail, "udp_fd") { return "net.udp_fd"; }
+        else if same(tail, "udp_port") { return "net.udp_port"; }
+        else if same(tail, "close_udp") { return "net.close_udp"; }
+        else if same(tail, "raw_open_tcp") { return "net.raw_open_tcp"; }
+        else if same(tail, "raw_bind4") { return "net.raw_bind4"; }
+        else if same(tail, "raw_listen") { return "net.raw_listen"; }
+        else if same(tail, "raw_accept") { return "net.raw_accept"; }
+        else if same(tail, "raw_connect4") { return "net.raw_connect4"; }
+        else if same(tail, "raw_recv") { return "net.raw_recv"; }
+        else if same(tail, "raw_send") { return "net.raw_send"; }
+        else if same(tail, "raw_addr4") { return "net.raw_addr4"; }
+        else if same(tail, "raw_shutdown") { return "net.raw_shutdown"; }
+        else if same(tail, "raw_close") { return "net.raw_close"; }
+        else { return ""; }
+    } else if same(module, "intrinsic.poll") {
+        if same(tail, "poll_fd") { return "poll.poll_fd"; }
+        else { return ""; }
+    } else {
+        return tail;
+    }
+}
+
+fn resolve_bootstrap_op(
+    s: Text,
+    tree: &parser.Tree,
+    head: usize,
+    family: Text,
+    path: Text,
+    memory_or_text: bool,
+    state: &State,
+) -> Result<Option<BootstrapIntrinsic>, Problem> {
+    const op = if same(family, "intrinsic") && same(path, "test.expect") {
+        BootstrapIntrinsic.TestExpect
+    } else if same(family, "intrinsic") && same(path, "cell.i32") {
+        BootstrapIntrinsic.CellI32
+    } else if same(family, "intrinsic") && same(path, "cell.get") {
+        BootstrapIntrinsic.CellGet
+    } else if same(family, "intrinsic") && same(path, "cell.set") {
+        BootstrapIntrinsic.CellSet
+    } else if same(family, "intrinsic") && (
+        same(path, "atomic.bool") || same(path, "atomic.i32") || same(path, "atomic.u32")
+        || same(path, "atomic.usize") || same(path, "atomic.i64") || same(path, "atomic.u64")
+        || same(path, "atomic.load") || same(path, "atomic.store")
+        || same(path, "atomic.wrapping_fetch_add")
+        || same(path, "atomic.compare_exchange") || same(path, "atomic.compare_exchange_weak")
+    ) {
+        if !(*state).target.atomic32 && !(*state).target.single_threaded {
+            return Result.Err(at_node(s, tree, head, ProblemKind.NoAtomics32));
+        }
+        if same(path, "atomic.bool") { BootstrapIntrinsic.AtomicBool }
+        else if same(path, "atomic.i32") { BootstrapIntrinsic.AtomicI32 }
+        else if same(path, "atomic.u32") { BootstrapIntrinsic.AtomicU32 }
+        else if same(path, "atomic.usize") { BootstrapIntrinsic.AtomicUsize }
+        else if same(path, "atomic.i64") { BootstrapIntrinsic.AtomicI64 }
+        else if same(path, "atomic.u64") { BootstrapIntrinsic.AtomicU64 }
+        else if same(path, "atomic.load") { BootstrapIntrinsic.AtomicLoad }
+        else if same(path, "atomic.store") { BootstrapIntrinsic.AtomicStore }
+        else if same(path, "atomic.wrapping_fetch_add") { BootstrapIntrinsic.AtomicWrappingFetchAdd }
+        else if same(path, "atomic.compare_exchange") { BootstrapIntrinsic.AtomicCompareExchange }
+        else { BootstrapIntrinsic.AtomicCompareExchangeWeak }
+    } else if same(family, "intrinsic") && same(path, "thread.require_send") {
+        BootstrapIntrinsic.RequireSend
+    } else if same(family, "intrinsic") && same(path, "thread.require_sync") {
+        BootstrapIntrinsic.RequireSync
+    } else if same(family, "intrinsic") && same(path, "thread.send_raw") {
+        BootstrapIntrinsic.SendRaw
+    } else if same(family, "intrinsic") && same(path, "thread.raw_ptr") {
+        BootstrapIntrinsic.UnwrapRaw
+    } else if same(family, "intrinsic") && same(path, "sync.mutex") {
+        BootstrapIntrinsic.SyncMutex
+    } else if same(family, "intrinsic") && same(path, "sync.rwlock") {
+        BootstrapIntrinsic.SyncRwLock
+    } else if same(family, "intrinsic") && same(path, "sync.condvar") {
+        BootstrapIntrinsic.SyncCondvar
+    } else if same(family, "intrinsic") && same(path, "sync.spinlock") {
+        if !(*state).target.atomic32 && !(*state).target.single_threaded {
+            return Result.Err(at_node(s, tree, head, ProblemKind.NoAtomics32));
+        }
+        BootstrapIntrinsic.SyncSpinLock
+    } else if same(family, "intrinsic") && same(path, "sync.lock") {
+        BootstrapIntrinsic.SyncLock
+    } else if same(family, "intrinsic") && same(path, "sync.try_lock") {
+        BootstrapIntrinsic.SyncTryLock
+    } else if same(family, "intrinsic") && same(path, "sync.read_lock") {
+        BootstrapIntrinsic.SyncReadLock
+    } else if same(family, "intrinsic") && same(path, "sync.try_read_lock") {
+        BootstrapIntrinsic.SyncTryReadLock
+    } else if same(family, "intrinsic") && same(path, "sync.write_lock") {
+        BootstrapIntrinsic.SyncWriteLock
+    } else if same(family, "intrinsic") && same(path, "sync.try_write_lock") {
+        BootstrapIntrinsic.SyncTryWriteLock
+    } else if same(family, "intrinsic") && same(path, "sync.read_unlock") {
+        BootstrapIntrinsic.SyncReadUnlock
+    } else if same(family, "intrinsic") && same(path, "sync.write_unlock") {
+        BootstrapIntrinsic.SyncWriteUnlock
+    } else if same(family, "intrinsic") && same(path, "sync.unlock") {
+        BootstrapIntrinsic.SyncUnlock
+    } else if same(family, "intrinsic") && same(path, "sync.guard_get") {
+        BootstrapIntrinsic.SyncGuardGet
+    } else if same(family, "intrinsic") && same(path, "sync.guard_get_mut") {
+        BootstrapIntrinsic.SyncGuardGetMut
+    } else if same(family, "intrinsic") && same(path, "sync.into_inner") {
+        BootstrapIntrinsic.SyncIntoInner
+    } else if same(family, "intrinsic") && same(path, "sync.cond_signal") {
+        BootstrapIntrinsic.SyncCondSignal
+    } else if same(family, "intrinsic") && same(path, "sync.cond_broadcast") {
+        BootstrapIntrinsic.SyncCondBroadcast
+    } else if same(family, "intrinsic") && same(path, "sync.cond_wait") {
+        BootstrapIntrinsic.SyncCondWait
+    } else if same(family, "intrinsic") && same(path, "sync.cond_wait_timeout") {
+        BootstrapIntrinsic.SyncCondWaitTimeout
+    } else if same(family, "intrinsic") && same(path, "sync.destroy") {
+        BootstrapIntrinsic.SyncDestroyMutex
+    } else if same(family, "intrinsic") && same(path, "sync.destroy_rwlock") {
+        BootstrapIntrinsic.SyncDestroyRwLock
+    } else if same(family, "intrinsic") && same(path, "sync.destroy_condvar") {
+        BootstrapIntrinsic.SyncDestroyCondvar
+    } else if same(family, "intrinsic") && same(path, "sync.arc") {
+        BootstrapIntrinsic.SyncArc
+    } else if same(family, "intrinsic") && same(path, "sync.try_arc") {
+        BootstrapIntrinsic.SyncTryArc
+    } else if same(family, "intrinsic") && same(path, "sync.arc_clone") {
+        BootstrapIntrinsic.SyncArcClone
+    } else if same(family, "intrinsic") && same(path, "sync.arc_get") {
+        BootstrapIntrinsic.SyncArcGet
+    } else if same(family, "intrinsic") && same(path, "sync.arc_count") {
+        BootstrapIntrinsic.SyncArcCount
+    } else if same(family, "intrinsic") && same(path, "sync.arc_release") {
+        BootstrapIntrinsic.SyncArcRelease
+    } else if same(family, "intrinsic") && same(path, "sync.arc_drop") {
+        BootstrapIntrinsic.SyncArcDrop
+    } else if same(family, "intrinsic") && same(path, "sync.spawn_thread") {
+        BootstrapIntrinsic.SyncSpawnThread
+    } else if same(family, "intrinsic") && same(path, "sync.join_thread") {
+        BootstrapIntrinsic.SyncJoinThread
+    } else if same(family, "intrinsic") && same(path, "sync.join") {
+        BootstrapIntrinsic.SyncJoinClosure
+    } else if same(family, "intrinsic") && core.bytes.starts_with(core.text.bytes(path), b"net.") {
+        if (*state).target.architecture == Architecture.Wasm {
+            return Result.Err(at_node(s, tree, head, ProblemKind.HostWasmNet));
+        } else {}
+        if same(path, "net.bind") { BootstrapIntrinsic.NetBind }
+        else if same(path, "net.accept") { BootstrapIntrinsic.NetAccept }
+        else if same(path, "net.set_nonblocking") { BootstrapIntrinsic.NetListenerSetNonblocking }
+        else if same(path, "net.listener_fd") { BootstrapIntrinsic.NetListenerFd }
+        else if same(path, "net.listener_port") { BootstrapIntrinsic.NetListenerPort }
+        else if same(path, "net.listener_addr4") { BootstrapIntrinsic.NetListenerAddr4 }
+        else if same(path, "net.close_listener") { BootstrapIntrinsic.NetCloseListener }
+        else if same(path, "net.connect") { BootstrapIntrinsic.NetConnect }
+        else if same(path, "net.connect_nonblocking") { BootstrapIntrinsic.NetConnectNonblocking }
+        else if same(path, "net.connect_addr4_nonblocking") { BootstrapIntrinsic.NetConnectAddr4Nonblocking }
+        else if same(path, "net.read") { BootstrapIntrinsic.NetRead }
+        else if same(path, "net.write") { BootstrapIntrinsic.NetWrite }
+        else if same(path, "net.stream_set_nodelay") { BootstrapIntrinsic.NetStreamSetNodelay }
+        else if same(path, "net.stream_set_keepalive") { BootstrapIntrinsic.NetStreamSetKeepalive }
+        else if same(path, "net.stream_set_send_buffer") { BootstrapIntrinsic.NetStreamSetSendBuffer }
+        else if same(path, "net.stream_set_recv_buffer") { BootstrapIntrinsic.NetStreamSetRecvBuffer }
+        else if same(path, "net.stream_error") { BootstrapIntrinsic.NetStreamError }
+        else if same(path, "net.stream_shutdown") { BootstrapIntrinsic.NetStreamShutdown }
+        else if same(path, "net.stream_local_addr4") { BootstrapIntrinsic.NetStreamLocalAddr4 }
+        else if same(path, "net.stream_peer_addr4") { BootstrapIntrinsic.NetStreamPeerAddr4 }
+        else if same(path, "net.stream_fd") { BootstrapIntrinsic.NetStreamFd }
+        else if same(path, "net.close_stream") { BootstrapIntrinsic.NetCloseStream }
+        else if same(path, "net.udp_bind") { BootstrapIntrinsic.NetUdpBind }
+        else if same(path, "net.udp_send_to") { BootstrapIntrinsic.NetUdpSendTo }
+        else if same(path, "net.udp_recv") { BootstrapIntrinsic.NetUdpRecv }
+        else if same(path, "net.udp_fd") { BootstrapIntrinsic.NetUdpFd }
+        else if same(path, "net.udp_port") { BootstrapIntrinsic.NetUdpPort }
+        else if same(path, "net.close_udp") { BootstrapIntrinsic.NetCloseUdp }
+        else if same(path, "net.raw_open_tcp") { BootstrapIntrinsic.NetRawOpenTcp }
+        else if same(path, "net.raw_bind4") { BootstrapIntrinsic.NetRawBind4 }
+        else if same(path, "net.raw_listen") { BootstrapIntrinsic.NetRawListen }
+        else if same(path, "net.raw_accept") { BootstrapIntrinsic.NetRawAccept }
+        else if same(path, "net.raw_connect4") { BootstrapIntrinsic.NetRawConnect4 }
+        else if same(path, "net.raw_recv") { BootstrapIntrinsic.NetRawRecv }
+        else if same(path, "net.raw_send") { BootstrapIntrinsic.NetRawSend }
+        else if same(path, "net.raw_addr4") { BootstrapIntrinsic.NetRawAddr4 }
+        else if same(path, "net.raw_shutdown") { BootstrapIntrinsic.NetRawShutdown }
+        else if same(path, "net.raw_close") { BootstrapIntrinsic.NetRawClose }
+        else { return Result.Err(at_node(s, tree, head, ProblemKind.NetUnknownOp)); }
+    } else if same(family, "intrinsic") && core.bytes.starts_with(core.text.bytes(path), b"poll.") {
+        if (*state).target.architecture == Architecture.Wasm {
+            return Result.Err(at_node(s, tree, head, ProblemKind.HostWasmPoll));
+        } else {}
+        if same(path, "poll.poll_fd") { BootstrapIntrinsic.PollFd }
+        else { return Result.Err(at_node(s, tree, head, ProblemKind.PollUnknownOp)); }
+    } else if same(family, "intrinsic") && (same(path, "env.arg_count") || same(path, "env.arg_at") || same(path, "env.var")) {
+        if (*state).target.architecture == Architecture.Wasm {
+            return Result.Err(at_node(s, tree, head, ProblemKind.HostWasmEnv));
+        }
+        if same(path, "env.arg_count") { BootstrapIntrinsic.EnvArgCount }
+        else if same(path, "env.arg_at") { BootstrapIntrinsic.EnvArgAt }
+        else { BootstrapIntrinsic.EnvVar }
+    } else if same(family, "intrinsic") && (same(path, "io.stdout_write") || same(path, "io.stderr_write") || same(path, "io.stdin_read")) {
+        if (*state).target.architecture == Architecture.Wasm {
+            return Result.Err(at_node(s, tree, head, ProblemKind.HostWasmIo));
+        }
+        if same(path, "io.stdout_write") { BootstrapIntrinsic.IoStdoutWrite }
+        else if same(path, "io.stderr_write") { BootstrapIntrinsic.IoStderrWrite }
+        else { BootstrapIntrinsic.IoStdinRead }
+    } else if same(family, "intrinsic") && (same(path, "time.monotonic_ns") || same(path, "time.sleep_ms")) {
+        if (*state).target.architecture == Architecture.Wasm {
+            return Result.Err(at_node(s, tree, head, ProblemKind.HostWasmTime));
+        }
+        if same(path, "time.monotonic_ns") { BootstrapIntrinsic.TimeMonotonicNs }
+        else { BootstrapIntrinsic.TimeSleepMs }
+    } else if same(family, "intrinsic") && (
+        same(path, "fs.open_read") || same(path, "fs.open_write") || same(path, "fs.read") || same(path, "fs.write")
+        || same(path, "fs.size") || same(path, "fs.exists") || same(path, "fs.is_dir") || same(path, "fs.is_file")
+        || same(path, "fs.stat_size") || same(path, "fs.read_dir") || same(path, "fs.close") || same(path, "fs.mmap_read")
+        || same(path, "fs.mapped_slice") || same(path, "fs.mapped_len") || same(path, "fs.unmap")
+    ) {
+        if (*state).target.architecture == Architecture.Wasm {
+            return Result.Err(at_node(s, tree, head, ProblemKind.HostWasmFs));
+        }
+        if same(path, "fs.open_read") { BootstrapIntrinsic.FsOpenRead }
+        else if same(path, "fs.open_write") { BootstrapIntrinsic.FsOpenWrite }
+        else if same(path, "fs.read") { BootstrapIntrinsic.FsRead }
+        else if same(path, "fs.write") { BootstrapIntrinsic.FsWrite }
+        else if same(path, "fs.size") { BootstrapIntrinsic.FsSize }
+        else if same(path, "fs.exists") { BootstrapIntrinsic.FsExists }
+        else if same(path, "fs.is_dir") { BootstrapIntrinsic.FsIsDir }
+        else if same(path, "fs.is_file") { BootstrapIntrinsic.FsIsFile }
+        else if same(path, "fs.stat_size") { BootstrapIntrinsic.FileSize }
+        else if same(path, "fs.read_dir") { BootstrapIntrinsic.FsReadDir }
+        else if same(path, "fs.close") { BootstrapIntrinsic.FsClose }
+        else if same(path, "fs.mmap_read") { BootstrapIntrinsic.FsMmapRead }
+        else if same(path, "fs.mapped_slice") { BootstrapIntrinsic.FsMappedSlice }
+        else if same(path, "fs.mapped_len") { BootstrapIntrinsic.FsMappedLen }
+        else { BootstrapIntrinsic.FsUnmap }
+    } else if same(family, "intrinsic") && (
+        same(path, "os.cpu_count") || same(path, "os.current_exe") || same(path, "os.dlopen")
+        || same(path, "os.dlsym") || same(path, "os.dlclose") || same(path, "os.random_bytes")
+    ) {
+        if (*state).target.architecture == Architecture.Wasm {
+            return Result.Err(at_node(s, tree, head, ProblemKind.HostWasmOs));
+        }
+        if same(path, "os.cpu_count") { BootstrapIntrinsic.OsCpuCount }
+        else if same(path, "os.current_exe") { BootstrapIntrinsic.OsCurrentExe }
+        else if same(path, "os.dlopen") { BootstrapIntrinsic.OsDlopen }
+        else if same(path, "os.dlsym") { BootstrapIntrinsic.OsDlsym }
+        else if same(path, "os.dlclose") { BootstrapIntrinsic.OsDlclose }
+        else { BootstrapIntrinsic.OsRandomBytes }
+    } else if same(family, "intrinsic") && same(path, "mem.alloc_exec") {
+        if (*state).target.architecture == Architecture.Wasm {
+            return Result.Err(at_node(s, tree, head, ProblemKind.WasmAllocExec));
+        }
+        BootstrapIntrinsic.AllocExec
+    } else if same(family, "intrinsic") && same(path, "mem.exec_ptr") {
+        BootstrapIntrinsic.ExecPtr
+    } else if same(family, "intrinsic") && same(path, "mem.exec_slice_mut") {
+        BootstrapIntrinsic.ExecSliceMut
+    } else if same(family, "intrinsic") && same(path, "mem.protect_exec") {
+        BootstrapIntrinsic.ProtectExec
+    } else if same(family, "intrinsic") && same(path, "mem.free_exec") {
+        BootstrapIntrinsic.FreeExec
+    } else if same(family, "intrinsic") && same(path, "mem.raw_to_callback") {
+        if (*state).target.architecture == Architecture.Wasm {
+            return Result.Err(at_node(s, tree, head, ProblemKind.WasmRawToCallback));
+        }
+        BootstrapIntrinsic.RawToCallback
+    } else if same(path, "text.bytes") {
+        BootstrapIntrinsic.Bytes
+    } else if same(path, "text.validate") {
+        BootstrapIntrinsic.ValidateText
+    } else if memory_or_text && same(path, "text.len") {
+        BootstrapIntrinsic.TextLength
+    } else if same(path, "mem.len") {
+        BootstrapIntrinsic.Length
+    } else if same(path, "text.equals") {
+        BootstrapIntrinsic.TextEquals
+    } else if same(path, "text.is_ascii") {
+        BootstrapIntrinsic.TextAscii
+    } else if same(path, "text.parse_i64") {
+        BootstrapIntrinsic.ParseI64
+    } else if same(path, "text.parse_u64") {
+        BootstrapIntrinsic.ParseU64
+    } else if same(path, "text.find") {
+        BootstrapIntrinsic.TextFind
+    } else if same(path, "text.find_byte") {
+        BootstrapIntrinsic.TextFindByte
+    } else if same(path, "text.compare") {
+        BootstrapIntrinsic.TextCompare
+    } else if same(path, "bytes.compare") {
+        BootstrapIntrinsic.BytesCompare
+    } else if same(path, "bytes.starts_with") || same(path, "text.starts_with") {
+        BootstrapIntrinsic.StartsWith
+    } else if same(path, "bytes.ends_with") || same(path, "text.ends_with") {
+        BootstrapIntrinsic.EndsWith
+    } else if same(path, "mem.subslice") {
+        BootstrapIntrinsic.Subslice
+    } else if same(path, "mem.subslice_mut") {
+        BootstrapIntrinsic.MutableSubslice
+    } else if same(path, "mem.heap") {
+        BootstrapIntrinsic.Heap
+    } else if same(path, "arena.init") {
+        BootstrapIntrinsic.ArenaInit
+    } else if same(path, "arena.begin") {
+        BootstrapIntrinsic.ArenaBegin
+    } else if same(path, "arena.end") {
+        BootstrapIntrinsic.ArenaEnd
+    } else if same(path, "region.allocate") {
+        BootstrapIntrinsic.RegionAllocate
+    } else if same(path, "region.reset") {
+        BootstrapIntrinsic.RegionReset
+    } else if same(path, "region.end") {
+        BootstrapIntrinsic.RegionEnd
+    } else if memory_or_text && same(path, "mem.fixed") {
+        BootstrapIntrinsic.Fixed
+    } else if memory_or_text && same(path, "mem.allocate") {
+        BootstrapIntrinsic.FixedAllocate
+    } else if memory_or_text && same(path, "mem.allocate_or_panic") {
+        BootstrapIntrinsic.FixedAllocateOrPanic
+    } else if same(path, "mem.allocate_heap") {
+        BootstrapIntrinsic.HeapAllocate
+    } else if same(path, "mem.allocate_heap_or_panic") {
+        BootstrapIntrinsic.HeapAllocateOrPanic
+    } else if same(path, "mem.resize") {
+        BootstrapIntrinsic.Resize
+    } else if same(path, "mem.end") {
+        BootstrapIntrinsic.EndHeap
+    } else if same(path, "mem.release") {
+        BootstrapIntrinsic.ReleaseBuffer
+    } else if same(path, "mem.slice") {
+        BootstrapIntrinsic.BufferSlice
+    } else if same(path, "mem.slice_mut") {
+        BootstrapIntrinsic.MutableBufferSlice
+    } else if memory_or_text && same(path, "mem.slice_from_array") {
+        BootstrapIntrinsic.ArraySlice
+    } else if memory_or_text && same(path, "mem.slice_mut_from_array") {
+        BootstrapIntrinsic.MutableArraySlice
+    } else if memory_or_text && same(path, "mem.slice_as_const") {
+        BootstrapIntrinsic.SharedSliceView
+    } else if memory_or_text && same(path, "mem.slice_as_mut") {
+        BootstrapIntrinsic.MutableSliceView
+    } else if memory_or_text && same(path, "mem.fill") {
+        BootstrapIntrinsic.Fill
+    } else if same(path, "mem.copy") {
+        BootstrapIntrinsic.Copy
+    } else if memory_or_text && same(path, "mem.allocate_uninit") {
+        BootstrapIntrinsic.AllocateUninit
+    } else if memory_or_text && same(path, "mem.allocate_uninit_or_panic") {
+        BootstrapIntrinsic.AllocateUninitOrPanic
+    } else if memory_or_text && same(path, "mem.assume_init") {
+        BootstrapIntrinsic.AssumeInit
+    } else if same(path, "mem.slices_equal") {
+        BootstrapIntrinsic.SlicesEqual
+    } else if same(path, "mem.cmp") {
+        BootstrapIntrinsic.SliceCompare
+    } else if same(path, "mem.find_byte") {
+        BootstrapIntrinsic.SliceFindByte
+    } else if same(path, "mem.find_any_byte2") {
+        BootstrapIntrinsic.SliceFindAny2
+    } else if same(path, "mem.find_any_byte3") {
+        BootstrapIntrinsic.SliceFindAny3
+    } else if same(path, "mem.find_any_byte4") {
+        BootstrapIntrinsic.SliceFindAny4
+    } else if same(path, "mem.index_of") {
+        BootstrapIntrinsic.SliceIndexOf
+    } else if same(path, "mem.ascii_prefix_len") {
+        BootstrapIntrinsic.SliceAsciiPrefixLen
+    } else if memory_or_text && same(path, "text.copy") {
+        BootstrapIntrinsic.TextCopy
+    } else if memory_or_text && same(path, "text.c_string") {
+        BootstrapIntrinsic.TextCString
+    } else if memory_or_text && same(path, "text.copy_heap") {
+        BootstrapIntrinsic.TextCopyHeap
+    } else if memory_or_text && same(path, "text.c_string_heap") {
+        BootstrapIntrinsic.TextCStringHeap
+    } else if memory_or_text && same(path, "text.c_string_into") {
+        BootstrapIntrinsic.TextCStringInto
+    } else if memory_or_text && same(path, "text.view") {
+        BootstrapIntrinsic.TextView
+    } else if memory_or_text && same(path, "text.c_bytes") {
+        BootstrapIntrinsic.TextCBytes
+    } else if memory_or_text && same(path, "text.c_ptr") {
+        BootstrapIntrinsic.TextCPtr
+    } else if memory_or_text && same(path, "text.release") {
+        BootstrapIntrinsic.TextRelease
+    } else {
+        return Result.Ok(Option.None());
+    };
+    return Result.Ok(Option.Some(op));
+}
+
+fn bootstrap_arity(op: BootstrapIntrinsic, count: usize) -> usize {
+    return match op {
+        BootstrapIntrinsic.Bytes => 1,
+        BootstrapIntrinsic.ValidateText => 1,
+        BootstrapIntrinsic.TextLength => 1,
+        BootstrapIntrinsic.FileSize => 1,
+        BootstrapIntrinsic.TestExpect => 1,
+        BootstrapIntrinsic.RequireSend => 1,
+        BootstrapIntrinsic.RequireSync => 1,
+        BootstrapIntrinsic.EnvArgCount => 0,
+        BootstrapIntrinsic.EnvArgAt => 2,
+        BootstrapIntrinsic.EnvVar => 2,
+        BootstrapIntrinsic.IoStdoutWrite => 1,
+        BootstrapIntrinsic.IoStderrWrite => 1,
+        BootstrapIntrinsic.IoStdinRead => 1,
+        BootstrapIntrinsic.FsOpenRead => 1,
+        BootstrapIntrinsic.FsOpenWrite => 1,
+        BootstrapIntrinsic.FsRead => 2,
+        BootstrapIntrinsic.FsWrite => 2,
+        BootstrapIntrinsic.FsSize => 1,
+        BootstrapIntrinsic.FsExists => 1,
+        BootstrapIntrinsic.FsIsDir => 1,
+        BootstrapIntrinsic.FsIsFile => 1,
+        BootstrapIntrinsic.FsReadDir => 2,
+        BootstrapIntrinsic.FsClose => 1,
+        BootstrapIntrinsic.FsMmapRead => 1,
+        BootstrapIntrinsic.FsMappedSlice => 1,
+        BootstrapIntrinsic.FsMappedLen => 1,
+        BootstrapIntrinsic.FsUnmap => 1,
+        BootstrapIntrinsic.OsCpuCount => 0,
+        BootstrapIntrinsic.OsCurrentExe => 1,
+        BootstrapIntrinsic.OsDlopen => 1,
+        BootstrapIntrinsic.OsDlsym => 2,
+        BootstrapIntrinsic.OsDlclose => 1,
+        BootstrapIntrinsic.OsRandomBytes => 1,
+        BootstrapIntrinsic.TimeMonotonicNs => 0,
+        BootstrapIntrinsic.TimeSleepMs => 1,
+        BootstrapIntrinsic.AllocExec => 1,
+        BootstrapIntrinsic.ExecPtr => 1,
+        BootstrapIntrinsic.ExecSliceMut => 1,
+        BootstrapIntrinsic.ProtectExec => 1,
+        BootstrapIntrinsic.FreeExec => 1,
+        BootstrapIntrinsic.RawToCallback => 2,
+        BootstrapIntrinsic.AllocateUninit => 2,
+        BootstrapIntrinsic.AllocateUninitOrPanic => 2,
+        BootstrapIntrinsic.AssumeInit => 1,
+        BootstrapIntrinsic.SlicesEqual => 2,
+        BootstrapIntrinsic.SliceCompare => 2,
+        BootstrapIntrinsic.SliceFindByte => 2,
+        BootstrapIntrinsic.SliceFindAny2 => 3,
+        BootstrapIntrinsic.SliceFindAny3 => 4,
+        BootstrapIntrinsic.SliceFindAny4 => 5,
+        BootstrapIntrinsic.SliceIndexOf => 2,
+        BootstrapIntrinsic.SliceAsciiPrefixLen => 1,
+        BootstrapIntrinsic.TextCopy => 2,
+        BootstrapIntrinsic.TextCString => 2,
+        BootstrapIntrinsic.TextCopyHeap => 2,
+        BootstrapIntrinsic.TextCStringHeap => 2,
+        BootstrapIntrinsic.TextCStringInto => 2,
+        BootstrapIntrinsic.TextView => 1,
+        BootstrapIntrinsic.TextCBytes => 1,
+        BootstrapIntrinsic.TextCPtr => 1,
+        BootstrapIntrinsic.TextRelease => 1,
+        BootstrapIntrinsic.ParseI64 => 1,
+        BootstrapIntrinsic.ParseU64 => 1,
+        BootstrapIntrinsic.TextAscii => 1,
+        BootstrapIntrinsic.Length => 1,
+        BootstrapIntrinsic.Subslice => 3,
+        BootstrapIntrinsic.MutableSubslice => 3,
+        BootstrapIntrinsic.Heap => 0,
+        BootstrapIntrinsic.ArenaInit => 1,
+        BootstrapIntrinsic.ArenaBegin => 1,
+        BootstrapIntrinsic.ArenaEnd => 1,
+        BootstrapIntrinsic.RegionAllocate => 3,
+        BootstrapIntrinsic.RegionReset => 1,
+        BootstrapIntrinsic.RegionEnd => 1,
+        BootstrapIntrinsic.Fixed => 1,
+        BootstrapIntrinsic.FixedAllocate => 3,
+        BootstrapIntrinsic.FixedAllocateOrPanic => 3,
+        BootstrapIntrinsic.HeapAllocate => 3,
+        BootstrapIntrinsic.HeapAllocateOrPanic => 3,
+        BootstrapIntrinsic.Resize => 3,
+        BootstrapIntrinsic.EndHeap => 1,
+        BootstrapIntrinsic.ReleaseBuffer => 1,
+        BootstrapIntrinsic.BufferSlice => 1,
+        BootstrapIntrinsic.MutableBufferSlice => 1,
+        BootstrapIntrinsic.ArraySlice => 1,
+        BootstrapIntrinsic.MutableArraySlice => 1,
+        BootstrapIntrinsic.SharedSliceView => 1,
+        BootstrapIntrinsic.MutableSliceView => 1,
+        BootstrapIntrinsic.CellI32 => 1,
+        BootstrapIntrinsic.CellGet => 1,
+        BootstrapIntrinsic.CellSet => 2,
+        BootstrapIntrinsic.AtomicBool => 1,
+        BootstrapIntrinsic.AtomicI32 => 1,
+        BootstrapIntrinsic.AtomicU32 => 1,
+        BootstrapIntrinsic.AtomicUsize => 1,
+        BootstrapIntrinsic.AtomicI64 => 1,
+        BootstrapIntrinsic.AtomicU64 => 1,
+        BootstrapIntrinsic.AtomicLoad => count,
+        BootstrapIntrinsic.AtomicStore => count,
+        BootstrapIntrinsic.AtomicWrappingFetchAdd => count,
+        BootstrapIntrinsic.AtomicCompareExchange => count,
+        BootstrapIntrinsic.AtomicCompareExchangeWeak => count,
+        BootstrapIntrinsic.SendRaw => 1,
+        BootstrapIntrinsic.UnwrapRaw => 1,
+        BootstrapIntrinsic.SyncMutex => count,
+        BootstrapIntrinsic.SyncRwLock => count,
+        BootstrapIntrinsic.SyncCondvar => 0,
+        BootstrapIntrinsic.SyncSpinLock => 1,
+        BootstrapIntrinsic.SyncLock => 1,
+        BootstrapIntrinsic.SyncTryLock => 1,
+        BootstrapIntrinsic.SyncReadLock => 1,
+        BootstrapIntrinsic.SyncTryReadLock => 1,
+        BootstrapIntrinsic.SyncWriteLock => 1,
+        BootstrapIntrinsic.SyncTryWriteLock => 1,
+        BootstrapIntrinsic.SyncReadUnlock => 1,
+        BootstrapIntrinsic.SyncWriteUnlock => 1,
+        BootstrapIntrinsic.SyncUnlock => 1,
+        BootstrapIntrinsic.SyncGuardGet => 1,
+        BootstrapIntrinsic.SyncGuardGetMut => 1,
+        BootstrapIntrinsic.SyncIntoInner => 1,
+        BootstrapIntrinsic.SyncCondSignal => 1,
+        BootstrapIntrinsic.SyncCondBroadcast => 1,
+        BootstrapIntrinsic.SyncCondWait => 2,
+        BootstrapIntrinsic.SyncCondWaitTimeout => 3,
+        BootstrapIntrinsic.SyncDestroyMutex => 1,
+        BootstrapIntrinsic.SyncDestroyRwLock => 1,
+        BootstrapIntrinsic.SyncDestroyCondvar => 1,
+        BootstrapIntrinsic.SyncArc => 1,
+        BootstrapIntrinsic.SyncTryArc => 1,
+        BootstrapIntrinsic.SyncArcClone => 1,
+        BootstrapIntrinsic.SyncArcGet => 1,
+        BootstrapIntrinsic.SyncArcCount => 1,
+        BootstrapIntrinsic.SyncArcRelease => 1,
+        BootstrapIntrinsic.SyncArcDrop => 1,
+        BootstrapIntrinsic.SyncSpawnThread => 2,
+        BootstrapIntrinsic.SyncJoinThread => 1,
+        BootstrapIntrinsic.SyncJoinClosure => 1,
+        BootstrapIntrinsic.NetBind => 2,
+        BootstrapIntrinsic.NetAccept => 1,
+        BootstrapIntrinsic.NetListenerSetNonblocking => 2,
+        BootstrapIntrinsic.NetListenerFd => 1,
+        BootstrapIntrinsic.NetListenerPort => 1,
+        BootstrapIntrinsic.NetListenerAddr4 => 1,
+        BootstrapIntrinsic.NetCloseListener => 1,
+        BootstrapIntrinsic.NetConnect => 2,
+        BootstrapIntrinsic.NetConnectNonblocking => 2,
+        BootstrapIntrinsic.NetConnectAddr4Nonblocking => 2,
+        BootstrapIntrinsic.NetRead => 2,
+        BootstrapIntrinsic.NetWrite => 2,
+        BootstrapIntrinsic.NetStreamSetNodelay => 2,
+        BootstrapIntrinsic.NetStreamSetKeepalive => 2,
+        BootstrapIntrinsic.NetStreamSetSendBuffer => 2,
+        BootstrapIntrinsic.NetStreamSetRecvBuffer => 2,
+        BootstrapIntrinsic.NetStreamError => 1,
+        BootstrapIntrinsic.NetStreamShutdown => 2,
+        BootstrapIntrinsic.NetStreamLocalAddr4 => 1,
+        BootstrapIntrinsic.NetStreamPeerAddr4 => 1,
+        BootstrapIntrinsic.NetStreamFd => 1,
+        BootstrapIntrinsic.NetCloseStream => 1,
+        BootstrapIntrinsic.NetUdpBind => 2,
+        BootstrapIntrinsic.NetUdpSendTo => 4,
+        BootstrapIntrinsic.NetUdpRecv => 2,
+        BootstrapIntrinsic.NetUdpFd => 1,
+        BootstrapIntrinsic.NetUdpPort => 1,
+        BootstrapIntrinsic.NetCloseUdp => 1,
+        BootstrapIntrinsic.NetRawOpenTcp => 0,
+        BootstrapIntrinsic.NetRawBind4 => 3,
+        BootstrapIntrinsic.NetRawListen => 2,
+        BootstrapIntrinsic.NetRawAccept => 1,
+        BootstrapIntrinsic.NetRawConnect4 => 3,
+        BootstrapIntrinsic.NetRawRecv => 3,
+        BootstrapIntrinsic.NetRawSend => 3,
+        BootstrapIntrinsic.NetRawAddr4 => 2,
+        BootstrapIntrinsic.NetRawShutdown => 2,
+        BootstrapIntrinsic.NetRawClose => 1,
+        BootstrapIntrinsic.PollFd => 3,
+        _ => 2,
+    };
+}
+
+fn is_net_or_poll_op(op: BootstrapIntrinsic) -> bool {
+    if is_net_op(op) {
+        return true;
+    }
+    return match op {
+        BootstrapIntrinsic.PollIn => true,
+        BootstrapIntrinsic.PollOut => true,
+        BootstrapIntrinsic.PollErr => true,
+        BootstrapIntrinsic.PollHup => true,
+        BootstrapIntrinsic.PollFd => true,
+        _ => false,
+    };
+}
+
+fn is_sync_or_interior_op(op: BootstrapIntrinsic) -> bool {
+    return match op {
+        BootstrapIntrinsic.CellI32 => true,
+        BootstrapIntrinsic.CellGet => true,
+        BootstrapIntrinsic.CellSet => true,
+        BootstrapIntrinsic.AtomicBool => true,
+        BootstrapIntrinsic.AtomicI32 => true,
+        BootstrapIntrinsic.AtomicU32 => true,
+        BootstrapIntrinsic.AtomicUsize => true,
+        BootstrapIntrinsic.AtomicI64 => true,
+        BootstrapIntrinsic.AtomicU64 => true,
+        BootstrapIntrinsic.AtomicLoad => true,
+        BootstrapIntrinsic.AtomicStore => true,
+        BootstrapIntrinsic.AtomicWrappingFetchAdd => true,
+        BootstrapIntrinsic.AtomicCompareExchange => true,
+        BootstrapIntrinsic.AtomicCompareExchangeWeak => true,
+        BootstrapIntrinsic.RequireSend => true,
+        BootstrapIntrinsic.RequireSync => true,
+        BootstrapIntrinsic.SendRaw => true,
+        BootstrapIntrinsic.UnwrapRaw => true,
+        BootstrapIntrinsic.SyncMutex => true,
+        BootstrapIntrinsic.SyncMutexValue => true,
+        BootstrapIntrinsic.SyncLock => true,
+        BootstrapIntrinsic.SyncLockValue => true,
+        BootstrapIntrinsic.SyncTryLock => true,
+        BootstrapIntrinsic.SyncTryLockValue => true,
+        BootstrapIntrinsic.SyncUnlock => true,
+        BootstrapIntrinsic.SyncUnlockGuard => true,
+        BootstrapIntrinsic.SyncSpinLock => true,
+        BootstrapIntrinsic.SyncLockSpin => true,
+        BootstrapIntrinsic.SyncTryLockSpin => true,
+        BootstrapIntrinsic.SyncIntoInner => true,
+        BootstrapIntrinsic.SyncRwLock => true,
+        BootstrapIntrinsic.SyncRwLockValue => true,
+        BootstrapIntrinsic.SyncReadLock => true,
+        BootstrapIntrinsic.SyncReadLockValue => true,
+        BootstrapIntrinsic.SyncTryReadLock => true,
+        BootstrapIntrinsic.SyncTryReadLockValue => true,
+        BootstrapIntrinsic.SyncReadUnlock => true,
+        BootstrapIntrinsic.SyncWriteLock => true,
+        BootstrapIntrinsic.SyncWriteLockValue => true,
+        BootstrapIntrinsic.SyncTryWriteLock => true,
+        BootstrapIntrinsic.SyncTryWriteLockValue => true,
+        BootstrapIntrinsic.SyncWriteUnlock => true,
+        BootstrapIntrinsic.SyncGuardGet => true,
+        BootstrapIntrinsic.SyncGuardGetMut => true,
+        BootstrapIntrinsic.SyncCondvar => true,
+        BootstrapIntrinsic.SyncCondWait => true,
+        BootstrapIntrinsic.SyncCondWaitGuard => true,
+        BootstrapIntrinsic.SyncCondWaitTimeout => true,
+        BootstrapIntrinsic.SyncCondWaitTimeoutGuard => true,
+        BootstrapIntrinsic.SyncCondSignal => true,
+        BootstrapIntrinsic.SyncCondBroadcast => true,
+        BootstrapIntrinsic.SyncDestroyMutex => true,
+        BootstrapIntrinsic.SyncDestroyMutexValue => true,
+        BootstrapIntrinsic.SyncDestroyRwLock => true,
+        BootstrapIntrinsic.SyncDestroyRwLockValue => true,
+        BootstrapIntrinsic.SyncDestroyCondvar => true,
+        BootstrapIntrinsic.SyncArc => true,
+        BootstrapIntrinsic.SyncTryArc => true,
+        BootstrapIntrinsic.SyncArcClone => true,
+        BootstrapIntrinsic.SyncArcGet => true,
+        BootstrapIntrinsic.SyncArcCount => true,
+        BootstrapIntrinsic.SyncArcRelease => true,
+        BootstrapIntrinsic.SyncArcDrop => true,
+        BootstrapIntrinsic.SyncSpawnThread => true,
+        BootstrapIntrinsic.SyncJoinThread => true,
+        BootstrapIntrinsic.SyncJoinClosure => true,
+        _ => false,
+    };
+}
+
+fn is_host_os_op(op: BootstrapIntrinsic) -> bool {
+    return match op {
+        BootstrapIntrinsic.FileSize => true,
+        BootstrapIntrinsic.EnvArgCount => true,
+        BootstrapIntrinsic.EnvArgAt => true,
+        BootstrapIntrinsic.EnvVar => true,
+        BootstrapIntrinsic.IoStdoutWrite => true,
+        BootstrapIntrinsic.IoStderrWrite => true,
+        BootstrapIntrinsic.IoStdinRead => true,
+        BootstrapIntrinsic.FsOpenRead => true,
+        BootstrapIntrinsic.FsOpenWrite => true,
+        BootstrapIntrinsic.FsRead => true,
+        BootstrapIntrinsic.FsWrite => true,
+        BootstrapIntrinsic.FsSize => true,
+        BootstrapIntrinsic.FsExists => true,
+        BootstrapIntrinsic.FsIsDir => true,
+        BootstrapIntrinsic.FsIsFile => true,
+        BootstrapIntrinsic.FsReadDir => true,
+        BootstrapIntrinsic.FsClose => true,
+        BootstrapIntrinsic.FsMmapRead => true,
+        BootstrapIntrinsic.FsMappedSlice => true,
+        BootstrapIntrinsic.FsMappedLen => true,
+        BootstrapIntrinsic.FsUnmap => true,
+        BootstrapIntrinsic.OsCpuCount => true,
+        BootstrapIntrinsic.OsCurrentExe => true,
+        BootstrapIntrinsic.OsDlopen => true,
+        BootstrapIntrinsic.OsDlsym => true,
+        BootstrapIntrinsic.OsDlclose => true,
+        BootstrapIntrinsic.OsRandomBytes => true,
+        BootstrapIntrinsic.TimeMonotonicNs => true,
+        BootstrapIntrinsic.TimeSleepMs => true,
+        BootstrapIntrinsic.AllocExec => true,
+        BootstrapIntrinsic.ExecPtr => true,
+        BootstrapIntrinsic.ExecSliceMut => true,
+        BootstrapIntrinsic.ProtectExec => true,
+        BootstrapIntrinsic.FreeExec => true,
+        BootstrapIntrinsic.RawToCallback => true,
+        _ => false,
+    };
+}
+
+fn check_sync_or_interior_op(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    head: usize,
+    first: usize,
+    second: usize,
+    third: usize,
+    count: usize,
+    expected: usize,
+    op: BootstrapIntrinsic,
+    resolved_op: &mut BootstrapIntrinsic,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    return match op {
+        BootstrapIntrinsic.RequireSend => check_permission_call(s, tree, cx, node, head, first, false, state),
+        BootstrapIntrinsic.RequireSync => check_permission_call(s, tree, cx, node, head, first, true, state),
+        BootstrapIntrinsic.CellI32 => check_interior_create(s, tree, cx, node, head, first, InteriorKind.CellI32, state),
+        BootstrapIntrinsic.AtomicBool => check_interior_create(s, tree, cx, node, head, first, InteriorKind.AtomicBool, state),
+        BootstrapIntrinsic.AtomicI32 => check_interior_create(s, tree, cx, node, head, first, InteriorKind.AtomicI32, state),
+        BootstrapIntrinsic.AtomicU32 => check_interior_create(s, tree, cx, node, head, first, InteriorKind.AtomicU32, state),
+        BootstrapIntrinsic.AtomicUsize => check_interior_create(s, tree, cx, node, head, first, InteriorKind.AtomicUsize, state),
+        BootstrapIntrinsic.AtomicI64 => check_interior_create(s, tree, cx, node, head, first, InteriorKind.AtomicI64, state),
+        BootstrapIntrinsic.AtomicU64 => check_interior_create(s, tree, cx, node, head, first, InteriorKind.AtomicU64, state),
+        BootstrapIntrinsic.CellGet => check_interior_op(s, tree, cx, node, head, first, count, false, op, state),
+        BootstrapIntrinsic.CellSet => check_interior_op(s, tree, cx, node, head, first, count, false, op, state),
+        BootstrapIntrinsic.AtomicLoad => check_interior_op(s, tree, cx, node, head, first, count, true, op, state),
+        BootstrapIntrinsic.AtomicStore => check_interior_op(s, tree, cx, node, head, first, count, true, op, state),
+        BootstrapIntrinsic.AtomicWrappingFetchAdd => check_interior_op(s, tree, cx, node, head, first, count, true, op, state),
+        BootstrapIntrinsic.AtomicCompareExchange => check_interior_op(s, tree, cx, node, head, first, count, true, op, state),
+        BootstrapIntrinsic.AtomicCompareExchangeWeak => check_interior_op(s, tree, cx, node, head, first, count, true, op, state),
+        BootstrapIntrinsic.SendRaw => {
+            const raw_ty = try state.intern(Shape.RawPointer);
+            const actual = try infer(s, tree, cx, first, raw_ty, state);
+            if actual != NEVER && actual != raw_ty {
+                return Result.Err(at_node(s, tree, head, ProblemKind.SendRawType));
+            } else {}
+            const send_ty = try state.intern(Shape.SendRawPtr);
+            const params = try state.intern(Shape.Pair(raw_ty, END));
+            const sig = try state.intern(Shape.Function(params, send_ty));
+            try state.row(RowKind.Signature, node, head, sig);
+            Result.Ok(send_ty)
+        },
+        BootstrapIntrinsic.UnwrapRaw => {
+            const send_ty = try state.intern(Shape.SendRawPtr);
+            const actual = try infer(s, tree, cx, first, send_ty, state);
+            if actual != NEVER && actual != send_ty {
+                return Result.Err(at_node(s, tree, head, ProblemKind.RawPtrSendType));
+            } else {}
+            const raw_ty = try state.intern(Shape.RawPointer);
+            const params = try state.intern(Shape.Pair(send_ty, END));
+            const sig = try state.intern(Shape.Function(params, raw_ty));
+            try state.row(RowKind.Signature, node, head, sig);
+            Result.Ok(raw_ty)
+        },
+        BootstrapIntrinsic.SyncMutex => {
+            if count == 0 {
+                state.intern(Shape.Sync(SyncKind.Mutex))
+            } else {
+                *resolved_op = BootstrapIntrinsic.SyncMutexValue;
+                check_sync_typed_create(s, tree, cx, node, head, first, expected, op, state)
+            }
+        },
+        BootstrapIntrinsic.SyncRwLock => {
+            if count == 0 {
+                state.intern(Shape.Sync(SyncKind.RwLock))
+            } else {
+                *resolved_op = BootstrapIntrinsic.SyncRwLockValue;
+                check_sync_typed_create(s, tree, cx, node, head, first, expected, op, state)
+            }
+        },
+        BootstrapIntrinsic.SyncCondvar => state.intern(Shape.Sync(SyncKind.Condvar)),
+        BootstrapIntrinsic.SyncSpinLock => check_sync_typed_create(s, tree, cx, node, head, first, expected, op, state),
+        BootstrapIntrinsic.SyncArc => check_sync_typed_create(s, tree, cx, node, head, first, expected, op, state),
+        BootstrapIntrinsic.SyncTryArc => check_sync_typed_create(s, tree, cx, node, head, first, expected, op, state),
+        BootstrapIntrinsic.SyncLock => check_sync_lock(s, tree, cx, node, head, first, false, resolved_op, state),
+        BootstrapIntrinsic.SyncTryLock => check_sync_lock(s, tree, cx, node, head, first, true, resolved_op, state),
+        BootstrapIntrinsic.SyncReadLock => check_sync_rwlock(s, tree, cx, node, head, first, false, false, resolved_op, state),
+        BootstrapIntrinsic.SyncTryReadLock => check_sync_rwlock(s, tree, cx, node, head, first, false, true, resolved_op, state),
+        BootstrapIntrinsic.SyncWriteLock => check_sync_rwlock(s, tree, cx, node, head, first, true, false, resolved_op, state),
+        BootstrapIntrinsic.SyncTryWriteLock => check_sync_rwlock(s, tree, cx, node, head, first, true, true, resolved_op, state),
+        BootstrapIntrinsic.SyncReadUnlock => check_sync_rw_unlock(s, tree, cx, node, head, first, state),
+        BootstrapIntrinsic.SyncWriteUnlock => check_sync_rw_unlock(s, tree, cx, node, head, first, state),
+        BootstrapIntrinsic.SyncUnlock => check_sync_unlock(s, tree, cx, node, head, first, resolved_op, state),
+        BootstrapIntrinsic.SyncGuardGet => check_sync_guard_get(s, tree, cx, node, head, first, false, state),
+        BootstrapIntrinsic.SyncGuardGetMut => check_sync_guard_get(s, tree, cx, node, head, first, true, state),
+        BootstrapIntrinsic.SyncIntoInner => check_sync_into_inner(s, tree, cx, node, head, first, state),
+        BootstrapIntrinsic.SyncCondSignal => check_sync_cond_notify(s, tree, cx, node, head, first, state),
+        BootstrapIntrinsic.SyncCondBroadcast => check_sync_cond_notify(s, tree, cx, node, head, first, state),
+        BootstrapIntrinsic.SyncCondWait => check_sync_cond_wait(s, tree, cx, node, head, first, second, third, false, resolved_op, state),
+        BootstrapIntrinsic.SyncCondWaitTimeout => check_sync_cond_wait(s, tree, cx, node, head, first, second, third, true, resolved_op, state),
+        BootstrapIntrinsic.SyncDestroyMutex => check_sync_destroy(s, tree, cx, node, head, first, false, resolved_op, state),
+        BootstrapIntrinsic.SyncDestroyRwLock => check_sync_destroy(s, tree, cx, node, head, first, true, resolved_op, state),
+        BootstrapIntrinsic.SyncDestroyCondvar => {
+            const cv = try state.intern(Shape.Sync(SyncKind.Condvar));
+            try expression(s, tree, cx, first, cv, state);
+            const params = try state.intern(Shape.Pair(cv, END));
+            const sig = try state.intern(Shape.Function(params, VOID));
+            try state.row(RowKind.Signature, node, head, sig);
+            Result.Ok(VOID)
+        },
+        BootstrapIntrinsic.SyncArcClone => check_sync_arc_ref(s, tree, cx, node, head, first, op, state),
+        BootstrapIntrinsic.SyncArcGet => check_sync_arc_ref(s, tree, cx, node, head, first, op, state),
+        BootstrapIntrinsic.SyncArcCount => check_sync_arc_ref(s, tree, cx, node, head, first, op, state),
+        BootstrapIntrinsic.SyncArcRelease => check_sync_arc_move(s, tree, cx, node, head, first, false, state),
+        BootstrapIntrinsic.SyncArcDrop => check_sync_arc_move(s, tree, cx, node, head, first, true, state),
+        BootstrapIntrinsic.SyncSpawnThread => {
+            const raw_ty = try state.intern(Shape.RawPointer);
+            const i32_ty = try state.intern(Shape.Integer(true, 32));
+            const cb_params = try state.intern(Shape.Pair(raw_ty, END));
+            const cb_ty = try state.intern(Shape.Function(cb_params, i32_ty));
+            const send_ty = try state.intern(Shape.SendRawPtr);
+            try expression(s, tree, cx, first, cb_ty, state);
+            try expression(s, tree, cx, second, send_ty, state);
+            const th_ty = try state.intern(Shape.Sync(SyncKind.Thread));
+            const tail = try state.intern(Shape.Pair(send_ty, END));
+            const params = try state.intern(Shape.Pair(cb_ty, tail));
+            const sig = try state.intern(Shape.Function(params, th_ty));
+            try state.row(RowKind.Signature, node, head, sig);
+            Result.Ok(th_ty)
+        },
+        BootstrapIntrinsic.SyncJoinThread => {
+            const th_ty = try state.intern(Shape.Sync(SyncKind.Thread));
+            try expression(s, tree, cx, first, th_ty, state);
+            const i32_ty = try state.intern(Shape.Integer(true, 32));
+            const params = try state.intern(Shape.Pair(th_ty, END));
+            const sig = try state.intern(Shape.Function(params, i32_ty));
+            try state.row(RowKind.Signature, node, head, sig);
+            Result.Ok(i32_ty)
+        },
+        BootstrapIntrinsic.SyncJoinClosure => check_sync_join(s, tree, cx, node, head, first, resolved_op, state),
+        _ => Result.Err(checked_invariant()),
+    };
+}
+
+fn check_host_os_op(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    head: usize,
+    first: usize,
+    second: usize,
+    op: BootstrapIntrinsic,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const text = try state.intern(Shape.Text);
+    const bytes = try state.intern(Shape.Slice);
+    const word = try state.intern(Shape.Word(false));
+    return match op {
+        BootstrapIntrinsic.FileSize => {
+            try expression(s, tree, cx, first, text, state);
+            const size = try state.intern(Shape.Integer(false, 64));
+            const error = try state.intern(Shape.IoError);
+            state.intern(Shape.Result(size, error))
+        },
+        BootstrapIntrinsic.EnvArgCount => Result.Ok(word),
+        BootstrapIntrinsic.OsCpuCount => Result.Ok(word),
+        BootstrapIntrinsic.EnvArgAt => {
+            const slice_mut = try state.intern(Shape.SliceMut);
+            try expression(s, tree, cx, first, word, state);
+            try expression(s, tree, cx, second, slice_mut, state);
+            state.intern(Shape.Optional(word))
+        },
+        BootstrapIntrinsic.EnvVar => {
+            const slice_mut = try state.intern(Shape.SliceMut);
+            try expression(s, tree, cx, first, text, state);
+            try expression(s, tree, cx, second, slice_mut, state);
+            state.intern(Shape.Optional(word))
+        },
+        BootstrapIntrinsic.IoStdoutWrite => {
+            try expression(s, tree, cx, first, bytes, state);
+            const error = try state.intern(Shape.IoError);
+            state.intern(Shape.Result(word, error))
+        },
+        BootstrapIntrinsic.IoStderrWrite => {
+            try expression(s, tree, cx, first, bytes, state);
+            const error = try state.intern(Shape.IoError);
+            state.intern(Shape.Result(word, error))
+        },
+        BootstrapIntrinsic.IoStdinRead => {
+            const slice_mut = try state.intern(Shape.SliceMut);
+            try expression(s, tree, cx, first, slice_mut, state);
+            const error = try state.intern(Shape.IoError);
+            state.intern(Shape.Result(word, error))
+        },
+        BootstrapIntrinsic.OsCurrentExe => {
+            const slice_mut = try state.intern(Shape.SliceMut);
+            try expression(s, tree, cx, first, slice_mut, state);
+            const error = try state.intern(Shape.IoError);
+            state.intern(Shape.Result(word, error))
+        },
+        BootstrapIntrinsic.FsOpenRead => {
+            try expression(s, tree, cx, first, text, state);
+            const file = try state.intern(Shape.MemoryOwner(MemoryOwner.File));
+            const error = try state.intern(Shape.IoError);
+            state.intern(Shape.Result(file, error))
+        },
+        BootstrapIntrinsic.FsOpenWrite => {
+            try expression(s, tree, cx, first, text, state);
+            const file = try state.intern(Shape.MemoryOwner(MemoryOwner.File));
+            const error = try state.intern(Shape.IoError);
+            state.intern(Shape.Result(file, error))
+        },
+        BootstrapIntrinsic.FsRead => {
+            const file = try state.intern(Shape.MemoryOwner(MemoryOwner.File));
+            const formal = try state.intern(Shape.Reference(true, file));
+            const slice_mut = try state.intern(Shape.SliceMut);
+            try expression(s, tree, cx, first, formal, state);
+            try expression(s, tree, cx, second, slice_mut, state);
+            const error = try state.intern(Shape.IoError);
+            const result = try state.intern(Shape.Result(word, error));
+            const tail = try state.intern(Shape.Pair(slice_mut, END));
+            const params = try state.intern(Shape.Pair(formal, tail));
+            const sig = try state.intern(Shape.Function(params, result));
+            try state.row(RowKind.Signature, node, head, sig);
+            Result.Ok(result)
+        },
+        BootstrapIntrinsic.FsWrite => {
+            const file = try state.intern(Shape.MemoryOwner(MemoryOwner.File));
+            const formal = try state.intern(Shape.Reference(true, file));
+            try expression(s, tree, cx, first, formal, state);
+            try expression(s, tree, cx, second, bytes, state);
+            const error = try state.intern(Shape.IoError);
+            const result = try state.intern(Shape.Result(word, error));
+            const tail = try state.intern(Shape.Pair(bytes, END));
+            const params = try state.intern(Shape.Pair(formal, tail));
+            const sig = try state.intern(Shape.Function(params, result));
+            try state.row(RowKind.Signature, node, head, sig);
+            Result.Ok(result)
+        },
+        BootstrapIntrinsic.FsSize => {
+            const file = try state.intern(Shape.MemoryOwner(MemoryOwner.File));
+            const formal = try state.intern(Shape.Reference(false, file));
+            try expression(s, tree, cx, first, formal, state);
+            const size = try state.intern(Shape.Integer(false, 64));
+            const error = try state.intern(Shape.IoError);
+            const result = try state.intern(Shape.Result(size, error));
+            const params = try state.intern(Shape.Pair(formal, END));
+            const sig = try state.intern(Shape.Function(params, result));
+            try state.row(RowKind.Signature, node, head, sig);
+            Result.Ok(result)
+        },
+        BootstrapIntrinsic.FsExists => { try expression(s, tree, cx, first, text, state); Result.Ok(BOOL) },
+        BootstrapIntrinsic.FsIsDir => { try expression(s, tree, cx, first, text, state); Result.Ok(BOOL) },
+        BootstrapIntrinsic.FsIsFile => { try expression(s, tree, cx, first, text, state); Result.Ok(BOOL) },
+        BootstrapIntrinsic.FsReadDir => {
+            const slice_mut = try state.intern(Shape.SliceMut);
+            try expression(s, tree, cx, first, text, state);
+            try expression(s, tree, cx, second, slice_mut, state);
+            const error = try state.intern(Shape.IoError);
+            state.intern(Shape.Result(word, error))
+        },
+        BootstrapIntrinsic.FsClose => {
+            const file = try state.intern(Shape.MemoryOwner(MemoryOwner.File));
+            try expression(s, tree, cx, first, file, state);
+            Result.Ok(VOID)
+        },
+        BootstrapIntrinsic.FsMmapRead => {
+            try expression(s, tree, cx, first, text, state);
+            const mapped = try state.intern(Shape.MemoryOwner(MemoryOwner.MappedFile));
+            const error = try state.intern(Shape.IoError);
+            state.intern(Shape.Result(mapped, error))
+        },
+        BootstrapIntrinsic.FsMappedSlice => {
+            const mapped = try state.intern(Shape.MemoryOwner(MemoryOwner.MappedFile));
+            const formal = try state.intern(Shape.Reference(false, mapped));
+            try expression(s, tree, cx, first, formal, state);
+            const params = try state.intern(Shape.Pair(formal, END));
+            const sig = try state.intern(Shape.Function(params, bytes));
+            try state.row(RowKind.Signature, node, head, sig);
+            Result.Ok(bytes)
+        },
+        BootstrapIntrinsic.FsMappedLen => {
+            const mapped = try state.intern(Shape.MemoryOwner(MemoryOwner.MappedFile));
+            const formal = try state.intern(Shape.Reference(false, mapped));
+            try expression(s, tree, cx, first, formal, state);
+            const params = try state.intern(Shape.Pair(formal, END));
+            const sig = try state.intern(Shape.Function(params, word));
+            try state.row(RowKind.Signature, node, head, sig);
+            Result.Ok(word)
+        },
+        BootstrapIntrinsic.FsUnmap => {
+            const mapped = try state.intern(Shape.MemoryOwner(MemoryOwner.MappedFile));
+            try expression(s, tree, cx, first, mapped, state);
+            Result.Ok(VOID)
+        },
+        BootstrapIntrinsic.OsDlopen => {
+            try expression(s, tree, cx, first, text, state);
+            const lib = try state.intern(Shape.MemoryOwner(MemoryOwner.DynLib));
+            const error = try state.intern(Shape.IoError);
+            state.intern(Shape.Result(lib, error))
+        },
+        BootstrapIntrinsic.OsDlsym => {
+            const lib = try state.intern(Shape.MemoryOwner(MemoryOwner.DynLib));
+            const formal = try state.intern(Shape.Reference(false, lib));
+            try expression(s, tree, cx, first, formal, state);
+            try expression(s, tree, cx, second, text, state);
+            const raw_ptr = try state.intern(Shape.RawPointer);
+            const result = try state.intern(Shape.Optional(raw_ptr));
+            const tail = try state.intern(Shape.Pair(text, END));
+            const params = try state.intern(Shape.Pair(formal, tail));
+            const sig = try state.intern(Shape.Function(params, result));
+            try state.row(RowKind.Signature, node, head, sig);
+            Result.Ok(result)
+        },
+        BootstrapIntrinsic.OsDlclose => {
+            const lib = try state.intern(Shape.MemoryOwner(MemoryOwner.DynLib));
+            try expression(s, tree, cx, first, lib, state);
+            Result.Ok(VOID)
+        },
+        BootstrapIntrinsic.OsRandomBytes => {
+            const slice_mut = try state.intern(Shape.SliceMut);
+            try expression(s, tree, cx, first, slice_mut, state);
+            const error = try state.intern(Shape.IoError);
+            state.intern(Shape.Result(VOID, error))
+        },
+        BootstrapIntrinsic.TimeMonotonicNs => state.intern(Shape.Integer(false, 64)),
+        BootstrapIntrinsic.TimeSleepMs => {
+            const u64_ty = try state.intern(Shape.Integer(false, 64));
+            try expression(s, tree, cx, first, u64_ty, state);
+            Result.Ok(VOID)
+        },
+        BootstrapIntrinsic.AllocExec => {
+            try expression(s, tree, cx, first, word, state);
+            const exec_buf = try state.intern(Shape.MemoryOwner(MemoryOwner.ExecBuffer));
+            const error = try state.intern(Shape.AllocError);
+            state.intern(Shape.Result(exec_buf, error))
+        },
+        BootstrapIntrinsic.ExecPtr => {
+            const exec_buf = try state.intern(Shape.MemoryOwner(MemoryOwner.ExecBuffer));
+            const formal = try state.intern(Shape.Reference(false, exec_buf));
+            try expression(s, tree, cx, first, formal, state);
+            const raw_ptr = try state.intern(Shape.RawPointer);
+            const params = try state.intern(Shape.Pair(formal, END));
+            const sig = try state.intern(Shape.Function(params, raw_ptr));
+            try state.row(RowKind.Signature, node, head, sig);
+            Result.Ok(raw_ptr)
+        },
+        BootstrapIntrinsic.ExecSliceMut => {
+            const exec_buf = try state.intern(Shape.MemoryOwner(MemoryOwner.ExecBuffer));
+            const formal = try state.intern(Shape.Reference(true, exec_buf));
+            try expression(s, tree, cx, first, formal, state);
+            const slice_mut = try state.intern(Shape.SliceMut);
+            const params = try state.intern(Shape.Pair(formal, END));
+            const sig = try state.intern(Shape.Function(params, slice_mut));
+            try state.row(RowKind.Signature, node, head, sig);
+            Result.Ok(slice_mut)
+        },
+        BootstrapIntrinsic.ProtectExec => {
+            const exec_buf = try state.intern(Shape.MemoryOwner(MemoryOwner.ExecBuffer));
+            const formal = try state.intern(Shape.Reference(true, exec_buf));
+            try expression(s, tree, cx, first, formal, state);
+            const error = try state.intern(Shape.AllocError);
+            const result = try state.intern(Shape.Result(VOID, error));
+            const params = try state.intern(Shape.Pair(formal, END));
+            const sig = try state.intern(Shape.Function(params, result));
+            try state.row(RowKind.Signature, node, head, sig);
+            Result.Ok(result)
+        },
+        BootstrapIntrinsic.FreeExec => {
+            const exec_buf = try state.intern(Shape.MemoryOwner(MemoryOwner.ExecBuffer));
+            try expression(s, tree, cx, first, exec_buf, state);
+            Result.Ok(VOID)
+        },
+        BootstrapIntrinsic.RawToCallback => {
+            if node_kind(s, tree, first) != parser.Kind.Specialize || !same(node_text(s, tree, first_child(s, tree, first)), "Callback") {
+                return Result.Err(at_node(s, tree, first, ProblemKind.RawToCallbackType));
+            } else {}
+            const cb_args = child_kind(s, tree, first, parser.Kind.GenericArguments);
+            const cb_types = try type_list(s, tree, cx.owner, cb_args, state);
+            const cb_ty = try callback_annotation(s, tree, first, cb_types, state);
+            const raw_ptr = try state.intern(Shape.RawPointer);
+            try expression(s, tree, cx, second, raw_ptr, state);
+            const params = try state.intern(Shape.Pair(raw_ptr, END));
+            const sig = try state.intern(Shape.Function(params, cb_ty));
+            try state.row(RowKind.Signature, node, head, sig);
+            Result.Ok(cb_ty)
         },
         _ => Result.Err(checked_invariant()),
     };

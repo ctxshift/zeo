@@ -412,6 +412,9 @@ fn native_link(
     if !archive {
         try link.arg("/INCREMENTAL:NO").map_err(native_process_error);
     }
+    if request.kind == NativeKind.Executable {
+        try link.arg("/STACK:8388608").map_err(native_process_error);
+    }
     if request.kind == NativeKind.Shared {
         try link.arg("/DLL").map_err(native_process_error);
         try link.arg("/IMPLIB:image.lib").map_err(native_process_error);
