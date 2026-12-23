@@ -40,7 +40,7 @@ impl NativeError {
             NativeError.MissingValue => "missing native build option value",
             NativeError.Profile => "--profile expects debug, iteration or shipping",
             NativeError.Checks => "--runtime-checks expects on or off",
-            NativeError.Float => "--float-mode expects strict or fast",
+            NativeError.Float => "unsupported float-mode; expected strict or fast",
             NativeError.Option => "unsupported native build option",
             NativeError.Target => "select one native executable target with --target",
             NativeError.TestTarget => "select a hosted native test target with --target",
@@ -100,7 +100,9 @@ struct BuildRequest<'a> {
     lock: resolver.LockPolicy,
     profile: BuildProfile,
     checks: bool,
+    checks_set: bool,
     fast_float: bool,
+    float_set: bool,
     cache: bool,
     explain: bool,
     test_filter: Text<'a>,
@@ -164,7 +166,9 @@ fn native_arguments(heap: &HeapAllocator, arguments: Arguments, format: diagnost
     var lock = resolver.LockPolicy.IfPresent;
     var profile = if mode == BuildMode.EmitC || mode == BuildMode.Test { BuildProfile.Debug } else { BuildProfile.Iteration };
     var checks = true;
+    var checks_set = false;
     var fast_float = false;
+    var float_set = false;
     var cache = true;
     var explain = false;
     var run_arg = argc;
@@ -296,12 +300,14 @@ fn native_arguments(heap: &HeapAllocator, arguments: Arguments, format: diagnost
                 return Result.Err(NativeError.Checks);
             }
             checks = equals(value, "on");
+            checks_set = true;
         } else if equals(flag, "--float-mode") {
             const value = try arguments.read(index + 1, &mut value_data).map_err(native_argument_error);
             if !equals(value, "strict") && !equals(value, "fast") {
                 return Result.Err(NativeError.Float);
             }
             fast_float = equals(value, "fast");
+            float_set = true;
         } else if equals(flag, "--linker") {
             const value = try arguments.read(index + 1, &mut value_data).map_err(native_argument_error);
             if !equals(value, "system") && !equals(value, "auto") {
@@ -343,7 +349,7 @@ fn native_arguments(heap: &HeapAllocator, arguments: Arguments, format: diagnost
         runtime: try optional_argument(arguments, runtime, &mut runtime_data).map_err(native_argument_error),
         test_filter: try optional_argument(arguments, filter, &mut filter_data).map_err(native_argument_error),
         cross, kind, arguments, link_inputs, selection, wasi_grants, limits, has_comptime_inputs,
-        lock, profile, checks, fast_float, cache, explain, list_tests, run_arg: arguments.original(run_arg), argc: arguments.original(argc), mode,
+        lock, profile, checks, checks_set, fast_float, float_set, cache, explain, list_tests, run_arg: arguments.original(run_arg), argc: arguments.original(argc), mode,
     };
     if (mode == BuildMode.Run || mode == BuildMode.Serve) && bytes.ends_with(core.text.bytes(path), b".wasm") {
         if !equals(request.target, "") || !equals(request.packages, "") || !equals(request.cache_directory, "") ||
@@ -376,6 +382,23 @@ fn native_build(heap: &HeapAllocator, parsed: BuildRequest, format: diagnostic.F
             manifest: request.path, target: request.target, cache: request.packages, mode, lock: request.lock,
         }, format, heap).map_err(resolver_message);
         defer resolver.release_program(move program);
+        if !request.checks_set || !request.float_set {
+            const manifest_buf = try source.load(request.path, heap).map_err(native_source_error);
+            defer source.release(move manifest_buf);
+            const manifest_view = try source.view(&manifest_buf, source.SourceId.new(request.path)).map_err(native_source_error);
+            const profile_kind = match request.profile {
+                BuildProfile.Debug => resolver.VerificationProfileKind.Debug,
+                BuildProfile.Iteration => resolver.VerificationProfileKind.Iteration,
+                BuildProfile.Shipping => resolver.VerificationProfileKind.Shipping,
+            };
+            const manifest_profile = try resolver.verification_profile(heap, manifest_view.text(), profile_kind).map_err(resolver_message);
+            if !request.checks_set {
+                request.checks = manifest_profile.runtime_checks;
+            } else {}
+            if !request.float_set {
+                request.fast_float = manifest_profile.float_mode == resolver.VerificationFloatMode.Fast;
+            } else {}
+        } else {}
         if request.mode != BuildMode.Test {
             match program.build_output() {
                 Option.Some(target) => try apply_manifest_output(&mut request, target),

@@ -82,11 +82,17 @@ fn native_record_contents(input: &mut file.File, output: &mut file.File, hash: &
     return native_copy(input, output, bytes);
 }
 
-fn native_cache_report(cache: NativeCache, hit: bool, source: Text) -> void {
+fn native_cache_report(cache: NativeCache, hit: bool, source: Text, request_path: Text, is_loose: bool) -> void {
     if cache.explain {
-        _ = console.eprint(if hit { "native cache hit " } else { "native compile " });
-        _ = console.eprintln(source);
-    }
+        const label = if is_loose && equals(source, "zeo_unit_0.c") {
+            native_basename(request_path)
+        } else {
+            source
+        };
+        _ = console.eprint("object /");
+        _ = console.eprint(label);
+        _ = console.eprintln(if hit { ": reused;" } else { ": compiled; profile changed" });
+    } else {}
 }
 
 fn native_cache_identity(
@@ -98,6 +104,7 @@ fn native_cache_identity(
     try strings.append(identity, "msvc-x64-v2-").map_err(native_alloc);
     try strings.append(identity, if request.profile == BuildProfile.Debug { "od-" } else { "o2-" }).map_err(native_alloc);
     try strings.append(identity, if request.fast_float { "fast-" } else { "strict-" }).map_err(native_alloc);
+    try strings.append(identity, if request.checks { "checks-on-" } else { "checks-off-" }).map_err(native_alloc);
     const files = ["cl.exe", "c1.dll", "c2.dll"];
     for index in 0..3 {
         const executable = try native_join::<comptime 3>(&mut *path, [bin, "/", files[index]]);

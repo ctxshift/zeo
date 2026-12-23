@@ -2,6 +2,7 @@ use core;
 use core.fmt as formatting;
 use core.string_builder as strings;
 use resolver;
+use std.console;
 use std.console_native;
 use std.file;
 use std.process;
@@ -439,6 +440,33 @@ fn native_link(
             explain: request.explain,
         },
     };
+    if request.explain {
+        const profile_name = match request.profile {
+            BuildProfile.Debug => "debug",
+            BuildProfile.Iteration => "iteration",
+            BuildProfile.Shipping => "shipping",
+        };
+        const opt = if request.profile == BuildProfile.Debug { "none" } else { "enabled" };
+        const dbg = if request.profile == BuildProfile.Shipping { "false" } else { "true" };
+        const xunit = if request.profile == BuildProfile.Shipping { "allowed" } else { "explicit" };
+        const lto = if request.profile == BuildProfile.Shipping { "auto" } else { "off" };
+        const checks_s = if request.checks { "on" } else { "off" };
+        const float_s = if request.fast_float { "fast" } else { "strict" };
+        _ = console.eprint("profile: ");
+        _ = console.eprint(profile_name);
+        _ = console.eprint("; optimization=");
+        _ = console.eprint(opt);
+        _ = console.eprint(", debug-info=");
+        _ = console.eprint(dbg);
+        _ = console.eprint(", cross-unit=");
+        _ = console.eprint(xunit);
+        _ = console.eprint(", lto=");
+        _ = console.eprint(lto);
+        _ = console.eprint(", linker=system, incremental-link=false, runtime-checks=");
+        _ = console.eprint(checks_s);
+        _ = console.eprint(", float-mode=");
+        _ = console.eprintln(float_s);
+    } else {}
     try native_units(heap, build, &mut link, NativePass.Compile);
     try native_libraries(heap, build, &mut link, NativePass.Compile);
     if !archive {
@@ -687,14 +715,14 @@ fn native_object(
         match native_read_record(record, key, absolute, &mut *bytes) {
             Result.Ok(hit) => {
                 if hit {
-                    native_cache_report(build.cache, true, source);
+                    native_cache_report(build.cache, true, source, build.request.path, !manifest_path(build.request.path));
                     return Result.Ok();
                 }
             },
             Result.Err(_) => {},
         }
     }
-    native_cache_report(build.cache, false, source);
+    native_cache_report(build.cache, false, source, build.request.path, !manifest_path(build.request.path));
     var compile = try process.Command.new(build.compiler).map_err(native_process_error);
     defer process.Command.close(move compile);
     const cpp_unit = native_cpp_unit(source);
