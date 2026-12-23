@@ -254,10 +254,11 @@ fn collect_declaration(
                 Result.Err(_) => return Result.Err(Error.Syntax),
             };
             const name = core.text.validate(core.mem.subslice(core.mem.slice(&decoded), 0, count)).map_err(text_error);
-            try add_declaration(
+            const label = try name;
+            match add_declaration(
                 collect.file,
                 index,
-                try name,
+                label,
                 node.kind,
                 visibility,
                 Form.Named,
@@ -265,7 +266,24 @@ fn collect_declaration(
                 collect.discover,
                 state,
                 pool,
-            );
+            ) {
+                Result.Ok => {},
+                Result.Err(problem) => {
+                    if problem != Error.DuplicateTest { return Result.Err(problem); }
+                    const format = match (*state).diagnostics {
+                        Option.Some(value) => value,
+                        Option.None => return Result.Err(problem),
+                    };
+                    var message = try strings.heap(heap, 0).map_err(storage);
+                    defer strings.release(move message);
+                    try strings.append(&mut message, "duplicate named test '").map_err(storage);
+                    try strings.append(&mut message, label).map_err(storage);
+                    try strings.append(&mut message, "'").map_err(storage);
+                    const reason = try strings.view(&message).map_err(text_error);
+                    diagnostic.report(heap, diagnostic.plain(reason), format);
+                    return Result.Err(Error.Reported);
+                },
+            }
         } else {
             const name = parser.direct_name(tree, index);
             const form = declaration_form(collect.input, tree, index);

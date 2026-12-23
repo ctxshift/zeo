@@ -251,7 +251,12 @@ fn cross_prefix<'a>(heap: &'a HeapAllocator, request: BuildRequest, environment:
     var prefix = CrossPrefix { text: move text, words: move words, mode: NativeDriver.Host };
     errdefer cross_release(move prefix);
     if request.mode == BuildMode.EmitC || request.selection.is_wasm() { return Result.Ok(move prefix); }
-    match try process.environment("CC", environment).map_err(native_process_error) {
+    const selected = match process.environment("CC", environment) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return Result.Err(NativeError.CompilerUnavailable),
+    };
+    match selected {
+        Option.Some(value) if native_length(value) == 0 => return Result.Err(NativeError.EmptyCompiler),
         Option.Some(value) if !native_exists(value) => try cross_split(value, &mut prefix),
         _ => {},
     }

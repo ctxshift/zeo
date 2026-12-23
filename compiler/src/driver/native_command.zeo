@@ -14,7 +14,7 @@ derive(Eq) enum BuildProfile { Debug, Iteration, Shipping }
 
 
 enum NativeError {
-    Storage, Path, Process, File, MissingValue, Profile, Checks, Float, Option, Target, Input, Absolute, Temporary, Index, Link, Environment, Compile,
+    Storage, Path, Process, File, MissingValue, Profile, Checks, Float, Option, Target, Input, Absolute, Temporary, Index, Link, AmbientCl, AmbientClSuffix, AmbientLink, AmbientLinkSuffix, EmptyCompiler, CompilerUnavailable, Compile,
     Toolchain, Preprocess, ChangedInputs, TestTarget, OutputIsInput,
     CacheConflict, CacheOverlapsOutput, TestCacheDirectory, RuntimeInputs,
     EmptyInput, DuplicateOutput, EmitNoCache, EmitRuntimeRoot,
@@ -60,7 +60,12 @@ impl NativeError {
             NativeError.Temporary => "could not generate a private native build directory",
             NativeError.Index => "could not format native build unit index",
             NativeError.Link => "native linker failed",
-            NativeError.Environment => "unset CL, _CL_, LINK and _LINK_; the native build supplies its own flags",
+            NativeError.AmbientCl => "unset CL; the native build supplies its own flags",
+            NativeError.AmbientClSuffix => "unset _CL_; the native build supplies its own flags",
+            NativeError.AmbientLink => "unset LINK; the native build supplies its own flags",
+            NativeError.AmbientLinkSuffix => "unset _LINK_; the native build supplies its own flags",
+            NativeError.EmptyCompiler => "CC must name a C compiler executable",
+            NativeError.CompilerUnavailable => "cannot run C compiler: CC must name a C compiler executable",
             NativeError.Compile => "native C compilation failed",
             NativeError.Toolchain => comptime if core.comptime.is_aarch64() {
                 "could not find the Windows Arm64 MSVC toolchain on PATH"
@@ -339,9 +344,9 @@ fn native_build(heap: &HeapAllocator, parsed: BuildRequest, format: diagnostic.F
         } else {
             resolver.Mode.Build
         };
-        const program = try resolver.resolve_program(resolver.Request {
+        const program = try resolver.analyze_program(resolver.Request {
             manifest: request.path, target: request.target, cache: request.packages, mode, lock: request.lock,
-        }, heap).map_err(resolver_message);
+        }, format, heap).map_err(resolver_message);
         defer resolver.release_program(move program);
         if request.mode != BuildMode.Test {
             match program.build_output() {
@@ -808,6 +813,7 @@ fn emit_loose_for_target(heap: &HeapAllocator, path: Text, format: diagnostic.Fo
 }
 
 fn resolver_message(problem: resolver.Error) -> NativeError {
+    if problem == resolver.Error.Reported { return NativeError.Reported; }
     return NativeError.Resolution(problem);
 }
 
