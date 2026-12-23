@@ -73,6 +73,10 @@ fn lower_match_pattern(
     if wildcard(s, tree, pattern) {
         return Result.Ok(CheckedPattern { selector: MatchSelector.Any, bindings });
     }
+    if state.shape(ty) == Shape.TextError || state.shape(ty) == Shape.AllocError {
+        const tag = try error_pattern_tag(s, tree, pattern, state.shape(ty));
+        return Result.Ok(CheckedPattern { selector: MatchSelector.Tag(tag), bindings });
+    }
     if is_integer(&*state, ty) {
         const literal = if node_kind(s, tree, pattern) == parser.Kind.IntegerPattern {
             pattern

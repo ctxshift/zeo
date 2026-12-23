@@ -56,13 +56,7 @@ fn first_lexical_error(input: Text, heap: &HeapAllocator) -> Result<Option<lexer
             lexer.Item.Token(value) => value,
         };
         if token.kind == lexer.Kind.Eof { break; }
-        if token.kind == lexer.Kind.ByteCharacter {
-            match lexer.decode_byte(token, data) {
-                Result.Ok(_) => {},
-                Result.Err(problem) => return Result.Ok(Option.Some(problem)),
-            }
-        }
-        if token.kind == lexer.Kind.TextLiteral || token.kind == lexer.Kind.ByteString {
+        if token.kind == lexer.Kind.ByteCharacter || token.kind == lexer.Kind.TextLiteral || token.kind == lexer.Kind.ByteString {
             var bytes = try core.mem.allocate_heap(heap, token.span.end - token.span.start, 0).map_err(storage_error);
             defer core.mem.release(move bytes);
             match lexer.decode(token, data, &mut bytes) {

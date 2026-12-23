@@ -17,6 +17,16 @@ fn c_intrinsic(
     const b = a + 1;
     const c = a + 2;
     match op {
+        BootstrapIntrinsic.TextFind => {
+            const found = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = zdev_find(zv@, zv@, &zv@.payload.v1.f0);\n", found, a, b, found);
+            return Result.Ok(CExpression.Value(found));
+        },
+        BootstrapIntrinsic.TextFindByte => {
+            const found = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("{ zeo_slice needle = { &zv@, 1 }; zv@.tag = zdev_find(zv@, needle, &zv@.payload.v1.f0); }\n", b, found, a, found);
+            return Result.Ok(CExpression.Value(found));
+        },
         BootstrapIntrinsic.Bytes => return Result.Ok(CExpression.Value(a)),
         BootstrapIntrinsic.ValidateText => {
             const operand = try c_node(input, tree, state, c_optional(args.first));
@@ -109,6 +119,8 @@ fn c_intrinsic(
     match op {
         BootstrapIntrinsic.TextLength => try w.ids(" = zv@.length;\n", a, 0, 0, 0),
         BootstrapIntrinsic.Length => try w.ids(" = zv@.length;\n", a, 0, 0, 0),
+        BootstrapIntrinsic.TextEquals => try w.ids(" = zeo_slices_cmp(zv@, zv@) == 1;\n", a, b, 0, 0),
+        BootstrapIntrinsic.TextAscii => try w.ids(" = zdev_ascii(zv@);\n", a, 0, 0, 0),
         BootstrapIntrinsic.TextCompare => try w.ids(" = (int32_t)zeo_slices_cmp(zv@, zv@) - 1;\n", a, b, 0, 0),
         BootstrapIntrinsic.BytesCompare => try w.ids(" = (int32_t)zeo_slices_cmp(zv@, zv@) - 1;\n", a, b, 0, 0),
         BootstrapIntrinsic.StartsWith => try w.ids(" = zdev_prefix(zv@, zv@);\n", a, b, 0, 0),

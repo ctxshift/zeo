@@ -219,6 +219,28 @@ static inline void zdev_unreachable(void) {
     zeo_runtime_panic("Zeo panic: unreachable match\n", NULL, 0);
 }
 
+static inline bool zdev_ascii(zeo_slice text) {
+    for (uintptr_t i = 0; i < text.length; ++i) {
+        if (text.data[i] >= 0x80) return false;
+    }
+    return true;
+}
+
+static inline bool zdev_find(zeo_slice text, zeo_slice needle, uintptr_t *offset) {
+    if (needle.length > text.length) return false;
+    if (needle.length == 0) {
+        *offset = 0;
+        return true;
+    }
+    for (uintptr_t i = 0; i <= text.length - needle.length; ++i) {
+        if (zeo_compare_bytes(text.data + i, needle.data, needle.length) == 0) {
+            *offset = i;
+            return true;
+        }
+    }
+    return false;
+}
+
 static inline bool zdev_prefix(zeo_slice value, zeo_slice prefix) {
     return prefix.length <= value.length && zeo_compare_bytes(value.data, prefix.data, prefix.length) == 0;
 }

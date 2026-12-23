@@ -1,3 +1,4 @@
+use core;
 use parser;
 
 fn typed_builtin_call(
@@ -80,13 +81,21 @@ fn bootstrap_call(
         BootstrapIntrinsic.TextLength
     } else if same(path, "mem.len") {
         BootstrapIntrinsic.Length
+    } else if same(path, "text.equals") {
+        BootstrapIntrinsic.TextEquals
+    } else if same(path, "text.is_ascii") {
+        BootstrapIntrinsic.TextAscii
+    } else if same(path, "text.find") {
+        BootstrapIntrinsic.TextFind
+    } else if same(path, "text.find_byte") {
+        BootstrapIntrinsic.TextFindByte
     } else if same(path, "text.compare") {
         BootstrapIntrinsic.TextCompare
     } else if same(path, "bytes.compare") {
         BootstrapIntrinsic.BytesCompare
-    } else if same(path, "bytes.starts_with") {
+    } else if same(path, "bytes.starts_with") || same(path, "text.starts_with") {
         BootstrapIntrinsic.StartsWith
-    } else if same(path, "bytes.ends_with") {
+    } else if same(path, "bytes.ends_with") || same(path, "text.ends_with") {
         BootstrapIntrinsic.EndsWith
     } else if same(path, "mem.subslice") {
         BootstrapIntrinsic.Subslice
@@ -162,6 +171,7 @@ fn bootstrap_call(
         BootstrapIntrinsic.Bytes => 1,
         BootstrapIntrinsic.ValidateText => 1,
         BootstrapIntrinsic.TextLength => 1,
+        BootstrapIntrinsic.TextAscii => 1,
         BootstrapIntrinsic.Length => 1,
         BootstrapIntrinsic.Subslice => 3,
         BootstrapIntrinsic.MutableSubslice => 3,
@@ -212,6 +222,23 @@ fn bootstrap_call(
             }
             word
         },
+        BootstrapIntrinsic.TextEquals => {
+            try expression(s, tree, cx, first, text, state);
+            try expression(s, tree, cx, second, text, state);
+            BOOL
+        },
+        BootstrapIntrinsic.TextAscii => { try expression(s, tree, cx, first, text, state); BOOL },
+        BootstrapIntrinsic.TextFind => {
+            try expression(s, tree, cx, first, text, state);
+            try expression(s, tree, cx, second, text, state);
+            try state.intern(Shape.Optional(word))
+        },
+        BootstrapIntrinsic.TextFindByte => {
+            const byte = try state.intern(Shape.Integer(false, 8));
+            try expression(s, tree, cx, first, text, state);
+            try expression(s, tree, cx, second, byte, state);
+            try state.intern(Shape.Optional(word))
+        },
         BootstrapIntrinsic.TextCompare => {
             try expression(s, tree, cx, first, text, state);
             try expression(s, tree, cx, second, text, state);
@@ -223,13 +250,15 @@ fn bootstrap_call(
             integer
         },
         BootstrapIntrinsic.StartsWith => {
-            try expression(s, tree, cx, first, bytes, state);
-            try expression(s, tree, cx, second, bytes, state);
+            const operand = if core.bytes.starts_with(core.text.bytes(path), b"text.") { text } else { bytes };
+            try expression(s, tree, cx, first, operand, state);
+            try expression(s, tree, cx, second, operand, state);
             BOOL
         },
         BootstrapIntrinsic.EndsWith => {
-            try expression(s, tree, cx, first, bytes, state);
-            try expression(s, tree, cx, second, bytes, state);
+            const operand = if core.bytes.starts_with(core.text.bytes(path), b"text.") { text } else { bytes };
+            try expression(s, tree, cx, first, operand, state);
+            try expression(s, tree, cx, second, operand, state);
             BOOL
         },
         BootstrapIntrinsic.Subslice => {

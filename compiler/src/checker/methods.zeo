@@ -509,6 +509,19 @@ fn adapt_receiver(
             }
             const place = ungroup(s, tree, receiver);
             const kind = node_kind(s, tree, place);
+            if target == value && kind == parser.Kind.Member {
+                const base = first_child(s, tree, place);
+                const owner = find_aggregate(s, tree, base, node_text(s, tree, base));
+                if owner != tree.len() - 1 && node_kind(s, tree, owner) == parser.Kind.Enum &&
+                    local_type(s, tree, base, &*state) == END &&
+                    named_child(s, tree, owner, parser.Kind.Variant, node_text(s, tree, place - 1)) != owner {
+                    return Result.Err(at_node(s, tree, place, if mutable {
+                        ProblemKind.MutableVariantReceiver
+                    } else {
+                        ProblemKind.SharedVariantReceiver
+                    }));
+                }
+            }
             if target == value && (kind == parser.Kind.Name || kind == parser.Kind.Member || kind == parser.Kind.Index || kind == parser.Kind.Dereference) {
                 if mutable {
                     match writable_place(s, tree, cx, place, place_root(s, tree, place), false, state) {

@@ -235,9 +235,6 @@ fn call(
                 },
             ));
         }
-        if node_kind(s, tree, receiver) == parser.Kind.Member && local_type(s, tree, base, &*state) == END && find_aggregate(s, tree, base, node_text(s, tree, base)) != root {
-            return Result.Err(at_node(s, tree, head, ProblemKind.UnknownCall));
-        }
         return method_call(s, tree, cx, node, written, head, expected, state);
     }
     if kind == parser.Kind.Call {

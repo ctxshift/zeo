@@ -2743,6 +2743,16 @@ fn describe(
         ProblemKind.ExpansionDuplicateStatic => duplicate_function_message(s, issue, message),
         ProblemKind.MissingInherentMethod => quoted(s, issue.subject, "no visible inherent method '", "' for type", message),
         ProblemKind.MissingReceiverMethod => quoted(s, issue.subject, "no visible method '", "' for this receiver", message),
+        ProblemKind.MutableVariantReceiver => {
+            try add(message, "cannot borrow an enum variant temporary as a method receiver; bind it first with var value = ");
+            try add(message, fragment(s, issue.span.start, issue.span.end));
+            add(message, ";")
+        },
+        ProblemKind.SharedVariantReceiver => {
+            try add(message, "cannot borrow an enum variant temporary as a method receiver; bind it first with const value = ");
+            try add(message, fragment(s, issue.span.start, issue.span.end));
+            add(message, ";")
+        },
         ProblemKind.HeaderRead => {
             try add(message, "could not read or parse foreign header ");
             add(message, fragment(s, issue.span.start, issue.span.end))

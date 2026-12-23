@@ -212,7 +212,7 @@ impl Scanner {
             end = end + 1;
         }
         (*self).offset = end;
-        return Item.Error(point(start, ErrorKind.UnexpectedCharacter));
+        return Item.Error(Problem { span: Span { start, end }, kind: ErrorKind.UnexpectedCharacter });
     }
 
     fn token(self: &mut Self, kind: Kind, end: usize) -> Item {

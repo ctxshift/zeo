@@ -12,6 +12,9 @@ fn flow_validate_defer(
     if kind == parser.Kind.Return || kind == parser.Kind.TailReturn {
         return Result.Err(flow_token(s, tree, node, ProblemKind.FlowDeferredReturn));
     }
+    if kind == parser.Kind.Await {
+        return Result.Err(flow_token(s, tree, node, ProblemKind.FlowDeferredAwait));
+    }
     if kind == parser.Kind.Try {
         return Result.Err(flow_token(s, tree, node, ProblemKind.FlowDeferredTry));
     }
