@@ -134,7 +134,7 @@ fn lower_call(
     match call.flow {
         Option.Some(entry) => match entry {
             FlowEntry.CheckedIntrinsic(operation) => {
-                const argument = hash_map_operands(s, tree, node, first, operation);
+                const argument = intrinsic_operands(s, tree, node, first, operation);
                 const operands = try lower_operands(s, tree, node, argument, cx, parameters, state);
                 return checked_add(
                     state,
@@ -226,6 +226,23 @@ fn lower_call(
         return lower_tuple_fields(s, tree, node, first, ty, cx, state);
     }
     if node_kind(s, tree, call.target) != parser.Kind.Function {
+        if call.target == head {
+            const callee_ty = flow_info(&*state, cx.facts, head, FlowFactKind.Typed).ty;
+            match state.shape(callee_ty) {
+                Shape.Function(_, _) => {
+                    const callee = try lower_expression(s, tree, head, cx, state);
+                    const operands = try lower_operands(s, tree, node, first, cx, parameters, state);
+                    return checked_add(
+                        state,
+                        CheckedOperation.IndirectCall(callee, operands),
+                        ty,
+                        span,
+                        Option.Some(tree.node(head).span.start),
+                    );
+                },
+                _ => {},
+            }
+        }
         return Result.Err(at_node(s, tree, node, ProblemKind.LoweringUnsupported));
     }
     match checked_row(&*state, cx.rows, node, RowKind.Signature) {

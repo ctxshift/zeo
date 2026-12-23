@@ -670,6 +670,11 @@ fn write_checked_operation(
             try render_list(s, tree, state, arguments, TypeText.Identity, buffer);
             try checked_optional(buffer, operands.first);
         },
+        CheckedOperation.IndirectCall(callee, operands) => {
+            try add(buffer, "\tindirect-call");
+            try checked_column(buffer, callee);
+            try checked_optional(buffer, operands.first);
+        },
         CheckedOperation.Intrinsic(operation, operands) => {
             try add(buffer, "\tintrinsic\t");
             try add(buffer, checked_intrinsic_name(operation));
@@ -928,5 +933,41 @@ fn checked_intrinsic_name(operation: BootstrapIntrinsic) -> Text<'static> {
         BootstrapIntrinsic.MutableSliceView => "mutable-slice-view",
         BootstrapIntrinsic.Copy => "copy",
         BootstrapIntrinsic.Fill => "fill",
+        BootstrapIntrinsic.EnvArgCount => "env-arg-count",
+        BootstrapIntrinsic.EnvArgAt => "env-arg-at",
+        BootstrapIntrinsic.EnvVar => "env-var",
+        BootstrapIntrinsic.IoStdoutWrite => "io-stdout-write",
+        BootstrapIntrinsic.IoStderrWrite => "io-stderr-write",
+        BootstrapIntrinsic.IoStdinRead => "io-stdin-read",
+        BootstrapIntrinsic.FsOpenRead => "fs-open-read",
+        BootstrapIntrinsic.FsOpenWrite => "fs-open-write",
+        BootstrapIntrinsic.FsRead => "fs-read",
+        BootstrapIntrinsic.FsWrite => "fs-write",
+        BootstrapIntrinsic.FsSize => "fs-size",
+        BootstrapIntrinsic.FsExists => "fs-exists",
+        BootstrapIntrinsic.FsIsDir => "fs-is-dir",
+        BootstrapIntrinsic.FsIsFile => "fs-is-file",
+        BootstrapIntrinsic.FsReadDir => "fs-read-dir",
+        BootstrapIntrinsic.FsClose => "fs-close",
+        BootstrapIntrinsic.FsMmapRead => "fs-mmap-read",
+        BootstrapIntrinsic.FsMappedSlice => "fs-mapped-slice",
+        BootstrapIntrinsic.FsMappedLen => "fs-mapped-len",
+        BootstrapIntrinsic.FsUnmap => "fs-unmap",
+        BootstrapIntrinsic.OsCpuCount => "os-cpu-count",
+        BootstrapIntrinsic.OsCurrentExe => "os-current-exe",
+        BootstrapIntrinsic.OsDlopen => "os-dlopen",
+        BootstrapIntrinsic.OsDlsym => "os-dlsym",
+        BootstrapIntrinsic.OsDlclose => "os-dlclose",
+        BootstrapIntrinsic.OsRandomBytes => "os-random-bytes",
+        BootstrapIntrinsic.TimeMonotonicNs => "time-monotonic-ns",
+        BootstrapIntrinsic.TimeSleepMs => "time-sleep-ms",
+        BootstrapIntrinsic.AllocExec => "alloc-exec",
+        BootstrapIntrinsic.ExecPtr => "exec-ptr",
+        BootstrapIntrinsic.ExecSliceMut => "exec-slice-mut",
+        BootstrapIntrinsic.ProtectExec => "protect-exec",
+        BootstrapIntrinsic.FreeExec => "free-exec",
+        BootstrapIntrinsic.RawToCallback => "raw-to-callback",
+        BootstrapIntrinsic.RequireSend => "require-send",
+        BootstrapIntrinsic.RequireSync => "require-sync",
     };
 }

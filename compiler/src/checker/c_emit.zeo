@@ -265,11 +265,60 @@ fn emit_checked_c(
         try w.put("#define ZEO_REPORT_PANIC_LOCATION 1\n");
     }
     if !wasm {
+        var host_fs = false;
+        var host_dl = false;
+        var host_exec = false;
         for index in 0..vectors.len::<Shape>(&(*state).shapes) {
-            if state.shape(index) == Shape.IoError {
-                try w.put("#define ZDEV_HOST_FS 1\n");
-                break;
+            match state.shape(index) {
+                Shape.IoError => { host_fs = true; },
+                Shape.MemoryOwner(kind) => {
+                    if kind == MemoryOwner.File || kind == MemoryOwner.MappedFile {
+                        host_fs = true;
+                    } else if kind == MemoryOwner.DynLib {
+                        host_fs = true;
+                        host_dl = true;
+                    } else if kind == MemoryOwner.ExecBuffer {
+                        host_exec = true;
+                    } else {
+                    }
+                },
+                _ => {},
             }
+        }
+        for index in 0..(*state).checked.node_count() {
+            const checked_item = try c_node(input, tree, state, index);
+            match checked_item.operation {
+                CheckedOperation.Intrinsic(op, _) => {
+                    if op == BootstrapIntrinsic.EnvArgCount || op == BootstrapIntrinsic.EnvArgAt || op == BootstrapIntrinsic.EnvVar
+                        || op == BootstrapIntrinsic.IoStdoutWrite || op == BootstrapIntrinsic.IoStderrWrite || op == BootstrapIntrinsic.IoStdinRead
+                        || op == BootstrapIntrinsic.FsOpenRead || op == BootstrapIntrinsic.FsOpenWrite || op == BootstrapIntrinsic.FsRead
+                        || op == BootstrapIntrinsic.FsWrite || op == BootstrapIntrinsic.FsSize || op == BootstrapIntrinsic.FsExists
+                        || op == BootstrapIntrinsic.FsIsDir || op == BootstrapIntrinsic.FsIsFile || op == BootstrapIntrinsic.FsReadDir
+                        || op == BootstrapIntrinsic.FsClose || op == BootstrapIntrinsic.FsMmapRead || op == BootstrapIntrinsic.FsMappedSlice
+                        || op == BootstrapIntrinsic.FsMappedLen || op == BootstrapIntrinsic.FsUnmap || op == BootstrapIntrinsic.FileSize
+                        || op == BootstrapIntrinsic.OsCpuCount || op == BootstrapIntrinsic.OsCurrentExe || op == BootstrapIntrinsic.OsRandomBytes
+                        || op == BootstrapIntrinsic.TimeMonotonicNs || op == BootstrapIntrinsic.TimeSleepMs {
+                        host_fs = true;
+                    } else if op == BootstrapIntrinsic.OsDlopen || op == BootstrapIntrinsic.OsDlsym || op == BootstrapIntrinsic.OsDlclose {
+                        host_fs = true;
+                        host_dl = true;
+                    } else if op == BootstrapIntrinsic.AllocExec || op == BootstrapIntrinsic.ExecPtr || op == BootstrapIntrinsic.ExecSliceMut
+                        || op == BootstrapIntrinsic.ProtectExec || op == BootstrapIntrinsic.FreeExec {
+                        host_exec = true;
+                    } else {
+                    }
+                },
+                _ => {},
+            }
+        }
+        if host_fs {
+            try w.put("#define ZDEV_HOST_FS 1\n");
+        }
+        if host_dl {
+            try w.put("#define ZDEV_HOST_DL 1\n");
+        }
+        if host_exec {
+            try w.put("#define ZDEV_HOST_EXEC 1\n");
         }
     }
     if floating {

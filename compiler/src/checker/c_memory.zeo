@@ -23,6 +23,179 @@ fn c_intrinsic(
             try w.ids("zv@.tag = !zeo_fs_stat_size(zv@, &zv@.payload.v0.f0, &zv@.payload.v1.f0.tag);\n", result, a, result, result);
             return Result.Ok(CExpression.Value(result));
         },
+        BootstrapIntrinsic.RequireSend => return Result.Ok(CExpression.Void),
+        BootstrapIntrinsic.RequireSync => return Result.Ok(CExpression.Void),
+        BootstrapIntrinsic.EnvArgCount => {
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.put(" = zeo_env_arg_count();\n");
+            return Result.Ok(CExpression.Value(result));
+        },
+        BootstrapIntrinsic.OsCpuCount => {
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.put(" = zeo_os_cpu_count();\n");
+            return Result.Ok(CExpression.Value(result));
+        },
+        BootstrapIntrinsic.TimeMonotonicNs => {
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.put(" = zeo_time_monotonic_ns();\n");
+            return Result.Ok(CExpression.Value(result));
+        },
+        BootstrapIntrinsic.TimeSleepMs => {
+            try w.ids("zeo_time_sleep_ms(zv@);\n", a, 0, 0, 0);
+            return Result.Ok(CExpression.Void);
+        },
+        BootstrapIntrinsic.EnvArgAt => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = zeo_env_arg_at(zv@, zv@, &zv@.payload.v1.f0);\n", result, a, b, result);
+            return Result.Ok(CExpression.Value(result));
+        },
+        BootstrapIntrinsic.EnvVar => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = zeo_env_var(zv@, zv@, &zv@.payload.v1.f0);\n", result, a, b, result);
+            return Result.Ok(CExpression.Value(result));
+        },
+        BootstrapIntrinsic.IoStdoutWrite => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = !zeo_io_stdout_write(zv@, &zv@.payload.v0.f0, &zv@.payload.v1.f0.tag);\n", result, a, result, result);
+            return Result.Ok(CExpression.Value(result));
+        },
+        BootstrapIntrinsic.IoStderrWrite => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = !zeo_io_stderr_write(zv@, &zv@.payload.v0.f0, &zv@.payload.v1.f0.tag);\n", result, a, result, result);
+            return Result.Ok(CExpression.Value(result));
+        },
+        BootstrapIntrinsic.IoStdinRead => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = !zeo_io_stdin_read(zv@, &zv@.payload.v0.f0, &zv@.payload.v1.f0.tag);\n", result, a, result, result);
+            return Result.Ok(CExpression.Value(result));
+        },
+        BootstrapIntrinsic.OsCurrentExe => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = !zeo_os_current_exe(zv@, &zv@.payload.v0.f0, &zv@.payload.v1.f0.tag);\n", result, a, result, result);
+            return Result.Ok(CExpression.Value(result));
+        },
+        BootstrapIntrinsic.FsOpenRead => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = !zeo_fs_open_read(zv@, &zv@.payload.v0.f0, &zv@.payload.v1.f0.tag);\n", result, a, result, result);
+            return Result.Ok(CExpression.Value(result));
+        },
+        BootstrapIntrinsic.FsOpenWrite => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = !zeo_fs_open_write(zv@, &zv@.payload.v0.f0, &zv@.payload.v1.f0.tag);\n", result, a, result, result);
+            return Result.Ok(CExpression.Value(result));
+        },
+        BootstrapIntrinsic.FsRead => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = !zeo_fs_read(zv@, zv@, &zv@.payload.v0.f0", result, a, b, result);
+            try w.ids(", &zv@.payload.v1.f0.tag);\n", result, 0, 0, 0);
+            return Result.Ok(CExpression.Value(result));
+        },
+        BootstrapIntrinsic.FsWrite => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = !zeo_fs_write(zv@, zv@, &zv@.payload.v0.f0", result, a, b, result);
+            try w.ids(", &zv@.payload.v1.f0.tag);\n", result, 0, 0, 0);
+            return Result.Ok(CExpression.Value(result));
+        },
+        BootstrapIntrinsic.FsSize => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = !zeo_fs_size(zv@, &zv@.payload.v0.f0, &zv@.payload.v1.f0.tag);\n", result, a, result, result);
+            return Result.Ok(CExpression.Value(result));
+        },
+        BootstrapIntrinsic.FsExists => {
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.ids(" = zeo_fs_exists(zv@);\n", a, 0, 0, 0);
+            return Result.Ok(CExpression.Value(result));
+        },
+        BootstrapIntrinsic.FsIsDir => {
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.ids(" = zeo_fs_is_dir(zv@);\n", a, 0, 0, 0);
+            return Result.Ok(CExpression.Value(result));
+        },
+        BootstrapIntrinsic.FsIsFile => {
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.ids(" = zeo_fs_is_file(zv@);\n", a, 0, 0, 0);
+            return Result.Ok(CExpression.Value(result));
+        },
+        BootstrapIntrinsic.FsReadDir => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = !zeo_fs_read_dir(zv@, zv@, &zv@.payload.v0.f0", result, a, b, result);
+            try w.ids(", &zv@.payload.v1.f0.tag);\n", result, 0, 0, 0);
+            return Result.Ok(CExpression.Value(result));
+        },
+        BootstrapIntrinsic.FsClose => {
+            try w.ids("zeo_fs_close(zv@);\n", a, 0, 0, 0);
+            return Result.Ok(CExpression.Void);
+        },
+        BootstrapIntrinsic.FsMmapRead => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = !zeo_fs_mmap_read(zv@, &zv@.payload.v0.f0, &zv@.payload.v1.f0.tag);\n", result, a, result, result);
+            return Result.Ok(CExpression.Value(result));
+        },
+        BootstrapIntrinsic.FsMappedSlice => {
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.ids(" = zeo_fs_mapped_slice(zv@);\n", a, 0, 0, 0);
+            return Result.Ok(CExpression.Value(result));
+        },
+        BootstrapIntrinsic.FsMappedLen => {
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.ids(" = zeo_fs_mapped_len(zv@);\n", a, 0, 0, 0);
+            return Result.Ok(CExpression.Value(result));
+        },
+        BootstrapIntrinsic.FsUnmap => {
+            try w.ids("zeo_fs_unmap(zv@);\n", a, 0, 0, 0);
+            return Result.Ok(CExpression.Void);
+        },
+        BootstrapIntrinsic.OsDlopen => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = !zeo_os_dlopen(zv@, &zv@.payload.v0.f0, &zv@.payload.v1.f0.tag);\n", result, a, result, result);
+            return Result.Ok(CExpression.Value(result));
+        },
+        BootstrapIntrinsic.OsDlsym => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = zeo_os_dlsym(zv@, zv@, &zv@.payload.v1.f0);\n", result, a, b, result);
+            return Result.Ok(CExpression.Value(result));
+        },
+        BootstrapIntrinsic.OsDlclose => {
+            try w.ids("zeo_os_dlclose(zv@);\n", a, 0, 0, 0);
+            return Result.Ok(CExpression.Void);
+        },
+        BootstrapIntrinsic.OsRandomBytes => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = !zeo_os_random_bytes(zv@, &zv@.payload.v1.f0.tag);\n", result, a, result, 0);
+            return Result.Ok(CExpression.Value(result));
+        },
+        BootstrapIntrinsic.AllocExec => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = !zeo_alloc_exec(zv@, &zv@.payload.v0.f0);\n", result, a, result, 0);
+            return Result.Ok(CExpression.Value(result));
+        },
+        BootstrapIntrinsic.ExecPtr => {
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.ids(" = zv@->data;\n", a, 0, 0, 0);
+            return Result.Ok(CExpression.Value(result));
+        },
+        BootstrapIntrinsic.ExecSliceMut => {
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.ids(" = zeo_exec_slice_mut(zv@, ", a, 0, 0, 0);
+            try c_site(w, input, tree, state, node);
+            try w.put(");\n");
+            return Result.Ok(CExpression.Value(result));
+        },
+        BootstrapIntrinsic.ProtectExec => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = !zeo_protect_exec(zv@);\n", result, a, 0, 0);
+            return Result.Ok(CExpression.Value(result));
+        },
+        BootstrapIntrinsic.FreeExec => {
+            try w.ids("zeo_free_exec(zv@);\n", a, 0, 0, 0);
+            return Result.Ok(CExpression.Void);
+        },
+        BootstrapIntrinsic.RawToCallback => {
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.put(" = NULL;\n");
+            try w.ids("{ void *zeo_raw_cb = (void *)zv@; _Static_assert(sizeof(zeo_raw_cb) == sizeof(zv@), \"callback and raw pointer sizes must match\"); memcpy(&zv@, &zeo_raw_cb, sizeof(zv@)); }\n", a, result, result, result);
+            return Result.Ok(CExpression.Value(result));
+        },
         BootstrapIntrinsic.TestExpect => {
             const site = try located_span(input, tree, node.span, SourceLocation.Physical).map_err(test_span_error);
             const location = source.location(site);

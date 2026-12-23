@@ -865,6 +865,30 @@ fn resolve_named_type(
     if same(name, "Region") {
         return state.intern(Shape.MemoryOwner(MemoryOwner.Region));
     }
+    if same(name, "File") {
+        if (*state).target.architecture == Architecture.Wasm {
+            return Result.Err(at_node(s, tree, node, ProblemKind.HostWasmFile));
+        }
+        return state.intern(Shape.MemoryOwner(MemoryOwner.File));
+    }
+    if same(name, "MappedFile") {
+        if (*state).target.architecture == Architecture.Wasm {
+            return Result.Err(at_node(s, tree, node, ProblemKind.HostWasmMappedFile));
+        }
+        return state.intern(Shape.MemoryOwner(MemoryOwner.MappedFile));
+    }
+    if same(name, "DynLib") {
+        if (*state).target.architecture == Architecture.Wasm {
+            return Result.Err(at_node(s, tree, node, ProblemKind.HostWasmDynLib));
+        }
+        return state.intern(Shape.MemoryOwner(MemoryOwner.DynLib));
+    }
+    if same(name, "ExecBuffer") {
+        if (*state).target.architecture == Architecture.Wasm {
+            return Result.Err(at_node(s, tree, node, ProblemKind.WasmExecBuffer));
+        }
+        return state.intern(Shape.MemoryOwner(MemoryOwner.ExecBuffer));
+    }
     if has_external_types(s, tree) {
         return Result.Err(at_node(s, tree, node, ProblemKind.Unsupported));
     }

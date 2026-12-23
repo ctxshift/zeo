@@ -549,6 +549,12 @@ pub struct BuildOutput<'a> {
 }
 
 impl Program {
+    pub fn selected_platform<'a>(self: &'a Self) -> Text<'a> {
+        if self.target_count() != 1 { return ""; }
+        const target = *vectors.get::<Target>(&(*self).selected, 0);
+        return get(&(*self).pool, target.platform);
+    }
+
     pub fn wasi_target<'a>(self: &'a Self) -> Option<WasiTarget<'a>> {
         if self.target_count() != 1 { return Option.None(); }
         const target = *vectors.get::<Target>(&(*self).selected, 0);

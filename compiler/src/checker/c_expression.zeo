@@ -164,6 +164,7 @@ fn c_expression(
             return Result.Ok(CExpression.Void);
         },
         CheckedOperation.Call(declaration, types, args) => return c_call(w, input, tree, state, declaration, types, args),
+        CheckedOperation.IndirectCall(callee, args) => return c_indirect_call(w, input, tree, state, node, callee, args),
         CheckedOperation.Intrinsic(op, args) => return c_intrinsic(w, input, tree, state, node, op, args),
         CheckedOperation.Vector(op, element, args) => return c_vector(w, input, tree, state, node, op, element, args),
         CheckedOperation.Raw(op, args) => return c_raw(w, input, tree, state, node, op, args),
@@ -533,6 +534,43 @@ fn c_call(
     }
     try w.put(");\n");
     try c_restore_float(w, callee);
+    return Result.Ok(result);
+}
+
+fn c_indirect_call(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    node: CheckedNode,
+    callee: usize,
+    args: CheckedSequence,
+) -> Result<CExpression, Problem> {
+    const fn_ptr = match try c_operand(w, input, tree, state, callee) {
+        Option.Some(temporary) => temporary,
+        Option.None => return Result.Ok(CExpression.Diverges),
+    };
+    const count = match try c_save_operands(w, input, tree, state, args) {
+        Option.Some(saved) => saved,
+        Option.None => return Result.Ok(CExpression.Diverges),
+    };
+    const result = if node.ty == NEVER {
+        CExpression.Diverges
+    } else if node.ty == VOID {
+        CExpression.Void
+    } else {
+        const temp = try c_temp(w, input, tree, state, node.ty);
+        try w.put(" = ");
+        CExpression.Value(temp)
+    };
+    try w.ids("zv@(", fn_ptr, 0, 0, 0);
+    for i in 0..count.0 {
+        if i != 0 {
+            try w.put(", ");
+        }
+        try w.ids("zv@", count.1 + i, 0, 0, 0);
+    }
+    try w.put(");\n");
     return Result.Ok(result);
 }
 

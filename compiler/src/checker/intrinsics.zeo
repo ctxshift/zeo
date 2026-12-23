@@ -76,8 +76,85 @@ fn bootstrap_call(
     const memory_or_text = tree.file_count() != 0 || same(family, "intrinsic");
     const op = if same(family, "intrinsic") && same(path, "test.expect") {
         BootstrapIntrinsic.TestExpect
-    } else if same(family, "intrinsic") && same(path, "fs.stat_size") && (*state).target.architecture != Architecture.Wasm {
-        BootstrapIntrinsic.FileSize
+    } else if same(family, "intrinsic") && same(path, "thread.require_send") {
+        BootstrapIntrinsic.RequireSend
+    } else if same(family, "intrinsic") && same(path, "thread.require_sync") {
+        BootstrapIntrinsic.RequireSync
+    } else if same(family, "intrinsic") && (same(path, "env.arg_count") || same(path, "env.arg_at") || same(path, "env.var")) {
+        if (*state).target.architecture == Architecture.Wasm {
+            return Result.Err(at_node(s, tree, head, ProblemKind.HostWasmEnv));
+        }
+        if same(path, "env.arg_count") { BootstrapIntrinsic.EnvArgCount }
+        else if same(path, "env.arg_at") { BootstrapIntrinsic.EnvArgAt }
+        else { BootstrapIntrinsic.EnvVar }
+    } else if same(family, "intrinsic") && (same(path, "io.stdout_write") || same(path, "io.stderr_write") || same(path, "io.stdin_read")) {
+        if (*state).target.architecture == Architecture.Wasm {
+            return Result.Err(at_node(s, tree, head, ProblemKind.HostWasmIo));
+        }
+        if same(path, "io.stdout_write") { BootstrapIntrinsic.IoStdoutWrite }
+        else if same(path, "io.stderr_write") { BootstrapIntrinsic.IoStderrWrite }
+        else { BootstrapIntrinsic.IoStdinRead }
+    } else if same(family, "intrinsic") && (same(path, "time.monotonic_ns") || same(path, "time.sleep_ms")) {
+        if (*state).target.architecture == Architecture.Wasm {
+            return Result.Err(at_node(s, tree, head, ProblemKind.HostWasmTime));
+        }
+        if same(path, "time.monotonic_ns") { BootstrapIntrinsic.TimeMonotonicNs }
+        else { BootstrapIntrinsic.TimeSleepMs }
+    } else if same(family, "intrinsic") && (
+        same(path, "fs.open_read") || same(path, "fs.open_write") || same(path, "fs.read") || same(path, "fs.write")
+        || same(path, "fs.size") || same(path, "fs.exists") || same(path, "fs.is_dir") || same(path, "fs.is_file")
+        || same(path, "fs.stat_size") || same(path, "fs.read_dir") || same(path, "fs.close") || same(path, "fs.mmap_read")
+        || same(path, "fs.mapped_slice") || same(path, "fs.mapped_len") || same(path, "fs.unmap")
+    ) {
+        if (*state).target.architecture == Architecture.Wasm {
+            return Result.Err(at_node(s, tree, head, ProblemKind.HostWasmFs));
+        }
+        if same(path, "fs.open_read") { BootstrapIntrinsic.FsOpenRead }
+        else if same(path, "fs.open_write") { BootstrapIntrinsic.FsOpenWrite }
+        else if same(path, "fs.read") { BootstrapIntrinsic.FsRead }
+        else if same(path, "fs.write") { BootstrapIntrinsic.FsWrite }
+        else if same(path, "fs.size") { BootstrapIntrinsic.FsSize }
+        else if same(path, "fs.exists") { BootstrapIntrinsic.FsExists }
+        else if same(path, "fs.is_dir") { BootstrapIntrinsic.FsIsDir }
+        else if same(path, "fs.is_file") { BootstrapIntrinsic.FsIsFile }
+        else if same(path, "fs.stat_size") { BootstrapIntrinsic.FileSize }
+        else if same(path, "fs.read_dir") { BootstrapIntrinsic.FsReadDir }
+        else if same(path, "fs.close") { BootstrapIntrinsic.FsClose }
+        else if same(path, "fs.mmap_read") { BootstrapIntrinsic.FsMmapRead }
+        else if same(path, "fs.mapped_slice") { BootstrapIntrinsic.FsMappedSlice }
+        else if same(path, "fs.mapped_len") { BootstrapIntrinsic.FsMappedLen }
+        else { BootstrapIntrinsic.FsUnmap }
+    } else if same(family, "intrinsic") && (
+        same(path, "os.cpu_count") || same(path, "os.current_exe") || same(path, "os.dlopen")
+        || same(path, "os.dlsym") || same(path, "os.dlclose") || same(path, "os.random_bytes")
+    ) {
+        if (*state).target.architecture == Architecture.Wasm {
+            return Result.Err(at_node(s, tree, head, ProblemKind.HostWasmOs));
+        }
+        if same(path, "os.cpu_count") { BootstrapIntrinsic.OsCpuCount }
+        else if same(path, "os.current_exe") { BootstrapIntrinsic.OsCurrentExe }
+        else if same(path, "os.dlopen") { BootstrapIntrinsic.OsDlopen }
+        else if same(path, "os.dlsym") { BootstrapIntrinsic.OsDlsym }
+        else if same(path, "os.dlclose") { BootstrapIntrinsic.OsDlclose }
+        else { BootstrapIntrinsic.OsRandomBytes }
+    } else if same(family, "intrinsic") && same(path, "mem.alloc_exec") {
+        if (*state).target.architecture == Architecture.Wasm {
+            return Result.Err(at_node(s, tree, head, ProblemKind.WasmAllocExec));
+        }
+        BootstrapIntrinsic.AllocExec
+    } else if same(family, "intrinsic") && same(path, "mem.exec_ptr") {
+        BootstrapIntrinsic.ExecPtr
+    } else if same(family, "intrinsic") && same(path, "mem.exec_slice_mut") {
+        BootstrapIntrinsic.ExecSliceMut
+    } else if same(family, "intrinsic") && same(path, "mem.protect_exec") {
+        BootstrapIntrinsic.ProtectExec
+    } else if same(family, "intrinsic") && same(path, "mem.free_exec") {
+        BootstrapIntrinsic.FreeExec
+    } else if same(family, "intrinsic") && same(path, "mem.raw_to_callback") {
+        if (*state).target.architecture == Architecture.Wasm {
+            return Result.Err(at_node(s, tree, head, ProblemKind.WasmRawToCallback));
+        }
+        BootstrapIntrinsic.RawToCallback
     } else if same(path, "text.bytes") {
         BootstrapIntrinsic.Bytes
     } else if same(path, "text.validate") {
@@ -182,6 +259,42 @@ fn bootstrap_call(
         BootstrapIntrinsic.TextLength => 1,
         BootstrapIntrinsic.FileSize => 1,
         BootstrapIntrinsic.TestExpect => 1,
+        BootstrapIntrinsic.RequireSend => 1,
+        BootstrapIntrinsic.RequireSync => 1,
+        BootstrapIntrinsic.EnvArgCount => 0,
+        BootstrapIntrinsic.EnvArgAt => 2,
+        BootstrapIntrinsic.EnvVar => 2,
+        BootstrapIntrinsic.IoStdoutWrite => 1,
+        BootstrapIntrinsic.IoStderrWrite => 1,
+        BootstrapIntrinsic.IoStdinRead => 1,
+        BootstrapIntrinsic.FsOpenRead => 1,
+        BootstrapIntrinsic.FsOpenWrite => 1,
+        BootstrapIntrinsic.FsRead => 2,
+        BootstrapIntrinsic.FsWrite => 2,
+        BootstrapIntrinsic.FsSize => 1,
+        BootstrapIntrinsic.FsExists => 1,
+        BootstrapIntrinsic.FsIsDir => 1,
+        BootstrapIntrinsic.FsIsFile => 1,
+        BootstrapIntrinsic.FsReadDir => 2,
+        BootstrapIntrinsic.FsClose => 1,
+        BootstrapIntrinsic.FsMmapRead => 1,
+        BootstrapIntrinsic.FsMappedSlice => 1,
+        BootstrapIntrinsic.FsMappedLen => 1,
+        BootstrapIntrinsic.FsUnmap => 1,
+        BootstrapIntrinsic.OsCpuCount => 0,
+        BootstrapIntrinsic.OsCurrentExe => 1,
+        BootstrapIntrinsic.OsDlopen => 1,
+        BootstrapIntrinsic.OsDlsym => 2,
+        BootstrapIntrinsic.OsDlclose => 1,
+        BootstrapIntrinsic.OsRandomBytes => 1,
+        BootstrapIntrinsic.TimeMonotonicNs => 0,
+        BootstrapIntrinsic.TimeSleepMs => 1,
+        BootstrapIntrinsic.AllocExec => 1,
+        BootstrapIntrinsic.ExecPtr => 1,
+        BootstrapIntrinsic.ExecSliceMut => 1,
+        BootstrapIntrinsic.ProtectExec => 1,
+        BootstrapIntrinsic.FreeExec => 1,
+        BootstrapIntrinsic.RawToCallback => 2,
         BootstrapIntrinsic.ParseI64 => 1,
         BootstrapIntrinsic.ParseU64 => 1,
         BootstrapIntrinsic.TextAscii => 1,
@@ -248,6 +361,231 @@ fn bootstrap_call(
             try state.intern(Shape.Result(size, error))
         },
         BootstrapIntrinsic.TestExpect => { try expression(s, tree, cx, first, BOOL, state); VOID },
+        BootstrapIntrinsic.RequireSend => try check_permission_call(s, tree, cx, node, head, first, false, state),
+        BootstrapIntrinsic.RequireSync => try check_permission_call(s, tree, cx, node, head, first, true, state),
+        BootstrapIntrinsic.EnvArgCount => word,
+        BootstrapIntrinsic.OsCpuCount => word,
+        BootstrapIntrinsic.EnvArgAt => {
+            const slice_mut = try state.intern(Shape.SliceMut);
+            try expression(s, tree, cx, first, word, state);
+            try expression(s, tree, cx, second, slice_mut, state);
+            try state.intern(Shape.Optional(word))
+        },
+        BootstrapIntrinsic.EnvVar => {
+            const slice_mut = try state.intern(Shape.SliceMut);
+            try expression(s, tree, cx, first, text, state);
+            try expression(s, tree, cx, second, slice_mut, state);
+            try state.intern(Shape.Optional(word))
+        },
+        BootstrapIntrinsic.IoStdoutWrite => {
+            try expression(s, tree, cx, first, bytes, state);
+            const error = try state.intern(Shape.IoError);
+            try state.intern(Shape.Result(word, error))
+        },
+        BootstrapIntrinsic.IoStderrWrite => {
+            try expression(s, tree, cx, first, bytes, state);
+            const error = try state.intern(Shape.IoError);
+            try state.intern(Shape.Result(word, error))
+        },
+        BootstrapIntrinsic.IoStdinRead => {
+            const slice_mut = try state.intern(Shape.SliceMut);
+            try expression(s, tree, cx, first, slice_mut, state);
+            const error = try state.intern(Shape.IoError);
+            try state.intern(Shape.Result(word, error))
+        },
+        BootstrapIntrinsic.OsCurrentExe => {
+            const slice_mut = try state.intern(Shape.SliceMut);
+            try expression(s, tree, cx, first, slice_mut, state);
+            const error = try state.intern(Shape.IoError);
+            try state.intern(Shape.Result(word, error))
+        },
+        BootstrapIntrinsic.FsOpenRead => {
+            try expression(s, tree, cx, first, text, state);
+            const file = try state.intern(Shape.MemoryOwner(MemoryOwner.File));
+            const error = try state.intern(Shape.IoError);
+            try state.intern(Shape.Result(file, error))
+        },
+        BootstrapIntrinsic.FsOpenWrite => {
+            try expression(s, tree, cx, first, text, state);
+            const file = try state.intern(Shape.MemoryOwner(MemoryOwner.File));
+            const error = try state.intern(Shape.IoError);
+            try state.intern(Shape.Result(file, error))
+        },
+        BootstrapIntrinsic.FsRead => {
+            const file = try state.intern(Shape.MemoryOwner(MemoryOwner.File));
+            const formal = try state.intern(Shape.Reference(true, file));
+            const slice_mut = try state.intern(Shape.SliceMut);
+            try expression(s, tree, cx, first, formal, state);
+            try expression(s, tree, cx, second, slice_mut, state);
+            const error = try state.intern(Shape.IoError);
+            const result = try state.intern(Shape.Result(word, error));
+            const tail = try state.intern(Shape.Pair(slice_mut, END));
+            const params = try state.intern(Shape.Pair(formal, tail));
+            const sig = try state.intern(Shape.Function(params, result));
+            try state.row(RowKind.Signature, node, head, sig);
+            result
+        },
+        BootstrapIntrinsic.FsWrite => {
+            const file = try state.intern(Shape.MemoryOwner(MemoryOwner.File));
+            const formal = try state.intern(Shape.Reference(true, file));
+            try expression(s, tree, cx, first, formal, state);
+            try expression(s, tree, cx, second, bytes, state);
+            const error = try state.intern(Shape.IoError);
+            const result = try state.intern(Shape.Result(word, error));
+            const tail = try state.intern(Shape.Pair(bytes, END));
+            const params = try state.intern(Shape.Pair(formal, tail));
+            const sig = try state.intern(Shape.Function(params, result));
+            try state.row(RowKind.Signature, node, head, sig);
+            result
+        },
+        BootstrapIntrinsic.FsSize => {
+            const file = try state.intern(Shape.MemoryOwner(MemoryOwner.File));
+            const formal = try state.intern(Shape.Reference(false, file));
+            try expression(s, tree, cx, first, formal, state);
+            const size = try state.intern(Shape.Integer(false, 64));
+            const error = try state.intern(Shape.IoError);
+            const result = try state.intern(Shape.Result(size, error));
+            const params = try state.intern(Shape.Pair(formal, END));
+            const sig = try state.intern(Shape.Function(params, result));
+            try state.row(RowKind.Signature, node, head, sig);
+            result
+        },
+        BootstrapIntrinsic.FsExists => { try expression(s, tree, cx, first, text, state); BOOL },
+        BootstrapIntrinsic.FsIsDir => { try expression(s, tree, cx, first, text, state); BOOL },
+        BootstrapIntrinsic.FsIsFile => { try expression(s, tree, cx, first, text, state); BOOL },
+        BootstrapIntrinsic.FsReadDir => {
+            const slice_mut = try state.intern(Shape.SliceMut);
+            try expression(s, tree, cx, first, text, state);
+            try expression(s, tree, cx, second, slice_mut, state);
+            const error = try state.intern(Shape.IoError);
+            try state.intern(Shape.Result(word, error))
+        },
+        BootstrapIntrinsic.FsClose => {
+            const file = try state.intern(Shape.MemoryOwner(MemoryOwner.File));
+            try expression(s, tree, cx, first, file, state);
+            VOID
+        },
+        BootstrapIntrinsic.FsMmapRead => {
+            try expression(s, tree, cx, first, text, state);
+            const mapped = try state.intern(Shape.MemoryOwner(MemoryOwner.MappedFile));
+            const error = try state.intern(Shape.IoError);
+            try state.intern(Shape.Result(mapped, error))
+        },
+        BootstrapIntrinsic.FsMappedSlice => {
+            const mapped = try state.intern(Shape.MemoryOwner(MemoryOwner.MappedFile));
+            const formal = try state.intern(Shape.Reference(false, mapped));
+            try expression(s, tree, cx, first, formal, state);
+            const params = try state.intern(Shape.Pair(formal, END));
+            const sig = try state.intern(Shape.Function(params, bytes));
+            try state.row(RowKind.Signature, node, head, sig);
+            bytes
+        },
+        BootstrapIntrinsic.FsMappedLen => {
+            const mapped = try state.intern(Shape.MemoryOwner(MemoryOwner.MappedFile));
+            const formal = try state.intern(Shape.Reference(false, mapped));
+            try expression(s, tree, cx, first, formal, state);
+            const params = try state.intern(Shape.Pair(formal, END));
+            const sig = try state.intern(Shape.Function(params, word));
+            try state.row(RowKind.Signature, node, head, sig);
+            word
+        },
+        BootstrapIntrinsic.FsUnmap => {
+            const mapped = try state.intern(Shape.MemoryOwner(MemoryOwner.MappedFile));
+            try expression(s, tree, cx, first, mapped, state);
+            VOID
+        },
+        BootstrapIntrinsic.OsDlopen => {
+            try expression(s, tree, cx, first, text, state);
+            const lib = try state.intern(Shape.MemoryOwner(MemoryOwner.DynLib));
+            const error = try state.intern(Shape.IoError);
+            try state.intern(Shape.Result(lib, error))
+        },
+        BootstrapIntrinsic.OsDlsym => {
+            const lib = try state.intern(Shape.MemoryOwner(MemoryOwner.DynLib));
+            const formal = try state.intern(Shape.Reference(false, lib));
+            try expression(s, tree, cx, first, formal, state);
+            try expression(s, tree, cx, second, text, state);
+            const raw_ptr = try state.intern(Shape.RawPointer);
+            const result = try state.intern(Shape.Optional(raw_ptr));
+            const tail = try state.intern(Shape.Pair(text, END));
+            const params = try state.intern(Shape.Pair(formal, tail));
+            const sig = try state.intern(Shape.Function(params, result));
+            try state.row(RowKind.Signature, node, head, sig);
+            result
+        },
+        BootstrapIntrinsic.OsDlclose => {
+            const lib = try state.intern(Shape.MemoryOwner(MemoryOwner.DynLib));
+            try expression(s, tree, cx, first, lib, state);
+            VOID
+        },
+        BootstrapIntrinsic.OsRandomBytes => {
+            const slice_mut = try state.intern(Shape.SliceMut);
+            try expression(s, tree, cx, first, slice_mut, state);
+            const error = try state.intern(Shape.IoError);
+            try state.intern(Shape.Result(VOID, error))
+        },
+        BootstrapIntrinsic.TimeMonotonicNs => try state.intern(Shape.Integer(false, 64)),
+        BootstrapIntrinsic.TimeSleepMs => {
+            const u64_ty = try state.intern(Shape.Integer(false, 64));
+            try expression(s, tree, cx, first, u64_ty, state);
+            VOID
+        },
+        BootstrapIntrinsic.AllocExec => {
+            try expression(s, tree, cx, first, word, state);
+            const exec_buf = try state.intern(Shape.MemoryOwner(MemoryOwner.ExecBuffer));
+            const error = try state.intern(Shape.AllocError);
+            try state.intern(Shape.Result(exec_buf, error))
+        },
+        BootstrapIntrinsic.ExecPtr => {
+            const exec_buf = try state.intern(Shape.MemoryOwner(MemoryOwner.ExecBuffer));
+            const formal = try state.intern(Shape.Reference(false, exec_buf));
+            try expression(s, tree, cx, first, formal, state);
+            const raw_ptr = try state.intern(Shape.RawPointer);
+            const params = try state.intern(Shape.Pair(formal, END));
+            const sig = try state.intern(Shape.Function(params, raw_ptr));
+            try state.row(RowKind.Signature, node, head, sig);
+            raw_ptr
+        },
+        BootstrapIntrinsic.ExecSliceMut => {
+            const exec_buf = try state.intern(Shape.MemoryOwner(MemoryOwner.ExecBuffer));
+            const formal = try state.intern(Shape.Reference(true, exec_buf));
+            try expression(s, tree, cx, first, formal, state);
+            const slice_mut = try state.intern(Shape.SliceMut);
+            const params = try state.intern(Shape.Pair(formal, END));
+            const sig = try state.intern(Shape.Function(params, slice_mut));
+            try state.row(RowKind.Signature, node, head, sig);
+            slice_mut
+        },
+        BootstrapIntrinsic.ProtectExec => {
+            const exec_buf = try state.intern(Shape.MemoryOwner(MemoryOwner.ExecBuffer));
+            const formal = try state.intern(Shape.Reference(true, exec_buf));
+            try expression(s, tree, cx, first, formal, state);
+            const error = try state.intern(Shape.AllocError);
+            const result = try state.intern(Shape.Result(VOID, error));
+            const params = try state.intern(Shape.Pair(formal, END));
+            const sig = try state.intern(Shape.Function(params, result));
+            try state.row(RowKind.Signature, node, head, sig);
+            result
+        },
+        BootstrapIntrinsic.FreeExec => {
+            const exec_buf = try state.intern(Shape.MemoryOwner(MemoryOwner.ExecBuffer));
+            try expression(s, tree, cx, first, exec_buf, state);
+            VOID
+        },
+        BootstrapIntrinsic.RawToCallback => {
+            if node_kind(s, tree, first) != parser.Kind.Specialize || !same(node_text(s, tree, first_child(s, tree, first)), "Callback") {
+                return Result.Err(at_node(s, tree, first, ProblemKind.RawToCallbackType));
+            }
+            const cb_args = child_kind(s, tree, first, parser.Kind.GenericArguments);
+            const cb_types = try type_list(s, tree, cx.owner, cb_args, state);
+            const cb_ty = try callback_annotation(s, tree, first, cb_types, state);
+            const raw_ptr = try state.intern(Shape.RawPointer);
+            try expression(s, tree, cx, second, raw_ptr, state);
+            const params = try state.intern(Shape.Pair(raw_ptr, END));
+            const sig = try state.intern(Shape.Function(params, cb_ty));
+            try state.row(RowKind.Signature, node, head, sig);
+            cb_ty
+        },
         BootstrapIntrinsic.ParseI64 => {
             try expression(s, tree, cx, first, text, state);
             const parsed = try state.intern(Shape.Integer(true, 64));
@@ -569,4 +907,144 @@ fn array_allocator(
     const signature = try state.intern(Shape.Function(parameters, allocator));
     try state.row(RowKind.Signature, node, head, signature);
     return Result.Ok(allocator);
+}
+
+fn intrinsic_operands(s: Text, tree: &parser.Tree, node: usize, first: usize, op: BootstrapIntrinsic) -> usize {
+    if op == BootstrapIntrinsic.RawToCallback {
+        return next_child(s, tree, node, first);
+    }
+    return hash_map_operands(s, tree, node, first, op);
+}
+
+fn has_local_modifier(s: Text, tree: &parser.Tree, owner: usize) -> bool {
+    var child = first_child(s, tree, owner);
+    while child != owner && node_kind(s, tree, child) == parser.Kind.Modifier {
+        if same(node_text(s, tree, child), "local") {
+            return true;
+        }
+        child = next_child(s, tree, owner, child);
+    }
+    return false;
+}
+
+fn type_permitted(
+    s: Text,
+    tree: &parser.Tree,
+    state: &mut State,
+    ty: usize,
+    shared: bool,
+    depth: usize,
+) -> Result<bool, Problem> {
+    if depth > MAX_LAYOUT_DEPTH {
+        return Result.Ok(false);
+    }
+    return match state.shape(ty) {
+        Shape.Void => Result.Ok(true),
+        Shape.Never => Result.Ok(true),
+        Shape.Bool => Result.Ok(true),
+        Shape.Integer(_, _) => Result.Ok(true),
+        Shape.Word(_) => Result.Ok(true),
+        Shape.Float(_) => Result.Ok(true),
+        Shape.Text => Result.Ok(true),
+        Shape.IoError => Result.Ok(true),
+        Shape.TextError => Result.Ok(true),
+        Shape.AllocError => Result.Ok(true),
+        Shape.Function(_, _) => Result.Ok(true),
+        Shape.RawPointer => Result.Ok(false),
+        Shape.Slice => Result.Ok(false),
+        Shape.SliceMut => Result.Ok(false),
+        Shape.MemoryOwner(kind) => match kind {
+            MemoryOwner.File => Result.Ok(!shared),
+            MemoryOwner.MappedFile => Result.Ok(true),
+            MemoryOwner.DynLib => Result.Ok(true),
+            MemoryOwner.VectorStorage(element) => type_permitted(s, tree, state, element, shared, depth + 1),
+            _ => Result.Ok(false),
+        },
+        Shape.Reference(mutable, inner) => type_permitted(s, tree, state, inner, shared || !mutable, depth + 1),
+        Shape.Array(element, count) => {
+            if count == 0 {
+                Result.Ok(true)
+            } else {
+                type_permitted(s, tree, state, element, shared, depth + 1)
+            }
+        },
+        Shape.Optional(inner) => type_permitted(s, tree, state, inner, shared, depth + 1),
+        Shape.Result(ok, err) => {
+            if !try type_permitted(s, tree, state, ok, shared, depth + 1) {
+                Result.Ok(false)
+            } else {
+                type_permitted(s, tree, state, err, shared, depth + 1)
+            }
+        },
+        Shape.Tuple(items) => type_permitted(s, tree, state, items, shared, depth + 1),
+        Shape.Pair(first, rest) => {
+            if !try type_permitted(s, tree, state, first, shared, depth + 1) {
+                Result.Ok(false)
+            } else {
+                type_permitted(s, tree, state, rest, shared, depth + 1)
+            }
+        },
+        Shape.End => Result.Ok(true),
+        Shape.Nominal(owner, args) => {
+            if has_local_modifier(s, tree, owner) {
+                return Result.Ok(false);
+            }
+            if node_kind(s, tree, owner) == parser.Kind.Struct {
+                const fields = child_kind(s, tree, owner, parser.Kind.Fields);
+                if fields == owner { return Result.Ok(true); }
+                var member = first_child(s, tree, fields);
+                while member != fields {
+                    const field_ty = try field_type_with(s, tree, owner, args, member, Resolution.Shape, state);
+                    if !try type_permitted(s, tree, state, field_ty, shared, depth + 1) {
+                        return Result.Ok(false);
+                    }
+                    member = next_child(s, tree, fields, member);
+                }
+                return Result.Ok(true);
+            }
+            var variant = first_child(s, tree, owner);
+            while variant != owner {
+                if node_kind(s, tree, variant) == parser.Kind.Variant {
+                    const fields = child_kind(s, tree, variant, parser.Kind.Fields);
+                    if fields != variant {
+                        var member = first_child(s, tree, fields);
+                        while member != fields {
+                            const field_ty = try field_type_with(s, tree, owner, args, member, Resolution.Shape, state);
+                            if !try type_permitted(s, tree, state, field_ty, shared, depth + 1) {
+                                return Result.Ok(false);
+                            }
+                            member = next_child(s, tree, fields, member);
+                        }
+                    }
+                }
+                variant = next_child(s, tree, owner, variant);
+            }
+            Result.Ok(true)
+        },
+        _ => Result.Ok(false),
+    };
+}
+
+fn check_permission_call(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    head: usize,
+    first: usize,
+    shared: bool,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const actual = try expression(s, tree, cx, first, END, state);
+    const inner = match state.shape(actual) {
+        Shape.Reference(_, target) => target,
+        _ => return Result.Err(at_node(s, tree, head, ProblemKind.Call)),
+    };
+    if !try type_permitted(s, tree, state, inner, shared, 0) {
+        return Result.Err(at_node(s, tree, head, if shared { ProblemKind.NotSync } else { ProblemKind.NotSend }));
+    }
+    const params = try state.intern(Shape.Pair(actual, END));
+    const sig = try state.intern(Shape.Function(params, VOID));
+    try state.row(RowKind.Signature, node, head, sig);
+    return Result.Ok(VOID);
 }

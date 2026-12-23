@@ -272,9 +272,15 @@ fn check_selected_program(
 }
 
 fn check_package_graph(program: &resolver.Program, heap: &HeapAllocator, format: diagnostic.Format) -> Exit {
-    const target = match program.wasi_target() {
-        Option.Some(_) => wasi_compilation_target(),
-        Option.None => checker.host_target(),
+    const platform = program.selected_platform();
+    const target = if equals(platform, "wasm32-wasip3") {
+        wasi_compilation_target()
+    } else if equals(platform, "wasm32-freestanding") {
+        checker.Target { platform: checker.Platform.Freestanding, architecture: checker.Architecture.Wasm, bits: 32 }
+    } else if equals(platform, "wasm64-freestanding") {
+        checker.Target { platform: checker.Platform.Freestanding, architecture: checker.Architecture.Wasm, bits: 64 }
+    } else {
+        checker.host_target()
     };
     match program.wasi_target() {
         Option.Some(_) => {
