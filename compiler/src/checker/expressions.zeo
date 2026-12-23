@@ -131,6 +131,7 @@ fn infer_value(
             const value = try expression(s, tree, cx, first, END, state);
             match state.shape(value) {
                 Shape.Reference(_, target) => Result.Ok(target),
+                Shape.RawPtr(target) => Result.Ok(target),
                 _ => Result.Err(at_anchor(s, tree, node, ProblemKind.CheckedReference)),
             }
         },
@@ -182,6 +183,19 @@ fn infer_value(
                     try check_constant_index(s, tree, site, subscript, count, state);
                     Result.Ok(element)
                 },
+                Shape.RawPtr(element) => {
+                    const hint_signed = node_kind(s, tree, ungroup(s, tree, site)) == parser.Kind.Unary
+                        || core.bytes.starts_with(core.text.bytes(node_text(s, tree, ungroup(s, tree, site))), b"-");
+                    const idx_hint = try state.intern(Shape.Word(hint_signed));
+                    const subscript = try infer_with(s, tree, cx, site, idx_hint, InferenceMode.IndexOperand, state);
+                    if subscript == NEVER {
+                        return Result.Ok(NEVER);
+                    }
+                    match state.shape(subscript) {
+                        Shape.Word(_) => Result.Ok(element),
+                        _ => Result.Err(at_anchor(s, tree, site, ProblemKind.RawPtrIndex)),
+                    }
+                },
                 Shape.Bool => Result.Err(at_anchor(s, tree, node, ProblemKind.IndexReceiver)),
                 Shape.Integer(_, _) => Result.Err(at_anchor(s, tree, node, ProblemKind.IndexReceiver)),
                 Shape.Word(_) => Result.Err(at_anchor(s, tree, node, ProblemKind.IndexReceiver)),
@@ -198,6 +212,14 @@ fn infer_value(
                 InferenceMode.TemporaryIndexPlace => END,
             };
             block_value(s, tree, cx, node, expected, agreement, mode, state)
+        },
+        parser.Kind.Unsafe => {
+            const agreement = match mode {
+                InferenceMode.Ordinary => expected,
+                InferenceMode.IndexOperand => END,
+                InferenceMode.TemporaryIndexPlace => END,
+            };
+            block_value(s, tree, cx, first, expected, agreement, mode, state)
         },
         parser.Kind.If => conditional(s, tree, cx, node, expected, mode, state),
         parser.Kind.Match => match_expression(s, tree, cx, node, MatchUse.Value(expected), mode, state),
@@ -527,6 +549,7 @@ fn binary_hint(s: Text, tree: &parser.Tree, node: usize, state: &mut State) -> u
             const inner = binary_hint(s, tree, first, state);
             match state.shape(inner) {
                 Shape.Reference(_, target) => target,
+                Shape.RawPtr(target) => target,
                 _ => END,
             }
         },
@@ -1547,10 +1570,10 @@ fn comparison_hint(
             return hint_result(project_member(s, tree, value, base, state));
         }
         if kind == parser.Kind.Dereference {
-            return if place_reference(&*state, base) != PlaceReference.Value {
-                base_type(&*state, base)
-            } else {
-                END
+            return match state.shape(base) {
+                Shape.Reference(_, target) => target,
+                Shape.RawPtr(target) => target,
+                _ => END,
             };
         }
         return indexed_type_hint(base, state);
@@ -1779,6 +1802,7 @@ fn indexed_type_hint(base: usize, state: &mut State) -> usize {
         Shape.TextError => END,
         Shape.AllocError => END,
         Shape.RawPointer => END,
+        Shape.RawPtr(inner) => inner,
         Shape.MemoryOwner(_) => END,
         Shape.Variable(_) => END,
         Shape.UnresolvedType(_, _, _) => END,
@@ -1938,6 +1962,7 @@ fn has_comparison_method(
         Shape.TextError => Result.Ok(false),
         Shape.AllocError => Result.Ok(false),
         Shape.RawPointer => Result.Ok(false),
+        Shape.RawPtr(_) => Result.Ok(false),
         Shape.MemoryOwner(_) => Result.Ok(false),
         Shape.Slice => Result.Ok(false),
         Shape.SliceMut => Result.Ok(false),
@@ -2001,6 +2026,7 @@ fn require_builtin_comparison(
             missing
         },
         Shape.RawPointer => missing,
+        Shape.RawPtr(_) => missing,
         Shape.SliceMut => missing,
         Shape.Lease => missing,
         Shape.LeaseMut => missing,
@@ -2161,6 +2187,10 @@ fn writable_place(
                 return Result.Err(at_anchor(s, tree, projection, ProblemKind.SharedMutation));
             }
             slice_write = slice_write || shape == Shape.SliceMut;
+            match shape {
+                Shape.RawPtr(_) => { slice_write = true; },
+                _ => {},
+            }
         }
         projection = ungroup(s, tree, receiver);
     }
@@ -2216,6 +2246,7 @@ fn writable_place(
                 };
                 Result.Err(at_anchor(s, tree, site, ProblemKind.SharedMutation))
             },
+            Shape.RawPtr(_) => Result.Ok(WriteAccess.Borrowed),
             _ => Result.Err(at_anchor(s, tree, root, ProblemKind.CheckedReference)),
         };
     }

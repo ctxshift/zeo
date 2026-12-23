@@ -62,24 +62,26 @@ fn c_type(
         Shape.Lease => return w.put("zeo_lease"),
         Shape.LeaseMut => return w.put("zeo_lease"),
         Shape.RawPointer => return w.put("uint8_t *"),
+        Shape.RawPtr(_) => return w.ids("zeo_type_@", ty, 0, 0, 0),
         Shape.Function(_, _) => return w.ids("zt@", ty, 0, 0, 0),
         Shape.AllocError => return w.put("zdev_error"),
         Shape.IoError => return w.put("zdev_error"),
         Shape.TextError => return w.put("zdev_error"),
-        Shape.MemoryOwner(kind) => return w.put(match kind {
-            MemoryOwner.HeapAllocator => "zeo_heap_allocator",
-            MemoryOwner.FixedAllocator => "zeo_fixed_allocator",
-            MemoryOwner.Buffer => "zeo_buffer",
-            MemoryOwner.UninitBuffer => "zeo_buffer",
-            MemoryOwner.Arena => "zeo_arena",
-            MemoryOwner.Region => "zeo_region",
-            MemoryOwner.File => "zeo_file",
-            MemoryOwner.MappedFile => "zeo_mapped_file",
-            MemoryOwner.DynLib => "zeo_dynlib",
-            MemoryOwner.ExecBuffer => "zeo_exec_buffer",
-            MemoryOwner.VectorStorage(_) => "zdev_vector",
-            MemoryOwner.HashMap(_, _) => "zdev_map",
-        }),
+        Shape.MemoryOwner(kind) => return match kind {
+            MemoryOwner.HeapAllocator => w.put("zeo_heap_allocator"),
+            MemoryOwner.FixedAllocator => w.put("zeo_fixed_allocator"),
+            MemoryOwner.Buffer => w.put("zeo_buffer"),
+            MemoryOwner.UninitBuffer => w.put("zeo_buffer"),
+            MemoryOwner.Arena => w.put("zeo_arena"),
+            MemoryOwner.Region => w.put("zeo_region"),
+            MemoryOwner.File => w.put("zeo_file"),
+            MemoryOwner.MappedFile => w.put("zeo_mapped_file"),
+            MemoryOwner.DynLib => w.put("zeo_dynlib"),
+            MemoryOwner.ExecBuffer => w.put("zeo_exec_buffer"),
+            MemoryOwner.VectorStorage(_) => w.put("zdev_vector"),
+            MemoryOwner.OwnerStorage(_) => w.ids("zt@", ty, 0, 0, 0),
+            MemoryOwner.HashMap(_, _) => w.put("zdev_map"),
+        },
         Shape.Array(_, _) => {
         },
         Shape.Nominal(_, _) => {
@@ -198,6 +200,11 @@ fn c_forward(
             return c_forward(w, input, tree, state, rest, emitted);
         },
         Shape.Reference(_, inner) => return c_forward(w, input, tree, state, inner, emitted),
+        Shape.RawPtr(inner) => return c_forward(w, input, tree, state, inner, emitted),
+        Shape.MemoryOwner(kind) => match kind {
+            MemoryOwner.OwnerStorage(inner) => return c_forward(w, input, tree, state, inner, emitted),
+            _ => return Result.Ok(),
+        },
         Shape.Array(inner, _) => try c_forward(w, input, tree, state, inner, &mut *emitted),
         Shape.Optional(inner) => try c_forward(w, input, tree, state, inner, &mut *emitted),
         Shape.Result(ok, err) => {
@@ -297,6 +304,23 @@ fn c_define_type(
             return w.put("};\n");
         },
         Shape.Optional(inner) => return c_sum_layout(w, input, tree, state, ty, VOID, inner, emitted),
+        Shape.RawPtr(inner) => {
+            if c_transparent(input, tree, state, inner) {
+                try c_define_type(w, input, tree, state, inner, emitted);
+            }
+            try w.put("typedef ");
+            try c_type(w, input, tree, state, inner);
+            return w.ids(" *zeo_type_@;\n", ty, 0, 0, 0);
+        },
+        Shape.MemoryOwner(kind) => match kind {
+            MemoryOwner.OwnerStorage(inner) => {
+                try c_define_dependency(w, input, tree, state, inner, emitted);
+                try w.put("typedef ");
+                try c_type(w, input, tree, state, inner);
+                return w.ids(" zt@;\n", ty, 0, 0, 0);
+            },
+            _ => return Result.Ok(),
+        },
         Shape.Result(ok, err) => return c_sum_layout(w, input, tree, state, ty, ok, err, emitted),
         Shape.Nominal(_, _) => return c_nominal_layout(w, input, tree, state, ty, emitted),
         _ => return Result.Ok(),

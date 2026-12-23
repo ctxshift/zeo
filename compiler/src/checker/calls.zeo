@@ -875,6 +875,7 @@ fn contains_variable(state: &State, ty: usize, params: usize) -> bool {
         Shape.Nominal(_, args) => contains_variable(state, args, params),
         Shape.Reference(_, target) => contains_variable(state, target, params),
         Shape.Optional(item) => contains_variable(state, item, params),
+        Shape.RawPtr(item) => contains_variable(state, item, params),
         Shape.Result(ok, err) => contains_variable(state, ok, params) || contains_variable(state, err, params),
         Shape.Tuple(items) => contains_variable(state, items, params),
         Shape.Array(element, _) => contains_variable(state, element, params),
@@ -922,6 +923,10 @@ fn bind_inferred(
         },
         Shape.Reference(_, target) => match shape {
             Shape.Reference(_, inner) => try bind_inferred(s, tree, site, owner, target, inner, state),
+            _ => return Result.Err(at_node(s, tree, site, ProblemKind.Mismatch)),
+        },
+        Shape.RawPtr(target) => match shape {
+            Shape.RawPtr(inner) => try bind_inferred(s, tree, site, owner, target, inner, state),
             _ => return Result.Err(at_node(s, tree, site, ProblemKind.Mismatch)),
         },
         Shape.Nominal(declaration, args) => match shape {

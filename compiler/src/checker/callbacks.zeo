@@ -14,6 +14,7 @@ fn callback_scalar(
     return match state.shape(ty) {
         Shape.Bool => Result.Ok(true),
         Shape.RawPointer => Result.Ok(true),
+        Shape.RawPtr(_) => Result.Ok(true),
         Shape.Word(_) => Result.Ok(true),
         Shape.Float(_) => Result.Ok(true),
         Shape.Integer(_, bits) => Result.Ok(bits == 8 || bits == 16 || bits == 32 || bits == 64),

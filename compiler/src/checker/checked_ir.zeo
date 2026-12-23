@@ -100,6 +100,7 @@ fn checked_supported_type(state: &State, ty: usize) -> bool {
         Shape.Lease => true,
         Shape.LeaseMut => true,
         Shape.RawPointer => true,
+        Shape.RawPtr(_) => true,
         Shape.Function(_, _) => true,
         Shape.Nominal(_, _) => true,
         Shape.Tuple(_) => true,
@@ -642,6 +643,7 @@ fn lower_expression(
         parser.Kind.If => return lower_if(s, tree, node, cx, fact.ty, state),
         parser.Kind.Match => return lower_match(s, tree, node, cx, fact.ty, state),
         parser.Kind.Block => return lower_block(s, tree, node, cx, fact.ty, state),
+        parser.Kind.Unsafe => CheckedOperation.Unsafe(try lower_block(s, tree, first, cx, fact.ty, state)),
         parser.Kind.Call => { return lower_call(s, tree, node, fact.ty, cx, state); },
         parser.Kind.Unary => {
             const prefix = tree.node(node).span.start;
@@ -721,6 +723,7 @@ fn lower_expression(
                 Shape.Array(_, count) => CheckedOperation.Index(array, index, count),
                 Shape.Slice => CheckedOperation.SliceIndex(array, index),
                 Shape.SliceMut => CheckedOperation.SliceIndex(array, index),
+                Shape.RawPtr(_) => CheckedOperation.RawPtrIndex(array, index),
                 _ => return Result.Err(at_node(s, tree, node, ProblemKind.LoweringUnsupported)),
             }
         },

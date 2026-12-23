@@ -520,6 +520,37 @@ fn c_raw(
         try w.ids("zeo_raw_write_usize(zv@, zv@, zv@);\n", a, a + 1, a + 2, 0);
         return Result.Ok(CExpression.Void);
     }
+    if op == RawOperation.PtrWrite {
+        try w.ids("*zv@ = zv@;\n", a, a + 1, 0, 0);
+        return Result.Ok(CExpression.Void);
+    }
+    if op == RawOperation.BorrowRaw || op == RawOperation.BorrowRawMut || op == RawOperation.RefFromRaw || op == RawOperation.MutFromRaw {
+        const ptr = if op == RawOperation.RefFromRaw || op == RawOperation.MutFromRaw {
+            try w.ids("(void)zv@;\n", a, 0, 0, 0);
+            a + 1
+        } else {
+            a
+        };
+        const elem = match (*state).shape(node.ty) {
+            Shape.Reference(_, inner) => inner,
+            _ => return Result.Err(checked_invariant()),
+        };
+        if c_index_checks(input) {
+            try w.ids("zdev_require(zv@ != NULL, \"null pointer for checked reference\", ", ptr, 0, 0, 0);
+            try c_site(w, input, tree, state, node);
+            try w.put(");\n");
+            try w.ids("zdev_require(((uintptr_t)zv@ % _Alignof(", ptr, 0, 0, 0);
+            try c_type(w, input, tree, state, elem);
+            try w.put(")) == 0, \"misaligned pointer for checked reference\", ");
+            try c_site(w, input, tree, state, node);
+            try w.put(");\n");
+        }
+        const result = try c_temp(w, input, tree, state, node.ty);
+        try w.put(" = (");
+        try c_type(w, input, tree, state, node.ty);
+        try w.ids(")zv@;\n", ptr, 0, 0, 0);
+        return Result.Ok(CExpression.Value(result));
+    }
     if op == RawOperation.SliceFromRaw {
         try w.ids("(void)zv@;\n", a, 0, 0, 0);
         try w.ids("#if ZDEV_CHECKS\nif (zv@) { zdev_require(zv@ != NULL, \"null data for non-empty slice\", ", a + 2, a + 1, 0, 0);
@@ -536,6 +567,11 @@ fn c_raw(
         RawOperation.WriteU32 => return Result.Err(checked_invariant()),
         RawOperation.WriteU64 => return Result.Err(checked_invariant()),
         RawOperation.WriteUsize => return Result.Err(checked_invariant()),
+        RawOperation.PtrWrite => return Result.Err(checked_invariant()),
+        RawOperation.BorrowRaw => return Result.Err(checked_invariant()),
+        RawOperation.BorrowRawMut => return Result.Err(checked_invariant()),
+        RawOperation.RefFromRaw => return Result.Err(checked_invariant()),
+        RawOperation.MutFromRaw => return Result.Err(checked_invariant()),
         RawOperation.SliceFromRaw => return Result.Err(checked_invariant()),
         RawOperation.Address => try w.ids(" = (uintptr_t)zv@;\n", a, 0, 0, 0),
         RawOperation.FromAddr => try w.ids(" = (uint8_t *)(uintptr_t)zv@;\n", a, 0, 0, 0),
@@ -553,6 +589,37 @@ fn c_raw(
         RawOperation.ReadUsize => try w.ids(" = zeo_raw_read_usize(zv@, zv@);\n", a, a + 1, 0, 0),
         RawOperation.Lease => try w.ids(" = {0}; (void)zv@;\n", a, 0, 0, 0),
         RawOperation.LeaseMut => try w.ids(" = {0}; (void)zv@;\n", a, 0, 0, 0),
+        RawOperation.PtrNull => try w.put(" = NULL;\n"),
+        RawOperation.PtrIsNull => try w.ids(" = zv@ == NULL;\n", a, 0, 0, 0),
+        RawOperation.PtrFromAddr => {
+            try w.put(" = (");
+            try c_type(w, input, tree, state, node.ty);
+            try w.ids(")(uintptr_t)zv@;\n", a, 0, 0, 0);
+        },
+        RawOperation.PtrAddr => try w.ids(" = (uintptr_t)zv@;\n", a, 0, 0, 0),
+        RawOperation.PtrRead => try w.ids(" = (*zv@);\n", a, 0, 0, 0),
+        RawOperation.PtrOffset => try w.ids(" = (zv@ + zv@);\n", a, a + 1, 0, 0),
+        RawOperation.PtrCast => {
+            try w.put(" = (");
+            try c_type(w, input, tree, state, node.ty);
+            try w.ids(")zv@;\n", a, 0, 0, 0);
+        },
+        RawOperation.PtrFromRaw => {
+            try w.put(" = (");
+            try c_type(w, input, tree, state, node.ty);
+            try w.ids(")zv@;\n", a, 0, 0, 0);
+        },
+        RawOperation.PtrToRaw => try w.ids(" = (uint8_t *)(void *)zv@;\n", a, 0, 0, 0),
+        RawOperation.SliceAsRawPtr => {
+            try w.put(" = (");
+            try c_type(w, input, tree, state, node.ty);
+            try w.ids(")zv@.data;\n", a, 0, 0, 0);
+        },
+        RawOperation.SliceMutAsRawPtr => {
+            try w.put(" = (");
+            try c_type(w, input, tree, state, node.ty);
+            try w.ids(")zv@->data;\n", a, 0, 0, 0);
+        },
         RawOperation.Callback(function) => {
             try w.put(" = &");
             try c_symbol(w, input, tree, state, try c_find_function(input, tree, state, function, END));
@@ -580,6 +647,33 @@ fn c_vector(
     const a = operands.1;
     const b = a + 1;
     match op {
+        VectorOperation.RegionStorage => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            return Result.Ok(CExpression.Value(result));
+        },
+        VectorOperation.Fixed => {
+            const first_arg = try c_node(input, tree, state, c_optional(args.first));
+            const count: usize = match (*state).shape(first_arg.ty) {
+                Shape.Reference(_, arr) => match (*state).shape(arr) {
+                    Shape.Array(_, n) => n,
+                    _ => return Result.Err(checked_invariant()),
+                },
+                _ => return Result.Err(checked_invariant()),
+            };
+            const result = try c_temp(w, input, tree, state, node.ty);
+            if count == 0 {
+                try w.put(" = {NULL, 0, 0, false};\n");
+            } else {
+                try w.ids(" = {(uint8_t *)(void *)zv@->items, @, 0, false};\n", a, count, 0, 0);
+            }
+            return Result.Ok(CExpression.Value(result));
+        },
+        VectorOperation.CopyToRaw => {
+            try w.ids("if (zv@->length) memcpy(zv@, zv@->data, zv@->length * sizeof(", a, b, a, a);
+            try c_type(w, input, tree, state, element);
+            try w.put("));\n");
+            return Result.Ok(CExpression.Void);
+        },
         VectorOperation.End => {
             try w.ids(
                 "zdev_require(zv@.length == 0, \"vector storage still owns values\", ",

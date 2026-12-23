@@ -732,9 +732,20 @@ fn flow_place(
     };
     var cursor = place;
     var current = version;
+    var raw_index_root = NO_NODE;
     while cursor != root {
         const base = ungroup(s, tree, first_child(s, tree, cursor));
         if node_kind(s, tree, cursor) == parser.Kind.Index {
+            const indexed_ty = base_type(&*state, flow_info(&*state, (*flow).floor, base, FlowFactKind.Typed).ty);
+            match state.shape(indexed_ty) {
+                Shape.RawPtr(_) => {
+                    if !cx.unsafe_block {
+                        return Result.Err(flow_token(s, tree, cursor, ProblemKind.RawUnsafe));
+                    }
+                    raw_index_root = base;
+                },
+                _ => {},
+            }
             const index = try flow_expression(s, tree, cursor - 1, FlowUse.Value, cx, current, flow, state);
             current = index.version;
         }
@@ -743,8 +754,48 @@ fn flow_place(
         }
         cursor = base;
     }
+    if raw_index_root != NO_NODE && kind != parser.Kind.Dereference {
+        const parent = try flow_expression(s, tree, raw_index_root, FlowUse.Read, cx, current, flow, state);
+        if use_as == FlowUse.Shared || use_as == FlowUse.Exclusive {
+            const raw_loan = try flow_loan(
+                flow,
+                FlowLoan.Place(
+                    FlowPath { root: FlowRoot.Local(place), field: NO_NODE, projection: NO_NODE, region_slot: NO_NODE },
+                    use_as == FlowUse.Exclusive,
+                    0,
+                    cx.scope,
+                ),
+            );
+            return Result.Ok(FlowValue { version: parent.version, loan: raw_loan, stop: FlowStop.None });
+        }
+        return Result.Ok(FlowValue { version: parent.version, loan: 0, stop: FlowStop.None });
+    }
     if kind == parser.Kind.Dereference {
         const holder = ungroup(s, tree, first_child(s, tree, root));
+        const holder_ty = flow_info(&*state, (*flow).floor, holder, FlowFactKind.Typed).ty;
+        const raw_deref = match state.shape(holder_ty) {
+            Shape.RawPtr(_) => true,
+            _ => false,
+        };
+        if raw_deref {
+            if !cx.unsafe_block {
+                return Result.Err(flow_token(s, tree, site, ProblemKind.RawUnsafe));
+            }
+            const parent = try flow_expression(s, tree, holder, FlowUse.Read, cx, current, flow, state);
+            if use_as == FlowUse.Shared || use_as == FlowUse.Exclusive {
+                const raw_loan = try flow_loan(
+                    flow,
+                    FlowLoan.Place(
+                        FlowPath { root: FlowRoot.Local(place), field: NO_NODE, projection: NO_NODE, region_slot: NO_NODE },
+                        use_as == FlowUse.Exclusive,
+                        0,
+                        cx.scope,
+                    ),
+                );
+                return Result.Ok(FlowValue { version: parent.version, loan: raw_loan, stop: FlowStop.None });
+            }
+            return Result.Ok(FlowValue { version: parent.version, loan: 0, stop: FlowStop.None });
+        }
         const parent = try flow_expression(s, tree, holder, FlowUse.Read, cx, current, flow, state);
         if noncopy {
             if use_as == FlowUse.Move {
@@ -1197,6 +1248,31 @@ fn flow_project_place(
     }
     const ty = flow_info(state, (*flow).floor, base, FlowFactKind.Typed).ty;
     return flow_project_member(s, tree, place, ty, parent, flow, state);
+}
+
+fn flow_opaque_loan(flow: &mut Flow, loan: usize) -> Result<usize, Problem> {
+    if loan == 0 {
+        return Result.Ok(0);
+    }
+    return match flow_entry_loan(&(*flow).loans, loan) {
+        FlowLoan.None => Result.Ok(0),
+        FlowLoan.Place(path, exclusive, id, scope) => flow_loan(
+            flow,
+            FlowLoan.Place(
+                FlowPath { root: path.root, field: NO_NODE, projection: NO_NODE, region_slot: NO_NODE },
+                exclusive,
+                id,
+                scope,
+            ),
+        ),
+        FlowLoan.Join(left, right) => {
+            const a = try flow_opaque_loan(flow, left);
+            const b = try flow_opaque_loan(flow, right);
+            flow_union(flow, a, b)
+        },
+        FlowLoan.Aggregate(inner) => flow_opaque_loan(flow, inner),
+        FlowLoan.Slot(_, inner) => flow_opaque_loan(flow, inner),
+    };
 }
 
 fn flow_nested_referent_loans(

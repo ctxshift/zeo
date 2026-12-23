@@ -132,6 +132,7 @@ fn c_type_uses_pointer_width(state: &State, ty: usize) -> bool {
         Shape.LeaseMut => false,
         Shape.MemoryOwner(_) => true,
         Shape.RawPointer => true,
+        Shape.RawPtr(_) => true,
         Shape.Reference(_, _) => true,
         Shape.Array(element, _) => c_type_uses_pointer_width(state, element),
         Shape.Tuple(items) => c_type_uses_pointer_width(state, items),

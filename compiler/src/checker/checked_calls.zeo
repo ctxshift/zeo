@@ -148,7 +148,7 @@ fn lower_call(
                 const operands = match operation {
                     RawOperation.Callback(_) => checked_empty(),
                     RawOperation.CallbackNull => checked_empty(),
-                    _ => try lower_operands(s, tree, node, first, cx, parameters, state),
+                    _ => try lower_operands(s, tree, node, raw_operands(s, tree, node, first, operation), cx, parameters, state),
                 };
                 return checked_add(
                     state,
@@ -178,7 +178,9 @@ fn lower_call(
                 );
             },
             FlowEntry.CheckedVector(operation, element) => {
-                const argument = if operation == VectorOperation.Heap && child_count(s, tree, node, first) == 3 {
+                const argument = if operation == VectorOperation.RegionStorage {
+                    next_child(s, tree, node, first)
+                } else if operation == VectorOperation.Heap && child_count(s, tree, node, first) == 3 {
                     next_child(s, tree, node, first)
                 } else {
                     first

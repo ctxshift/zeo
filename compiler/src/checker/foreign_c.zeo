@@ -104,6 +104,7 @@ fn c_value(
         Shape.Word(_) => Result.Ok(true),
         Shape.Float(_) => Result.Ok(true),
         Shape.RawPointer => Result.Ok(true),
+        Shape.RawPtr(_) => Result.Ok(true),
         Shape.Function(_, _) => Result.Ok(true),
         Shape.Integer(_, bits) => Result.Ok(bits == 8 || bits == 16 || bits == 32 || bits == 64),
         Shape.Array(element, count) => {
@@ -203,8 +204,40 @@ fn raw_operation(name: Text) -> RawOperation {
     if same(name, "lease") { return RawOperation.Lease; }
     if same(name, "lease_mut") { return RawOperation.LeaseMut; }
     if same(name, "slice_from_raw") { return RawOperation.SliceFromRaw; }
+    if same(name, "raw_ptr_null") { return RawOperation.PtrNull; }
+    if same(name, "raw_ptr_is_null") { return RawOperation.PtrIsNull; }
+    if same(name, "raw_ptr_from_addr") { return RawOperation.PtrFromAddr; }
+    if same(name, "raw_ptr_addr") { return RawOperation.PtrAddr; }
+    if same(name, "raw_ptr_read") { return RawOperation.PtrRead; }
+    if same(name, "raw_ptr_write") { return RawOperation.PtrWrite; }
+    if same(name, "raw_ptr_offset") { return RawOperation.PtrOffset; }
+    if same(name, "raw_ptr_cast") { return RawOperation.PtrCast; }
+    if same(name, "raw_ptr_to_raw") { return RawOperation.PtrToRaw; }
+    if same(name, "raw_ptr_from_raw") { return RawOperation.PtrFromRaw; }
+    if same(name, "slice_as_raw_ptr") { return RawOperation.SliceAsRawPtr; }
+    if same(name, "slice_mut_as_raw_ptr") { return RawOperation.SliceMutAsRawPtr; }
+    if same(name, "borrow_raw") { return RawOperation.BorrowRaw; }
+    if same(name, "borrow_raw_mut") { return RawOperation.BorrowRawMut; }
+    if same(name, "ref_from_raw") { return RawOperation.RefFromRaw; }
+    if same(name, "mut_from_raw") { return RawOperation.MutFromRaw; }
     if same(name, "raw") { return RawOperation.Buffer; }
     return RawOperation.None;
+}
+
+fn raw_operands(s: Text, tree: &parser.Tree, node: usize, first: usize, op: RawOperation) -> usize {
+    if op == RawOperation.PtrNull || op == RawOperation.PtrFromAddr || op == RawOperation.PtrCast
+        || op == RawOperation.PtrFromRaw || op == RawOperation.SliceAsRawPtr || op == RawOperation.SliceMutAsRawPtr {
+        return next_child(s, tree, node, first);
+    }
+    return first;
+}
+
+fn resolve_type_arg(s: Text, tree: &parser.Tree, owner: usize, arg: usize, state: &mut State) -> Result<usize, Problem> {
+    const item = ungroup(s, tree, arg);
+    if node_kind(s, tree, item) == parser.Kind.Name {
+        return named_type(s, tree, owner, item, node_text(s, tree, item), state);
+    }
+    return resolve_type(s, tree, owner, item, state);
 }
 
 fn raw_call(
@@ -241,7 +274,11 @@ fn raw_call(
     const arity: usize = if op == RawOperation.Copy || op == RawOperation.Write || op == RawOperation.WriteU32
         || op == RawOperation.WriteU64 || op == RawOperation.WriteUsize || op == RawOperation.SliceFromRaw {
         3
-    } else if op == RawOperation.Read || op == RawOperation.ReadU32 || op == RawOperation.ReadU64 || op == RawOperation.ReadUsize {
+    } else if op == RawOperation.Read || op == RawOperation.ReadU32 || op == RawOperation.ReadU64 || op == RawOperation.ReadUsize
+        || op == RawOperation.PtrFromAddr || op == RawOperation.PtrWrite || op == RawOperation.PtrOffset
+        || op == RawOperation.PtrCast || op == RawOperation.PtrFromRaw
+        || op == RawOperation.SliceAsRawPtr || op == RawOperation.SliceMutAsRawPtr
+        || op == RawOperation.RefFromRaw || op == RawOperation.MutFromRaw {
         2
     } else if op == RawOperation.Null {
         0
@@ -252,11 +289,102 @@ fn raw_call(
         return Result.Err(at_anchor(s, tree, node, ProblemKind.MemoryArity));
     }
     const word = try state.intern(Shape.Word(false));
+    const isize_ty = try state.intern(Shape.Word(true));
     const raw_ptr = try state.intern(Shape.RawPointer);
     var result_ty = raw_ptr;
     var signature_params = END;
     if op == RawOperation.FromAddr {
         try expression(s, tree, cx, operand, word, state);
+    } else if op == RawOperation.PtrNull {
+        const element = try resolve_type_arg(s, tree, cx.owner, operand, state);
+        result_ty = try state.intern(Shape.RawPtr(element));
+    } else if op == RawOperation.PtrFromAddr {
+        const element = try resolve_type_arg(s, tree, cx.owner, operand, state);
+        try expression(s, tree, cx, next_child(s, tree, node, operand), word, state);
+        result_ty = try state.intern(Shape.RawPtr(element));
+    } else if op == RawOperation.PtrCast {
+        const target = try resolve_type_arg(s, tree, cx.owner, operand, state);
+        const ptr_ty = try expression(s, tree, cx, next_child(s, tree, node, operand), END, state);
+        match state.shape(ptr_ty) {
+            Shape.RawPtr(_) => {},
+            _ => return Result.Err(at_node(s, tree, head, ProblemKind.RawPointerRequired)),
+        }
+        result_ty = try state.intern(Shape.RawPtr(target));
+    } else if op == RawOperation.PtrFromRaw {
+        const element = try resolve_type_arg(s, tree, cx.owner, operand, state);
+        const ptr_ty = try expression(s, tree, cx, next_child(s, tree, node, operand), END, state);
+        if state.shape(ptr_ty) != Shape.RawPointer {
+            return Result.Err(at_node(s, tree, head, ProblemKind.RawPointerRequired));
+        }
+        result_ty = try state.intern(Shape.RawPtr(element));
+    } else if op == RawOperation.SliceAsRawPtr {
+        const element = try resolve_type_arg(s, tree, cx.owner, operand, state);
+        const slice_ty = try expression(s, tree, cx, next_child(s, tree, node, operand), END, state);
+        if state.shape(slice_ty) != Shape.Slice {
+            return Result.Err(at_node(s, tree, head, ProblemKind.RawSlice));
+        }
+        result_ty = try state.intern(Shape.RawPtr(element));
+    } else if op == RawOperation.SliceMutAsRawPtr {
+        const element = try resolve_type_arg(s, tree, cx.owner, operand, state);
+        const slice_ty = try expression(s, tree, cx, next_child(s, tree, node, operand), END, state);
+        const slice_mut = try state.intern(Shape.SliceMut);
+        const expected_ref = try state.intern(Shape.Reference(true, slice_mut));
+        if slice_ty != expected_ref {
+            return Result.Err(at_node(s, tree, head, ProblemKind.RawSliceRef));
+        }
+        result_ty = try state.intern(Shape.RawPtr(element));
+    } else if op == RawOperation.PtrIsNull || op == RawOperation.PtrAddr || op == RawOperation.PtrToRaw
+        || op == RawOperation.PtrRead || op == RawOperation.PtrWrite || op == RawOperation.PtrOffset
+        || op == RawOperation.BorrowRaw || op == RawOperation.BorrowRawMut {
+        const ptr_ty = try expression(s, tree, cx, operand, END, state);
+        const element = match state.shape(ptr_ty) {
+            Shape.RawPtr(inner) => inner,
+            _ => return Result.Err(at_node(s, tree, head, ProblemKind.RawPointerRequired)),
+        };
+        if op == RawOperation.PtrIsNull {
+            result_ty = BOOL;
+        } else if op == RawOperation.PtrAddr {
+            result_ty = word;
+        } else if op == RawOperation.PtrToRaw {
+            result_ty = raw_ptr;
+        } else if op == RawOperation.PtrRead {
+            if requires_transfer(s, tree, &*state, element) || try derive_payload_owns(s, tree, tree.len() - 1, element, state) || try flow_property(s, tree, element, FlowProperty.Borrow, 0, state) || try flow_property(s, tree, element, FlowProperty.Pending, 0, state) {
+                return Result.Err(at_node(s, tree, head, ProblemKind.CopyBound));
+            }
+            result_ty = element;
+        } else if op == RawOperation.PtrWrite {
+            if requires_transfer(s, tree, &*state, element) || try derive_payload_owns(s, tree, tree.len() - 1, element, state) || try flow_property(s, tree, element, FlowProperty.Borrow, 0, state) || try flow_property(s, tree, element, FlowProperty.Pending, 0, state) {
+                return Result.Err(at_node(s, tree, head, ProblemKind.CopyBound));
+            }
+            try expression(s, tree, cx, next_child(s, tree, node, operand), element, state);
+            result_ty = VOID;
+        } else if op == RawOperation.PtrOffset {
+            try expression(s, tree, cx, next_child(s, tree, node, operand), isize_ty, state);
+            result_ty = ptr_ty;
+        } else {
+            const mutable = op == RawOperation.BorrowRawMut;
+            result_ty = try state.intern(Shape.Reference(mutable, element));
+        }
+    } else if op == RawOperation.RefFromRaw || op == RawOperation.MutFromRaw {
+        const mutable = op == RawOperation.MutFromRaw;
+        const lease_actual = try expression(s, tree, cx, operand, END, state);
+        const want = if mutable { Shape.LeaseMut } else { Shape.Lease };
+        const wrong = if mutable { Shape.Lease } else { Shape.LeaseMut };
+        const lease_shape = state.shape(lease_actual);
+        if lease_shape == wrong {
+            return Result.Err(at_node(s, tree, operand, if mutable { ProblemKind.ExpectedLeaseMut } else { ProblemKind.ExpectedLease }));
+        }
+        if lease_shape != want {
+            return Result.Err(at_node(s, tree, operand, if mutable { ProblemKind.ExpectedLeaseMut } else { ProblemKind.ExpectedLease }));
+        }
+        const ptr_ty = try expression(s, tree, cx, next_child(s, tree, node, operand), END, state);
+        const element = match state.shape(ptr_ty) {
+            Shape.RawPtr(inner) => inner,
+            _ => return Result.Err(at_node(s, tree, head, ProblemKind.RawPointerRequired)),
+        };
+        result_ty = try state.intern(Shape.Reference(mutable, element));
+        const tail = try state.intern(Shape.Pair(ptr_ty, END));
+        signature_params = try state.intern(Shape.Pair(lease_actual, tail));
     } else if op == RawOperation.Lease || op == RawOperation.LeaseMut {
         const mutable = op == RawOperation.LeaseMut;
         const value = try expression(s, tree, cx, operand, END, state);

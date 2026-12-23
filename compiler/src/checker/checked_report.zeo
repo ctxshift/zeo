@@ -740,6 +740,9 @@ fn write_checked_operation(
                     VectorOperation.Clear => "Clear",
                     VectorOperation.Get => "Get",
                     VectorOperation.GetMut => "GetMut",
+                    VectorOperation.RegionStorage => "RegionStorage",
+                    VectorOperation.Fixed => "Fixed",
+                    VectorOperation.CopyToRaw => "CopyToRaw",
                 },
             );
             try add(buffer, "\t");
@@ -784,6 +787,22 @@ fn write_checked_operation(
                     RawOperation.Lease => "lease",
                     RawOperation.LeaseMut => "lease-mut",
                     RawOperation.SliceFromRaw => "slice-from-raw",
+                    RawOperation.PtrNull => "raw-ptr-null",
+                    RawOperation.PtrIsNull => "raw-ptr-is-null",
+                    RawOperation.PtrFromAddr => "raw-ptr-from-addr",
+                    RawOperation.PtrAddr => "raw-ptr-addr",
+                    RawOperation.PtrRead => "raw-ptr-read",
+                    RawOperation.PtrWrite => "raw-ptr-write",
+                    RawOperation.PtrOffset => "raw-ptr-offset",
+                    RawOperation.PtrCast => "raw-ptr-cast",
+                    RawOperation.PtrToRaw => "raw-ptr-to-raw",
+                    RawOperation.PtrFromRaw => "raw-ptr-from-raw",
+                    RawOperation.SliceAsRawPtr => "slice-as-raw-ptr",
+                    RawOperation.SliceMutAsRawPtr => "slice-mut-as-raw-ptr",
+                    RawOperation.BorrowRaw => "borrow-raw",
+                    RawOperation.BorrowRawMut => "borrow-raw-mut",
+                    RawOperation.RefFromRaw => "ref-from-raw",
+                    RawOperation.MutFromRaw => "mut-from-raw",
                     RawOperation.Callback(_) => "c-callback",
                     RawOperation.CallbackNull => "c-callback-null",
                 },
@@ -843,6 +862,11 @@ fn write_checked_operation(
         CheckedOperation.SliceIndex(slice, index) => {
             try add(buffer, "\tslice-index");
             try checked_column(buffer, slice);
+            try checked_column(buffer, index);
+        },
+        CheckedOperation.RawPtrIndex(ptr, index) => {
+            try add(buffer, "\traw-ptr-index");
+            try checked_column(buffer, ptr);
             try checked_column(buffer, index);
         },
         CheckedOperation.Borrow(value) => {

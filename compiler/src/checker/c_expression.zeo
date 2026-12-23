@@ -117,6 +117,7 @@ fn c_expression(
         CheckedOperation.Dereference(_) => return c_load(w, input, tree, state, index, node.ty),
         CheckedOperation.Index(_, _, _) => return c_load(w, input, tree, state, index, node.ty),
         CheckedOperation.SliceIndex(_, _) => return c_load(w, input, tree, state, index, node.ty),
+        CheckedOperation.RawPtrIndex(_, _) => return c_load(w, input, tree, state, index, node.ty),
         CheckedOperation.Unary(op, item) => {
             const value = match try c_operand(w, input, tree, state, item) {
                 Option.Some(temporary) => temporary,
@@ -302,11 +303,33 @@ fn c_place(
             try w.ids("uint8_t *zp@ = (uint8_t *)(void *)zv@;\n", result, ptr, 0, 0);
         },
         CheckedOperation.Field(base, field) => {
+            const base_item = try c_node(input, tree, state, base);
+            match base_item.operation {
+                CheckedOperation.Dereference(inner) => {
+                    const inner_item = try c_node(input, tree, state, inner);
+                    match (*state).shape(inner_item.ty) {
+                        Shape.RawPtr(_) => {
+                            const ptr = match try c_operand(w, input, tree, state, inner) {
+                                Option.Some(temporary) => temporary,
+                                Option.None => return Result.Ok(Option.None()),
+                            };
+                            if c_transparent(input, tree, state, base_item.ty) {
+                                try w.ids("uint8_t *zp@ = (uint8_t *)(void *)zv@;\n", result, ptr, 0, 0);
+                            } else {
+                                try w.ids("uint8_t *zp@ = (uint8_t *)(void *)&((zv@)->f@);\n", result, ptr, field, 0);
+                            }
+                            return Result.Ok(Option.Some(result));
+                        },
+                        _ => {},
+                    }
+                },
+                _ => {},
+            }
             const ptr = match try c_place(w, input, tree, state, base) {
                 Option.Some(temporary) => temporary,
                 Option.None => return Result.Ok(Option.None()),
             };
-            const ty = (try c_node(input, tree, state, base)).ty;
+            const ty = base_item.ty;
             try w.ids("uint8_t *zp@ = zp@", result, ptr, 0, 0);
             if !c_transparent(input, tree, state, ty) {
                 try w.put(" + offsetof(");
@@ -368,6 +391,17 @@ fn c_place(
             );
             try w.put(word);
             try w.put(";\n");
+        },
+        CheckedOperation.RawPtrIndex(base, at) => {
+            const ptr = match try c_operand(w, input, tree, state, base) {
+                Option.Some(temporary) => temporary,
+                Option.None => return Result.Ok(Option.None()),
+            };
+            const subscript = match try c_operand(w, input, tree, state, at) {
+                Option.Some(temporary) => temporary,
+                Option.None => return Result.Ok(Option.None()),
+            };
+            try w.ids("uint8_t *zp@ = (uint8_t *)(void *)(zv@ + zv@);\n", result, ptr, subscript, 0);
         },
         _ => {
             const value = match try c_operand(w, input, tree, state, index) {

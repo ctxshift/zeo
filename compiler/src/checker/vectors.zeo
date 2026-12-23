@@ -36,6 +36,12 @@ fn storage_call(
         VectorOperation.Get
     } else if same(path, "storage.get_mut") {
         VectorOperation.GetMut
+    } else if same(path, "region.storage") {
+        VectorOperation.RegionStorage
+    } else if same(path, "storage.fixed") {
+        VectorOperation.Fixed
+    } else if same(path, "storage.copy_to_raw") {
+        VectorOperation.CopyToRaw
     } else {
         return Result.Ok(END);
     };
@@ -52,6 +58,41 @@ fn storage_call(
     const first = next_child(s, tree, node, first_child(s, tree, node));
     const second = next_child(s, tree, node, first);
     const actual = child_count(s, tree, node, first);
+    if operation == VectorOperation.RegionStorage {
+        if actual != 1 {
+            return Result.Err(at_node(s, tree, head, ProblemKind.Call));
+        }
+        const element = try resolve_type_arg(s, tree, cx.owner, first, state);
+        const ty = try state.intern(Shape.MemoryOwner(MemoryOwner.OwnerStorage(element)));
+        try typed_builtin_call(node, head, ty, FlowEntry.CheckedVector(VectorOperation.RegionStorage, element), state);
+        return Result.Ok(ty);
+    }
+    if operation == VectorOperation.Fixed {
+        if actual != 1 {
+            return Result.Err(at_node(s, tree, head, ProblemKind.Call));
+        }
+        const backing = try expression(s, tree, cx, first, END, state);
+        const array = match state.shape(backing) {
+            Shape.Reference(exclusive, target) if exclusive => target,
+            _ => return Result.Err(at_node(s, tree, head, ProblemKind.Call)),
+        };
+        const element = match state.shape(array) {
+            Shape.Array(slot, _) => match state.shape(slot) {
+                Shape.MemoryOwner(owner) => match owner {
+                    MemoryOwner.OwnerStorage(inner) => inner,
+                    _ => return Result.Err(at_node(s, tree, head, ProblemKind.Call)),
+                },
+                _ => return Result.Err(at_node(s, tree, head, ProblemKind.Call)),
+            },
+            _ => return Result.Err(at_node(s, tree, head, ProblemKind.Call)),
+        };
+        const storage = try state.intern(Shape.MemoryOwner(MemoryOwner.VectorStorage(element)));
+        const params = try state.intern(Shape.Pair(backing, END));
+        const signature = try state.intern(Shape.Function(params, storage));
+        try typed_builtin_call(node, head, storage, FlowEntry.CheckedVector(VectorOperation.Fixed, element), state);
+        try state.row(RowKind.Signature, node, head, signature);
+        return Result.Ok(storage);
+    }
     if operation == VectorOperation.Heap {
         return storage_heap(s, tree, cx, node, head, first, actual, expected, state);
     }
@@ -60,6 +101,7 @@ fn storage_call(
         VectorOperation.Push => 2,
         VectorOperation.Get => 2,
         VectorOperation.GetMut => 2,
+        VectorOperation.CopyToRaw => 2,
         _ => 1,
     };
     if actual != arity {
@@ -70,12 +112,18 @@ fn storage_call(
     const storage = match state.shape(vector) {
         Shape.Reference(exclusive, target) => {
             if operation == VectorOperation.End || (mutable && !exclusive) {
+                if operation == VectorOperation.Clear {
+                    return Result.Err(at_node(s, tree, head, ProblemKind.VectorMutableReceiver));
+                }
                 return Result.Err(at_node(s, tree, first, ProblemKind.Call));
             }
             target
         },
         _ => {
             if operation != VectorOperation.End {
+                if operation == VectorOperation.Clear {
+                    return Result.Err(at_node(s, tree, head, ProblemKind.VectorMutableReceiver));
+                }
                 return Result.Err(at_node(s, tree, first, ProblemKind.Call));
             }
             vector
@@ -90,6 +138,8 @@ fn storage_call(
         END
     } else if operation == VectorOperation.Push {
         item
+    } else if operation == VectorOperation.CopyToRaw {
+        try state.intern(Shape.RawPtr(item))
     } else {
         word
     };
@@ -98,6 +148,14 @@ fn storage_call(
     }
     const ty = match operation {
         VectorOperation.Heap => return Result.Err(at_node(s, tree, head, ProblemKind.Call)),
+        VectorOperation.RegionStorage => return Result.Err(at_node(s, tree, head, ProblemKind.Call)),
+        VectorOperation.Fixed => return Result.Err(at_node(s, tree, head, ProblemKind.Call)),
+        VectorOperation.CopyToRaw => {
+            if requires_transfer(s, tree, &*state, item) || try derive_payload_owns(s, tree, tree.len() - 1, item, state) || try flow_property(s, tree, item, FlowProperty.Borrow, 0, state) || try flow_property(s, tree, item, FlowProperty.Pending, 0, state) {
+                return Result.Err(at_node(s, tree, head, ProblemKind.CopyBound));
+            }
+            VOID
+        },
         VectorOperation.End => VOID,
         VectorOperation.Len => word,
         VectorOperation.Capacity => word,
@@ -109,7 +167,7 @@ fn storage_call(
         VectorOperation.Pop => try state.intern(Shape.Optional(item)),
         VectorOperation.Clear => {
             if try derive_payload_owns(s, tree, tree.len() - 1, item, state) || try flow_property(s, tree, item, FlowProperty.Pending, 0, state) {
-                return Result.Err(at_node(s, tree, head, ProblemKind.Unsupported));
+                return Result.Err(at_node(s, tree, head, ProblemKind.VectorClearResource));
             }
             VOID
         },

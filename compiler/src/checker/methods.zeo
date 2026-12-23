@@ -1169,6 +1169,8 @@ fn signature_type_key(ty: usize, state: &mut State) -> Result<usize, Problem> {
         },
         Shape.RawPointer => {
         },
+        Shape.RawPtr(_) => {
+        },
         Shape.MemoryOwner(_) => {
         },
         Shape.Slice => {

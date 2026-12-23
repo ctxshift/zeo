@@ -256,6 +256,9 @@ impl Parser {
         } else if self.at("match") {
             try self.match_form(Kind.Match);
             return Result.Ok(Kind.Match);
+        } else if self.eat("unsafe") {
+            try self.block(BlockMode.Value);
+            Kind.Unsafe
         } else if self.at("closure") && !self.followed_by(".") {
             self.take();
             try self.expect(Expected.OpenBracket);

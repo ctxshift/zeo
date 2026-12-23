@@ -248,6 +248,7 @@ fn require_storable_elements(
             Shape.TextError => break,
             Shape.AllocError => break,
             Shape.RawPointer => break,
+            Shape.RawPtr(_) => break,
             Shape.MemoryOwner(_) => break,
             Shape.Slice => break,
             Shape.SliceMut => break,
@@ -407,7 +408,7 @@ fn resolve_type_shape_with(
                 return capability_type(s, tree, owner, node, arguments, name, resolution, state);
             }
             const callback = unshadowed && same(name, "Callback");
-            const builtin = callback || (unshadowed && (same(name, "Option") || same(name, "Result")));
+            const builtin = callback || (unshadowed && (same(name, "Option") || same(name, "Result") || same(name, "RawPtr")));
             if expanding_resolution(resolution) && !builtin {
                 const site = first_child(s, tree, node);
                 if declaration == tree.len() - 1 && !has_external_types(s, tree) {
@@ -420,7 +421,7 @@ fn resolve_type_shape_with(
                 // before resolving its arguments. Templates run bounds first.
                 if builtin {
                     const count = child_count(s, tree, arguments, first_child(s, tree, arguments));
-                    const expected: usize = if same(name, "Option") {
+                    const expected: usize = if same(name, "Option") || same(name, "RawPtr") {
                         1
                     } else {
                         2
@@ -615,6 +616,9 @@ fn builtin_type(
                 }
                 return state.intern(Shape.Optional(first));
             }
+            if same(name, "RawPtr") && rest == END {
+                return state.intern(Shape.RawPtr(first));
+            }
             match state.shape(rest) {
                 Shape.Pair(second, tail) => {
                     if same(name, "Result") && tail == END {
@@ -644,6 +648,8 @@ fn builtin_type(
                 Shape.AllocError => {
                 },
                 Shape.RawPointer => {
+                },
+                Shape.RawPtr(_) => {
                 },
                 Shape.MemoryOwner(_) => {
                 },
@@ -710,6 +716,8 @@ fn builtin_type(
         Shape.AllocError => {
         },
         Shape.RawPointer => {
+        },
+        Shape.RawPtr(_) => {
         },
         Shape.MemoryOwner(_) => {
         },
@@ -1011,6 +1019,7 @@ fn reverse_type_list(
             Shape.TextError => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.AllocError => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.RawPointer => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
+            Shape.RawPtr(_) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.MemoryOwner(_) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.Slice => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.SliceMut => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
@@ -1206,6 +1215,8 @@ fn bind_arguments(
                 },
                 Shape.RawPointer => {
                 },
+                Shape.RawPtr(_) => {
+                },
                 Shape.MemoryOwner(_) => {
                 },
                 Shape.Slice => {
@@ -1308,6 +1319,7 @@ fn integer_limit(state: &State, ty: usize, negative: bool) -> Option<u128> {
         Shape.TextError => return Option.None(),
         Shape.AllocError => return Option.None(),
         Shape.RawPointer => return Option.None(),
+        Shape.RawPtr(_) => return Option.None(),
         Shape.MemoryOwner(_) => return Option.None(),
         Shape.Slice => return Option.None(),
         Shape.SliceMut => return Option.None(),
@@ -1355,6 +1367,7 @@ fn is_integer(state: &State, ty: usize) -> bool {
         Shape.TextError => false,
         Shape.AllocError => false,
         Shape.RawPointer => false,
+        Shape.RawPtr(_) => false,
         Shape.MemoryOwner(_) => false,
         Shape.Slice => false,
         Shape.SliceMut => false,
@@ -1477,6 +1490,7 @@ fn type_count(state: &State, list: usize) -> usize {
             Shape.TextError => break,
             Shape.AllocError => break,
             Shape.RawPointer => break,
+            Shape.RawPtr(_) => break,
             Shape.MemoryOwner(_) => break,
             Shape.Slice => break,
             Shape.SliceMut => break,

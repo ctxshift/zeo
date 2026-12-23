@@ -1939,7 +1939,11 @@ fn derive_eq_field(
         Shape.TextError => Result.Ok(true),
         Shape.AllocError => Result.Ok(true),
         Shape.RawPointer => Result.Ok(true),
-        Shape.MemoryOwner(_) => Result.Ok(false),
+        Shape.RawPtr(_) => Result.Ok(true),
+        Shape.MemoryOwner(kind) => match kind {
+            MemoryOwner.OwnerStorage(_) => Result.Ok(true),
+            _ => Result.Ok(false),
+        },
         Shape.Slice => Result.Ok(true),
         Shape.SliceMut => Result.Ok(true),
         Shape.Lease => Result.Ok(true),
@@ -2014,7 +2018,11 @@ fn derive_payload_owns(
         Shape.TextError => Result.Ok(false),
         Shape.AllocError => Result.Ok(false),
         Shape.RawPointer => Result.Ok(false),
-        Shape.MemoryOwner(_) => Result.Ok(true),
+        Shape.RawPtr(_) => Result.Ok(false),
+        Shape.MemoryOwner(kind) => match kind {
+            MemoryOwner.OwnerStorage(_) => Result.Ok(false),
+            _ => Result.Ok(true),
+        },
         Shape.Slice => Result.Ok(false),
         Shape.SliceMut => Result.Ok(false),
         Shape.Lease => Result.Ok(false),
@@ -2450,6 +2458,11 @@ fn render_type(
         Shape.TextError => add(buffer, "TextError"),
         Shape.AllocError => add(buffer, "AllocError"),
         Shape.RawPointer => add(buffer, "RawPointer"),
+        Shape.RawPtr(inner) => {
+            try add(buffer, "RawPtr<");
+            try render_type(s, tree, state, inner, form, buffer);
+            add(buffer, ">")
+        },
         Shape.MemoryOwner(kind) => {
             try add(buffer, kind.name());
             return match kind {

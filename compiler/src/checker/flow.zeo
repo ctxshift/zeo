@@ -375,12 +375,15 @@ fn flow_property(
     }
     return match state.shape(ty) {
         Shape.MemoryOwner(kind) => Result.Ok(
-            property == FlowProperty.Borrow
-                && kind != MemoryOwner.HeapAllocator
-                && kind != MemoryOwner.File
-                && kind != MemoryOwner.MappedFile
-                && kind != MemoryOwner.DynLib
-                && kind != MemoryOwner.ExecBuffer
+            property == FlowProperty.Borrow && match kind {
+                MemoryOwner.HeapAllocator => false,
+                MemoryOwner.File => false,
+                MemoryOwner.MappedFile => false,
+                MemoryOwner.DynLib => false,
+                MemoryOwner.ExecBuffer => false,
+                MemoryOwner.OwnerStorage(_) => false,
+                _ => true,
+            }
         ),
         Shape.Array(element, count) => {
             if count == 0 {
@@ -1684,7 +1687,20 @@ fn flow_call(
                         || op == RawOperation.ReadU32 || op == RawOperation.WriteU32
                         || op == RawOperation.ReadU64 || op == RawOperation.WriteU64
                         || op == RawOperation.ReadUsize || op == RawOperation.WriteUsize
-                        || op == RawOperation.SliceFromRaw {
+                        || op == RawOperation.SliceFromRaw
+                        || op == RawOperation.PtrNull || op == RawOperation.PtrIsNull
+                        || op == RawOperation.PtrFromAddr || op == RawOperation.PtrAddr
+                        || op == RawOperation.PtrRead || op == RawOperation.PtrWrite
+                        || op == RawOperation.PtrOffset || op == RawOperation.PtrCast
+                        || op == RawOperation.PtrToRaw || op == RawOperation.PtrFromRaw
+                        || op == RawOperation.SliceAsRawPtr || op == RawOperation.SliceMutAsRawPtr
+                        || op == RawOperation.BorrowRaw || op == RawOperation.BorrowRawMut
+                        || op == RawOperation.RefFromRaw || op == RawOperation.MutFromRaw {
+                        return Result.Err(at_node(s, tree, head, ProblemKind.RawUnsafe));
+                    }
+                },
+                FlowEntry.CheckedVector(op, _) => {
+                    if op == VectorOperation.CopyToRaw {
                         return Result.Err(at_node(s, tree, head, ProblemKind.RawUnsafe));
                     }
                 },
@@ -1810,7 +1826,18 @@ fn flow_call(
     const first_argument = next_child(s, tree, node, written);
     var arg = match intrinsic {
         Option.Some(operation) => intrinsic_operands(s, tree, node, first_argument, operation),
-        Option.None => first_argument,
+        Option.None => match resolved.flow {
+            Option.Some(entry) => match entry {
+                FlowEntry.CheckedRaw(op) => raw_operands(s, tree, node, first_argument, op),
+                FlowEntry.CheckedVector(op, _) => if op == VectorOperation.RegionStorage {
+                    next_child(s, tree, node, first_argument)
+                } else {
+                    first_argument
+                },
+                _ => first_argument,
+            },
+            Option.None => first_argument,
+        },
     };
     while arg != node {
         const pair = flow_parameter(formal_types, &*state);
@@ -1893,13 +1920,29 @@ fn flow_call(
             return Result.Err(flow_token(s, tree, head, ProblemKind.Unsupported));
         }
     }
-    const raw_lease = match resolved.flow {
+    const raw_op = match resolved.flow {
         Option.Some(entry) => match entry {
-            FlowEntry.CheckedRaw(op) => op == RawOperation.Lease || op == RawOperation.LeaseMut,
-            _ => false,
+            FlowEntry.CheckedRaw(op) => op,
+            _ => RawOperation.None,
         },
-        Option.None => false,
+        Option.None => RawOperation.None,
     };
+    if raw_op == RawOperation.BorrowRaw || raw_op == RawOperation.BorrowRawMut {
+        const raw_loan = try flow_loan(
+            flow,
+            FlowLoan.Place(
+                FlowPath { root: FlowRoot.Local(node), field: NO_NODE, projection: NO_NODE, region_slot: NO_NODE },
+                raw_op == RawOperation.BorrowRawMut,
+                0,
+                cx.scope,
+            ),
+        );
+        return Result.Ok(FlowValue { version: current.version, loan: raw_loan, stop: FlowStop.None });
+    }
+    if raw_op == RawOperation.RefFromRaw || raw_op == RawOperation.MutFromRaw {
+        loan = try flow_opaque_loan(flow, loan);
+    }
+    const raw_lease = raw_op == RawOperation.Lease || raw_op == RawOperation.LeaseMut;
     const borrows = try flow_property(s, tree, ty, FlowProperty.Borrow, 0, state);
     if borrows && loan != 0 && (raw_lease || try flow_property(s, tree, ty, FlowProperty.Lease, 0, state)) {
         const nested = try flow_nested_referent_loans(s, tree, loan, current.version, flow, &*state, 0);

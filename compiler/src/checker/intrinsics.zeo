@@ -1078,6 +1078,7 @@ fn type_permitted(
         Shape.AllocError => Result.Ok(true),
         Shape.Function(_, _) => Result.Ok(true),
         Shape.RawPointer => Result.Ok(false),
+        Shape.RawPtr(_) => Result.Ok(false),
         Shape.Slice => Result.Ok(false),
         Shape.SliceMut => Result.Ok(false),
         Shape.MemoryOwner(kind) => match kind {
