@@ -828,6 +828,27 @@ fn check_block(
     return Result.Ok(result);
 }
 
+// A call keeps its declared type for matching and argument checks. When
+// discarded, its continuation also depends on evaluation of its arguments.
+fn discarded_expression(
+    s: Text, tree: &parser.Tree, cx: Context, node: usize, state: &mut State,
+) -> Result<usize, Problem> {
+    const mark = vectors.len::<Row>(&(*state).flow_facts);
+    const ty = try expression(s, tree, cx, node, END, state);
+    if ty == NEVER { return Result.Ok(NEVER); }
+    const value = ungroup(s, tree, node);
+    if node_kind(s, tree, value) == parser.Kind.Call {
+        var arg = next_child(s, tree, value, first_child(s, tree, value));
+        while arg != value {
+            if flow_info(&*state, mark, ungroup(s, tree, arg), FlowFactKind.Typed).ty == NEVER {
+                return Result.Ok(NEVER);
+            }
+            arg = next_child(s, tree, value, arg);
+        }
+    }
+    return Result.Ok(VOID);
+}
+
 fn statement(
     s: Text,
     tree: &parser.Tree,
@@ -926,7 +947,7 @@ fn statement(
             try expression(s, tree, cx, first, END, state);
             Result.Ok(VOID)
         },
-        parser.Kind.ExpressionStatement => { try expression(s, tree, cx, first, END, state); Result.Ok(VOID) },
+        parser.Kind.ExpressionStatement => discarded_expression(s, tree, cx, first, state),
         parser.Kind.While => {
             try expression(s, tree, cx, loop_header(s, tree, node), BOOL, state);
             const depth = try enter_loop(state, node, 0, Option.None());
@@ -1089,8 +1110,7 @@ fn assignment(
     const operator = next_child(s, tree, node, place);
     const op = node_text(s, tree, operator);
     if same(op, "=") && same(node_text(s, tree, place), "_") {
-        try expression(s, tree, cx, node - 1, END, state);
-        return Result.Ok(VOID);
+        return discarded_expression(s, tree, cx, node - 1, state);
     }
     const root = place_root(s, tree, place);
     const access = try writable_place(s, tree, cx, place, root, same(op, "="), state);
