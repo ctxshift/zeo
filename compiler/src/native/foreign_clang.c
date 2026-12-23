@@ -62,6 +62,17 @@ extern uint32_t zdev_source_identity(uint8_t *path, uintptr_t length, uint8_t *o
     X(Cursor, getTypeDeclaration, (Type)) \
     X(Type, getEnumDeclIntegerType, (Cursor)) \
     X(Type, getTypedefDeclUnderlyingType, (Cursor)) \
+    X(String, getTypedefName, (Type)) \
+    X(unsigned, Cursor_isInlineNamespace, (Cursor)) \
+    X(unsigned, Cursor_isAnonymous, (Cursor)) \
+    X(Cursor, getCursorLexicalParent, (Cursor)) \
+    X(Cursor, getCursorReferenced, (Cursor)) \
+    X(unsigned, getNumOverloadedDecls, (Cursor)) \
+    X(Cursor, getOverloadedDecl, (Cursor, unsigned)) \
+    X(Cursor, getCursorDefinition, (Cursor)) \
+    X(Cursor, Cursor_getArgument, (Cursor, unsigned)) \
+    X(int, Cursor_isNull, (Cursor)) \
+    X(Cursor, getNullCursor, (void)) \
     X(unsigned, isFunctionTypeVariadic, (Type)) \
     X(unsigned, getFunctionTypeCallingConv, (Type)) \
     X(int, getExceptionSpecificationType, (Type)) \
@@ -80,13 +91,17 @@ enum Status { OK = 1, LIBRARY, HEADER, MISSING, AMBIGUOUS, TYPE, THROWING, ALLOC
 enum Abi { ABI_VOID = 1, ABI_BOOL, ABI_I8, ABI_I16, ABI_I32, ABI_I64, ABI_U8, ABI_U16, ABI_U32, ABI_U64, ABI_F32, ABI_F64, ABI_POINTER, ABI_ISIZE, ABI_USIZE, ABI_CALLBACK };
 /* Public CXCursorKind, CXTypeKind and CXCursor_ExceptionSpecificationKind values. */
 enum {
-    DECL_UNEXPOSED = 1, DECL_FUNCTION = 8, DECL_NAMESPACE = 22, DECL_LINKAGE = 23, DECL_UNIT = 350,
+    DECL_UNEXPOSED = 1, DECL_FUNCTION = 8, DECL_TYPEDEF = 20, DECL_NAMESPACE = 22, DECL_LINKAGE = 23,
+    DECL_NAMESPACE_ALIAS = 33, DECL_USING_DIRECTIVE = 34, DECL_USING_DECL = 35, DECL_TYPE_ALIAS = 36,
+    REF_TYPE = 43, REF_BASE_SPEC = 44, REF_NAMESPACE = 46, REF_OVERLOADED_DECL = 49,
+    DECL_UNIT = 350,
     ERROR_DIAGNOSTIC = 3, AVAILABILITY_UNAVAILABLE = 2, EXTERNAL_LINKAGE = 4, CALL_C = 1, CALL_WIN64 = 10,
     BREAK = 0, NEXT = 1, CHILDREN = 2,
     EXCEPTION_EMPTY = 1, EXCEPTION_NOEXCEPT = 4, EXCEPTION_NOTHROW = 9,
     CLANG_VOID = 2, CLANG_BOOL = 3, CLANG_CHAR_U = 4, CLANG_UCHAR = 5,
-    CLANG_CHAR32 = 7, CLANG_ULONG_LONG = 11, CLANG_CHAR_S = 13, CLANG_WCHAR = 15,
-    CLANG_LONG_LONG = 19, CLANG_FLOAT = 21, CLANG_DOUBLE = 22, CLANG_POINTER = 101,
+    CLANG_CHAR32 = 7, CLANG_USHORT = 8, CLANG_UINT = 9, CLANG_ULONG = 10, CLANG_ULONG_LONG = 11,
+    CLANG_CHAR_S = 13, CLANG_SCHAR = 14, CLANG_WCHAR = 15, CLANG_SHORT = 16, CLANG_INT = 17,
+    CLANG_LONG = 18, CLANG_LONG_LONG = 19, CLANG_FLOAT = 21, CLANG_DOUBLE = 22, CLANG_POINTER = 101,
     CLANG_ENUM = 106, CLANG_TYPEDEF = 107, CLANG_ELABORATED = 119,
     CLANG_FUNCTION_NOPROTO = 110, CLANG_FUNCTION_PROTO = 111
 };
@@ -597,23 +612,581 @@ static unsigned find_function(Cursor cursor, Cursor parent, void *opaque) {
     return NEXT;
 }
 
-static uint32_t scalar_type(const Api *api, Type original) {
-    Type type = api->getCanonicalType(original);
-    for (Type alias = original; alias.kind == CLANG_TYPEDEF || alias.kind == CLANG_ELABORATED;) {
-        if (alias.kind == CLANG_ELABORATED) {
-            alias = api->Type_getNamedType(alias);
-            continue;
-        }
-        Cursor declaration = api->getTypeDeclaration(alias);
-        String spelling = api->getCursorSpelling(declaration);
-        const char *name = api->getCString(spelling);
-        uint32_t word = 0;
-        if (name && (!strcmp(name, "intptr_t") || !strcmp(name, "ptrdiff_t"))) word = ABI_ISIZE;
-        if (name && (!strcmp(name, "uintptr_t") || !strcmp(name, "size_t"))) word = ABI_USIZE;
-        api->disposeString(spelling);
-        if (word && api->Type_getSizeOf(type) == (long long)sizeof(uintptr_t)) return word;
-        alias = api->getTypedefDeclUnderlyingType(declaration);
+typedef struct { Cursor *items; size_t len; size_t cap; } CursorVec;
+typedef struct { size_t *items; size_t len; size_t cap; } AstPath;
+typedef struct { Cursor key; CursorVec values; } AttachedEntry;
+typedef struct { AttachedEntry *items; size_t len; size_t cap; } AttachedMap;
+
+static int cursor_missing(const Api *api, Cursor c) {
+    return api->Cursor_isNull(c) || (c.kind >= 70 && c.kind <= 73);
+}
+
+static int cursor_vec_push(CursorVec *vec, Cursor item) {
+    if (vec->len == vec->cap) {
+        size_t next = vec->cap ? vec->cap * 2 : 8;
+        Cursor *buf = realloc(vec->items, next * sizeof *buf);
+        if (!buf) return 0;
+        vec->items = buf;
+        vec->cap = next;
     }
+    vec->items[vec->len++] = item;
+    return 1;
+}
+
+static int cursor_vec_contains(const Api *api, const CursorVec *vec, Cursor item) {
+    for (size_t i = 0; i < vec->len; ++i)
+        if (api->equalCursors(vec->items[i], item)) return 1;
+    return 0;
+}
+
+static int ast_path_push(AstPath *path, size_t item) {
+    if (path->len == path->cap) {
+        size_t next = path->cap ? path->cap * 2 : 8;
+        size_t *buf = realloc(path->items, next * sizeof *buf);
+        if (!buf) return 0;
+        path->items = buf;
+        path->cap = next;
+    }
+    path->items[path->len++] = item;
+    return 1;
+}
+
+static int ast_path_le(const AstPath *a, const AstPath *b) {
+    size_t n = a->len < b->len ? a->len : b->len;
+    for (size_t i = 0; i < n; ++i) {
+        if (a->items[i] < b->items[i]) return 1;
+        if (a->items[i] > b->items[i]) return 0;
+    }
+    return a->len <= b->len;
+}
+
+static void attached_map_free(AttachedMap *map) {
+    for (size_t i = 0; i < map->len; ++i) free(map->items[i].values.items);
+    free(map->items);
+}
+
+static CursorVec *attached_map_find(const Api *api, AttachedMap *map, Cursor key) {
+    for (size_t i = 0; i < map->len; ++i)
+        if (api->equalCursors(map->items[i].key, key)) return &map->items[i].values;
+    return NULL;
+}
+
+static int attached_map_push(const Api *api, AttachedMap *map, Cursor key, Cursor value) {
+    CursorVec *existing = attached_map_find(api, map, key);
+    if (existing) return cursor_vec_push(existing, value);
+    if (map->len == map->cap) {
+        size_t next = map->cap ? map->cap * 2 : 8;
+        AttachedEntry *buf = realloc(map->items, next * sizeof *buf);
+        if (!buf) return 0;
+        map->items = buf;
+        map->cap = next;
+    }
+    map->items[map->len].key = key;
+    map->items[map->len].values = (CursorVec){0};
+    if (!cursor_vec_push(&map->items[map->len].values, value)) return 0;
+    ++map->len;
+    return 1;
+}
+
+static int cursor_name_is(const Api *api, Cursor cursor, const char *expected) {
+    String text = api->getCursorSpelling(cursor);
+    const char *spelling = api->getCString(text);
+    int matches = spelling && !strcmp(spelling, expected);
+    api->disposeString(text);
+    return matches;
+}
+
+static int cursor_name_eq(const Api *api, Cursor cursor, const char *expected, size_t length) {
+    String text = api->getCursorSpelling(cursor);
+    const char *spelling = api->getCString(text);
+    int matches = spelling && strlen(spelling) == length && !memcmp(spelling, expected, length);
+    api->disposeString(text);
+    return matches;
+}
+
+static int typedef_decl_kind(unsigned kind) {
+    return kind == DECL_TYPEDEF || kind == DECL_TYPE_ALIAS || kind == DECL_USING_DECL;
+}
+
+static unsigned collect_children_visitor(Cursor cursor, Cursor parent, void *opaque) {
+    (void)parent;
+    CursorVec *vec = opaque;
+    return cursor_vec_push(vec, cursor) ? NEXT : BREAK;
+}
+
+static void collect_children(const Api *api, Cursor parent, CursorVec *out) {
+    api->visitChildren(parent, collect_children_visitor, out);
+}
+
+static Cursor semantic_scope(const Api *api, Cursor entity) {
+    for (;;) {
+        entity = api->getCursorSemanticParent(entity);
+        if (cursor_missing(api, entity)) return api->getNullCursor();
+        if (entity.kind != DECL_LINKAGE) return entity;
+    }
+}
+
+static int is_std_namespace(const Api *api, Cursor tu, Cursor entity) {
+    if (entity.kind != DECL_NAMESPACE || !cursor_name_is(api, entity, "std")) return 0;
+    Cursor parent = semantic_scope(api, entity);
+    return !cursor_missing(api, parent) && api->equalCursors(parent, tu);
+}
+
+static int standard_typedef_scope(const Api *api, Cursor tu, Cursor declaration) {
+    if (declaration.kind != DECL_TYPEDEF && declaration.kind != DECL_TYPE_ALIAS) return 0;
+    Cursor scope = semantic_scope(api, declaration);
+    if (cursor_missing(api, scope)) return 0;
+    if (api->equalCursors(scope, tu)) return 1;
+    while (scope.kind == DECL_NAMESPACE && api->Cursor_isInlineNamespace(scope) && !api->Cursor_isAnonymous(scope)) {
+        scope = api->getCursorSemanticParent(scope);
+        if (cursor_missing(api, scope)) return 0;
+    }
+    return is_std_namespace(api, tu, scope);
+}
+
+static Cursor follow_using_declarations(const Api *api, Cursor declaration, const char *name) {
+    CursorVec visited = {0};
+    Cursor result = api->getNullCursor();
+    while (declaration.kind == DECL_USING_DECL) {
+        if (cursor_vec_contains(api, &visited, declaration)) goto done;
+        if (!cursor_vec_push(&visited, declaration)) goto done;
+        Cursor reference = api->getCursorReferenced(declaration);
+        if (cursor_missing(api, reference)) goto done;
+        if (reference.kind == REF_OVERLOADED_DECL) {
+            unsigned count = api->getNumOverloadedDecls(reference);
+            Cursor found = api->getNullCursor();
+            for (unsigned i = 0; i < count; ++i) {
+                Cursor cand = api->getOverloadedDecl(reference, i);
+                if (typedef_decl_kind(cand.kind) && cursor_name_is(api, cand, name)) {
+                    found = cand;
+                    break;
+                }
+            }
+            if (cursor_missing(api, found)) goto done;
+            declaration = found;
+        } else {
+            declaration = reference;
+        }
+    }
+    result = declaration;
+done:
+    free(visited.items);
+    return result;
+}
+
+typedef struct {
+    const Api *api;
+    Cursor target;
+    size_t index;
+    int found;
+} ChildIndexSearch;
+
+static unsigned find_child_index_visitor(Cursor cursor, Cursor parent, void *opaque) {
+    (void)parent;
+    ChildIndexSearch *search = opaque;
+    if (search->api->equalCursors(cursor, search->target)) {
+        search->found = 1;
+        return BREAK;
+    }
+    ++search->index;
+    return NEXT;
+}
+
+static int compute_ast_path(const Api *api, Cursor tu, Cursor entity, AstPath *path) {
+    path->len = 0;
+    for (unsigned depth = 0; !api->equalCursors(entity, tu); ++depth) {
+        if (depth >= 256 || cursor_missing(api, entity)) return 0;
+        Cursor parent = api->getCursorLexicalParent(entity);
+        if (cursor_missing(api, parent)) return 0;
+        ChildIndexSearch search = {api, entity, 0, 0};
+        api->visitChildren(parent, find_child_index_visitor, &search);
+        if (!search.found || !ast_path_push(path, search.index)) return 0;
+        entity = parent;
+    }
+    for (size_t i = 0; i < path->len / 2; ++i) {
+        size_t tmp = path->items[i];
+        path->items[i] = path->items[path->len - 1 - i];
+        path->items[path->len - 1 - i] = tmp;
+    }
+    return 1;
+}
+
+static Cursor namespace_target(const Api *api, Cursor entity) {
+    for (unsigned depth = 0; entity.kind == DECL_NAMESPACE_ALIAS; ++depth) {
+        if (depth >= 64) return api->getNullCursor();
+        CursorVec children = {0};
+        collect_children(api, entity, &children);
+        Cursor next = api->getNullCursor();
+        for (size_t i = children.len; i > 0; --i) {
+            if (children.items[i - 1].kind == REF_NAMESPACE) {
+                next = api->getCursorReferenced(children.items[i - 1]);
+                break;
+            }
+        }
+        free(children.items);
+        if (cursor_missing(api, next)) return api->getNullCursor();
+        entity = next;
+    }
+    return entity.kind == DECL_NAMESPACE ? entity : api->getNullCursor();
+}
+
+static void collect_declarations(const Api *api, Cursor scope, CursorVec *out) {
+    CursorVec children = {0};
+    collect_children(api, scope, &children);
+    for (size_t i = 0; i < children.len; ++i) {
+        Cursor child = children.items[i];
+        if (child.kind == DECL_LINKAGE) {
+            collect_declarations(api, child, out);
+        } else {
+            cursor_vec_push(out, child);
+        }
+    }
+    free(children.items);
+}
+
+static void scope_members(const Api *api, Cursor tu, Cursor scope, CursorVec *out) {
+    if (cursor_missing(api, scope)) return;
+    if (scope.kind != DECL_NAMESPACE) {
+        collect_declarations(api, scope, out);
+        return;
+    }
+    Cursor canonical = api->getCanonicalCursor(scope);
+    Cursor parent = semantic_scope(api, scope);
+    if (cursor_missing(api, parent)) return;
+    CursorVec parent_members = {0};
+    if (api->equalCursors(parent, tu)) {
+        collect_declarations(api, parent, &parent_members);
+    } else {
+        scope_members(api, tu, parent, &parent_members);
+    }
+    for (size_t i = 0; i < parent_members.len; ++i) {
+        Cursor entity = parent_members.items[i];
+        if (entity.kind == DECL_NAMESPACE && api->equalCursors(api->getCanonicalCursor(entity), canonical)) {
+            collect_declarations(api, entity, out);
+        }
+    }
+    free(parent_members.items);
+}
+
+static void transparent_members(const Api *api, Cursor tu, const AstPath *origin_path, Cursor root_scope, const char *name, CursorVec *out) {
+    CursorVec pending = {0};
+    CursorVec visited = {0};
+    AstPath member_path = {0};
+    cursor_vec_push(&pending, root_scope);
+    while (pending.len) {
+        Cursor scope = pending.items[--pending.len];
+        Cursor canonical = api->getCanonicalCursor(scope);
+        if (cursor_vec_contains(api, &visited, canonical)) continue;
+        cursor_vec_push(&visited, canonical);
+        CursorVec members = {0};
+        scope_members(api, tu, scope, &members);
+        for (size_t i = 0; i < members.len; ++i) {
+            Cursor member = members.items[i];
+            int is_inline_ns = member.kind == DECL_NAMESPACE && api->Cursor_isInlineNamespace(member);
+            int relevant = (member.kind == DECL_NAMESPACE && (is_inline_ns || api->Cursor_isAnonymous(member)))
+                || member.kind == REF_BASE_SPEC
+                || member.kind == DECL_USING_DIRECTIVE
+                || (typedef_decl_kind(member.kind) && cursor_name_is(api, member, name));
+            if (!relevant) continue;
+            if (!compute_ast_path(api, tu, member, &member_path) || !ast_path_le(&member_path, origin_path)) continue;
+            if (is_inline_ns) {
+                cursor_vec_push(&pending, member);
+            } else {
+                cursor_vec_push(out, member);
+            }
+        }
+        free(members.items);
+    }
+    free(pending.items);
+    free(visited.items);
+    free(member_path.items);
+}
+
+static void collect_directive_targets(const Api *api, const CursorVec *members, CursorVec *out) {
+    for (size_t i = 0; i < members->len; ++i) {
+        Cursor member = members->items[i];
+        if (member.kind == DECL_NAMESPACE && api->Cursor_isAnonymous(member)) {
+            cursor_vec_push(out, member);
+        } else if (member.kind == DECL_USING_DIRECTIVE) {
+            CursorVec children = {0};
+            collect_children(api, member, &children);
+            for (size_t j = children.len; j > 0; --j) {
+                if (children.items[j - 1].kind == REF_NAMESPACE) {
+                    Cursor target = namespace_target(api, api->getCursorReferenced(children.items[j - 1]));
+                    if (!cursor_missing(api, target)) cursor_vec_push(out, target);
+                    break;
+                }
+            }
+            free(children.items);
+        }
+    }
+}
+
+static void direct_candidates(const Api *api, Cursor tu, const AstPath *origin_path, const CursorVec *members, const char *name, CursorVec *bases, CursorVec *out) {
+    CursorVec local = {0};
+    for (size_t i = 0; i < members->len; ++i) {
+        Cursor entity = members->items[i];
+        if (typedef_decl_kind(entity.kind) && cursor_name_is(api, entity, name)) {
+            cursor_vec_push(&local, entity);
+        }
+    }
+    if (local.len) {
+        for (size_t i = 0; i < local.len; ++i) cursor_vec_push(out, local.items[i]);
+        free(local.items);
+        return;
+    }
+    free(local.items);
+    for (size_t i = 0; i < members->len; ++i) {
+        Cursor entity = members->items[i];
+        if (entity.kind != REF_BASE_SPEC) continue;
+        Cursor decl = api->getTypeDeclaration(api->getCanonicalType(api->getCursorType(entity)));
+        if (cursor_missing(api, decl)) continue;
+        Cursor base = api->getCursorDefinition(decl);
+        if (cursor_missing(api, base)) continue;
+        Cursor canonical = api->getCanonicalCursor(base);
+        if (cursor_vec_contains(api, bases, canonical)) continue;
+        cursor_vec_push(bases, canonical);
+        CursorVec base_members = {0};
+        transparent_members(api, tu, origin_path, base, name, &base_members);
+        direct_candidates(api, tu, origin_path, &base_members, name, bases, out);
+        free(base_members.items);
+    }
+}
+
+static void qualified_candidates(const Api *api, Cursor tu, const AstPath *origin_path, Cursor scope, const char *name, CursorVec *visited, CursorVec *out) {
+    Cursor canonical = api->getCanonicalCursor(scope);
+    if (cursor_vec_contains(api, visited, canonical)) return;
+    cursor_vec_push(visited, canonical);
+    CursorVec members = {0};
+    transparent_members(api, tu, origin_path, scope, name, &members);
+    CursorVec bases = {0};
+    CursorVec direct = {0};
+    direct_candidates(api, tu, origin_path, &members, name, &bases, &direct);
+    free(bases.items);
+    if (direct.len) {
+        for (size_t i = 0; i < direct.len; ++i) cursor_vec_push(out, direct.items[i]);
+        free(direct.items);
+        free(members.items);
+        return;
+    }
+    free(direct.items);
+    CursorVec targets = {0};
+    collect_directive_targets(api, &members, &targets);
+    free(members.items);
+    for (size_t i = 0; i < targets.len; ++i) {
+        qualified_candidates(api, tu, origin_path, targets.items[i], name, visited, out);
+    }
+    free(targets.items);
+}
+
+static Cursor common_enclosing_scope(const Api *api, Cursor source, Cursor target) {
+    CursorVec target_scopes = {0};
+    for (Cursor cur = target; !cursor_missing(api, cur); cur = semantic_scope(api, cur)) {
+        cursor_vec_push(&target_scopes, api->getCanonicalCursor(cur));
+    }
+    Cursor found = api->getNullCursor();
+    for (Cursor cur = source; !cursor_missing(api, cur); cur = semantic_scope(api, cur)) {
+        Cursor canonical = api->getCanonicalCursor(cur);
+        if (cursor_vec_contains(api, &target_scopes, canonical)) {
+            found = canonical;
+            break;
+        }
+    }
+    free(target_scopes.items);
+    return found;
+}
+
+static Cursor resolve_candidates(const Api *api, const CursorVec *candidates, const char *name) {
+    if (!candidates->len) return api->getNullCursor();
+    Cursor first = follow_using_declarations(api, candidates->items[0], name);
+    if (cursor_missing(api, first)) return api->getNullCursor();
+    first = api->getCanonicalCursor(first);
+    for (size_t i = 1; i < candidates->len; ++i) {
+        Cursor next = follow_using_declarations(api, candidates->items[i], name);
+        if (cursor_missing(api, next)) return api->getNullCursor();
+        next = api->getCanonicalCursor(next);
+        if (!api->equalCursors(first, next)) return api->getNullCursor();
+    }
+    return first;
+}
+
+static Cursor unqualified_using_lookup(const Api *api, Cursor tu, const AstPath *origin_path, Cursor origin, const char *name) {
+    AttachedMap attached = {0};
+    Cursor result = api->getNullCursor();
+    for (Cursor scope = semantic_scope(api, origin); !cursor_missing(api, scope); scope = semantic_scope(api, scope)) {
+        CursorVec members = {0};
+        transparent_members(api, tu, origin_path, scope, name, &members);
+        CursorVec pending = {0};
+        CursorVec visited = {0};
+        collect_directive_targets(api, &members, &pending);
+        while (pending.len) {
+            Cursor nominated = api->getCanonicalCursor(pending.items[--pending.len]);
+            if (cursor_vec_contains(api, &visited, nominated)) continue;
+            cursor_vec_push(&visited, nominated);
+            Cursor common = common_enclosing_scope(api, scope, nominated);
+            if (!cursor_missing(api, common)) attached_map_push(api, &attached, common, nominated);
+            CursorVec nom_members = {0};
+            transparent_members(api, tu, origin_path, nominated, name, &nom_members);
+            collect_directive_targets(api, &nom_members, &pending);
+            free(nom_members.items);
+        }
+        free(pending.items);
+        free(visited.items);
+        CursorVec bases = {0};
+        CursorVec candidates = {0};
+        direct_candidates(api, tu, origin_path, &members, name, &bases, &candidates);
+        free(bases.items);
+        free(members.items);
+        CursorVec *nominated_list = attached_map_find(api, &attached, api->getCanonicalCursor(scope));
+        if (nominated_list) {
+            for (size_t i = 0; i < nominated_list->len; ++i) {
+                CursorVec nom_members = {0};
+                CursorVec nom_bases = {0};
+                transparent_members(api, tu, origin_path, nominated_list->items[i], name, &nom_members);
+                direct_candidates(api, tu, origin_path, &nom_members, name, &nom_bases, &candidates);
+                free(nom_bases.items);
+                free(nom_members.items);
+            }
+            nominated_list->len = 0;
+        }
+        if (candidates.len) {
+            result = resolve_candidates(api, &candidates, name);
+            free(candidates.items);
+            break;
+        }
+        free(candidates.items);
+    }
+    attached_map_free(&attached);
+    return result;
+}
+
+static Cursor lookup_using_type(const Api *api, Cursor tu, Type ty, Cursor origin, const char *name) {
+    String display = api->getTypeSpelling(ty);
+    const char *text = api->getCString(display);
+    Spelling qualified = {NULL, 0};
+    if (text) {
+        Spelling rest = {text, strlen(text)};
+        while (rest.length) {
+            rest = trim(rest);
+            if (!rest.length) break;
+            size_t end = 0;
+            while (end < rest.length && !isspace((unsigned char)rest.data[end])) ++end;
+            Spelling word = {rest.data, end};
+            if (!qualifier(word)) {
+                qualified = word;
+                break;
+            }
+            rest = (Spelling){rest.data + end, rest.length - end};
+        }
+    }
+    Cursor result = api->getNullCursor();
+    if (!qualified.length) goto done;
+    int is_plain = word_is(qualified, name);
+    if (is_plain) {
+        CursorVec children = {0};
+        collect_children(api, origin, &children);
+        for (size_t i = 0; i < children.len; ++i) {
+            if (children.items[i].kind != REF_TYPE) continue;
+            Cursor ref = api->getCursorReferenced(children.items[i]);
+            if (!cursor_missing(api, ref) && cursor_name_is(api, ref, name)) {
+                result = ref;
+                break;
+            }
+        }
+        free(children.items);
+        if (!cursor_missing(api, result)) goto done;
+    }
+    AstPath origin_path = {0};
+    if (!compute_ast_path(api, tu, origin, &origin_path)) goto done;
+    size_t split = qualified.length;
+    for (size_t i = qualified.length; i >= 2; --i) {
+        if (qualified.data[i - 2] == ':' && qualified.data[i - 1] == ':') {
+            split = i - 2;
+            break;
+        }
+    }
+    if (split != qualified.length) {
+        Spelling selected = {qualified.data + split + 2, qualified.length - split - 2};
+        if (!word_is(selected, name)) {
+            free(origin_path.items);
+            goto done;
+        }
+        Cursor scope = api->getNullCursor();
+        if (split == 0) {
+            scope = tu;
+        } else {
+            size_t seg_start = split;
+            while (seg_start > 0 && qualified.data[seg_start - 1] != ':') --seg_start;
+            const char *qual = qualified.data + seg_start;
+            size_t qual_len = split - seg_start;
+            CursorVec children = {0};
+            collect_children(api, origin, &children);
+            for (size_t i = children.len; i > 0; --i) {
+                if (children.items[i - 1].kind == REF_NAMESPACE && cursor_name_eq(api, children.items[i - 1], qual, qual_len)) {
+                    scope = namespace_target(api, api->getCursorReferenced(children.items[i - 1]));
+                    break;
+                }
+            }
+            free(children.items);
+        }
+        if (!cursor_missing(api, scope)) {
+            CursorVec visited = {0};
+            CursorVec candidates = {0};
+            qualified_candidates(api, tu, &origin_path, scope, name, &visited, &candidates);
+            result = resolve_candidates(api, &candidates, name);
+            free(candidates.items);
+            free(visited.items);
+        }
+    } else if (is_plain) {
+        result = unqualified_using_lookup(api, tu, &origin_path, origin, name);
+    }
+    free(origin_path.items);
+done:
+    api->disposeString(display);
+    return result;
+}
+
+static uint32_t pointer_sized_typedef(const Api *api, Cursor tu, Type ty, Cursor origin) {
+    String name_str = api->getTypedefName(ty);
+    const char *name = api->getCString(name_str);
+    uint32_t word = 0;
+    if (!name || (strcmp(name, "size_t") && strcmp(name, "ptrdiff_t"))) goto done;
+    Type named = ty.kind == CLANG_ELABORATED ? api->Type_getNamedType(ty) : ty;
+    Cursor declaration = api->getTypeDeclaration(named);
+    if (cursor_missing(api, declaration) && !cursor_missing(api, origin)) {
+        declaration = lookup_using_type(api, tu, ty, origin, name);
+    }
+    if (cursor_missing(api, declaration)) goto done;
+    declaration = follow_using_declarations(api, declaration, name);
+    if (cursor_missing(api, declaration) || !cursor_name_is(api, declaration, name)) goto done;
+    if (!standard_typedef_scope(api, tu, declaration)) goto done;
+    Type canonical = api->getCanonicalType(ty);
+    uint32_t candidate = 0;
+    if (!strcmp(name, "ptrdiff_t")) {
+        if (canonical.kind == CLANG_SCHAR || canonical.kind == CLANG_SHORT || canonical.kind == CLANG_INT
+            || canonical.kind == CLANG_LONG || canonical.kind == CLANG_LONG_LONG) {
+            candidate = ABI_ISIZE;
+        }
+    } else {
+        if (canonical.kind == CLANG_UCHAR || canonical.kind == CLANG_USHORT || canonical.kind == CLANG_UINT
+            || canonical.kind == CLANG_ULONG || canonical.kind == CLANG_ULONG_LONG) {
+            candidate = ABI_USIZE;
+        }
+    }
+    if (!candidate) goto done;
+    Type underlying = api->getCanonicalType(api->getTypedefDeclUnderlyingType(declaration));
+    if (underlying.kind != canonical.kind) goto done;
+    if (api->Type_getSizeOf(canonical) == (long long)sizeof(uintptr_t)) word = candidate;
+done:
+    api->disposeString(name_str);
+    return word;
+}
+
+static uint32_t scalar_type(const Header *header, Type original, Cursor origin) {
+    const Api *api = &header->api;
+    uint32_t word = pointer_sized_typedef(api, api->getTranslationUnitCursor(header->unit), original, origin);
+    if (word) return word;
+    Type type = api->getCanonicalType(original);
     if (type.kind == CLANG_ENUM)
         type = api->getCanonicalType(api->getEnumDeclIntegerType(api->getTypeDeclaration(type)));
     if (type.kind == CLANG_VOID) return ABI_VOID;
@@ -657,25 +1230,27 @@ static Type callback_function(const Api *api, Type original) {
     return type.kind == CLANG_POINTER ? api->getPointeeType(type) : type;
 }
 
-static int callback_arity(const Api *api, Type function) {
+static int callback_arity(const Header *header, Type function) {
+    const Api *api = &header->api;
     if (function.kind != CLANG_FUNCTION_PROTO || api->isFunctionTypeVariadic(function)) return -1;
     unsigned convention = api->getFunctionTypeCallingConv(function);
     if (convention != CALL_C && convention != CALL_WIN64) return -1;
     int count = api->getNumArgTypes(function);
-    if (!scalar_type(api, api->getResultType(function))) return -1;
+    Cursor null_cursor = api->getNullCursor();
+    if (!scalar_type(header, api->getResultType(function), null_cursor)) return -1;
     for (int i = 0; i < count; ++i)
-        if (scalar_type(api, api->getArgType(function, (unsigned)i)) <= ABI_VOID) return -1;
+        if (scalar_type(header, api->getArgType(function, (unsigned)i), null_cursor) <= ABI_VOID) return -1;
     return count;
 }
 
-static uint32_t abi_type(const Header *header, Type original) {
+static uint32_t abi_type(const Header *header, Type original, Cursor origin) {
     const Api *api = &header->api;
-    uint32_t scalar = scalar_type(api, original);
+    uint32_t scalar = scalar_type(header, original, origin);
     if (scalar || header->cpp) return scalar;
     Type function = callback_function(api, original);
     if (api->getCanonicalType(original).kind != CLANG_POINTER) return 0;
     if (function.kind == CLANG_FUNCTION_PROTO || function.kind == CLANG_FUNCTION_NOPROTO)
-        return callback_arity(api, function) >= 0 ? ABI_CALLBACK : ABI_POINTER;
+        return callback_arity(header, function) >= 0 ? ABI_CALLBACK : ABI_POINTER;
     return 0;
 }
 
@@ -710,9 +1285,9 @@ uint32_t zdev_foreign_select(uint8_t *opaque, uint8_t *name, uintptr_t length,
         if (exception != EXCEPTION_EMPTY && exception != EXCEPTION_NOEXCEPT && exception != EXCEPTION_NOTHROW)
             return THROWING;
     }
-    if (!abi_type(header, api->getResultType(function))) return TYPE;
+    if (!abi_type(header, api->getResultType(function), lookup.cursor)) return TYPE;
     for (int i = 0; i < count; ++i)
-        if (abi_type(header, api->getArgType(function, (unsigned)i)) <= ABI_VOID) return TYPE;
+        if (abi_type(header, api->getArgType(function, (unsigned)i), api->Cursor_getArgument(lookup.cursor, (unsigned)i)) <= ABI_VOID) return TYPE;
     header->selected = function;
     header->declaration = lookup.cursor;
     return OK;
@@ -730,13 +1305,14 @@ static Type selected_type(const Header *header, uintptr_t slot) {
 
 uint32_t zdev_foreign_type(uint8_t *opaque, uintptr_t slot) {
     Header *header = (Header *)opaque;
-    return abi_type(header, selected_type(header, slot));
+    Cursor origin = slot ? header->api.Cursor_getArgument(header->declaration, (unsigned)(slot - 1)) : header->declaration;
+    return abi_type(header, selected_type(header, slot), origin);
 }
 
 uintptr_t zdev_foreign_callback_arity(uint8_t *opaque, uintptr_t slot) {
     Header *header = (Header *)opaque;
     Type function = callback_function(&header->api, selected_type(header, slot));
-    return (uintptr_t)callback_arity(&header->api, function);
+    return (uintptr_t)callback_arity(header, function);
 }
 
 uint32_t zdev_foreign_callback_type(uint8_t *opaque, uintptr_t slot, uintptr_t argument) {
@@ -744,7 +1320,7 @@ uint32_t zdev_foreign_callback_type(uint8_t *opaque, uintptr_t slot, uintptr_t a
     const Api *api = &header->api;
     Type function = callback_function(api, selected_type(header, slot));
     Type type = argument ? api->getArgType(function, (unsigned)(argument - 1)) : api->getResultType(function);
-    return scalar_type(api, type);
+    return scalar_type(header, type, api->getNullCursor());
 }
 
 static uintptr_t copy_output(const char *text, uint8_t *out, uintptr_t capacity) {
