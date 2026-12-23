@@ -45,13 +45,13 @@ fn emission_wasm_library(input: CheckInput) -> bool {
     };
 }
 
-fn wasm_library_exports(
+fn validate_library_exports(
     input: CheckInput,
     tree: &parser.Tree,
     state: &State,
     output: WasmOutput,
 ) -> Result<void, Problem> {
-    if output == WasmOutput.None || output == WasmOutput.Command {
+    if (output == WasmOutput.None && !emission_library(input)) || output == WasmOutput.Command {
         return Result.Ok();
     }
     var has_exports = false;
@@ -59,7 +59,7 @@ fn wasm_library_exports(
         const item = try c_function(input, tree, state, i);
         if wasm_export(item) {
             const name = name_node(input.text(), tree, item.declaration);
-            if same(node_text(input.text(), tree, name), "memory") {
+            if output != WasmOutput.None && same(node_text(input.text(), tree, name), "memory") {
                 return Result.Err(at_node(input.text(), tree, name, ProblemKind.WasmMemoryExport));
             }
             has_exports = true;
@@ -114,7 +114,7 @@ fn emit_build_output(
     heap: &HeapAllocator,
     output: COutput,
 ) -> Result<void, Problem> {
-    try wasm_library_exports(input, tree, state, output.wasm);
+    try validate_library_exports(input, tree, state, output.wasm);
     if output.wasm == WasmOutput.DirectModule || output.wasm == WasmOutput.DirectObject {
         return emit_checked_wasm(input, tree, state, heap, output);
     }

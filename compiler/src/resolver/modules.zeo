@@ -244,7 +244,7 @@ fn resolve_targets(
             pool,
         );
         const kind = get(&*pool, target.kind);
-        if (request.mode == Mode.Check || request.mode == Mode.CheckProduction || request.mode == Mode.Build) &&
+        if (request.mode == Mode.Check || request.mode == Mode.CheckProduction) &&
             same(get(&*pool, target.platform), "host") && (same(kind, "static-library") || same(kind, "shared-library")) &&
             !(*vectors.get::<Module>(&(*state).modules, loaded)).exports_c {
             return Result.Err(Error.LibraryExports);

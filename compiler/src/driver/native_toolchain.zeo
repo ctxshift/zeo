@@ -352,7 +352,7 @@ derive(Eq) enum NativePass { Compile, Verify }
 
 fn native_link(
     heap: &HeapAllocator, request: BuildRequest, stage: Text, runtime: Text,
-    inputs: Option<&resolver.NativeInputs>, output: Text, cache: Text,
+    inputs: Option<&resolver.NativeInputs>, output: Text, cache: Text, image: Text, import_path: Text,
 ) -> Result<void, NativeError> {
     // A Windows environment value can occupy up to 32,767 UTF-16 units.
     // Reserve enough space for its UTF-8 representation.
@@ -398,7 +398,8 @@ fn native_link(
     };
     try native_msvc(search, &mut scratch, &mut bin_path);
     const bin = try strings.view(&bin_path).map_err(native_text);
-    const linker = try native_join::<comptime 2>(&mut scratch, [bin, "/link.exe"]);
+    const archive = request.kind == NativeKind.Static;
+    const linker = try native_join::<comptime 2>(&mut scratch, [bin, if archive { "/lib.exe" } else { "/link.exe" }]);
     var link = try process.Command.new(linker).map_err(native_process_error);
     defer process.Command.close(move link);
     try link.working_directory(stage).map_err(native_process_error);
@@ -408,9 +409,15 @@ fn native_link(
     } else {
         "/MACHINE:X64"
     }).map_err(native_process_error);
-    try link.arg("/INCREMENTAL:NO").map_err(native_process_error);
+    if !archive {
+        try link.arg("/INCREMENTAL:NO").map_err(native_process_error);
+    }
+    if request.kind == NativeKind.Shared {
+        try link.arg("/DLL").map_err(native_process_error);
+        try link.arg("/IMPLIB:image.lib").map_err(native_process_error);
+    }
     try link.arg("/Brepro").map_err(native_process_error);
-    try link.arg("/OUT:image.exe").map_err(native_process_error);
+    try link.arg(try native_join::<comptime 2>(&mut scratch, ["/OUT:", image])).map_err(native_process_error);
 
     var identity = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move identity);
@@ -435,7 +442,11 @@ fn native_link(
         return Result.Err(NativeError.Link);
     }
     try native_units(heap, build, &mut link, NativePass.Verify);
-    const image = try native_join::<comptime 2>(&mut scratch, [stage, "/image.exe"]);
+    if request.kind == NativeKind.Shared {
+        try native_libraries(heap, build, &mut link, NativePass.Verify);
+        const library = try native_join::<comptime 2>(&mut scratch, [stage, "/image.lib"]);
+        return native_publish_dll(heap, stage, image, output, library, import_path);
+    }
     var staging_data = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move staging_data);
     const publication = if request.mode == BuildMode.Build {
@@ -445,6 +456,29 @@ fn native_link(
     };
     try native_libraries(heap, build, &mut link, NativePass.Verify);
     return file.rename(publication, output).map_err(native_file_error);
+}
+
+fn native_publish_dll(
+    heap: &HeapAllocator, stage: Text, image: Text, output: Text, library: Text, import_path: Text,
+) -> Result<void, NativeError> {
+    // A loaded DLL can deny replacement after its import library was published.
+    var scratch = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move scratch);
+    const previous = try native_join::<comptime 2>(&mut scratch, [stage, "/previous.lib"]);
+    const restore = native_exists(import_path);
+    if restore { try native_copy_file(heap, import_path, previous); }
+    try file.rename(library, import_path).map_err(native_file_error);
+    match file.rename(image, output) {
+        Result.Ok => return Result.Ok(),
+        Result.Err(problem) => {
+            if restore {
+                try file.rename(previous, import_path).map_err(native_file_error);
+            } else {
+                try file.remove_file(import_path).map_err(native_file_error);
+            }
+            return Result.Err(native_file_error(problem));
+        },
+    }
 }
 
 fn native_stage_image<'a>(heap: &HeapAllocator, stage: Text, image: Text, scratch: &'a mut strings.StringBuilder) -> Result<Text<'a>, NativeError> {
@@ -515,16 +549,37 @@ fn native_link_inputs(
 }
 
 fn native_libraries(heap: &HeapAllocator, build: NativeBuild, link: &mut process.Command, pass: NativePass) -> Result<void, NativeError> {
-    const assets = match build.inputs {
-        Option.Some(value) => value,
-        Option.None => return Result.Ok(),
-    };
     var name = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move name);
     var scratch = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move scratch);
     var bytes = try core.mem.allocate_heap(heap, 32 * 1024, 0).map_err(native_alloc);
     defer core.mem.release(move bytes);
+    if build.request.link_inputs != 0 {
+        var input = try native_buffer(heap);
+        defer core.mem.release(move input);
+        var cursor: usize = 2;
+        while try cross_next_link(build.request, &mut cursor, &mut input) {
+            const original = try build.request.arguments.read(cursor - 1, &mut input).map_err(native_argument_error);
+            const object = core.bytes.ends_with(core.text.bytes(original), b".obj") ||
+                core.bytes.ends_with(core.text.bytes(original), b".o");
+            if build.request.kind == NativeKind.Static && !object {
+                return Result.Err(NativeError.ObjectInput);
+            }
+            const asset = try native_index(&mut name, "explicit-", cursor, if object { ".obj" } else { ".lib" });
+            const copy = try native_join::<comptime 3>(&mut scratch, [build.stage, "/", asset]);
+            if pass == NativePass.Compile {
+                try native_copy_file(heap, original, copy);
+                try link.arg(asset).map_err(native_process_error);
+            } else {
+                try native_verify_library(original, copy, &mut bytes);
+            }
+        }
+    }
+    const assets = match build.inputs {
+        Option.Some(value) => value,
+        Option.None => return Result.Ok(),
+    };
     for index in 0..assets.count() {
         if assets.kind(index) != resolver.NativeKind.Library {
             continue;

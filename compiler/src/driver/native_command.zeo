@@ -18,7 +18,7 @@ enum NativeError {
     Toolchain, Preprocess, ChangedInputs, TestTarget, OutputIsInput,
     CacheConflict, CacheOverlapsOutput, TestCacheDirectory, RuntimeInputs,
     EmptyInput, DuplicateOutput, EmitNoCache, EmitRuntimeRoot,
-    OutputIsZeoSource, OutputIsNativeSource, OutputIsLinkInput,
+    DllExtension, ObjectInput, OutputIsZeoSource, OutputIsNativeSource, OutputIsLinkInput,
     Cross(CrossProblem), Reported,
     OutputTarget(OutputTargetError),
     WasmToolchain(WasiError),
@@ -45,6 +45,8 @@ impl NativeError {
             NativeError.TestTarget => "select a hosted native test target with --target",
             NativeError.Input => "expected a .zeo file or package.toml",
             NativeError.OutputIsInput => "output must differ from the source file or manifest",
+            NativeError.DllExtension => "Windows shared-library output must use .dll",
+            NativeError.ObjectInput => "static-library --link-input requires an object file",
             NativeError.OutputIsZeoSource => "output must differ from the source file",
             NativeError.OutputIsNativeSource => "output must differ from native source files",
             NativeError.OutputIsLinkInput => "output must differ from every link input",
@@ -382,7 +384,7 @@ fn native_build(heap: &HeapAllocator, parsed: BuildRequest, format: diagnostic.F
             if request.kind != NativeKind.Default && request.kind != configured {
                 return Result.Err(NativeError.Cross(CrossProblem.KindConflict));
             }
-            if request.mode == BuildMode.EmitC || prefix.driver() == NativeDriver.Zig {
+            if request.mode == BuildMode.EmitC || prefix.driver() == NativeDriver.Zig || core.comptime.is_windows() {
                 request.kind = configured;
             }
         }
@@ -391,7 +393,7 @@ fn native_build(heap: &HeapAllocator, parsed: BuildRequest, format: diagnostic.F
         }
         const name = if request.mode == BuildMode.Test {
             program.native_test_target()
-        } else if prefix.driver() == NativeDriver.Zig && request.mode == BuildMode.Build {
+        } else if request.mode == BuildMode.Build && (prefix.driver() == NativeDriver.Zig || core.comptime.is_windows()) {
             program.host_artifact_name()
         } else {
             program.native_target()
@@ -462,7 +464,7 @@ fn native_output(
             ".o"
         } else if request.selection.is_wasm() {
             ".wasm"
-        } else if prefix.driver() == NativeDriver.Zig && request.mode != BuildMode.Test {
+        } else if (prefix.driver() == NativeDriver.Zig || core.comptime.is_windows()) && request.mode != BuildMode.Test {
             cross_suffix(request.cross.selected(), request.kind)
         } else { comptime if core.comptime.is_windows() {
             if request.mode == BuildMode.Test {
@@ -506,6 +508,17 @@ fn native_output(
     }
     try native_distinct_output(heap, request.path, output, program, inputs);
     try cross_distinct_output(heap, request, output);
+    var import_data = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move import_data);
+    const import_path = if core.comptime.is_windows() && prefix.driver() == NativeDriver.Host &&
+        request.mode == BuildMode.Build && !request.selection.is_wasm() && request.kind == NativeKind.Shared {
+        if !bytes.ends_with(core.text.bytes(output), b".dll") { return Result.Err(NativeError.DllExtension); }
+        const stem = native_part(output, 0, native_length(output) - native_length(".dll"));
+        const destination = try native_join::<comptime 2>(&mut import_data, [stem, ".lib"]);
+        try native_distinct_output(heap, request.path, destination, program, inputs);
+        try cross_distinct_output(heap, request, destination);
+        destination
+    } else { "" };
     const parent = native_part(output, 0, native_length(output) - native_length(native_basename(output)));
     var cache_path = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move cache_path);
@@ -602,7 +615,7 @@ fn native_output(
     const image_name = if prefix.driver() == NativeDriver.Zig {
         cross_image_name(request.cross.selected(), request.kind)
     } else { comptime if core.comptime.is_windows() {
-        "/image.exe"
+        if request.kind == NativeKind.Static { "/image.lib" } else { "/image.exe" }
     } else {
         "/image"
     }};
@@ -612,7 +625,7 @@ fn native_output(
     defer strings.release(move shared_stage_data);
     var shared_parent_data = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move shared_parent_data);
-    const shared_stage = if prefix.driver() == NativeDriver.Zig && request.kind == NativeKind.Shared {
+    const shared_stage = if request.kind == NativeKind.Shared {
         const directory = try native_join::<comptime 2>(&mut shared_parent_data, [stage, "/"]);
         try native_stage(&mut shared_stage_data, directory, heap)
     } else {
@@ -642,7 +655,7 @@ fn native_output(
             }
         }
     } else { comptime if core.comptime.is_windows() {
-        try native_link(heap, request, stage, runtime, inputs, output, cache);
+        try native_link(heap, request, stage, runtime, inputs, output, cache, image, import_path);
     } else {
         try native_link_posix(heap, request, stage, runtime, inputs);
         try posix_publish(heap, image, stage, output, request.mode);

@@ -265,7 +265,7 @@ fn cross_prefix<'a>(heap: &'a HeapAllocator, request: BuildRequest, environment:
     if mode != NativeDriver.Zig && request.cross.is_cross() {
         return Result.Err(NativeError.Cross(CrossProblem.ZigRequired));
     }
-    if mode != NativeDriver.Zig && (request.link_inputs != 0 ||
+    if mode != NativeDriver.Zig && !core.comptime.is_windows() && (request.link_inputs != 0 ||
         request.kind == NativeKind.Static || request.kind == NativeKind.Shared) {
         return Result.Err(NativeError.Cross(CrossProblem.ZigOptions));
     }
