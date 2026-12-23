@@ -567,7 +567,7 @@ fn flow_referent(
     state: &State,
 ) -> Result<usize, Problem> {
     return match flow_entry_loan(&(*flow).loans, loan) {
-        FlowLoan.None => Result.Err(flow_token(s, tree, site, ProblemKind.Unsupported)),
+        FlowLoan.None => Result.Ok(0),
         FlowLoan.Join(left, right) => {
             const a = try flow_referent(
                 s,
@@ -998,6 +998,13 @@ fn flow_place(
                 return Result.Err(issue);
             }
         }
+        if place_reference(&*state, holder_ty) == PlaceReference.Shared {
+            if use_as == FlowUse.Exclusive {
+                return Result.Err(flow_token(s, tree, site, ProblemKind.FlowExclusive));
+            } else if use_as == FlowUse.Write || use_as == FlowUse.Compound {
+                return Result.Err(flow_token(s, tree, site, ProblemKind.SharedMutation));
+            } else {}
+        } else {}
         const loan = try flow_referent(
             s,
             tree,
@@ -1025,6 +1032,53 @@ fn flow_place(
             stop: parent.stop,
         });
     }
+    if kind != parser.Kind.Name && place != root && place_reference(&*state, info.ty) != PlaceReference.Value {
+        const parent = try flow_expression(s, tree, root, FlowUse.Value, cx, current, flow, state);
+        if parent.stop != FlowStop.None {
+            return Result.Ok(parent);
+        } else {}
+        if noncopy {
+            if use_as == FlowUse.Move {
+                return Result.Err(flow_token(s, tree, site, ProblemKind.FlowBorrowMove));
+            } else {}
+            if use_as == FlowUse.Value {
+                return Result.Err(flow_token(s, tree, site, ProblemKind.NonCopy));
+            } else {}
+        } else {}
+        if place_reference(&*state, info.ty) == PlaceReference.Shared {
+            if use_as == FlowUse.Exclusive {
+                return Result.Err(flow_token(s, tree, site, ProblemKind.FlowExclusive));
+            } else if use_as == FlowUse.Write || use_as == FlowUse.Compound {
+                return Result.Err(flow_token(s, tree, site, ProblemKind.SharedMutation));
+            } else {}
+        } else {}
+        const loan = try flow_referent(
+            s,
+            tree,
+            site,
+            path.field,
+            path.projection,
+            parent.loan,
+            parent.loan,
+            use_as,
+            cx,
+            parent.version,
+            flow,
+            &*state,
+        );
+        if cx.call_evaluation && use_as == FlowUse.Value && parent.loan != 0 {
+            try push_flow_number(&mut (*flow).temporary, parent.loan);
+        } else {}
+        return Result.Ok(FlowValue {
+            version: parent.version,
+            loan: if loan == 0 && try flow_property(s, tree, ty, FlowProperty.Borrow, 0, state) {
+                parent.loan
+            } else {
+                loan
+            },
+            stop: parent.stop,
+        });
+    } else {}
     if kind != parser.Kind.Name {
         return Result.Err(flow_token(s, tree, root, ProblemKind.FlowPlace));
     }
@@ -1101,6 +1155,13 @@ fn flow_place(
                 RelatedLabel.Binding,
             ));
         }
+        if slice == Shape.Slice || place_reference(&*state, info.ty) == PlaceReference.Shared {
+            if use_as == FlowUse.Exclusive {
+                return Result.Err(flow_token(s, tree, site, ProblemKind.FlowExclusive));
+            } else if use_as == FlowUse.Write || use_as == FlowUse.Compound {
+                return Result.Err(flow_token(s, tree, site, ProblemKind.SharedMutation));
+            } else {}
+        } else {}
         const loan = try flow_referent(
             s,
             tree,

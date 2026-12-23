@@ -1150,13 +1150,49 @@ fn flow_assign_struct_field(
         updated.owner = true;
     } else {}
     const next_version = try flow_change(flow, version, updated);
-    if direct && try flow_property(s, tree, field_ty, FlowProperty.Borrow, 0, state) {
-        return flow_assign_field(s, tree, place, value_node, loan, next_version, cx, flow, state);
-    }
+    if direct || try flow_property(s, tree, field_ty, FlowProperty.Borrow, 0, state) {
+        if try flow_property(s, tree, field_ty, FlowProperty.Borrow, 0, state) {
+            return flow_assign_field(s, tree, place, value_node, loan, next_version, cx, flow, state);
+        } else {}
+    } else {}
     if loan != 0 {
         return Result.Err(flow_token(s, tree, place, ProblemKind.Unsupported));
     }
     return Result.Ok(flow_value(next_version));
+}
+
+fn flow_update_member_loan(
+    s: Text,
+    tree: &parser.Tree,
+    place: usize,
+    root: usize,
+    existing_loan: usize,
+    new_loan: usize,
+    flow: &mut Flow,
+    state: &State,
+) -> Result<usize, Problem> {
+    if place == root {
+        return Result.Ok(new_loan);
+    } else {}
+    var top = place;
+    while top != root && node_kind(s, tree, top) == parser.Kind.Member && ungroup(s, tree, first_child(s, tree, top)) != root {
+        top = ungroup(s, tree, first_child(s, tree, top));
+    }
+    const root_ty = flow_info(state, (*flow).floor, root, FlowFactKind.Typed).ty;
+    const index = flow_member_index(s, tree, root_ty, node_text(s, tree, top - 1), state);
+    if index == NO_NODE {
+        return Result.Err(flow_token(s, tree, place, ProblemKind.Unsupported));
+    } else {}
+    const updated_sub = if top == place {
+        new_loan
+    } else {
+        const sub = try flow_project_slot(flow, existing_loan, index);
+        try flow_update_member_loan(s, tree, place, top, sub, new_loan, flow, state)
+    };
+    const remaining = try flow_remove_slot(flow, existing_loan, index);
+    const selected = try flow_slot(flow, index, updated_sub);
+    const aggregate = try flow_aggregate(flow, selected);
+    return flow_union(flow, remaining, aggregate);
 }
 
 fn flow_assign_field(
@@ -1170,10 +1206,9 @@ fn flow_assign_field(
     flow: &mut Flow,
     state: &mut State,
 ) -> Result<FlowValue, Problem> {
-    const base = ungroup(s, tree, first_child(s, tree, place));
-    const info = flow_info(&*state, (*flow).floor, base, FlowFactKind.Typed);
-    const index = flow_member_index(s, tree, info.ty, node_text(s, tree, place - 1), &*state);
-    if node_kind(s, tree, base) != parser.Kind.Name || flow_reference(&*state, info.ty) || index == NO_NODE {
+    const root = place_root(s, tree, place);
+    const info = flow_info(&*state, (*flow).floor, root, FlowFactKind.Typed);
+    if node_kind(s, tree, root) != parser.Kind.Name || flow_reference(&*state, info.ty) || flow_member_chain(s, tree, place, root) == NO_NODE {
         return Result.Err(flow_token(s, tree, place, ProblemKind.Unsupported));
     }
     var cell = match flow_cell(&*flow, version, info.binding) {
@@ -1183,10 +1218,7 @@ fn flow_assign_field(
     if flow_outside(tree, cell.scope, loan, &*flow) {
         return Result.Err(flow_token(s, tree, place, ProblemKind.FlowRebind));
     }
-    const remaining = try flow_remove_slot(flow, cell.loan, index);
-    const selected = try flow_slot(flow, index, loan);
-    const aggregate = try flow_aggregate(flow, selected);
-    cell.loan = try flow_union(flow, remaining, aggregate);
+    cell.loan = try flow_update_member_loan(s, tree, place, root, cell.loan, loan, flow, &*state);
     return Result.Ok(flow_value(try flow_change(flow, version, cell)));
 }
 
@@ -2184,9 +2216,7 @@ fn flow_call(
                     NO_NODE,
                 ),
             );
-        } else {
-            return Result.Err(flow_token(s, tree, head, ProblemKind.Unsupported));
-        }
+        } else {}
     }
     const raw_op = match resolved.flow {
         Option.Some(entry) => match entry {
@@ -2245,17 +2275,63 @@ fn flow_call(
         const nested = try flow_nested_referent_loans(s, tree, loan, current.version, flow, &*state, 0);
         loan = try flow_union(flow, loan, nested);
     }
+    var out_loan = if borrows {
+        if function {
+            try flow_call_origins(flow, loan)
+        } else {
+            loan
+        }
+    } else {
+        0
+    };
+    if function && out_loan != 0 {
+        match state.shape(ty) {
+            Shape.Result(ok_ty, err_ty) => {
+                var success: usize = 0;
+                if try flow_property(s, tree, ok_ty, FlowProperty.Borrow, 0, state) {
+                    success = if try flow_retains_exclusivity(s, tree, ok_ty, 0, state) {
+                        out_loan
+                    } else {
+                        try flow_downgrade_shared(flow, out_loan)
+                    };
+                } else {}
+                var failure: usize = 0;
+                if try flow_property(s, tree, err_ty, FlowProperty.Borrow, 0, state) {
+                    failure = if try flow_retains_exclusivity(s, tree, err_ty, 0, state) {
+                        out_loan
+                    } else {
+                        try flow_downgrade_shared(flow, out_loan)
+                    };
+                } else {}
+                const ok_field = try flow_payload_loan(flow, success);
+                const err_field = try flow_payload_loan(flow, failure);
+                const ok = try flow_variant_loan(flow, FLOW_SUCCESS, ok_field);
+                const err = try flow_variant_loan(flow, FLOW_FAILURE, err_field);
+                out_loan = try flow_union(flow, ok, err);
+            },
+            Shape.Optional(inner_ty) => {
+                if try flow_property(s, tree, inner_ty, FlowProperty.Borrow, 0, state) {
+                    const inner = if try flow_retains_exclusivity(s, tree, inner_ty, 0, state) {
+                        out_loan
+                    } else {
+                        try flow_downgrade_shared(flow, out_loan)
+                    };
+                    const inner_field = try flow_payload_loan(flow, inner);
+                    out_loan = try flow_variant_loan(flow, FLOW_SUCCESS, inner_field);
+                } else {
+                    out_loan = 0;
+                }
+            },
+            _ => {
+                if borrows && !try flow_retains_exclusivity(s, tree, ty, 0, state) {
+                    out_loan = try flow_downgrade_shared(flow, out_loan);
+                } else {}
+            },
+        }
+    } else {}
     return Result.Ok(FlowValue {
         version: current.version,
-        loan: if borrows {
-            if function {
-                try flow_call_origins(flow, loan)
-            } else {
-                loan
-            }
-        } else {
-            0
-        },
+        loan: out_loan,
         stop: FlowStop.None,
     });
 }
