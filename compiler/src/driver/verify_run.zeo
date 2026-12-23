@@ -19,7 +19,7 @@ fn release_proof_run(run: ProofRun) -> void {
     strings.release(move run.previous);
 }
 
-fn proof_with_lean(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, paths: VerifyLocation, program: &ProofProgram, model: &ProofModel, exported: &ProofExport, artifacts: &ProofArtifacts, snapshot: Text, stages: &mut ProofStages, run: &mut ProofRun, report: &mut strings.StringBuilder, detail: &mut strings.StringBuilder, diagnostics: &mut strings.StringBuilder) -> Result<void, ProofError> {
+fn proof_with_lean(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, paths: VerifyLocation, program: &ProofProgram, model: &ProofModel, exported: &ProofExport, artifacts: &ProofArtifacts, snapshot: Text, stages: &mut ProofStages, run: &mut ProofRun, report: &mut strings.StringBuilder, detail: &mut strings.StringBuilder, diagnostics: &mut strings.StringBuilder, extra: &mut strings.StringBuilder) -> Result<void, ProofError> {
     var out = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move out);
     var rows = try strings.heap(heap, 0).map_err(proof_alloc);
@@ -35,8 +35,8 @@ fn proof_with_lean(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, 
     try lean_compile(heap, &(*run).tool, paths.stage, "Model", try proof_view(&(*model).definitions), stages, ProofStageKind.Input, &mut out, detail);
     try lean_compile(heap, &(*run).tool, paths.stage, "Obligations", try proof_view(&(*exported).obligations), stages, ProofStageKind.Input, &mut out, detail);
     if opts.action == ProofAction.Suggest {
-        return proof_suggest(heap, opts, paths, program, exported, snapshot, stages, run, report, detail);
-    }
+        return proof_suggest(heap, opts, paths, program, exported, snapshot, stages, run, report, detail, extra);
+    } else {}
     try proof_checked_terms(heap, &(*run).tool, paths, program, exported, try proof_view(&proofs), stages, detail, diagnostics);
     var used: u8 = 0;
     _ = try proof_audit_run(heap, &(*run).tool, paths, &(*exported).pool, &(*exported).goals, 0,
@@ -140,7 +140,7 @@ fn proof_receipts(out: &mut strings.StringBuilder, run: &ProofRun) -> Result<voi
     return Result.Ok();
 }
 
-fn proof_suggest(heap: &HeapAllocator, opts: VerifyOptions, paths: VerifyLocation, program: &ProofProgram, exported: &ProofExport, snapshot: Text, stages: &mut ProofStages, run: &mut ProofRun, report: &mut strings.StringBuilder, detail: &mut strings.StringBuilder) -> Result<void, ProofError> {
+fn proof_suggest(heap: &HeapAllocator, opts: VerifyOptions, paths: VerifyLocation, program: &ProofProgram, exported: &ProofExport, snapshot: Text, stages: &mut ProofStages, run: &mut ProofRun, report: &mut strings.StringBuilder, detail: &mut strings.StringBuilder, extra: &mut strings.StringBuilder) -> Result<void, ProofError> {
     var directory = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move directory);
     const candidates = try proof_path(&mut directory, paths.stage, "candidates");
@@ -153,32 +153,76 @@ fn proof_suggest(heap: &HeapAllocator, opts: VerifyOptions, paths: VerifyLocatio
     defer strings.release(move rows);
     var unresolved = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move unresolved);
+    var solved = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move solved);
+    var remaining = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move remaining);
     var used: u8 = 0;
+    var has_error = false;
+    var saved_error = ProofError.LeanFailure;
     for index in 0..vectors.len::<ProofGoal>(&(*exported).goals) {
         const goal = *vectors.get::<ProofGoal>(&(*exported).goals, index);
+        const theorem_name = (*exported).pool.get(goal.theorem);
+        const file_name = (*exported).pool.get(goal.file);
+        if has_error {
+            if strings.len(&remaining) != 0 { try proof_write::<comptime 1>(&mut remaining, [","]); } else {}
+            try proof_write::<comptime 1>(&mut remaining, ["{\"theorem\":"]);
+            try proof_escape(&mut remaining, theorem_name, false);
+            try proof_write::<comptime 1>(&mut remaining, [",\"filename\":"]);
+            try proof_escape(&mut remaining, file_name, false);
+            try proof_write::<comptime 1>(&mut remaining, [",\"reason\":\"search interrupted\"}"]);
+            continue;
+        } else {}
         var accepted = false;
         for trial in 0..4 {
             strings.clear(&mut term);
-            if !(try proof_candidate_term(&mut term, program, &(*exported).pool, goal, trial, opts.contracts)) { break; }
+            if !(try proof_candidate_term(&mut term, program, &(*exported).pool, goal, trial, opts.contracts)) { break; } else {}
             strings.clear(&mut proof);
             try proof_theorem_header(&mut proof, ProofModuleMode.Obligations);
             try proof_theorem(&mut proof, &(*exported).pool, goal, try proof_view(&term));
-            accepted = try proof_audit_run(heap, &(*run).tool, paths, &(*exported).pool, &(*exported).goals,
-                index, index + 1, ProofAuditMode.Suggest, try proof_view(&proof), stages, &mut rows, &mut used, detail);
-            if !accepted { continue; }
+            match proof_audit_run(heap, &(*run).tool, paths, &(*exported).pool, &(*exported).goals,
+                index, index + 1, ProofAuditMode.Suggest, try proof_view(&proof), stages, &mut rows, &mut used, detail) {
+                Result.Ok(ok) => { accepted = ok; },
+                Result.Err(problem) => { has_error = true; saved_error = problem; break; },
+            }
+            if !accepted { continue; } else {}
             strings.clear(&mut proof);
             try proof_write::<comptime 6>(&mut proof, ["-- ", CANDIDATE_PREFIX, snapshot, "\n", try proof_view(&term), "\n"]);
-            const name = (*exported).pool.get(goal.file);
             const data = try proof_view(&proof);
-            try proof_stage_write(heap, paths.stage, stages, ProofStageKind.Candidate, name, data);
-            try proof_receipt(run, name, data);
+            try proof_stage_write(heap, paths.stage, stages, ProofStageKind.Candidate, file_name, data);
+            try proof_receipt(run, file_name, data);
             break;
         }
-        if !accepted {
-            if strings.len(&unresolved) != 0 { try proof_write::<comptime 1>(&mut unresolved, [","]); }
-            try proof_escape(&mut unresolved, (*exported).pool.get(goal.theorem), false);
+        if has_error {
+            if strings.len(&remaining) != 0 { try proof_write::<comptime 1>(&mut remaining, [","]); } else {}
+            try proof_write::<comptime 1>(&mut remaining, ["{\"theorem\":"]);
+            try proof_escape(&mut remaining, theorem_name, false);
+            try proof_write::<comptime 1>(&mut remaining, [",\"filename\":"]);
+            try proof_escape(&mut remaining, file_name, false);
+            try proof_write::<comptime 1>(&mut remaining, [",\"reason\":\"checker failed\"}"]);
+        } else if accepted {
+            if strings.len(&solved) != 0 { try proof_write::<comptime 1>(&mut solved, [","]); } else {}
+            try proof_write::<comptime 1>(&mut solved, ["{\"theorem\":"]);
+            try proof_escape(&mut solved, theorem_name, false);
+            try proof_write::<comptime 1>(&mut solved, [",\"filename\":"]);
+            try proof_escape(&mut solved, file_name, false);
+            try proof_write::<comptime 1>(&mut solved, ["}"]);
+        } else {
+            if strings.len(&unresolved) != 0 { try proof_write::<comptime 1>(&mut unresolved, [","]); } else {}
+            try proof_escape(&mut unresolved, theorem_name, false);
+            if strings.len(&remaining) != 0 { try proof_write::<comptime 1>(&mut remaining, [","]); } else {}
+            try proof_write::<comptime 1>(&mut remaining, ["{\"theorem\":"]);
+            try proof_escape(&mut remaining, theorem_name, false);
+            try proof_write::<comptime 1>(&mut remaining, [",\"filename\":"]);
+            try proof_escape(&mut remaining, file_name, false);
+            try proof_write::<comptime 1>(&mut remaining, [",\"reason\":\"no proof found\"}"]);
         }
     }
+    if has_error {
+        strings.clear(extra);
+        try proof_write::<comptime 7>(extra, ["{\"snapshot_sha256\":\"", snapshot, "\",\"solved\":[", try proof_view(&solved), "],\"remaining\":[", try proof_view(&remaining), "]}"]);
+        return Result.Err(saved_error);
+    } else {}
     try proof_write::<comptime 5>(report, [",\"used_axioms\":null,\"theorem_axioms\":{},\"translation_theorem_axioms\":{},\"candidate_theorem_axioms\":{",
         try proof_view(&rows), "},\"unresolved_theorems\":[", try proof_view(&unresolved), "],\"candidates\":{"]);
     try proof_receipts(report, &*run);

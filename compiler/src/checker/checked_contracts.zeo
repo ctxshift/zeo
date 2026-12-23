@@ -128,9 +128,15 @@ fn contract_expression(s: Text, tree: &parser.Tree, original: usize, scope: Cont
             }
             param = next_child(s, tree, scope.parameters, param);
         }
-        if scope.post && scope.returns != VOID && same(spelling, "result") {
-            return contract_value(tree, node, scope, CheckedOperation.Local(scope.declaration), scope.returns, state);
-        }
+        if same(spelling, "result") {
+            if !scope.post {
+                return Result.Err(at_node(s, tree, node, ProblemKind.ContractResultInRequires));
+            } else if scope.returns == VOID {
+                return Result.Err(at_node(s, tree, node, ProblemKind.ContractResultVoid));
+            } else {
+                return contract_value(tree, node, scope, CheckedOperation.Local(scope.declaration), scope.returns, state);
+            }
+        } else {}
         return Result.Err(at_node(s, tree, node, ProblemKind.ContractScope));
     }
     if kind == parser.Kind.Literal {

@@ -38,7 +38,7 @@ fn proof_semantic_name(index: usize) -> Text<'static> {
     };
 }
 
-fn verify_inputs(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, paths: VerifyLocation, details: &mut strings.StringBuilder, diagnostics: &mut strings.StringBuilder) -> Result<void, ProofError> {
+fn verify_inputs(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, paths: VerifyLocation, details: &mut strings.StringBuilder, diagnostics: &mut strings.StringBuilder, extra: &mut strings.StringBuilder) -> Result<void, ProofError> {
     var inputs = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move inputs);
     var semantics = try strings.heap(heap, 0).map_err(proof_alloc);
@@ -65,10 +65,10 @@ fn verify_inputs(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, pa
     var program = try proof_program(heap, checked_text, paths.input, !equals(paths.paired, ""));
     defer release_proof_program(move program);
 
-    return verify_checked(heap, pool, opts, paths, &program, profile, try proof_view(&inputs), try proof_view(&base), try proof_view(&semantics), try proof_view(&law_data), details, diagnostics);
+    return verify_checked(heap, pool, opts, paths, &program, profile, try proof_view(&inputs), try proof_view(&base), try proof_view(&semantics), try proof_view(&law_data), details, diagnostics, extra);
 }
 
-fn verify_checked(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, paths: VerifyLocation, program: &ProofProgram, profile: resolver.VerificationProfile, inputs: Text, base: Text, semantics: Text, laws: Text, details: &mut strings.StringBuilder, diagnostics: &mut strings.StringBuilder) -> Result<void, ProofError> {
+fn verify_checked(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, paths: VerifyLocation, program: &ProofProgram, profile: resolver.VerificationProfile, inputs: Text, base: Text, semantics: Text, laws: Text, details: &mut strings.StringBuilder, diagnostics: &mut strings.StringBuilder, extra: &mut strings.StringBuilder) -> Result<void, ProofError> {
     var sources = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move sources);
     try proof_sources(heap, paths, program, &mut sources);
@@ -106,7 +106,7 @@ fn verify_checked(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, p
     var run = try new_proof_run(heap);
     defer release_proof_run(move run);
     if opts.action != ProofAction.Export {
-        try proof_with_lean(heap, pool, opts, paths, program, &model, &exported, &artifacts, snapshot, &mut stages, &mut run, &mut report, details, diagnostics);
+        try proof_with_lean(heap, pool, opts, paths, program, &model, &exported, &artifacts, snapshot, &mut stages, &mut run, &mut report, details, diagnostics, extra);
         try proof_write::<comptime 1>(&mut report, [",\"artifacts\":{"]);
         try write_proof_artifact_hashes(&mut report, &model, &exported, &artifacts);
         if opts.action == ProofAction.Check { try proof_stage_hashes(&mut report, &stages); }
@@ -147,22 +147,56 @@ fn verify_checked(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, p
     return Result.Ok();
 }
 
+fn proof_recheck_error(err: ProofError) -> ProofError {
+    return if err == ProofError.File { ProofError.InputChanged } else { err };
+}
+
 fn proof_revalidate(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, paths: VerifyLocation, program: &ProofProgram, inputs: Text, base: Text, details: &mut strings.StringBuilder) -> Result<void, ProofError> {
     var first = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move first);
     var second = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move second);
-    try verify_frontend(heap, pool, opts, paths, &mut first, details);
-    if !equals(try proof_view(&first), (*program).data.get((*program).checked)) { return Result.Err(ProofError.InputChanged); }
-    strings.clear(&mut first);
-    try proof_base_inputs(heap, pool, opts, paths, &mut first, &mut second);
-    if !equals(try proof_view(&first), inputs) || !equals(try proof_view(&second), base) { return Result.Err(ProofError.InputChanged); }
     if opts.laws.size == 0 && !opts.contracts && proof_has_suffix(paths.source, ".zeo") {
-        const pair = try proof_pair(heap, paths.source, &mut second, &mut first);
-        if !equals(pair, paths.paired) { return Result.Err(ProofError.InputChanged); }
+        const pair = match proof_pair(heap, paths.source, &mut second, &mut first) {
+            Result.Ok(value) => value,
+            Result.Err(err) => {
+                const mapped = proof_recheck_error(err);
+                if mapped == ProofError.InputChanged { strings.clear(details); } else {}
+                return Result.Err(mapped);
+            },
+        };
+        if !equals(pair, paths.paired) { return Result.Err(ProofError.InputChanged); } else {}
+        strings.clear(&mut first);
+        strings.clear(&mut second);
+    } else {}
+    match verify_frontend(heap, pool, opts, paths, &mut first, details) {
+        Result.Ok => {},
+        Result.Err(err) => {
+            const mapped = proof_recheck_error(err);
+            if mapped == ProofError.InputChanged { strings.clear(details); } else {}
+            return Result.Err(mapped);
+        },
     }
+    if !equals(try proof_view(&first), (*program).data.get((*program).checked)) { return Result.Err(ProofError.InputChanged); } else {}
     strings.clear(&mut first);
-    try proof_sources(heap, paths, program, &mut first);
+    match proof_base_inputs(heap, pool, opts, paths, &mut first, &mut second) {
+        Result.Ok => {},
+        Result.Err(err) => {
+            const mapped = proof_recheck_error(err);
+            if mapped == ProofError.InputChanged { strings.clear(details); } else {}
+            return Result.Err(mapped);
+        },
+    }
+    if !equals(try proof_view(&first), inputs) || !equals(try proof_view(&second), base) { return Result.Err(ProofError.InputChanged); } else {}
+    strings.clear(&mut first);
+    match proof_sources(heap, paths, program, &mut first) {
+        Result.Ok => {},
+        Result.Err(err) => {
+            const mapped = proof_recheck_error(err);
+            if mapped == ProofError.InputChanged { strings.clear(details); } else {}
+            return Result.Err(mapped);
+        },
+    }
     return Result.Ok();
 }
 

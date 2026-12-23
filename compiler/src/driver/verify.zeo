@@ -161,14 +161,20 @@ fn verify_paths(heap: &HeapAllocator, options_pool: &ProofPool, options: VerifyO
     defer strings.release(move details);
     var diagnostics = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move diagnostics);
-    match verify_attempt(heap, options_pool, options, stage, output, &mut details, &mut diagnostics) {
+    var extra = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move extra);
+    match verify_attempt(heap, options_pool, options, stage, output, &mut details, &mut diagnostics, &mut extra) {
         Result.Ok => { return Result.Ok(); },
         Result.Err(problem) => {
             const message = try proof_view(&details);
             var failure = try strings.heap(heap, 0).map_err(proof_alloc);
             defer strings.release(move failure);
             try proof_write::<comptime 5>(&mut failure, ["{\"schema\":\"", PROOF_REPORT_SCHEMA,
-                "\",\"command\":\"", proof_action_name(options.action), "\",\"state\":\"failed\",\"used_axioms\":null,\"failure\":"]);
+                "\",\"command\":\"", proof_action_name(options.action), "\",\"state\":\"failed\",\"used_axioms\":null"]);
+            if strings.len(&extra) != 0 {
+                try proof_write::<comptime 2>(&mut failure, [",\"suggestions\":", try proof_view(&extra)]);
+            } else {}
+            try proof_write::<comptime 1>(&mut failure, [",\"failure\":"]);
             const frontend = problem == ProofError.Frontend && proof_has_diagnostics(heap, message);
             const has_rows = strings.len(&diagnostics) != 0;
             if frontend {
@@ -354,7 +360,7 @@ fn proof_semantics_root<'a>(heap: &HeapAllocator, exe: Text, out: &'a mut string
     }
 }
 
-fn verify_attempt(heap: &HeapAllocator, pool: &ProofPool, options: VerifyOptions, stage: Text, output: Text, details: &mut strings.StringBuilder, diagnostics: &mut strings.StringBuilder) -> Result<void, ProofError> {
+fn verify_attempt(heap: &HeapAllocator, pool: &ProofPool, options: VerifyOptions, stage: Text, output: Text, details: &mut strings.StringBuilder, diagnostics: &mut strings.StringBuilder, extra: &mut strings.StringBuilder) -> Result<void, ProofError> {
     var source_path = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(proof_alloc);
     defer core.mem.release(move source_path);
     var image = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(proof_alloc);
@@ -384,7 +390,7 @@ fn verify_attempt(heap: &HeapAllocator, pool: &ProofPool, options: VerifyOptions
     const exe = try process.current_exe(&mut image).map_err(proof_process_error);
     const semantics = try proof_semantics_root(heap, exe, &mut semantics_path);
     const paths = VerifyLocation { source, identity, input, stage, output, exe, paired: pair, semantics };
-    return verify_inputs(heap, pool, options, paths, details, diagnostics);
+    return verify_inputs(heap, pool, options, paths, details, diagnostics, extra);
 }
 
 fn verify_frontend(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, paths: VerifyLocation, output: &mut strings.StringBuilder, details: &mut strings.StringBuilder) -> Result<void, ProofError> {

@@ -87,7 +87,7 @@ fn proof_audit_run(heap: &HeapAllocator, tool: &LeanTool, paths: VerifyLocation,
     const payload = try proof_audit_marker(try proof_view(&output));
     const parsed = try proof_json(heap, payload);
     defer json.release(move parsed);
-    try proof_audit_rows(&parsed, pool, goals, first, end, rows, used);
+    try proof_audit_rows(&parsed, pool, goals, first, end, rows, used, detail);
     return Result.Ok(true);
 }
 
@@ -98,12 +98,12 @@ fn proof_audit_marker<'a>(output: Text<'a>) -> Result<Text<'a>, ProofError> {
         const end = proof_find(output, b'\n', start);
         const row = proof_part(output, start, end);
         if core.bytes.starts_with(core.text.bytes(row), core.text.bytes(AUDIT_MARKER)) {
-            if !equals(found, "") { return Result.Err(ProofError.LeanAudit); }
+            if !equals(found, "") { return Result.Err(ProofError.LeanAuditCount); }
             found = proof_trim(proof_part(row, proof_len(AUDIT_MARKER), proof_len(row)));
         }
         start = end + 1;
     }
-    if equals(found, "") { return Result.Err(ProofError.LeanAudit); }
+    if equals(found, "") { return Result.Err(ProofError.LeanAuditCount); }
     return Result.Ok(found);
 }
 
@@ -111,18 +111,18 @@ const PROOF_CLASSICAL_CHOICE: u8 = 1;
 const PROOF_QUOT_SOUND: u8 = 2;
 const PROOF_PROPEXT: u8 = 4;
 
-fn proof_audit_rows(data: &json.Value, pool: &ProofPool, goals: &vectors.Vec<ProofGoal>, first: usize, end: usize, out: &mut strings.StringBuilder, used: &mut u8) -> Result<void, ProofError> {
+fn proof_audit_rows(data: &json.Value, pool: &ProofPool, goals: &vectors.Vec<ProofGoal>, first: usize, end: usize, out: &mut strings.StringBuilder, used: &mut u8, detail: &mut strings.StringBuilder) -> Result<void, ProofError> {
     const root = proof_json_index(json.root(data));
     if root == PROOF_NONE { return Result.Err(ProofError.LeanAudit); }
     match json.kind(data, root) { json.Kind.Array => {}, _ => { return Result.Err(ProofError.LeanAudit); } }
     var current = proof_json_index(json.first(data, root));
     for index in first..end {
-        if current == PROOF_NONE { return Result.Err(ProofError.LeanAudit); }
+        if current == PROOF_NONE { return Result.Err(ProofError.LeanAuditMissing); }
         match json.kind(data, current) { json.Kind.Array => {}, _ => { return Result.Err(ProofError.LeanAudit); } }
         const name = proof_json_index(json.first(data, current));
         if name == PROOF_NONE { return Result.Err(ProofError.LeanAudit); }
         const expected = pool.get((*vectors.get::<ProofGoal>(goals, index)).theorem);
-        if !equals(try proof_json_text(data, name, false), expected) { return Result.Err(ProofError.LeanAudit); }
+        if !equals(try proof_json_text(data, name, false), expected) { return Result.Err(ProofError.LeanAuditMissing); }
         const axioms = proof_json_index(json.next(data, name));
         if axioms == PROOF_NONE || proof_json_index(json.next(data, axioms)) != PROOF_NONE { return Result.Err(ProofError.LeanAudit); }
         match json.kind(data, axioms) { json.Kind.Array => {}, _ => { return Result.Err(ProofError.LeanAudit); } }
@@ -133,7 +133,11 @@ fn proof_audit_rows(data: &json.Value, pool: &ProofPool, goals: &vectors.Vec<Pro
             const bit: u8 = if equals(name, "Classical.choice") { PROOF_CLASSICAL_CHOICE }
                 else if equals(name, "Quot.sound") { PROOF_QUOT_SOUND }
                 else if equals(name, "propext") { PROOF_PROPEXT }
-                else { return Result.Err(ProofError.LeanAudit); };
+                else {
+                    strings.clear(detail);
+                    try proof_write::<comptime 4>(detail, ["Lean theorem ", expected, " depends on forbidden axiom ", name]);
+                    return Result.Err(ProofError.LeanAuditAxiom);
+                };
             bits |= bit;
             axiom = proof_json_index(json.next(data, axiom));
         }
@@ -144,7 +148,7 @@ fn proof_audit_rows(data: &json.Value, pool: &ProofPool, goals: &vectors.Vec<Pro
         try proof_ax_list(out, bits);
         current = proof_json_index(json.next(data, current));
     }
-    if current != PROOF_NONE { return Result.Err(ProofError.LeanAudit); }
+    if current != PROOF_NONE { return Result.Err(ProofError.LeanAuditMissing); }
     return Result.Ok();
 }
 

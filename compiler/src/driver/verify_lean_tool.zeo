@@ -115,11 +115,19 @@ fn lean_init(heap: &HeapAllocator, tool: &mut LeanTool, paths: VerifyLocation, s
     defer strings.release(move name);
     const expected = try proof_name::<comptime 2>(&mut name, [try lean_root(exe), "lib/lean"]);
     if !equals(lib, expected) { return Result.Err(ProofError.LeanPin); }
+    var full_out = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move full_out);
     for index in 0..12 {
-        const source = proof_semantic_name(index);
-        if !proof_supports_module(support, source) { continue; }
-        const output = try proof_name::<comptime 2>(&mut name, [proof_part(source, 0, proof_len(source) - 5), ".olean"]);
-        try lean_command::<comptime 3>(heap, &*tool, paths.stage, ["-o", output, source], &mut out, detail);
+        const source_name = proof_semantic_name(index);
+        if !proof_supports_module(support, source_name) { continue; }
+        const output = try proof_name::<comptime 2>(&mut name, [proof_part(source_name, 0, proof_len(source_name) - 5), ".olean"]);
+        try lean_command::<comptime 3>(heap, &*tool, paths.stage, ["-o", output, source_name], &mut out, detail);
+        const full_output = try proof_path(&mut full_out, paths.stage, output);
+        if !source.is_regular_entry(full_output) {
+            strings.clear(detail);
+            try proof_write::<comptime 4>(detail, ["Lean ", source_name, " returned success without producing ", output]);
+            return Result.Err(ProofError.LeanMissingArtifact);
+        } else {}
     }
     return Result.Ok();
 }
@@ -164,10 +172,40 @@ fn lean_compile_formatted(
     const file = try proof_name::<comptime 2>(&mut source_name, [name, ".lean"]);
     try proof_stage_write(heap, stage, stages, kind, file, data);
     const output = try proof_name::<comptime 2>(&mut output_name, [name, ".olean"]);
+    var failed = false;
+    var failure = ProofError.LeanFailure;
     if format == LeanMessageFormat.Json {
-        return lean_command::<comptime 4>(heap, tool, stage, ["--json", "-o", output, file], out, detail);
+        try lean_command::<comptime 4>(heap, tool, stage, ["--json", "-o", output, file], out, detail);
+    } else {
+        match lean_command::<comptime 3>(heap, tool, stage, ["-o", output, file], out, detail) {
+            Result.Ok => {},
+            Result.Err(problem) => { failed = true; failure = problem; },
+        }
     }
-    return lean_command::<comptime 3>(heap, tool, stage, ["-o", output, file], out, detail);
+    if failed {
+        if failure == ProofError.LeanFailure {
+            var body = try strings.heap(heap, 0).map_err(proof_alloc);
+            defer strings.release(move body);
+            try proof_write::<comptime 1>(&mut body, [try proof_view(&*detail)]);
+            strings.clear(detail);
+            const body_text = try proof_view(&body);
+            if equals(body_text, "") {
+                try proof_write::<comptime 3>(detail, ["Lean ", file, " failed"]);
+            } else {
+                try proof_write::<comptime 4>(detail, ["Lean ", file, " failed\n", body_text]);
+            }
+        } else {}
+        return Result.Err(failure);
+    } else {}
+    var full_out = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move full_out);
+    const full_output = try proof_path(&mut full_out, stage, output);
+    if !source.is_regular_entry(full_output) {
+        strings.clear(detail);
+        try proof_write::<comptime 4>(detail, ["Lean ", file, " returned success without producing ", output]);
+        return Result.Err(ProofError.LeanMissingArtifact);
+    } else {}
+    return Result.Ok();
 }
 
 fn lean_installation(heap: &HeapAllocator, exe: Text, out: &mut strings.StringBuilder, resolved_paths: &mut strings.StringBuilder) -> Result<void, ProofError> {
