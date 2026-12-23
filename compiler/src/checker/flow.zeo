@@ -231,7 +231,7 @@ fn check_flow(
             try flow_loan(
                 &mut flow,
                 FlowLoan.Place(
-                    FlowPath { root: FlowRoot.Input(name), field: NO_NODE, projection: NO_NODE, region_slot: NO_NODE },
+                    FlowPath { root: FlowRoot.Input(name), field: NO_NODE, projection: NO_NODE, region_slot: NO_NODE, opaque: false },
                     flow_exclusive(&*state, fact.ty),
                     0,
                     NO_NODE,
@@ -820,8 +820,9 @@ fn flow_project_reserved_loan(
                 FlowPath {
                     root: origin.root,
                     region_slot: origin.region_slot,
-                    field: if origin.field == NO_NODE { field } else { origin.field },
-                    projection: if origin.field == NO_NODE { projection } else { origin.projection },
+                    field: if origin.opaque { NO_NODE } else if origin.field == NO_NODE { field } else { origin.field },
+                    projection: if origin.opaque { NO_NODE } else if origin.field == NO_NODE { projection } else { origin.projection },
+                    opaque: origin.opaque,
                 },
                 false,
                 0,
@@ -879,7 +880,7 @@ fn flow_reserve_assignment_place(
         return flow_loan(
             flow,
             FlowLoan.Place(
-                FlowPath { root: FlowRoot.Local(info.binding), field, projection, region_slot: NO_NODE },
+                FlowPath { root: FlowRoot.Local(info.binding), field, projection, region_slot: NO_NODE, opaque: false },
                 false,
                 0,
                 cx.scope,
@@ -1751,6 +1752,7 @@ fn flow_call_operand(
                         field: NO_NODE,
                         projection: NO_NODE,
                         region_slot: NO_NODE,
+                        opaque: false,
                     },
                     expected_ref == PlaceReference.Mutable,
                     0,
@@ -2134,7 +2136,7 @@ fn flow_call(
             loan = try flow_loan(
                 flow,
                 FlowLoan.Place(
-                    FlowPath { root: FlowRoot.Static, field: NO_NODE, projection: NO_NODE, region_slot: NO_NODE },
+                    FlowPath { root: FlowRoot.Static, field: NO_NODE, projection: NO_NODE, region_slot: NO_NODE, opaque: false },
                     false,
                     0,
                     NO_NODE,
@@ -2155,7 +2157,7 @@ fn flow_call(
         const raw_loan = try flow_loan(
             flow,
             FlowLoan.Place(
-                FlowPath { root: FlowRoot.Local(node), field: NO_NODE, projection: NO_NODE, region_slot: NO_NODE },
+                FlowPath { root: FlowRoot.Local(node), field: NO_NODE, projection: NO_NODE, region_slot: NO_NODE, opaque: false },
                 raw_op == RawOperation.BorrowRawMut,
                 0,
                 cx.scope,
@@ -2371,7 +2373,7 @@ fn flow_error_mapping(
             try flow_loan(
                 flow,
                 FlowLoan.Place(
-                    FlowPath { root: FlowRoot.Static, field: NO_NODE, projection: NO_NODE, region_slot: NO_NODE },
+                    FlowPath { root: FlowRoot.Static, field: NO_NODE, projection: NO_NODE, region_slot: NO_NODE, opaque: false },
                     false,
                     0,
                     NO_NODE,
@@ -2538,6 +2540,7 @@ fn flow_literal(
                     field: NO_NODE,
                     projection: NO_NODE,
                     region_slot: NO_NODE,
+                    opaque: false,
                 },
                 false,
                 0,

@@ -435,7 +435,7 @@ fn flow_access(
                 if !cell.moved && cell.loan != 0 && (cell.owner || flow_active(s, tree, cell, node, cx, flow, state)) && flow_conflicts(s, tree, path, through, write, cell.loan, flow) {
                     if cell.owner && cx.cleanup != NO_NODE && cx.cleanup_scope != NO_NODE &&
                         flow_within(tree, cell.scope, cx.cleanup_scope) {
-                        const owner = FlowPath { root: FlowRoot.Local(binding), field: NO_NODE, projection: NO_NODE, region_slot: NO_NODE };
+                        const owner = FlowPath { root: FlowRoot.Local(binding), field: NO_NODE, projection: NO_NODE, region_slot: NO_NODE, opaque: false };
                         if flow_reservation(s, tree, owner, cx.cleanup_error, flow, state) == NO_NODE {
                             // Report the unreleased dependency at its declaration.
                             return Result.Err(flow_token(s, tree, binding, ProblemKind.FlowOwner));
@@ -507,16 +507,21 @@ fn flow_referent(
             const path = FlowPath {
                 root: origin.root,
                 region_slot: origin.region_slot,
-                field: if origin.field == NO_NODE {
+                field: if origin.opaque {
+                    NO_NODE
+                } else if origin.field == NO_NODE {
                     field
                 } else {
                     origin.field
                 },
-                projection: if origin.field == NO_NODE {
+                projection: if origin.opaque {
+                    NO_NODE
+                } else if origin.field == NO_NODE {
                     projection
                 } else {
                     origin.projection
                 },
+                opaque: origin.opaque,
             };
             try flow_access(s, tree, site, path, holder, flow_writing(use_as), cx, version, &*flow, state);
             if use_as == FlowUse.Exclusive || use_as == FlowUse.Shared {
@@ -689,6 +694,7 @@ fn flow_reservation(s: Text, tree: &parser.Tree, path: FlowPath, error_path: boo
                     } else {
                         NO_NODE
                     },
+                    opaque: false,
                 };
                 if flow_overlap(s, tree, path, other) {
                     return place;
@@ -756,6 +762,7 @@ fn flow_place(
         field: NO_NODE,
         projection: flow_member_chain(s, tree, place, root),
         region_slot: NO_NODE,
+        opaque: false,
     };
     var cursor = place;
     var current = version;
@@ -787,7 +794,7 @@ fn flow_place(
             const raw_loan = try flow_loan(
                 flow,
                 FlowLoan.Place(
-                    FlowPath { root: FlowRoot.Local(place), field: NO_NODE, projection: NO_NODE, region_slot: NO_NODE },
+                    FlowPath { root: FlowRoot.Local(place), field: NO_NODE, projection: NO_NODE, region_slot: NO_NODE, opaque: false },
                     use_as == FlowUse.Exclusive,
                     0,
                     cx.scope,
@@ -813,7 +820,7 @@ fn flow_place(
                 const raw_loan = try flow_loan(
                     flow,
                     FlowLoan.Place(
-                        FlowPath { root: FlowRoot.Local(place), field: NO_NODE, projection: NO_NODE, region_slot: NO_NODE },
+                        FlowPath { root: FlowRoot.Local(place), field: NO_NODE, projection: NO_NODE, region_slot: NO_NODE, opaque: false },
                         use_as == FlowUse.Exclusive,
                         0,
                         cx.scope,
@@ -1312,7 +1319,7 @@ fn flow_opaque_loan(flow: &mut Flow, loan: usize) -> Result<usize, Problem> {
         FlowLoan.Place(path, exclusive, id, scope) => flow_loan(
             flow,
             FlowLoan.Place(
-                FlowPath { root: path.root, field: NO_NODE, projection: NO_NODE, region_slot: NO_NODE },
+                FlowPath { root: path.root, field: NO_NODE, projection: NO_NODE, region_slot: NO_NODE, opaque: true },
                 exclusive,
                 id,
                 scope,

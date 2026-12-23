@@ -122,6 +122,9 @@ fn infer_value(
         },
         parser.Kind.Borrow => {
             const inner = try expression(s, tree, cx, first, END, state);
+            if try is_packed_place(s, tree, first, &*state) {
+                return Result.Err(at_anchor(s, tree, node, ProblemKind.PackedBorrow));
+            } else {}
             if place_reference(&*state, inner) != PlaceReference.Value {
                 return Result.Err(at_anchor(s, tree, node, ProblemKind.UnsizedField));
             }
@@ -352,6 +355,36 @@ fn shadows_generic_parameter(s: Text, tree: &parser.Tree, owner: usize, name: us
         param = next_child(s, tree, params, param);
     }
     return false;
+}
+
+fn is_packed_place(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    state: &State,
+) -> Result<bool, Problem> {
+    var cursor = ungroup(s, tree, node);
+    while node_kind(s, tree, cursor) == parser.Kind.Member {
+        const base = ungroup(s, tree, first_child(s, tree, cursor));
+        const base_ty = base_type(state, flow_info(state, 0, base, FlowFactKind.Typed).ty);
+        match state.shape(base_ty) {
+            Shape.Nominal(owner, _) => {
+                if node_kind(s, tree, owner) == parser.Kind.Struct {
+                    match try checked_representation(s, tree, owner) {
+                        CheckedRepresentation.C(packed, _) => {
+                            if packed {
+                                return Result.Ok(true);
+                            } else {}
+                        },
+                        _ => {},
+                    }
+                } else {}
+            },
+            _ => {},
+        }
+        cursor = base;
+    }
+    return Result.Ok(false);
 }
 
 // Check syntax-directed generic rewrites before ordinary body inference.
