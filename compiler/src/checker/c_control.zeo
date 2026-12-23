@@ -43,7 +43,13 @@ fn c_statement(
             try w.put(";\n");
             return Result.Ok(true);
         },
-        CheckedOperation.Return(value, cleanup, outcome) => {
+        CheckedOperation.Return(value, cleanup, outcome, mode) => {
+            if mode == ReturnMode.Tail {
+                match value {
+                    Option.Some(item) => return c_tail_return(w, input, tree, state, item),
+                    Option.None => {},
+                }
+            } else {}
             const result: Option<(usize, usize)> = match value {
                 Option.Some(item) => match try c_expression(w, input, tree, state, item) {
                     CExpression.Value(temporary) => Option.Some((temporary, (try c_node(input, tree, state, item)).ty)),
@@ -371,4 +377,157 @@ fn c_pattern_bindings(
         cursor = c_next(input, tree, state, cursor);
     }
     return Result.Ok();
+}
+
+fn c_int_bucket(width: u32) -> u32 {
+    if width <= 8 { return 8; }
+    if width <= 16 { return 16; }
+    if width <= 32 { return 32; }
+    if width <= 64 { return 64; }
+    return 128;
+}
+
+fn c_int_class(state: &State, ty: usize) -> Option<(bool, u32)> {
+    return match state.shape(ty) {
+        Shape.Integer(signed, width) => Option.Some((signed, c_int_bucket(width))),
+        Shape.Word(signed) => Option.Some((signed, c_int_bucket((*state).target.bits))),
+        _ => Option.None(),
+    };
+}
+
+fn c_type_compatible(state: &State, left: usize, right: usize) -> bool {
+    if left == right { return true; }
+    const lshape = state.shape(left);
+    const rshape = state.shape(right);
+    if (lshape == Shape.Text || lshape == Shape.Slice) && (rshape == Shape.Text || rshape == Shape.Slice) {
+        return true;
+    }
+    if (lshape == Shape.RawPointer || lshape == Shape.SendRawPtr) && (rshape == Shape.RawPointer || rshape == Shape.SendRawPtr) {
+        return true;
+    }
+    match lshape {
+        Shape.Reference(_, a) => match rshape {
+            Shape.Reference(_, b) => return c_type_compatible(state, a, b),
+            _ => return false,
+        },
+        _ => {},
+    }
+    match c_int_class(state, left) {
+        Option.Some(lc) => match c_int_class(state, right) {
+            Option.Some(rc) => return lc.0 == rc.0 && lc.1 == rc.1,
+            Option.None => return false,
+        },
+        Option.None => return false,
+    }
+}
+
+fn c_params_compatible(state: &State, caller: CheckedSequence, args: CheckedSequence) -> bool {
+    var param = c_optional(caller.first);
+    var arg = c_optional(args.first);
+    while param != NO_NODE && arg != NO_NODE {
+        const param_ty = (*state).checked.node_row(param).ty;
+        const arg_ty = (*state).checked.node_row(arg).ty;
+        if !c_type_compatible(state, param_ty, arg_ty) {
+            return false;
+        }
+        param = (*state).checked.node_row(param).target;
+        arg = (*state).checked.node_row(arg).target;
+    }
+    return param == NO_NODE && arg == NO_NODE;
+}
+
+fn c_emit_tail_call(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    direct: Option<CheckedFunction>,
+    fn_ptr: usize,
+    is_void: bool,
+    count: (usize, usize),
+) -> Result<bool, Problem> {
+    if is_void {
+        try w.put("#ifdef ZEO_HAS_MUSTTAIL\n#pragma GCC diagnostic push\n#pragma GCC diagnostic ignored \"-Wpedantic\"\n");
+        try w.put("ZEO_MUSTTAIL return ");
+        match direct {
+            Option.Some(callee) => try c_symbol(w, input, tree, state, callee),
+            Option.None => try w.ids("zv@", fn_ptr, 0, 0, 0),
+        }
+        try w.put("(");
+        for i in 0..count.0 {
+            if i != 0 { try w.put(", "); }
+            try w.ids("zv@", count.1 + i, 0, 0, 0);
+        }
+        try w.put(");\n#pragma GCC diagnostic pop\n#else\n");
+        match direct {
+            Option.Some(callee) => try c_symbol(w, input, tree, state, callee),
+            Option.None => try w.ids("zv@", fn_ptr, 0, 0, 0),
+        }
+        try w.put("(");
+        for i in 0..count.0 {
+            if i != 0 { try w.put(", "); }
+            try w.ids("zv@", count.1 + i, 0, 0, 0);
+        }
+        try w.put(");\nreturn;\n#endif\n");
+    } else {
+        try w.put("ZEO_MUSTTAIL return ");
+        match direct {
+            Option.Some(callee) => try c_symbol(w, input, tree, state, callee),
+            Option.None => try w.ids("zv@", fn_ptr, 0, 0, 0),
+        }
+        try w.put("(");
+        for i in 0..count.0 {
+            if i != 0 { try w.put(", "); }
+            try w.ids("zv@", count.1 + i, 0, 0, 0);
+        }
+        try w.put(");\n");
+    }
+    return Result.Ok(false);
+}
+
+fn c_tail_return(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    item: usize,
+) -> Result<bool, Problem> {
+    const node = try c_node(input, tree, state, item);
+    match node.operation {
+        CheckedOperation.Call(declaration, types, args) => {
+            const callee = try c_find_function(input, tree, state, declaration, types);
+            const needs_float_restore = (*w).strict_float && match callee.body {
+                CheckedBody.CImport => true,
+                _ => false,
+            };
+            if !needs_float_restore && c_params_compatible(state, (*w).current_params, args) {
+                const count = match try c_save_operands(w, input, tree, state, args) {
+                    Option.Some(saved) => saved,
+                    Option.None => return Result.Ok(false),
+                };
+                return c_emit_tail_call(w, input, tree, state, Option.Some(callee), 0, callee.result == VOID, count);
+            }
+        },
+        CheckedOperation.IndirectCall(callee_expr, args) => {
+            if !(*w).strict_float && c_params_compatible(state, (*w).current_params, args) {
+                const fn_ptr = match try c_operand(w, input, tree, state, callee_expr) {
+                    Option.Some(temporary) => temporary,
+                    Option.None => return Result.Ok(false),
+                };
+                const count = match try c_save_operands(w, input, tree, state, args) {
+                    Option.Some(saved) => saved,
+                    Option.None => return Result.Ok(false),
+                };
+                try w.ids("if (zv@ == NULL) { zeo_runtime_panic(\"Zeo panic: null callback invocation\\n\", NULL, 0); }\n", fn_ptr, 0, 0, 0);
+                return c_emit_tail_call(w, input, tree, state, Option.None(), fn_ptr, node.ty == VOID, count);
+            }
+        },
+        _ => {},
+    }
+    match try c_expression(w, input, tree, state, item) {
+        CExpression.Value(temporary) => try w.ids("return zv@;\n", temporary, 0, 0, 0),
+        CExpression.Void => try w.put("return;\n"),
+        CExpression.Diverges => {},
+    }
+    return Result.Ok(false);
 }

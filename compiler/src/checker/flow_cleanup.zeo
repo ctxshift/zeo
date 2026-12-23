@@ -244,3 +244,37 @@ fn flow_return(
     }
     return Result.Ok(FlowValue { version: value.version, loan: 0, stop: FlowStop.Return });
 }
+
+fn flow_tail_return(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    first: usize,
+    cx: FlowContext,
+    version: usize,
+    flow: &mut Flow,
+    state: &mut State,
+) -> Result<FlowValue, Problem> {
+    if cx.cleanup != NO_NODE {
+        return Result.Err(flow_token(s, tree, node, ProblemKind.FlowDeferredReturn));
+    }
+    const value = try flow_expression(s, tree, first, FlowUse.Value, cx, version, flow, state);
+    if value.stop != FlowStop.None {
+        return Result.Ok(value);
+    }
+    if vectors.len::<Row>(&(*flow).deferred) != 0 {
+        return Result.Err(flow_token(s, tree, node, ProblemKind.TailReturnCleanup));
+    }
+    for index in 0..vectors.len::<Row>(&(*flow).bindings) {
+        const binding = flow_entry_number(&(*flow).bindings, index);
+        match flow_cell(&*flow, value.version, binding) {
+            Option.Some(cell) => {
+                if cell.owner {
+                    return Result.Err(flow_token(s, tree, node, ProblemKind.TailReturnCleanup));
+                }
+            },
+            Option.None => {},
+        }
+    }
+    return flow_return(s, tree, node, first, value, cx, flow, state);
+}

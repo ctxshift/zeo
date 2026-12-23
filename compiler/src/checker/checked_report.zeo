@@ -470,8 +470,12 @@ fn write_checked_operation(
             try checked_column(buffer, binding);
             try checked_optional(buffer, init);
         },
-        CheckedOperation.Return(value, cleanup, outcome) => {
-            try add(buffer, "\treturn");
+        CheckedOperation.Return(value, cleanup, outcome, mode) => {
+            try add(buffer, match mode {
+                ReturnMode.Ordinary => "\treturn",
+                ReturnMode.Tail => "\ttail-return",
+                ReturnMode.TailKeepFrame => "\ttail-return-keep",
+            });
             try checked_optional(buffer, value);
             try write_checked_cleanup(buffer, cleanup);
             try add(

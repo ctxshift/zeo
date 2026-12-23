@@ -90,6 +90,10 @@ pub derive(Eq) enum ProblemKind {
     RoundingModeRequired,
     UnknownRoundingMode,
     BitOpOperand,
+    TailReturnCall,
+    TailReturnEmpty,
+    TailReturnAsync,
+    TailReturnCleanup,
     DirectSpecialization,
     NamedStructConstruction,
     TupleStructConstruction,
@@ -440,6 +444,10 @@ impl ProblemKind {
             ProblemKind.RoundingModeRequired => "E0302",
             ProblemKind.UnknownRoundingMode => "E0302",
             ProblemKind.BitOpOperand => "E0302",
+            ProblemKind.TailReturnCall => "E0302",
+            ProblemKind.TailReturnEmpty => "E0302",
+            ProblemKind.TailReturnAsync => "E0302",
+            ProblemKind.TailReturnCleanup => "E0302",
             ProblemKind.DirectSpecialization => "E0302",
             ProblemKind.NamedStructConstruction => "E0302",
             ProblemKind.TupleStructConstruction => "E0302",
@@ -717,6 +725,10 @@ impl ProblemKind {
             ProblemKind.RoundingModeRequired => "conversion expects a destination type, a value, and an explicit mode for round",
             ProblemKind.UnknownRoundingMode => "unknown rounding mode",
             ProblemKind.BitOpOperand => "bit operations require u8, u16, u32, u64, or usize",
+            ProblemKind.TailReturnCall => "tail return requires a direct or callback function call",
+            ProblemKind.TailReturnEmpty => "tail return requires a call expression",
+            ProblemKind.TailReturnAsync => "tail return is not supported in async functions",
+            ProblemKind.TailReturnCleanup => "tail return cannot be used with deferred cleanup or local resource drops",
             ProblemKind.DirectSpecialization => "generic specialization requires a direct function call",
             ProblemKind.NamedStructConstruction => "named struct requires brace construction Type { fields }",
             ProblemKind.TupleStructConstruction => "tuple struct requires positional construction Type(...)",
@@ -1820,11 +1832,17 @@ derive(Eq) enum VectorOperation {
     CopyToRaw,
 }
 
+derive(Eq) enum ReturnMode {
+    Ordinary,
+    Tail,
+    TailKeepFrame,
+}
+
 enum CheckedOperation {
     ContractInteger(usize),
     Parameter(usize),
     Declare(usize, Option<usize>),
-    Return(Option<usize>, CheckedCleanup, FlowOutcome),
+    Return(Option<usize>, CheckedCleanup, FlowOutcome, ReturnMode),
     Block(CheckedSequence, CheckedCleanup),
     If(usize, usize, Option<usize>),
     Match(usize, CheckedSequence),

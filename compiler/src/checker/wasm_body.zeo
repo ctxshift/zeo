@@ -137,7 +137,7 @@ fn wasm_statement(
                 },
             }
         },
-        CheckedOperation.Return(value, _, _) => {
+        CheckedOperation.Return(value, _, _, _) => {
             match value {
                 Option.Some(expression) => try wasm_expression(tree, state, cx, &mut *body, &mut *relocations, expression),
                 Option.None => {

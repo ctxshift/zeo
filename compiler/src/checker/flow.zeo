@@ -2134,13 +2134,7 @@ fn flow_expression(
             };
             flow_return(s, tree, node, first, value, cx, flow, state)
         },
-        parser.Kind.TailReturn => {
-            const value = try flow_expression(s, tree, first, FlowUse.Value, cx, version, flow, state);
-            if value.loan != 0 || vectors.len::<Row>(&(*flow).deferred) != 0 {
-                return Result.Err(flow_token(s, tree, node, ProblemKind.Unsupported));
-            }
-            flow_return(s, tree, node, first, value, cx, flow, state)
-        },
+        parser.Kind.TailReturn => flow_tail_return(s, tree, node, first, cx, version, flow, state),
         parser.Kind.Break => {
             if cx.unreachable {
                 return Result.Ok(FlowValue { version, loan: 0, stop: FlowStop.Break });

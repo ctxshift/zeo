@@ -1266,7 +1266,14 @@ fn return_value(
     node: usize,
     state: &mut State,
 ) -> Result<usize, Problem> {
+    const is_tail = node_kind(s, tree, node) == parser.Kind.TailReturn;
+    if is_tail && declaration_keyword(node_text(s, tree, cx.owner), "async") {
+        return Result.Err(at_node(s, tree, node, ProblemKind.TailReturnAsync));
+    }
     const first = first_child(s, tree, node);
+    if is_tail && first == node {
+        return Result.Err(at_node(s, tree, node, ProblemKind.TailReturnEmpty));
+    }
     if first != node {
         match expression(s, tree, cx, first, cx.returns, state) {
             Result.Ok(_) => {
@@ -1278,6 +1285,24 @@ fn return_value(
                 }
                 return Result.Err(issue);
             },
+        }
+        if is_tail {
+            const call_node = ungroup(s, tree, first);
+            if node_kind(s, tree, call_node) != parser.Kind.Call {
+                return Result.Err(at_node(s, tree, call_node, ProblemKind.TailReturnCall));
+            }
+            match checked_row(&*state, 0, call_node, RowKind.Call) {
+                Option.Some(call) => {
+                    match call.flow {
+                        Option.Some(_) => return Result.Err(at_node(s, tree, call_node, ProblemKind.TailReturnCall)),
+                        Option.None => {},
+                    }
+                    if node_kind(s, tree, call.target) == parser.Kind.Variant || node_kind(s, tree, call.target) == parser.Kind.Struct {
+                        return Result.Err(at_node(s, tree, call_node, ProblemKind.TailReturnCall));
+                    }
+                },
+                Option.None => {},
+            }
         }
         if node_kind(s, tree, first) == parser.Kind.Name {
             match binding_at(s, tree, first, &*state, 0) {

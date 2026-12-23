@@ -374,6 +374,7 @@ fn lower_statement(
             CheckedOperation.Declare(first, value)
         },
         parser.Kind.Return => return lower_return(s, tree, node, cx, state),
+        parser.Kind.TailReturn => return lower_return(s, tree, node, cx, state),
         parser.Kind.Break => {
             const frame = try jump_frame(s, tree, node, &*state);
             CheckedOperation.Break(tree.node(frame.node).span.start, CheckedCleanup { head: cx.cleanup, stop: frame.cleanup })
@@ -401,6 +402,89 @@ fn lower_statement(
     return checked_add(state, operation, ty, tree.node(node).span, Option.None());
 }
 
+fn tail_arg_outlives_frame(
+    s: Text,
+    tree: &parser.Tree,
+    state: &mut State,
+    arg_id: usize,
+) -> Result<bool, Problem> {
+    const row = (*state).checked.node_row(arg_id);
+    const node = match row.flow {
+        Option.Some(entry) => match entry {
+            FlowEntry.CheckedNode(item) => item,
+            _ => return Result.Ok(false),
+        },
+        Option.None => return Result.Ok(false),
+    };
+    if !try flow_property(s, tree, node.ty, FlowProperty.Borrow, 0, state) {
+        return Result.Ok(true);
+    }
+    match state.shape(node.ty) {
+        Shape.Reference(_, inner) => {
+            if state.shape(inner) == Shape.SliceMut {
+                return Result.Ok(false);
+            }
+        },
+        _ => {},
+    }
+    match node.operation {
+        CheckedOperation.Borrow(target) => {
+            const target_row = (*state).checked.node_row(target);
+            match target_row.flow {
+                Option.Some(entry) => match entry {
+                    FlowEntry.CheckedNode(inner) => match inner.operation {
+                        CheckedOperation.Static(_) => return Result.Ok(true),
+                        _ => {},
+                    },
+                    _ => {},
+                },
+                Option.None => {},
+            }
+        },
+        _ => {},
+    }
+    if vectors.len::<LoopFrame>(&(*state).loops) != 0 {
+        return Result.Ok(false);
+    }
+    return match node.operation {
+        CheckedOperation.Local(binding) => {
+            const decl = flow_binding_declaration(tree, binding);
+            Result.Ok(node_kind(s, tree, decl) == parser.Kind.Parameter && !flow_mutable(s, tree, binding))
+        },
+        CheckedOperation.Static(_) => Result.Ok(true),
+        _ => Result.Ok(false),
+    };
+}
+
+fn tail_call_mode(
+    s: Text,
+    tree: &parser.Tree,
+    state: &mut State,
+    result_id: usize,
+) -> Result<ReturnMode, Problem> {
+    const row = (*state).checked.node_row(result_id);
+    const node = match row.flow {
+        Option.Some(entry) => match entry {
+            FlowEntry.CheckedNode(item) => item,
+            _ => return Result.Ok(ReturnMode.TailKeepFrame),
+        },
+        Option.None => return Result.Ok(ReturnMode.TailKeepFrame),
+    };
+    const args = match node.operation {
+        CheckedOperation.Call(_, _, operands) => operands,
+        CheckedOperation.IndirectCall(_, operands) => operands,
+        _ => return Result.Ok(ReturnMode.TailKeepFrame),
+    };
+    var cursor = c_optional(args.first);
+    while cursor != NO_NODE {
+        if !try tail_arg_outlives_frame(s, tree, state, cursor) {
+            return Result.Ok(ReturnMode.TailKeepFrame);
+        }
+        cursor = (*state).checked.node_row(cursor).target;
+    }
+    return Result.Ok(ReturnMode.Tail);
+}
+
 fn lower_return(
     s: Text,
     tree: &parser.Tree,
@@ -408,11 +492,20 @@ fn lower_return(
     cx: Lowering,
     state: &mut State,
 ) -> Result<usize, Problem> {
+    const is_tail = node_kind(s, tree, node) == parser.Kind.TailReturn;
     const first = first_child(s, tree, node);
     var outcome = FlowOutcome.Normal;
+    var mode = ReturnMode.Ordinary;
     var value: Option<usize> = Option.None();
     if first != node {
         const result = try lower_expression(s, tree, first, cx, state);
+        if is_tail {
+            const result_row = (*state).checked.node_row(result);
+            if result_row.ty == NEVER {
+                return checked_add(state, CheckedOperation.Evaluate(result), VOID, tree.node(node).span, Option.None());
+            }
+            mode = try tail_call_mode(s, tree, state, result);
+        }
         value = Option.Some(result);
         if is_builtin_sum(&*state, cx.returns) {
             const row = (*state).checked.node_row(result);
@@ -426,7 +519,7 @@ fn lower_return(
     const cleanup = CheckedCleanup { head: cx.cleanup, stop: Option.None() };
     return checked_add(
         state,
-        CheckedOperation.Return(value, cleanup, outcome),
+        CheckedOperation.Return(value, cleanup, outcome, mode),
         VOID,
         tree.node(node).span,
         Option.None(),

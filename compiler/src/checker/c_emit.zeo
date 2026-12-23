@@ -35,6 +35,7 @@ resource struct CWriter {
     strict_float: bool,
     test_sites: bool,
     uses_heap_text: bool,
+    current_params: CheckedSequence,
 }
 
 impl CWriter {
@@ -247,6 +248,7 @@ fn emit_checked_c(
         strict_float: floating && !output.fast_float,
         test_sites: false,
         uses_heap_text: false,
+        current_params: checked_empty(),
     };
     defer strings.release(move w.text);
     var path = CWriter {
@@ -256,6 +258,7 @@ fn emit_checked_c(
         strict_float: false,
         test_sites: false,
         uses_heap_text: false,
+        current_params: checked_empty(),
     };
     defer strings.release(move path.text);
     try w.put("#ifndef ZEO_PROGRAM_H\n#define ZEO_PROGRAM_H\n");
@@ -272,6 +275,7 @@ fn emit_checked_c(
     var uses_sync = false;
     var uses_bitops = false;
     var uses_float_convert = false;
+    var uses_musttail = false;
     for index in 0..vectors.len::<Shape>(&(*state).shapes) {
         match state.shape(index) {
             Shape.Interior(kind) if kind.is_atomic() => { uses_atomic = true; },
@@ -337,6 +341,11 @@ fn emit_checked_c(
                     RuntimeNumeric.BitOp(_) => { uses_bitops = true; },
                     _ => {},
                 }
+            },
+            CheckedOperation.Return(_, _, _, mode) => {
+                if mode == ReturnMode.Tail {
+                    uses_musttail = true;
+                } else {}
             },
             CheckedOperation.Convert(mode, destination, source_node) => {
                 const source_ty = (try c_node(input, tree, state, source_node)).ty;
@@ -482,6 +491,9 @@ fn emit_checked_c(
     if uses_float_convert {
         try w.put("#include \"float_conversion.c\"\n");
     }
+    if uses_musttail {
+        try w.put("#if defined(__has_attribute)\n#if __has_attribute(musttail)\n#define ZEO_HAS_MUSTTAIL 1\n#endif\n#endif\n#ifdef ZEO_HAS_MUSTTAIL\n#define ZEO_MUSTTAIL __attribute__((musttail))\n#else\n#define ZEO_MUSTTAIL\n#endif\n");
+    }
     if wasm || output.native_target || (*state).target.bits == host_target().bits || c_needs_pointer_width(state) {
         try w.ids(
             "_Static_assert(sizeof(uintptr_t) * CHAR_BIT == @, \"unsupported C target index width: selected Zeo and C target must agree\");\n",
@@ -527,7 +539,7 @@ fn emit_checked_c(
         // The parent reads the plan before launching any test process.
         var plan = CWriter {
             text: try strings.heap(heap, 0).map_err(storage),
-            next: 0, cleanup_copy: 0, fast_float: false, strict_float: false, test_sites: false, uses_heap_text: false,
+            next: 0, cleanup_copy: 0, fast_float: false, strict_float: false, test_sites: false, uses_heap_text: false, current_params: checked_empty(),
         };
         defer strings.release(move plan.text);
         try c_test_plan(&mut plan, input, tree, heap);
@@ -577,6 +589,7 @@ fn emit_checked_c(
                 _ => {
                 },
             }
+            w.current_params = item.parameters;
             _ = try c_statement(&mut w, input, tree, state, body, Option.None());
             if named_test {
                 try w.put("return (");
