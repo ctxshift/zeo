@@ -3,6 +3,104 @@ use core.decimal;
 use core.vector as vectors;
 use parser;
 
+fn flow_expr_always_diverges(s: Text, tree: &parser.Tree, node: usize, depth: usize) -> bool {
+    if depth >= 64 {
+        return false;
+    } else {}
+    const kind = node_kind(s, tree, node);
+    if kind == parser.Kind.Return || kind == parser.Kind.TailReturn || kind == parser.Kind.Break || kind == parser.Kind.Continue {
+        return true;
+    } else {}
+    const first = first_child(s, tree, node);
+    if kind == parser.Kind.Group || kind == parser.Kind.Tail || kind == parser.Kind.ExpressionStatement
+        || kind == parser.Kind.Unsafe || kind == parser.Kind.Unary || kind == parser.Kind.Move
+        || kind == parser.Kind.Borrow || kind == parser.Kind.Dereference || kind == parser.Kind.Try {
+        if first == node {
+            return false;
+        } else {}
+        return flow_expr_always_diverges(s, tree, first, depth + 1);
+    } else if kind == parser.Kind.Block {
+        var item = first;
+        while item != node {
+            if flow_expr_always_diverges(s, tree, item, depth + 1) {
+                return true;
+            } else {}
+            item = next_child(s, tree, node, item);
+        }
+        return false;
+    } else if kind == parser.Kind.Call {
+        if first == node {
+            return false;
+        } else {}
+        var arg = next_child(s, tree, node, first);
+        while arg != node {
+            if flow_expr_always_diverges(s, tree, arg, depth + 1) {
+                return true;
+            } else {}
+            arg = next_child(s, tree, node, arg);
+        }
+        return false;
+    } else if kind == parser.Kind.Assignment {
+        return flow_expr_always_diverges(s, tree, node - 1, depth + 1);
+    } else if kind == parser.Kind.Match || kind == parser.Kind.Dispatch {
+        if first == node {
+            return false;
+        } else {}
+        if flow_expr_always_diverges(s, tree, first, depth + 1) {
+            return true;
+        } else {}
+        var arm = next_child(s, tree, node, first);
+        if arm == node {
+            return false;
+        } else {}
+        while arm != node {
+            if !flow_expr_always_diverges(s, tree, arm - 1, depth + 1) {
+                return false;
+            } else {}
+            arm = next_child(s, tree, node, arm);
+        }
+        return true;
+    } else if kind == parser.Kind.If {
+        if first == node {
+            return false;
+        } else {}
+        if flow_expr_always_diverges(s, tree, first, depth + 1) {
+            return true;
+        } else {}
+        const yes = next_child(s, tree, node, first);
+        if yes == node {
+            return false;
+        } else {}
+        const no = next_child(s, tree, node, yes);
+        if no == node {
+            return false;
+        } else {}
+        return flow_expr_always_diverges(s, tree, yes, depth + 1) && flow_expr_always_diverges(s, tree, no, depth + 1);
+    } else {}
+    return false;
+}
+
+fn flow_in_dead_call_operand(s: Text, tree: &parser.Tree, fact_node: usize, owner: usize) -> bool {
+    var child = fact_node;
+    for parent in fact_node + 1..owner {
+        if tree.node(parent).first > child {
+            continue;
+        } else {}
+        if node_kind(s, tree, parent) == parser.Kind.Call {
+            const callee = first_child(s, tree, parent);
+            var arg = next_child(s, tree, parent, callee);
+            while arg != parent && arg != child {
+                if flow_expr_always_diverges(s, tree, arg, 0) {
+                    return true;
+                } else {}
+                arg = next_child(s, tree, parent, arg);
+            }
+        } else {}
+        child = parent;
+    }
+    return false;
+}
+
 fn flow_active(
     s: Text,
     tree: &parser.Tree,
@@ -20,6 +118,9 @@ fn flow_active(
         if fact.binding != cell.binding || fact.ty == END {
             continue;
         }
+        if flow_in_dead_call_operand(s, tree, fact.node, (*flow).owner) {
+            continue;
+        } else {}
         const at = tree.node(fact.node).span.start;
         const later = at >= start && at < cx.live_end && !flow_alternative_arm(s, tree, site, fact.node, (*flow).owner);
         const next_iteration = reuse != NO_NODE && flow_within(tree, fact.node, reuse);
@@ -572,8 +673,61 @@ fn flow_field_mask(s: Text, tree: &parser.Tree, ty: usize, selector: usize, stat
     return 0;
 }
 
+fn flow_const_index_mask(s: Text, tree: &parser.Tree, ty: usize, index_node: usize, state: &State) -> u128 {
+    const count = match state.shape(ty) {
+        Shape.Array(_, size) => size,
+        _ => return 0,
+    };
+    if count == 0 || count > 128 {
+        return 0;
+    } else {}
+    const item = ungroup(s, tree, index_node);
+    if node_kind(s, tree, item) != parser.Kind.Literal {
+        return 0;
+    } else {}
+    const idx = match decimal.parse_usize(node_text(s, tree, item)) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return 0,
+    };
+    if idx >= count {
+        return 0;
+    } else {}
+    return core.num.assert_exact(u128, 1) << core.num.assert_exact(u32, idx);
+}
+
+fn flow_const_index_chain(s: Text, tree: &parser.Tree, place: usize, root: usize) -> bool {
+    if place == root {
+        return false;
+    } else {}
+    var node = place;
+    while node != root {
+        if node_kind(s, tree, node) != parser.Kind.Index {
+            return false;
+        } else {}
+        const item = ungroup(s, tree, node - 1);
+        if node_kind(s, tree, item) != parser.Kind.Literal {
+            return false;
+        } else {}
+        match decimal.parse_usize(node_text(s, tree, item)) {
+            Result.Ok(_) => {},
+            Result.Err(_) => return false,
+        }
+        node = ungroup(s, tree, first_child(s, tree, node));
+    }
+    return true;
+}
+
 fn flow_all_fields(s: Text, tree: &parser.Tree, ty: usize, state: &State) -> u128 {
     const owner = match state.shape(ty) {
+        Shape.Array(_, size) => {
+            if size == 0 || size > 128 {
+                return 0;
+            } else if size == 128 {
+                return 0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff;
+            } else {
+                return (core.num.assert_exact(u128, 1) << core.num.assert_exact(u32, size)) - 1;
+            }
+        },
         Shape.Nominal(declaration, _) => declaration,
         _ => return 0,
     };
@@ -899,11 +1053,20 @@ fn flow_place(
     };
     const direct_field = place != root && mask != 0 && node_kind(s, tree, place) == parser.Kind.Member && ungroup(s, tree, first_child(s, tree, place)) == root;
     const nested_field = place != root && mask != 0 && flow_member_chain(s, tree, place, root) != NO_NODE;
+    var index_mask: u128 = 0;
+    if place != root && flow_const_index_chain(s, tree, place, root) {
+        var top_idx = place;
+        while top_idx != root && ungroup(s, tree, first_child(s, tree, top_idx)) != root {
+            top_idx = ungroup(s, tree, first_child(s, tree, top_idx));
+        }
+        index_mask = flow_const_index_mask(s, tree, info.ty, top_idx - 1, &*state);
+    } else {}
     const validate_storage = !cx.registration || flow_within(tree, cell.binding, cx.cleanup);
     if validate_storage && (use_as != FlowUse.Write || place != root) {
         if !cell.initialized {
-            const allow_field_write = use_as == FlowUse.Write && nested_field;
-            const allow_field_read = use_as != FlowUse.Write && direct_field && (cell.init_fields & mask) != 0 && (cell.moved_fields & mask) == 0;
+            const allow_field_write = use_as == FlowUse.Write && (nested_field || index_mask != 0);
+            const direct_index = index_mask != 0 && node_kind(s, tree, place) == parser.Kind.Index && ungroup(s, tree, first_child(s, tree, place)) == root;
+            const allow_field_read = use_as != FlowUse.Write && ((direct_field && (cell.init_fields & mask) != 0 && (cell.moved_fields & mask) == 0) || (direct_index && (cell.init_fields & index_mask) != 0 && (cell.moved_fields & index_mask) == 0));
             if !allow_field_write && !allow_field_read {
                 return Result.Err(related(
                     flow_place_issue(s, tree, place, site, ProblemKind.FlowUninitialized),

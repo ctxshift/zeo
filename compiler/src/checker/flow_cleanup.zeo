@@ -205,6 +205,19 @@ fn flow_return(
     if value.stop != FlowStop.None {
         return Result.Ok(value);
     }
+    if !cx.unreachable && vectors.len::<Row>(&(*flow).pending_temps) != 0 {
+        const temp = flow_entry_pending_temp(&(*flow).pending_temps, vectors.len::<Row>(&(*flow).pending_temps) - 1);
+        return Result.Err(at_node(
+            s,
+            tree,
+            temp.node,
+            if temp.owner {
+                ProblemKind.FlowPendingReturnOwner
+            } else {
+                ProblemKind.FlowPendingReturnResult
+            },
+        ));
+    } else {}
     const output = flow_lifetime(s, tree, annotation(s, tree, (*flow).owner));
     if !flow_allowed(s, tree, value.loan, output, &*flow) {
         return Result.Err(flow_token(s, tree, site, ProblemKind.FlowEscape));
@@ -262,6 +275,19 @@ fn flow_tail_return(
     if value.stop != FlowStop.None {
         return Result.Ok(value);
     }
+    if !cx.unreachable && vectors.len::<Row>(&(*flow).pending_temps) != 0 {
+        const temp = flow_entry_pending_temp(&(*flow).pending_temps, vectors.len::<Row>(&(*flow).pending_temps) - 1);
+        return Result.Err(at_node(
+            s,
+            tree,
+            temp.node,
+            if temp.owner {
+                ProblemKind.FlowPendingReturnOwner
+            } else {
+                ProblemKind.FlowPendingReturnResult
+            },
+        ));
+    } else {}
     if vectors.len::<Row>(&(*flow).deferred) != 0 {
         return Result.Err(flow_token(s, tree, node, ProblemKind.TailReturnCleanup));
     }

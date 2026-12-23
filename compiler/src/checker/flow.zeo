@@ -97,6 +97,7 @@ fn flow_entry_change(items: &vectors.Vec<Row>, index: usize) -> FlowChange {
                 possibly_initialized: false,
                 moved: false,
                 init_fields: 0,
+                possibly_init_fields: 0,
                 moved_fields: 0,
                 live_fields: 0,
                 owner: false,
@@ -116,6 +117,7 @@ fn flow_entry_change(items: &vectors.Vec<Row>, index: usize) -> FlowChange {
                 possibly_initialized: false,
                 moved: false,
                 init_fields: 0,
+                possibly_init_fields: 0,
                 moved_fields: 0,
                 live_fields: 0,
                 owner: false,
@@ -162,6 +164,17 @@ fn flow_entry_deferred(items: &vectors.Vec<Row>, index: usize) -> FlowDefer {
     };
 }
 
+fn flow_entry_pending_temp(items: &vectors.Vec<Row>, index: usize) -> FlowPendingTemp {
+    const entry = match vectors.get::<Row>(items, index).flow {
+        Option.Some(value) => value,
+        Option.None => return FlowPendingTemp { node: NO_NODE, call_node: NO_NODE, owner: false },
+    };
+    return match entry {
+        FlowEntry.PendingTemp(value) => value,
+        _ => FlowPendingTemp { node: NO_NODE, call_node: NO_NODE, owner: false },
+    };
+}
+
 fn flow_entry_number(items: &vectors.Vec<Row>, index: usize) -> usize {
     const entry = match vectors.get::<Row>(items, index).flow {
         Option.Some(value) => value,
@@ -202,6 +215,7 @@ resource struct Flow {
     bindings: vectors.Vec<Row>,
     deferred: vectors.Vec<Row>,
     temporary: vectors.Vec<Row>,
+    pending_temps: vectors.Vec<Row>,
     loop_exits: vectors.Vec<Row>,
 }
 
@@ -278,6 +292,8 @@ fn flow_storage(
     errdefer vectors.release::<Row>(move deferred);
     var temporary = try vectors.heap::<Row>(heap, 0).map_err(storage);
     errdefer vectors.release::<Row>(move temporary);
+    var pending_temps = try vectors.heap::<Row>(heap, 0).map_err(storage);
+    errdefer vectors.release::<Row>(move pending_temps);
     const loop_exits = try vectors.heap::<Row>(heap, 0).map_err(storage);
     return Result.Ok(Flow {
         floor,
@@ -288,6 +304,7 @@ fn flow_storage(
         bindings: move bindings,
         deferred: move deferred,
         temporary: move temporary,
+        pending_temps: move pending_temps,
         loop_exits: move loop_exits,
     });
 }
@@ -298,6 +315,7 @@ fn release_flow(flow: Flow) -> void {
     vectors.release::<Row>(move flow.bindings);
     vectors.release::<Row>(move flow.deferred);
     vectors.release::<Row>(move flow.temporary);
+    vectors.release::<Row>(move flow.pending_temps);
     vectors.release::<Row>(move flow.loop_exits);
 }
 
@@ -488,6 +506,7 @@ fn flow_bind(
             possibly_initialized: initialized,
             moved: false,
             init_fields: if initialized { flow_all_fields(s, tree, info.ty, &*state) } else { 0 },
+            possibly_init_fields: if initialized { flow_all_fields(s, tree, info.ty, &*state) } else { 0 },
             moved_fields: 0,
             live_fields: if initialized && owns {
                 try flow_owner_fields(s, tree, info.ty, state)
@@ -537,7 +556,7 @@ fn flow_join(
             Option.Some(cell) => cell,
             Option.None => continue,
         };
-        if a.initialized != b.initialized || a.init_fields != b.init_fields || a.possibly_initialized != b.possibly_initialized || a.moved != b.moved || a.moved_fields != b.moved_fields || a.live_fields != b.live_fields || a.owner != b.owner || a.pending != b.pending || a.loan != b.loan {
+        if a.initialized != b.initialized || a.init_fields != b.init_fields || a.possibly_init_fields != b.possibly_init_fields || a.possibly_initialized != b.possibly_initialized || a.moved != b.moved || a.moved_fields != b.moved_fields || a.live_fields != b.live_fields || a.owner != b.owner || a.pending != b.pending || a.loan != b.loan {
             const joined = try flow_union(flow, a.loan, b.loan);
             const joined_init = a.init_fields & b.init_fields;
             const joined_moved = a.moved_fields | b.moved_fields;
@@ -553,6 +572,7 @@ fn flow_join(
                     possibly_initialized: a.possibly_initialized || b.possibly_initialized,
                     moved: a.moved || b.moved,
                     init_fields: joined_init,
+                    possibly_init_fields: a.possibly_init_fields | b.possibly_init_fields,
                     moved_fields: joined_moved,
                     live_fields: a.live_fields | b.live_fields,
                     owner: a.owner || b.owner,
@@ -1016,6 +1036,7 @@ fn flow_assignment(
                 updated.possibly_initialized = true;
                 updated.moved = false;
                 updated.init_fields = flow_all_fields(s, tree, info.ty, &*state);
+                updated.possibly_init_fields = updated.init_fields;
                 updated.owner = try derive_payload_owns(s, tree, tree.len() - 1, info.ty, state);
                 updated.moved_fields = 0;
                 updated.live_fields = if updated.owner {
@@ -1043,6 +1064,20 @@ fn flow_assignment(
                 const mask = flow_field_mask(s, tree, base_info.ty, top - 1, &*state);
                 if !flow_reference(&*state, base_info.ty) && mask != 0 {
                     return flow_assign_struct_field(s, tree, place, value_node, base_info, top_info.ty, info.ty, mask, top == place, value.loan, assigned.version, cx, flow, state);
+                } else {}
+            } else {}
+        } else if plain && node_kind(s, tree, place) == parser.Kind.Index {
+            const root = place_root(s, tree, place);
+            if node_kind(s, tree, root) == parser.Kind.Name && flow_const_index_chain(s, tree, place, root) {
+                var top = place;
+                while top != root && ungroup(s, tree, first_child(s, tree, top)) != root {
+                    top = ungroup(s, tree, first_child(s, tree, top));
+                }
+                const base_info = flow_info(&*state, (*flow).floor, root, FlowFactKind.Typed);
+                const top_info = flow_info(&*state, (*flow).floor, top, FlowFactKind.Typed);
+                const index_mask = flow_const_index_mask(s, tree, base_info.ty, top - 1, &*state);
+                if !flow_reference(&*state, base_info.ty) && index_mask != 0 {
+                    return flow_assign_struct_field(s, tree, place, value_node, base_info, top_info.ty, info.ty, index_mask, top == place, value.loan, assigned.version, cx, flow, state);
                 } else {}
             } else {}
         } else {}
@@ -1084,7 +1119,7 @@ fn flow_assign_struct_field(
     if !direct && try derive_payload_owns(s, tree, tree.len() - 1, field_ty, state) {
         return Result.Err(flow_token(s, tree, place, ProblemKind.Unsupported));
     } else {}
-    if !flow_mutable(s, tree, cell.binding) && (cell.initialized || (cell.init_fields & mask) != 0 || (cx.loop_scope != NO_NODE && !flow_within(tree, cell.scope, cx.loop_scope))) {
+    if !flow_mutable(s, tree, cell.binding) && (cell.initialized || (cell.possibly_init_fields & mask) != 0 || (cx.loop_scope != NO_NODE && !flow_within(tree, cell.scope, cx.loop_scope))) {
         return Result.Err(related(
             at_node(s, tree, place, ProblemKind.Immutable),
             tree,
@@ -1102,6 +1137,7 @@ fn flow_assign_struct_field(
     }
     var updated = cell;
     updated.init_fields = updated.init_fields | mask;
+    updated.possibly_init_fields = updated.possibly_init_fields | mask;
     updated.moved_fields = updated.moved_fields & ~mask;
     updated.possibly_initialized = true;
     updated.initialized = cell.initialized || (all != 0 && (updated.init_fields & all) == all && updated.moved_fields == 0);
@@ -1973,6 +2009,8 @@ fn flow_call(
     var current = flow_value(version);
     const temporary = vectors.len::<Row>(&(*flow).temporary);
     defer restore::<Row>(&mut (*flow).temporary, temporary);
+    const pending_mark = vectors.len::<Row>(&(*flow).pending_temps);
+    defer restore::<Row>(&mut (*flow).pending_temps, pending_mark);
     var loan: usize = 0;
     var evaluation = cx;
     evaluation.call_evaluation = true;
@@ -2081,6 +2119,18 @@ fn flow_call(
         if current.stop != FlowStop.None {
             return Result.Ok(current);
         }
+        const arg_ty = flow_info(&*state, (*flow).floor, arg, FlowFactKind.Typed).ty;
+        if try derive_payload_owns(s, tree, tree.len() - 1, arg_ty, state) {
+            try push_flow_entry(
+                &mut (*flow).pending_temps,
+                FlowEntry.PendingTemp(FlowPendingTemp { node: arg, call_node: node, owner: true }),
+            );
+        } else if try flow_property(s, tree, arg_ty, FlowProperty.Pending, 0, state) {
+            try push_flow_entry(
+                &mut (*flow).pending_temps,
+                FlowEntry.PendingTemp(FlowPendingTemp { node: arg, call_node: node, owner: false }),
+            );
+        } else {}
         if current.loan != 0 {
             try push_flow_number(&mut (*flow).temporary, current.loan);
             const input = if parameter != params {
@@ -2475,6 +2525,14 @@ fn flow_expression(
                 return Result.Ok(FlowValue { version, loan: 0, stop: FlowStop.Break });
             }
             const frame = try jump_frame(s, tree, node, &*state);
+            var pi = vectors.len::<Row>(&(*flow).pending_temps);
+            while pi > 0 {
+                pi -= 1;
+                const temp = flow_entry_pending_temp(&(*flow).pending_temps, pi);
+                if temp.owner && flow_within(tree, temp.call_node, frame.node) {
+                    return Result.Err(at_node(s, tree, temp.node, ProblemKind.FlowPendingBreakOwner));
+                } else {}
+            }
             const current = try flow_exit(s, tree, frame.node - 1, false, version, cx, flow, state);
             try flow_loop_join(s, tree, node, frame.node - 1, frame.entry, current, &*flow, &*state);
             try push_flow_entry(&mut (*flow).loop_exits, FlowEntry.LoopEdge(frame.node, FlowLoopEdge.Break(current)));
@@ -2485,6 +2543,14 @@ fn flow_expression(
                 return Result.Ok(FlowValue { version, loan: 0, stop: FlowStop.Continue });
             }
             const frame = try jump_frame(s, tree, node, &*state);
+            var pi = vectors.len::<Row>(&(*flow).pending_temps);
+            while pi > 0 {
+                pi -= 1;
+                const temp = flow_entry_pending_temp(&(*flow).pending_temps, pi);
+                if temp.owner && flow_within(tree, temp.call_node, frame.node) {
+                    return Result.Err(at_node(s, tree, temp.node, ProblemKind.FlowPendingContinueOwner));
+                } else {}
+            }
             const current = try flow_exit(s, tree, frame.node - 1, false, version, cx, flow, state);
             try flow_loop_join(s, tree, node, frame.node - 1, frame.entry, current, &*flow, &*state);
             try push_flow_entry(&mut (*flow).loop_exits, FlowEntry.LoopEdge(frame.node, FlowLoopEdge.Back(current)));
@@ -2631,6 +2697,19 @@ fn flow_try_expression(
     if value.stop != FlowStop.None {
         return Result.Ok(value);
     }
+    if !cx.unreachable && vectors.len::<Row>(&(*flow).pending_temps) != 0 {
+        const temp = flow_entry_pending_temp(&(*flow).pending_temps, vectors.len::<Row>(&(*flow).pending_temps) - 1);
+        return Result.Err(at_node(
+            s,
+            tree,
+            temp.node,
+            if temp.owner {
+                ProblemKind.FlowPendingTryOwner
+            } else {
+                ProblemKind.FlowPendingTryResult
+            },
+        ));
+    } else {}
     const temporary = vectors.len::<Row>(&(*flow).temporary);
     defer restore::<Row>(&mut (*flow).temporary, temporary);
     var returning = cx;
