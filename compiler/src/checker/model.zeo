@@ -341,6 +341,7 @@ pub derive(Eq) enum ProblemKind {
     Mismatch,
     BranchMismatch,
     VoidBinding,
+    LocalExplicitType,
     Width,
     ConstantWidth,
     ConstantMismatch,
@@ -488,6 +489,7 @@ impl ProblemKind {
             ProblemKind.Mismatch => "E0301",
             ProblemKind.BranchMismatch => "E0301",
             ProblemKind.VoidBinding => "E0302",
+            ProblemKind.LocalExplicitType => "E0302",
             ProblemKind.MatchSubject => "E0302",
             ProblemKind.UnknownVariant => "E0302",
             ProblemKind.VariantArity => "E0302",
@@ -1010,6 +1012,7 @@ impl ProblemKind {
             ProblemKind.Mismatch => "type mismatch",
             ProblemKind.BranchMismatch => "type mismatch",
             ProblemKind.VoidBinding => "void bindings are not supported",
+            ProblemKind.LocalExplicitType => "uninitialized local requires an explicit type",
             ProblemKind.MatchSubject => "expected an enum or integer match subject",
             ProblemKind.UnknownVariant => "unknown enum variant",
             ProblemKind.VariantArity => "wrong number of variant payload arguments",
@@ -1437,6 +1440,7 @@ struct FlowCell {
     live_fields: u128,
     owner: bool,
     pending: bool,
+    pending_fields: u128,
     loan: usize,
 }
 

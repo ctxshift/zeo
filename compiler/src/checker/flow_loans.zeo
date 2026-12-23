@@ -371,20 +371,40 @@ struct ProjectionPart {
     end: usize,
 }
 
-fn projection_part(s: Text, tree: &parser.Tree, member: usize) -> ProjectionPart {
-    if node_kind(s, tree, member) != parser.Kind.Member {
-        return ProjectionPart { member: NO_NODE, end: 0 };
-    }
-    return ProjectionPart { member, end: length(node_text(s, tree, member - 1)) };
+fn projection_part(s: Text, tree: &parser.Tree, node: usize) -> ProjectionPart {
+    const kind = node_kind(s, tree, node);
+    if kind == parser.Kind.Member {
+        return ProjectionPart { member: node, end: length(node_text(s, tree, node - 1)) };
+    } else if kind == parser.Kind.Index {
+        const item = ungroup(s, tree, node - 1);
+        if node_kind(s, tree, item) != parser.Kind.Literal {
+            return ProjectionPart { member: NO_NODE, end: 0 };
+        } else {}
+        return match decimal.parse_usize(node_text(s, tree, item)) {
+            Result.Ok(_) => ProjectionPart { member: node, end: length(node_text(s, tree, item)) },
+            Result.Err(_) => ProjectionPart { member: NO_NODE, end: 0 },
+        };
+    } else {}
+    return ProjectionPart { member: NO_NODE, end: 0 };
 }
 
 fn projection_start(s: Text, tree: &parser.Tree, part: ProjectionPart) -> usize {
+    if node_kind(s, tree, part.member) == parser.Kind.Index {
+        return 0;
+    } else {}
     const selector = core.text.bytes(node_text(s, tree, part.member - 1));
     var start = part.end;
     while start != 0 && selector[start - 1] != b'.' {
         start -= 1;
     }
     return start;
+}
+
+fn projection_part_text<'a>(s: Text<'a>, tree: &parser.Tree, part: ProjectionPart) -> Text<'a> {
+    if node_kind(s, tree, part.member) == parser.Kind.Index {
+        return node_text(s, tree, ungroup(s, tree, part.member - 1));
+    } else {}
+    return node_text(s, tree, part.member - 1);
 }
 
 fn projection_parent(
@@ -427,8 +447,8 @@ fn projection_overlap(s: Text, tree: &parser.Tree, left: usize, right: usize) ->
         const a_start = projection_start(s, tree, a);
         const b_start = projection_start(s, tree, b);
         if !same_projection_part(
-            fragment(node_text(s, tree, a.member - 1), a_start, a.end),
-            fragment(node_text(s, tree, b.member - 1), b_start, b.end),
+            fragment(projection_part_text(s, tree, a), a_start, a.end),
+            fragment(projection_part_text(s, tree, b), b_start, b.end),
         ) {
             return false;
         }
@@ -436,6 +456,32 @@ fn projection_overlap(s: Text, tree: &parser.Tree, left: usize, right: usize) ->
         b = projection_parent(s, tree, b, b_start);
     }
     return true;
+}
+
+fn flow_place_projection(s: Text, tree: &parser.Tree, place: usize, root: usize) -> usize {
+    if place == root {
+        return NO_NODE;
+    } else {}
+    var node = place;
+    while node != root {
+        const kind = node_kind(s, tree, node);
+        if kind == parser.Kind.Member {
+            node = ungroup(s, tree, first_child(s, tree, node));
+        } else if kind == parser.Kind.Index {
+            const item = ungroup(s, tree, node - 1);
+            if node_kind(s, tree, item) != parser.Kind.Literal {
+                return NO_NODE;
+            } else {}
+            match decimal.parse_usize(node_text(s, tree, item)) {
+                Result.Ok(_) => {},
+                Result.Err(_) => return NO_NODE,
+            }
+            node = ungroup(s, tree, first_child(s, tree, node));
+        } else {
+            return NO_NODE;
+        }
+    }
+    return place;
 }
 
 fn flow_member_chain(s: Text, tree: &parser.Tree, place: usize, root: usize) -> usize {
@@ -813,6 +859,71 @@ fn flow_tuple_owner_fields(
     });
 }
 
+fn flow_pending_fields(
+    s: Text,
+    tree: &parser.Tree,
+    ty: usize,
+    state: &mut State,
+) -> Result<u128, Problem> {
+    const nominal = match state.shape(ty) {
+        Shape.Array(elem, size) => {
+            if size == 0 || size > 128 {
+                return Result.Ok(0);
+            } else if try flow_property(s, tree, elem, FlowProperty.Pending, 0, state) {
+                return Result.Ok(flow_all_fields(s, tree, ty, &*state));
+            } else {
+                return Result.Ok(0);
+            }
+        },
+        Shape.Tuple(items) => return flow_tuple_pending_fields(s, tree, items, state),
+        Shape.Nominal(owner, args) => (owner, args),
+        _ => return Result.Ok(0),
+    };
+    if node_kind(s, tree, nominal.0) != parser.Kind.Struct {
+        return Result.Ok(0);
+    } else {}
+    const fields = child_kind(s, tree, nominal.0, parser.Kind.Fields);
+    var field = first_child(s, tree, fields);
+    var index: u32 = 0;
+    var mask: u128 = 0;
+    while field != fields {
+        if index == 128 {
+            return Result.Ok(0);
+        } else {}
+        const ty_field = try field_type_with(s, tree, nominal.0, nominal.1, field, Resolution.Shape, state);
+        if try flow_property(s, tree, ty_field, FlowProperty.Pending, 0, state) {
+            mask = mask | (core.num.assert_exact(u128, 1) << index);
+        } else {}
+        index += 1;
+        field = next_child(s, tree, fields, field);
+    }
+    return Result.Ok(mask);
+}
+
+fn flow_tuple_pending_fields(
+    s: Text,
+    tree: &parser.Tree,
+    items: usize,
+    state: &mut State,
+) -> Result<u128, Problem> {
+    var rest = items;
+    var index: u32 = 0;
+    var mask: u128 = 0;
+    while rest != END && index < 128 {
+        match state.shape(rest) {
+            Shape.Pair(field, next) => {
+                if try flow_property(s, tree, field, FlowProperty.Pending, 0, state) {
+                    mask = mask | (core.num.assert_exact(u128, 1) << index);
+                } else {}
+                rest = next;
+                index += 1;
+            },
+            _ => return Result.Ok(0),
+        }
+    }
+    return Result.Ok(if rest == END { mask } else { 0 });
+}
+
 fn flow_place_issue(
     s: Text,
     tree: &parser.Tree,
@@ -914,7 +1025,7 @@ fn flow_place(
     var path = FlowPath {
         root: FlowRoot.Static,
         field: NO_NODE,
-        projection: flow_member_chain(s, tree, place, root),
+        projection: flow_place_projection(s, tree, place, root),
         region_slot: NO_NODE,
         opaque: false,
     };
@@ -937,8 +1048,8 @@ fn flow_place(
             const index = try flow_expression(s, tree, cursor - 1, FlowUse.Value, cx, current, flow, state);
             current = index.version;
         }
-        if base == root && node_kind(s, tree, cursor) == parser.Kind.Member {
-            path.field = cursor - 1;
+        if base == root && (node_kind(s, tree, cursor) == parser.Kind.Member || (node_kind(s, tree, cursor) == parser.Kind.Index && flow_place_projection(s, tree, cursor, root) != NO_NODE)) {
+            path.field = ungroup(s, tree, cursor - 1);
         }
         cursor = base;
     }
@@ -1272,12 +1383,20 @@ fn flow_place(
         }
     }
     if (use_as == FlowUse.Value || use_as == FlowUse.Move) && updated.pending && try flow_property(s, tree, ty, FlowProperty.Pending, 0, state) {
-        if place != root {
+        if place == root {
+            updated.pending = false;
+            updated.pending_fields = 0;
+        } else if direct_field && mask != 0 && (updated.pending_fields & mask) != 0 {
+            updated.pending_fields = updated.pending_fields & ~mask;
+            updated.pending = updated.pending_fields != 0;
+        } else if index_mask != 0 && node_kind(s, tree, place) == parser.Kind.Index && ungroup(s, tree, first_child(s, tree, place)) == root && (updated.pending_fields & index_mask) != 0 {
+            updated.pending_fields = updated.pending_fields & ~index_mask;
+            updated.pending = updated.pending_fields != 0;
+        } else {
             return Result.Err(flow_token(s, tree, site, ProblemKind.Unsupported));
         }
-        updated.pending = false;
     }
-    if updated.moved != cell.moved || updated.moved_fields != cell.moved_fields || updated.pending != cell.pending {
+    if updated.moved != cell.moved || updated.moved_fields != cell.moved_fields || updated.pending != cell.pending || updated.pending_fields != cell.pending_fields {
         current = try flow_change(flow, current, updated);
     }
     return Result.Ok(FlowValue {

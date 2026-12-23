@@ -936,7 +936,7 @@ fn statement(
                 }
                 ty
             } else if first == node - 1 {
-                return Result.Err(at_node(s, tree, node, ProblemKind.Unsupported));
+                return Result.Err(at_node(s, tree, node, ProblemKind.LocalExplicitType));
             } else {
                 const initialized = try infer(s, tree, cx, node - 1, ty, state);
                 const effective = if initialized == NEVER {

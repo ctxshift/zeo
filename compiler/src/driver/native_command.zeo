@@ -459,6 +459,18 @@ fn native_build(heap: &HeapAllocator, parsed: BuildRequest, format: diagnostic.F
     if !bytes.ends_with(core.text.bytes(request.path), b".zeo") {
         return Result.Err(NativeError.Input);
     }
+    var local_dir = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move local_dir);
+    if loose_file_local_dir(heap, request.path, &mut local_dir) {
+        const parent = try strings.view(&local_dir).map_err(native_text);
+        const program = try resolver.resolve_check_directory(parent, format, heap).map_err(resolver_message);
+        defer resolver.release_program(move program);
+        if request.list_tests {
+            return native_emit(heap, request, format, "", "", Option.Some(&program), checker.WasmOutput.None);
+        }
+        const stem = native_basename(native_trim_directory(parent));
+        return native_output(heap, request, format, stem, Option.Some(&program), Option.None(), &prefix);
+    } else {}
     if request.list_tests {
         return native_emit(heap, request, format, "", "", Option.None(), checker.WasmOutput.None);
     }

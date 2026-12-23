@@ -98,10 +98,105 @@ fn check_loose_graph_input(
     return check_loose_path(heap, arguments, path_index, path, scratch, inspection, graph);
 }
 
+fn loose_dir_has_module(
+    probe: &mut strings.StringBuilder,
+    parent: Text,
+    name: Text,
+    suffix: Text,
+) -> bool {
+    strings.clear(probe);
+    match strings.append(probe, parent) { Result.Ok => {}, Result.Err(_) => return false }
+    match strings.append(probe, "/") { Result.Ok => {}, Result.Err(_) => return false }
+    match strings.append(probe, name) { Result.Ok => {}, Result.Err(_) => return false }
+    match strings.append(probe, suffix) { Result.Ok => {}, Result.Err(_) => return false }
+    return match strings.view(&*probe) {
+        Result.Ok(candidate) => match file.metadata(candidate) {
+            Result.Ok(_) => true,
+            Result.Err(_) => false,
+        },
+        Result.Err(_) => false,
+    };
+}
+
+fn loose_file_local_dir(
+    heap: &HeapAllocator,
+    path: Text,
+    out_dir: &mut strings.StringBuilder,
+) -> bool {
+    const base = native_basename(path);
+    if !equals(base, "main.zeo") {
+        return false;
+    } else {}
+    const parent = if native_length(path) > native_length(base) {
+        native_trim_directory(native_part(path, 0, native_length(path) - native_length(base)))
+    } else {
+        "."
+    };
+    const buffer = match source.load(path, heap) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return false,
+    };
+    defer source.release(move buffer);
+    const input = match source.view(&buffer, source.SourceId.new(path)) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return false,
+    };
+    const text = input.text();
+    var scanner = lexer.Scanner.new(text);
+    var probe = match strings.heap(heap, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return false,
+    };
+    defer strings.release(move probe);
+    var expect_mod = false;
+    var brace_depth: usize = 0;
+    while true {
+        match scanner.next() {
+            lexer.Item.Token(token) => {
+                if token.kind == lexer.Kind.Eof {
+                    break;
+                } else {}
+                const spelling = native_part(text, token.span.start, token.span.end);
+                if expect_mod {
+                    expect_mod = false;
+                    if !equals(spelling, "core") && !equals(spelling, "std") && !equals(spelling, "intrinsic") && !equals(spelling, "comptime") {
+                        if loose_dir_has_module(&mut probe, parent, spelling, "") || loose_dir_has_module(&mut probe, parent, spelling, ".zeo") {
+                            strings.clear(out_dir);
+                            return match strings.append(out_dir, parent) {
+                                Result.Ok => true,
+                                Result.Err(_) => false,
+                            };
+                        } else {}
+                    } else {}
+                } else if brace_depth == 0 && equals(spelling, "use") {
+                    expect_mod = true;
+                } else if equals(spelling, "{") {
+                    brace_depth += 1;
+                } else if equals(spelling, "}") && brace_depth != 0 {
+                    brace_depth -= 1;
+                } else {}
+            },
+            _ => {},
+        }
+    }
+    return false;
+}
+
 fn check_loose_path(
     heap: &HeapAllocator, arguments: Arguments, path_index: Option<usize>, path: Text,
     scratch: &mut Buffer, inspection: checker.Inspection, graph: &mut strings.StringBuilder,
 ) -> Exit {
+    var local_dir = match strings.heap(heap, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return error(heap, "could not allocate path storage", arguments.format),
+    };
+    defer strings.release(move local_dir);
+    if loose_file_local_dir(heap, path, &mut local_dir) {
+        match strings.view(&local_dir) {
+            Result.Ok(parent) => return check_loose_graph_directory(heap, arguments, path_index, parent, scratch, inspection, graph),
+            Result.Err(_) => {},
+        }
+    } else {}
     const buffer = match source.load(path, heap) {
         Result.Ok(value) => move value,
         Result.Err(problem) => {

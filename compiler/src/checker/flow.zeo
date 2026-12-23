@@ -102,6 +102,7 @@ fn flow_entry_change(items: &vectors.Vec<Row>, index: usize) -> FlowChange {
                 live_fields: 0,
                 owner: false,
                 pending: false,
+                pending_fields: 0,
                 loan: 0,
             },
         },
@@ -122,6 +123,7 @@ fn flow_entry_change(items: &vectors.Vec<Row>, index: usize) -> FlowChange {
                 live_fields: 0,
                 owner: false,
                 pending: false,
+                pending_fields: 0,
                 loan: 0,
             },
         },
@@ -515,6 +517,7 @@ fn flow_bind(
             },
             owner: initialized && owns,
             pending: initialized && try flow_property(s, tree, info.ty, FlowProperty.Pending, 0, state),
+            pending_fields: if initialized { try flow_pending_fields(s, tree, info.ty, state) } else { 0 },
             loan,
         },
     );
@@ -556,7 +559,7 @@ fn flow_join(
             Option.Some(cell) => cell,
             Option.None => continue,
         };
-        if a.initialized != b.initialized || a.init_fields != b.init_fields || a.possibly_init_fields != b.possibly_init_fields || a.possibly_initialized != b.possibly_initialized || a.moved != b.moved || a.moved_fields != b.moved_fields || a.live_fields != b.live_fields || a.owner != b.owner || a.pending != b.pending || a.loan != b.loan {
+        if a.initialized != b.initialized || a.init_fields != b.init_fields || a.possibly_init_fields != b.possibly_init_fields || a.possibly_initialized != b.possibly_initialized || a.moved != b.moved || a.moved_fields != b.moved_fields || a.live_fields != b.live_fields || a.owner != b.owner || a.pending != b.pending || a.pending_fields != b.pending_fields || a.loan != b.loan {
             const joined = try flow_union(flow, a.loan, b.loan);
             const joined_init = a.init_fields & b.init_fields;
             const joined_moved = a.moved_fields | b.moved_fields;
@@ -577,6 +580,7 @@ fn flow_join(
                     live_fields: a.live_fields | b.live_fields,
                     owner: a.owner || b.owner,
                     pending: a.pending || b.pending,
+                    pending_fields: a.pending_fields | b.pending_fields,
                     loan: joined,
                 },
             );
@@ -1045,6 +1049,11 @@ fn flow_assignment(
                     0
                 };
                 updated.pending = try flow_property(s, tree, info.ty, FlowProperty.Pending, 0, state);
+                updated.pending_fields = if updated.pending {
+                    try flow_pending_fields(s, tree, info.ty, state)
+                } else {
+                    0
+                };
                 updated.loan = value.loan;
                 return Result.Ok(flow_value(try flow_change(flow, assigned.version, updated)));
             },
@@ -1141,6 +1150,19 @@ fn flow_assign_struct_field(
     updated.moved_fields = updated.moved_fields & ~mask;
     updated.possibly_initialized = true;
     updated.initialized = cell.initialized || (all != 0 && (updated.init_fields & all) == all && updated.moved_fields == 0);
+    const field_pending = try flow_property(s, tree, field_ty, FlowProperty.Pending, 0, state);
+    if direct && field_pending && (cell.pending_fields & mask) != 0 {
+        return Result.Err(related(
+            flow_token(s, tree, place, ProblemKind.FlowOverwriteResult),
+            tree,
+            base_info.binding,
+            RelatedLabel.ResultStorage,
+        ));
+    } else {}
+    if field_pending {
+        updated.pending_fields = updated.pending_fields | mask;
+        updated.pending = true;
+    } else {}
     if top_owns {
         updated.live_fields = updated.live_fields | mask;
         updated.owner = true;
