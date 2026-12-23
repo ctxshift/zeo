@@ -891,10 +891,11 @@ fn flow_place(
         (cell.moved_fields & mask) != 0
     };
     const direct_field = place != root && mask != 0 && node_kind(s, tree, place) == parser.Kind.Member && ungroup(s, tree, first_child(s, tree, place)) == root;
+    const nested_field = place != root && mask != 0 && flow_member_chain(s, tree, place, root) != NO_NODE;
     const validate_storage = !cx.registration || flow_within(tree, cell.binding, cx.cleanup);
     if validate_storage && (use_as != FlowUse.Write || place != root) {
         if !cell.initialized {
-            const allow_field_write = use_as == FlowUse.Write && direct_field;
+            const allow_field_write = use_as == FlowUse.Write && nested_field;
             const allow_field_read = use_as != FlowUse.Write && direct_field && (cell.init_fields & mask) != 0 && (cell.moved_fields & mask) == 0;
             if !allow_field_write && !allow_field_read {
                 return Result.Err(related(

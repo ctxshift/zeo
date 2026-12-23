@@ -563,6 +563,9 @@ fn discover_eq_instances(
     const kind = node_kind(s, tree, node);
     var child = rewrite_first_child(s, tree, node);
     if kind == parser.Kind.Call {
+        if is_layout_call(s, tree, node) {
+            return Result.Ok();
+        } else {}
         match rewrite_call(s, tree, owner, node, state) {
             Result.Ok(rewritten) => {
                 if rewritten.function != tree.len() - 1 {

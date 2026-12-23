@@ -48,8 +48,11 @@
 #undef ZEO_CHECKED
 #endif
 
+#if defined(_MSC_VER) && defined(_M_ARM64EC)
+#include <intrin.h>
+#endif
 #include "byte_vectors.h"
-#if defined(_M_X64) || defined(__SSE2__)
+#if (defined(_M_X64) || defined(__SSE2__)) && !defined(_M_ARM64EC) && !defined(__arm64ec__)
 #include <emmintrin.h>
 #endif
 #include "memory.c"

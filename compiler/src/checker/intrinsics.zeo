@@ -1981,8 +1981,44 @@ fn resolve_bootstrap_path<'a>(module: Text, tail: Text<'a>) -> Text<'a> {
         if !same(tail, "len") { return ""; }
         return "text.len";
     } else if same(module, "intrinsic.mem") {
-        if !same(tail, "fixed") { return ""; }
-        return "mem.fixed";
+        if same(tail, "fixed") { return "mem.fixed"; }
+        else if same(tail, "len") { return "mem.len"; }
+        else if same(tail, "slice") { return "mem.slice"; }
+        else if same(tail, "slice_mut") { return "mem.slice_mut"; }
+        else if same(tail, "subslice") { return "mem.subslice"; }
+        else if same(tail, "subslice_mut") { return "mem.subslice_mut"; }
+        else if same(tail, "slice_from_array") { return "mem.slice_from_array"; }
+        else if same(tail, "slice_mut_from_array") { return "mem.slice_mut_from_array"; }
+        else if same(tail, "slice_as_const") { return "mem.slice_as_const"; }
+        else if same(tail, "slice_as_mut") { return "mem.slice_as_mut"; }
+        else if same(tail, "allocate") { return "mem.allocate"; }
+        else if same(tail, "allocate_or_panic") { return "mem.allocate_or_panic"; }
+        else if same(tail, "allocate_heap") { return "mem.allocate_heap"; }
+        else if same(tail, "allocate_heap_or_panic") { return "mem.allocate_heap_or_panic"; }
+        else if same(tail, "allocate_uninit") { return "mem.allocate_uninit"; }
+        else if same(tail, "allocate_uninit_or_panic") { return "mem.allocate_uninit_or_panic"; }
+        else if same(tail, "assume_init") { return "mem.assume_init"; }
+        else if same(tail, "resize") { return "mem.resize"; }
+        else if same(tail, "end") { return "mem.end"; }
+        else if same(tail, "release") { return "mem.release"; }
+        else if same(tail, "heap") { return "mem.heap"; }
+        else if same(tail, "fill") { return "mem.fill"; }
+        else if same(tail, "copy") { return "mem.copy"; }
+        else if same(tail, "slices_equal") { return "mem.slices_equal"; }
+        else if same(tail, "cmp") { return "mem.cmp"; }
+        else if same(tail, "find_byte") { return "mem.find_byte"; }
+        else if same(tail, "find_any_byte2") { return "mem.find_any_byte2"; }
+        else if same(tail, "find_any_byte3") { return "mem.find_any_byte3"; }
+        else if same(tail, "find_any_byte4") { return "mem.find_any_byte4"; }
+        else if same(tail, "index_of") { return "mem.index_of"; }
+        else if same(tail, "ascii_prefix_len") { return "mem.ascii_prefix_len"; }
+        else if same(tail, "alloc_exec") { return "mem.alloc_exec"; }
+        else if same(tail, "exec_ptr") { return "mem.exec_ptr"; }
+        else if same(tail, "exec_slice_mut") { return "mem.exec_slice_mut"; }
+        else if same(tail, "protect_exec") { return "mem.protect_exec"; }
+        else if same(tail, "free_exec") { return "mem.free_exec"; }
+        else if same(tail, "raw_to_callback") { return "mem.raw_to_callback"; }
+        else { return ""; }
     } else if same(module, "intrinsic.cell") {
         if same(tail, "i32") { return "cell.i32"; }
         else if same(tail, "get") { return "cell.get"; }
