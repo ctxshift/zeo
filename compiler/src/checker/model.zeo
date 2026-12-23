@@ -1896,7 +1896,7 @@ enum CheckedOperation {
     Return(Option<usize>, CheckedCleanup, FlowOutcome, ReturnMode),
     Block(CheckedSequence, CheckedCleanup),
     If(usize, usize, Option<usize>),
-    Match(usize, CheckedSequence),
+    Match(usize, CheckedSequence, bool),
     Arm(CheckedPattern, Option<usize>, usize),
     PatternBinding(usize, usize),
     Field(usize, usize),

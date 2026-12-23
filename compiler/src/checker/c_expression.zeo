@@ -226,7 +226,7 @@ fn c_expression(
         CheckedOperation.RecordEqual(left, right) => return c_equal(w, input, tree, state, left, right),
         CheckedOperation.Block(_, _) => return c_control_value(w, input, tree, state, index, node.ty),
         CheckedOperation.If(_, _, _) => return c_control_value(w, input, tree, state, index, node.ty),
-        CheckedOperation.Match(_, _) => return c_control_value(w, input, tree, state, index, node.ty),
+        CheckedOperation.Match(_, _, _) => return c_control_value(w, input, tree, state, index, node.ty),
         CheckedOperation.Unsafe(_) => return c_control_value(w, input, tree, state, index, node.ty),
         _ => return Result.Err(checked_invariant()),
     }

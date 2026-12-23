@@ -615,7 +615,7 @@ fn native_output(
                 var root_data = try strings.heap(heap, 0).map_err(native_alloc);
                 defer strings.release(move root_data);
                 const root = try native_runtime_root(heap, request.runtime, cwd, &mut root_data);
-                try publish_standalone_c(heap, root, generated, output);
+                try publish_standalone_c(heap, root, request.fast_float, generated, output);
             },
         }
         return Result.Ok(Exit.Success);
@@ -1028,7 +1028,7 @@ fn native_source_error(problem: source.LoadError) -> NativeError {
 
 // The split build supplies include directories to the C compiler. A loose
 // translation unit must also work after it has been moved off this machine.
-fn publish_standalone_c(heap: &HeapAllocator, root: Text, generated: Text, output: Text) -> Result<void, NativeError> {
+fn publish_standalone_c(heap: &HeapAllocator, root: Text, fast_float: bool, generated: Text, output: Text) -> Result<void, NativeError> {
     const data = try source.load(generated, heap).map_err(native_source_error);
     defer source.release(move data);
     const input = try source.view(&data, source.SourceId.new(generated)).map_err(native_source_error);
@@ -1044,7 +1044,7 @@ fn publish_standalone_c(heap: &HeapAllocator, root: Text, generated: Text, outpu
         var target = try file.open(generated, file.Mode.Write).map_err(native_file_error);
         defer { _ = file.close(move target); }
         try file.write_all(&mut target, core.mem.subslice(raw, 0, offset)).map_err(native_file_error);
-        try standalone_runtime(heap, root, &mut target);
+        try standalone_runtime(heap, root, fast_float, &mut target);
         const end = offset + native_length(marker);
         try standalone_inline_optional(heap, root, core.mem.subslice(raw, end, native_length(text) - end), &mut target);
         try file.flush(&mut target).map_err(native_file_error);
@@ -1052,7 +1052,7 @@ fn publish_standalone_c(heap: &HeapAllocator, root: Text, generated: Text, outpu
     return file.rename(generated, output).map_err(native_file_error);
 }
 
-fn standalone_runtime(heap: &HeapAllocator, root: Text, target: &mut file.File) -> Result<void, NativeError> {
+fn standalone_runtime(heap: &HeapAllocator, root: Text, fast_float: bool, target: &mut file.File) -> Result<void, NativeError> {
     var path = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move path);
     const header = try native_join::<comptime 2>(&mut path, [root, "/compiler/src/native/bootstrap_runtime.h"]);
@@ -1078,11 +1078,13 @@ fn standalone_runtime(heap: &HeapAllocator, root: Text, target: &mut file.File) 
             if last == end { return Result.Err(NativeError.RuntimeInputs); }
             const name = native_part(text, first, last);
             if !equals(native_basename(name), name) { return Result.Err(NativeError.RuntimeInputs); }
-            const part = try native_join::<comptime 3>(&mut scratch, [root, "/src/codegen/runtime/", name]);
             try file.write_all(&mut *target, core.mem.subslice(raw, copied, start - copied)).map_err(native_file_error);
-            var component = try file.open(part, file.Mode.Read).map_err(native_file_error);
-            defer { _ = file.close(move component); }
-            try native_copy(&mut component, &mut *target, &mut buffer);
+            if !(fast_float && equals(name, "float_env.c")) {
+                const part = try native_join::<comptime 3>(&mut scratch, [root, "/src/codegen/runtime/", name]);
+                var component = try file.open(part, file.Mode.Read).map_err(native_file_error);
+                defer { _ = file.close(move component); }
+                try native_copy(&mut component, &mut *target, &mut buffer);
+            } else {}
             copied = end;
         }
         start = end + 1;

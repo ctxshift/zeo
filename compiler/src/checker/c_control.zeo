@@ -1,3 +1,4 @@
+use core;
 use parser;
 
 // Report whether execution can reach the end of the emitted statement.
@@ -82,8 +83,15 @@ fn c_statement(
             try w.put("}\n");
             return Result.Ok(yes_continues || no_continues);
         },
-        CheckedOperation.Match(subject, arms) => return c_match(w, input, tree, state, subject, arms, destination),
+        CheckedOperation.Match(subject, arms, dispatch) => return if dispatch {
+            c_dispatch_match(w, input, tree, state, subject, arms, destination)
+        } else {
+            c_match(w, input, tree, state, subject, arms, destination)
+        },
         CheckedOperation.While(condition, body) => {
+            if try c_try_threaded_dispatch_while(w, input, tree, state, node.span.start, condition, body) {
+                return Result.Ok(true);
+            } else {}
             try w.put("for (;;) {\n");
             // Jumps in the condition belong to the enclosing Zeo loop.
             const value = match try c_operand(w, input, tree, state, condition) {
@@ -275,6 +283,629 @@ fn c_range(
         try w.ids("++zl@;\n", binding, 0, 0, 0);
     }
     try w.ids("}\n}\nzb@_@: ;\n", label, copy, 0, 0);
+    return Result.Ok(true);
+}
+
+struct DispatchPlan {
+    dense: bool,
+    has_default: bool,
+    is_int: bool,
+    min: i64,
+    table_len: usize,
+    arm_count: usize,
+}
+
+fn c_fold_i64(value: FoldInteger) -> Option<i64> {
+    if value.negative {
+        if value.magnitude > 9223372036854775808 {
+            return Option.None();
+        } else if value.magnitude == 9223372036854775808 {
+            return Option.Some(-9223372036854775807 - 1);
+        } else {
+            return Option.Some(-core.num.assert_exact(i64, value.magnitude));
+        }
+    } else {}
+    if value.magnitude > 9223372036854775807 {
+        return Option.None();
+    } else {}
+    return Option.Some(core.num.assert_exact(i64, value.magnitude));
+}
+
+fn c_dispatch_plan(
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    ty: usize,
+    arms: CheckedSequence,
+) -> Result<Option<DispatchPlan>, Problem> {
+    const is_int = is_integer(state, ty);
+    var arm_count: usize = 0;
+    var has_default = false;
+    var has_value = false;
+    var min: i64 = 0;
+    var max: i64 = 0;
+    var index = c_optional(arms.first);
+    while index != NO_NODE {
+        const arm = try c_node(input, tree, state, index);
+        match arm.operation {
+            CheckedOperation.Arm(pattern, guard, _) => {
+                match guard {
+                    Option.Some(_) => return Result.Ok(Option.None()),
+                    Option.None => {},
+                }
+                match pattern.selector {
+                    MatchSelector.Any => {
+                        has_default = true;
+                    },
+                    MatchSelector.Tag(tag) => {
+                        if tag > 9223372036854775807 {
+                            return Result.Ok(Option.None());
+                        } else {}
+                        const v = core.num.assert_exact(i64, tag);
+                        if !has_value {
+                            min = v;
+                            max = v;
+                            has_value = true;
+                        } else {
+                            if v < min { min = v; } else {}
+                            if v > max { max = v; } else {}
+                        }
+                    },
+                    MatchSelector.Integer(literal) => {
+                        const v = match c_fold_i64(literal) {
+                            Option.Some(parsed) => parsed,
+                            Option.None => return Result.Ok(Option.None()),
+                        };
+                        if !has_value {
+                            min = v;
+                            max = v;
+                            has_value = true;
+                        } else {
+                            if v < min { min = v; } else {}
+                            if v > max { max = v; } else {}
+                        }
+                    },
+                }
+            },
+            _ => return Result.Err(checked_invariant()),
+        }
+        arm_count += 1;
+        index = c_next(input, tree, state, index);
+    }
+    if arm_count < 2 || !has_value {
+        return Result.Ok(Option.None());
+    } else {}
+    const dense = min >= -1048576 && max <= 1048576 && max - min < 2048;
+    const table_len = if dense { core.num.assert_exact(usize, max - min) + 1 } else { 0 };
+    return Result.Ok(Option.Some(DispatchPlan { dense, has_default, is_int, min, table_len, arm_count }));
+}
+
+fn c_dispatch_index_expr(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    ty: usize,
+    subject_id: usize,
+    subject_prefix: Text,
+    plan: DispatchPlan,
+) -> Result<void, Problem> {
+    if plan.is_int {
+        const integer = try c_integer(input, tree, state, ty);
+        if integer.signed != 0 {
+            try w.put("(uint64_t)(int64_t)");
+        } else {
+            try w.put("(uint64_t)");
+        }
+        try w.put(subject_prefix);
+        try w.num(subject_id);
+        if plan.min != 0 {
+            if plan.min > 0 {
+                try w.ids(" - (uint64_t)UINT64_C(@)", core.num.assert_exact(usize, plan.min), 0, 0, 0);
+            } else {
+                try w.ids(" + (uint64_t)UINT64_C(@)", core.num.assert_exact(usize, -plan.min), 0, 0, 0);
+            }
+        } else {}
+        return Result.Ok();
+    } else {}
+    try w.put("(uint64_t)");
+    try w.put(subject_prefix);
+    try w.num(subject_id);
+    try w.put(".tag");
+    if plan.min > 0 {
+        try w.ids(" - (uint64_t)UINT64_C(@)", core.num.assert_exact(usize, plan.min), 0, 0, 0);
+    } else {}
+    return Result.Ok();
+}
+
+fn c_dispatch_case_label(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    ty: usize,
+    selector: MatchSelector,
+) -> Result<void, Problem> {
+    match selector {
+        MatchSelector.Any => return w.put("default:\n"),
+        MatchSelector.Tag(tag) => return w.ids("case @:\n", tag, 0, 0, 0),
+        MatchSelector.Integer(literal) => {
+            const integer = try c_integer(input, tree, state, ty);
+            try w.put("case ");
+            if integer.signed != 0 && integer.width <= 64 {
+                try w.ids("((int@_t)(", integer.width, 0, 0, 0);
+                try c_integer_literal(w, input, tree, state, ty, literal);
+                return w.put(")):\n");
+            } else {}
+            try c_integer_literal(w, input, tree, state, ty, literal);
+            return w.put(":\n");
+        },
+    }
+}
+
+fn c_dispatch_arm_for_offset(
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    arms: CheckedSequence,
+    target_val: i64,
+) -> Result<Option<usize>, Problem> {
+    var arm_idx: usize = 0;
+    var index = c_optional(arms.first);
+    while index != NO_NODE {
+        const arm = try c_node(input, tree, state, index);
+        match arm.operation {
+            CheckedOperation.Arm(pattern, _, _) => match pattern.selector {
+                MatchSelector.Tag(tag) => {
+                    if tag <= 9223372036854775807 && core.num.assert_exact(i64, tag) == target_val {
+                        return Result.Ok(Option.Some(arm_idx));
+                    } else {}
+                },
+                MatchSelector.Integer(literal) => match c_fold_i64(literal) {
+                    Option.Some(v) => {
+                        if v == target_val {
+                            return Result.Ok(Option.Some(arm_idx));
+                        } else {}
+                    },
+                    Option.None => {},
+                },
+                MatchSelector.Any => {},
+            },
+            _ => return Result.Err(checked_invariant()),
+        }
+        arm_idx += 1;
+        index = c_next(input, tree, state, index);
+    }
+    return Result.Ok(Option.None());
+}
+
+fn c_dispatch_jump_table(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    arms: CheckedSequence,
+    table_id: usize,
+    plan: DispatchPlan,
+) -> Result<void, Problem> {
+    try w.ids("__extension__ static const void *const zeo_jt_@[] = { ", table_id, 0, 0, 0);
+    for slot in 0..plan.table_len {
+        if slot != 0 {
+            try w.put(", ");
+        } else {}
+        const target_val = plan.min + core.num.assert_exact(i64, slot);
+        match try c_dispatch_arm_for_offset(input, tree, state, arms, target_val) {
+            Option.Some(arm_idx) => try w.ids("&&zeo_arm_@_@", table_id, arm_idx, 0, 0),
+            Option.None => try w.ids("&&zeo_default_@", table_id, 0, 0, 0),
+        }
+    }
+    return w.put(" };\n");
+}
+
+fn c_dispatch_pattern_bindings(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    subject_prefix: Text,
+    subject_id: usize,
+    tag: usize,
+    binds: CheckedSequence,
+) -> Result<void, Problem> {
+    var cursor = c_optional(binds.first);
+    while cursor != NO_NODE {
+        const node = try c_node(input, tree, state, cursor);
+        match node.operation {
+            CheckedOperation.PatternBinding(field, binding) => {
+                try c_type(w, input, tree, state, node.ty);
+                try w.ids(" zl@ = ", binding, 0, 0, 0);
+                try w.put(subject_prefix);
+                try w.ids("@.payload.v@.f@;\n", subject_id, tag, field, 0);
+            },
+            _ => return Result.Err(checked_invariant()),
+        }
+        cursor = c_next(input, tree, state, cursor);
+    }
+    return Result.Ok();
+}
+
+fn c_dispatch_match(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    subject: usize,
+    arms: CheckedSequence,
+    destination: Option<usize>,
+) -> Result<bool, Problem> {
+    const ty = (try c_node(input, tree, state, subject)).ty;
+    const plan = match try c_dispatch_plan(input, tree, state, ty, arms) {
+        Option.Some(value) => value,
+        Option.None => return c_match(w, input, tree, state, subject, arms, destination),
+    };
+    const value = match try c_operand(w, input, tree, state, subject) {
+        Option.Some(temporary) => temporary,
+        Option.None => return Result.Ok(false),
+    };
+    if !plan.dense {
+        const done = w.fresh();
+        var continues = false;
+        if plan.is_int {
+            try w.ids("switch (zv@) {\n", value, 0, 0, 0);
+        } else {
+            try w.ids("switch (zv@.tag) {\n", value, 0, 0, 0);
+        }
+        var index = c_optional(arms.first);
+        while index != NO_NODE {
+            const arm = try c_node(input, tree, state, index);
+            match arm.operation {
+                CheckedOperation.Arm(pattern, _, body) => {
+                    try c_dispatch_case_label(w, input, tree, state, ty, pattern.selector);
+                    try w.put("{\n");
+                    const tag = match pattern.selector {
+                        MatchSelector.Tag(item) => item,
+                        _ => 0,
+                    };
+                    try c_pattern_bindings(w, input, tree, state, value, tag, pattern.bindings);
+                    if try c_statement(w, input, tree, state, body, destination) {
+                        continues = true;
+                    } else {}
+                    try w.put("} break;\n");
+                },
+                _ => return Result.Err(checked_invariant()),
+            }
+            index = c_next(input, tree, state, index);
+        }
+        if !plan.has_default {
+            try w.put("default:\n#if defined(__GNUC__) || defined(__clang__)\n__builtin_unreachable();\n#elif defined(_MSC_VER)\n__assume(0);\n#endif\n");
+        } else {}
+        try w.put("}\n");
+        return Result.Ok(continues);
+    } else {}
+    (*w).dispatch_id += 1;
+    const table_id = (*w).dispatch_id;
+    const done = w.fresh();
+    var continues = false;
+    try w.put("#if defined(__GNUC__) || defined(__clang__)\n");
+    try c_dispatch_jump_table(w, input, tree, state, arms, table_id, plan);
+    try w.ids("uint64_t zeo_idx_@ = ", table_id, 0, 0, 0);
+    try c_dispatch_index_expr(w, input, tree, state, ty, value, "zv", plan);
+    try w.ids(";\nif (zeo_idx_@ >= @ULL) goto zeo_default_@;\n", table_id, plan.table_len, table_id, 0);
+    try w.put("#pragma GCC diagnostic push\n#pragma GCC diagnostic ignored \"-Wpedantic\"\n");
+    try w.ids("goto *zeo_jt_@[zeo_idx_@];\n", table_id, table_id, 0, 0);
+    try w.put("#pragma GCC diagnostic pop\n#else\n");
+    if plan.is_int {
+        try w.ids("switch (zv@) {\n", value, 0, 0, 0);
+    } else {
+        try w.ids("switch (zv@.tag) {\n", value, 0, 0, 0);
+    }
+    try w.put("#endif\n");
+    var arm_idx: usize = 0;
+    var index = c_optional(arms.first);
+    while index != NO_NODE {
+        const arm = try c_node(input, tree, state, index);
+        match arm.operation {
+            CheckedOperation.Arm(pattern, _, body) => {
+                try w.put("#if defined(__GNUC__) || defined(__clang__)\n");
+                match pattern.selector {
+                    MatchSelector.Any => try w.ids("zeo_default_@:\n", table_id, 0, 0, 0),
+                    _ => try w.ids("zeo_arm_@_@:\n", table_id, arm_idx, 0, 0),
+                }
+                try w.put("#else\n");
+                try c_dispatch_case_label(w, input, tree, state, ty, pattern.selector);
+                try w.put("#endif\n{\n");
+                const tag = match pattern.selector {
+                    MatchSelector.Tag(item) => item,
+                    _ => 0,
+                };
+                try c_pattern_bindings(w, input, tree, state, value, tag, pattern.bindings);
+                if try c_statement(w, input, tree, state, body, destination) {
+                    try w.put("#if defined(__GNUC__) || defined(__clang__)\n");
+                    try w.ids("goto zeo_match_end_@;\n", done, 0, 0, 0);
+                    try w.put("#else\nbreak;\n#endif\n");
+                    continues = true;
+                } else {}
+                try w.put("}\n");
+            },
+            _ => return Result.Err(checked_invariant()),
+        }
+        arm_idx += 1;
+        index = c_next(input, tree, state, index);
+    }
+    if !plan.has_default {
+        try w.put("#if defined(__GNUC__) || defined(__clang__)\n");
+        try w.ids("zeo_default_@:\n", table_id, 0, 0, 0);
+        try w.put("#else\ndefault:\n#endif\n#if defined(__GNUC__) || defined(__clang__)\n__builtin_unreachable();\n#elif defined(_MSC_VER)\n__assume(0);\n#endif\n");
+    } else {}
+    try w.put("#if defined(__GNUC__) || defined(__clang__)\n");
+    if continues {
+        try w.ids("zeo_match_end_@: ;\n", done, 0, 0, 0);
+    } else {}
+    try w.put("#else\n}\n#endif\n");
+    return Result.Ok(continues);
+}
+
+fn c_stmt_is_threadable(
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    index: usize,
+    budget: &mut usize,
+) -> Result<bool, Problem> {
+    if *budget == 0 {
+        return Result.Ok(false);
+    } else {}
+    *budget = *budget - 1;
+    const node = try c_node(input, tree, state, index);
+    return match node.operation {
+        CheckedOperation.Declare(_, _) => Result.Ok(true),
+        CheckedOperation.Evaluate(_) => Result.Ok(true),
+        CheckedOperation.Return(_, _, _, _) => Result.Ok(true),
+        CheckedOperation.Tail(_) => Result.Ok(true),
+        CheckedOperation.Unsafe(body) => c_stmt_is_threadable(input, tree, state, body, budget),
+        CheckedOperation.Block(items, cleanup) => {
+            if c_optional(cleanup.head) != c_optional(cleanup.stop) {
+                return Result.Ok(false);
+            } else {}
+            var item = c_optional(items.first);
+            while item != NO_NODE {
+                if !try c_stmt_is_threadable(input, tree, state, item, budget) {
+                    return Result.Ok(false);
+                } else {}
+                item = c_next(input, tree, state, item);
+            }
+            Result.Ok(true)
+        },
+        CheckedOperation.If(_, yes, no) => {
+            if !try c_stmt_is_threadable(input, tree, state, yes, budget) {
+                return Result.Ok(false);
+            } else {}
+            match no {
+                Option.Some(other) => c_stmt_is_threadable(input, tree, state, other, budget),
+                Option.None => Result.Ok(true),
+            }
+        },
+        _ => Result.Ok(false),
+    };
+}
+
+fn c_emit_preamble_hoisted(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    first: usize,
+    last: usize,
+) -> Result<void, Problem> {
+    var item = first;
+    while item != NO_NODE && item != last {
+        const node = try c_node(input, tree, state, item);
+        match node.operation {
+            CheckedOperation.Declare(binding, init) => match init {
+                Option.Some(expr) => match try c_operand(w, input, tree, state, expr) {
+                    Option.Some(tmp) => try w.ids("zl@ = zv@;\n", binding, tmp, 0, 0),
+                    Option.None => {},
+                },
+                Option.None => {},
+            },
+            _ => {
+                _ = try c_statement(w, input, tree, state, item, Option.None());
+            },
+        }
+        item = c_next(input, tree, state, item);
+    }
+    return Result.Ok();
+}
+
+fn c_emit_threaded_tail(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    table_id: usize,
+    label: usize,
+    condition: usize,
+    first: usize,
+    last: usize,
+    subject: usize,
+    subject_ty: usize,
+    plan: DispatchPlan,
+) -> Result<void, Problem> {
+    const cond_node = try c_node(input, tree, state, condition);
+    const always_true = match cond_node.operation {
+        CheckedOperation.Boolean(flag) => flag,
+        _ => false,
+    };
+    if !always_true {
+        match try c_operand(w, input, tree, state, condition) {
+            Option.Some(tmp) => {
+                const copy = (*w).cleanup_copy;
+                try w.ids("if (!zv@) goto zb@_@;\n", tmp, label, copy, 0);
+            },
+            Option.None => {},
+        }
+    } else {}
+    try c_emit_preamble_hoisted(w, input, tree, state, first, last);
+    match try c_operand(w, input, tree, state, subject) {
+        Option.Some(tmp) => try w.ids("zeo_subj_@ = zv@;\n", table_id, tmp, 0, 0),
+        Option.None => {},
+    }
+    const idx_id = w.fresh();
+    try w.ids("uint64_t zeo_idx_@ = ", idx_id, 0, 0, 0);
+    try c_dispatch_index_expr(w, input, tree, state, subject_ty, table_id, "zeo_subj_", plan);
+    try w.ids(";\nif (zeo_idx_@ >= @ULL) goto zeo_default_@;\n", idx_id, plan.table_len, table_id, 0);
+    try w.put("#pragma GCC diagnostic push\n#pragma GCC diagnostic ignored \"-Wpedantic\"\n");
+    try w.ids("goto *zeo_jt_@[zeo_idx_@];\n", table_id, idx_id, 0, 0);
+    return w.put("#pragma GCC diagnostic pop\n");
+}
+
+fn c_try_threaded_dispatch_while(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    label: usize,
+    condition: usize,
+    body: usize,
+) -> Result<bool, Problem> {
+    const body_node = try c_node(input, tree, state, body);
+    const items = match body_node.operation {
+        CheckedOperation.Block(seq, cleanup) => {
+            if c_optional(cleanup.head) != c_optional(cleanup.stop) {
+                return Result.Ok(false);
+            } else {}
+            seq
+        },
+        _ => return Result.Ok(false),
+    };
+    const first = c_optional(items.first);
+    if first == NO_NODE {
+        return Result.Ok(false);
+    } else {}
+    var last = first;
+    var next = c_next(input, tree, state, last);
+    while next != NO_NODE {
+        last = next;
+        next = c_next(input, tree, state, last);
+    }
+    const last_node = try c_node(input, tree, state, last);
+    const match_parts = match last_node.operation {
+        CheckedOperation.Match(subject, arms, dispatch) => {
+            if !dispatch {
+                return Result.Ok(false);
+            } else {}
+            (subject, arms)
+        },
+        _ => return Result.Ok(false),
+    };
+    const subject = match_parts.0;
+    const arms = match_parts.1;
+    const subject_ty = (try c_node(input, tree, state, subject)).ty;
+    const plan = match try c_dispatch_plan(input, tree, state, subject_ty, arms) {
+        Option.Some(value) => {
+            if !value.dense {
+                return Result.Ok(false);
+            } else {}
+            value
+        },
+        Option.None => return Result.Ok(false),
+    };
+    var budget: usize = 32;
+    var check = first;
+    while check != NO_NODE && check != last {
+        if !try c_stmt_is_threadable(input, tree, state, check, &mut budget) {
+            return Result.Ok(false);
+        } else {}
+        check = c_next(input, tree, state, check);
+    }
+    (*w).dispatch_id += 1;
+    const table_id = (*w).dispatch_id;
+    const copy = (*w).cleanup_copy;
+    try w.put("{\n");
+    var decl = first;
+    while decl != NO_NODE && decl != last {
+        const dnode = try c_node(input, tree, state, decl);
+        match dnode.operation {
+            CheckedOperation.Declare(binding, _) => {
+                try c_type(w, input, tree, state, dnode.ty);
+                try w.ids(" zl@;\n", binding, 0, 0, 0);
+            },
+            _ => {},
+        }
+        decl = c_next(input, tree, state, decl);
+    }
+    try c_type(w, input, tree, state, subject_ty);
+    try w.ids(" zeo_subj_@;\n", table_id, 0, 0, 0);
+    try w.put("#if defined(__GNUC__) || defined(__clang__)\n");
+    try c_dispatch_jump_table(w, input, tree, state, arms, table_id, plan);
+    try w.ids("goto zeo_entry_@;\n", table_id, 0, 0, 0);
+    try w.put("#else\nfor (;;) {\n");
+    const cond_node = try c_node(input, tree, state, condition);
+    const always_true = match cond_node.operation {
+        CheckedOperation.Boolean(flag) => flag,
+        _ => false,
+    };
+    if !always_true {
+        match try c_operand(w, input, tree, state, condition) {
+            Option.Some(tmp) => try w.ids("if (!zv@) break;\n", tmp, 0, 0, 0),
+            Option.None => {},
+        }
+    } else {}
+    try c_emit_preamble_hoisted(w, input, tree, state, first, last);
+    match try c_operand(w, input, tree, state, subject) {
+        Option.Some(tmp) => try w.ids("zeo_subj_@ = zv@;\n", table_id, tmp, 0, 0),
+        Option.None => {},
+    }
+    if plan.is_int {
+        try w.ids("switch (zeo_subj_@) {\n", table_id, 0, 0, 0);
+    } else {
+        try w.ids("switch (zeo_subj_@.tag) {\n", table_id, 0, 0, 0);
+    }
+    try w.put("#endif\n");
+    var arm_idx: usize = 0;
+    var index = c_optional(arms.first);
+    while index != NO_NODE {
+        const arm = try c_node(input, tree, state, index);
+        match arm.operation {
+            CheckedOperation.Arm(pattern, _, arm_body) => {
+                try w.put("#if defined(__GNUC__) || defined(__clang__)\n");
+                match pattern.selector {
+                    MatchSelector.Any => try w.ids("zeo_default_@:\n", table_id, 0, 0, 0),
+                    _ => try w.ids("zeo_arm_@_@:\n", table_id, arm_idx, 0, 0),
+                }
+                try w.put("#else\n");
+                try c_dispatch_case_label(w, input, tree, state, subject_ty, pattern.selector);
+                try w.put("#endif\n{\n");
+                const tag = match pattern.selector {
+                    MatchSelector.Tag(item) => item,
+                    _ => 0,
+                };
+                try c_dispatch_pattern_bindings(w, input, tree, state, "zeo_subj_", table_id, tag, pattern.bindings);
+                if try c_statement(w, input, tree, state, arm_body, Option.None()) {
+                    try w.put("#if defined(__GNUC__) || defined(__clang__)\n");
+                    try c_emit_threaded_tail(w, input, tree, state, table_id, label, condition, first, last, subject, subject_ty, plan);
+                    try w.put("#else\nbreak;\n#endif\n");
+                } else {}
+                try w.put("}\n");
+            },
+            _ => return Result.Err(checked_invariant()),
+        }
+        arm_idx += 1;
+        index = c_next(input, tree, state, index);
+    }
+    if !plan.has_default {
+        try w.put("#if defined(__GNUC__) || defined(__clang__)\n");
+        try w.ids("zeo_default_@:\n", table_id, 0, 0, 0);
+        try w.put("#else\ndefault:\n#endif\n#if defined(__GNUC__) || defined(__clang__)\n__builtin_unreachable();\n#elif defined(_MSC_VER)\n__assume(0);\n#endif\n");
+    } else {}
+    try w.put("#if defined(__GNUC__) || defined(__clang__)\n");
+    try w.ids("zeo_entry_@:\n", table_id, 0, 0, 0);
+    try c_emit_threaded_tail(w, input, tree, state, table_id, label, condition, first, last, subject, subject_ty, plan);
+    try w.ids("zn@_@: goto zeo_entry_@;\n", label, copy, table_id, 0);
+    try w.put("#else\n}\n");
+    try w.ids("zn@_@: ;\n", label, copy, 0, 0);
+    try w.put("}\n#endif\n");
+    try w.ids("zb@_@: ;\n}\n", label, copy, 0, 0);
     return Result.Ok(true);
 }
 

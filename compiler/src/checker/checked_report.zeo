@@ -498,7 +498,7 @@ fn write_checked_operation(
             try checked_column(buffer, yes);
             try checked_optional(buffer, no);
         },
-        CheckedOperation.Match(value, arms) => {
+        CheckedOperation.Match(value, arms, _) => {
             try add(buffer, "\tmatch");
             try checked_column(buffer, value);
             try checked_optional(buffer, arms.first);

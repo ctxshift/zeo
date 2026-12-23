@@ -395,8 +395,8 @@ fn lower_statement(
         parser.Kind.ExpressionStatement => CheckedOperation.Evaluate(try lower_expression(s, tree, first, cx, state)),
         parser.Kind.Tail => CheckedOperation.Tail(try lower_expression(s, tree, first, cx, state)),
         parser.Kind.If => return lower_if(s, tree, node, cx, VOID, state),
-        parser.Kind.Dispatch => return lower_match(s, tree, node, cx, VOID, state),
-        parser.Kind.Match => return lower_match(s, tree, node, cx, VOID, state),
+        parser.Kind.Dispatch => return lower_match(s, tree, node, cx, VOID, true, state),
+        parser.Kind.Match => return lower_match(s, tree, node, cx, VOID, false, state),
         _ => return Result.Err(at_node(s, tree, node, ProblemKind.LoweringUnsupported)),
     };
     return checked_add(state, operation, ty, tree.node(node).span, Option.None());
@@ -749,7 +749,7 @@ fn lower_expression(
             CheckedOperation.Repeat(try lower_expression(s, tree, first, cx, state), count, false)
         },
         parser.Kind.If => return lower_if(s, tree, node, cx, fact.ty, state),
-        parser.Kind.Match => return lower_match(s, tree, node, cx, fact.ty, state),
+        parser.Kind.Match => return lower_match(s, tree, node, cx, fact.ty, false, state),
         parser.Kind.Block => return lower_block(s, tree, node, cx, fact.ty, state),
         parser.Kind.Unsafe => CheckedOperation.Unsafe(try lower_block(s, tree, first, cx, fact.ty, state)),
         parser.Kind.Call => { return lower_call(s, tree, node, fact.ty, cx, state); },

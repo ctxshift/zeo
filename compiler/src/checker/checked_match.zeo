@@ -7,6 +7,7 @@ fn lower_match(
     node: usize,
     cx: Lowering,
     ty: usize,
+    dispatch: bool,
     state: &mut State,
 ) -> Result<usize, Problem> {
     const subject = first_child(s, tree, node);
@@ -24,7 +25,7 @@ fn lower_match(
     }
     return checked_add(
         state,
-        CheckedOperation.Match(value, arms),
+        CheckedOperation.Match(value, arms, dispatch),
         ty,
         tree.node(node).span,
         Option.None(),
