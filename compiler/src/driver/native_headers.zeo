@@ -90,6 +90,7 @@ fn native_header_units(
     link: &mut process.Command,
     first: usize,
     pass: NativePass,
+    link_state: &mut NativeLinkState,
 ) -> Result<usize, NativeError> {
     var name = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move name);
@@ -102,7 +103,7 @@ fn native_header_units(
             Option.None => break,
         };
         const owner = try native_header_owner(heap, build.stage, unit, &mut path);
-        try native_unit(heap, build, unit, first + index, owner, &mut *link, pass);
+        try native_unit(heap, build, unit, first + index, owner, &mut *link, pass, link_state);
         index += 1;
     }
     return Result.Ok(first + index);

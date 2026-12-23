@@ -1,4 +1,5 @@
 use core;
+use core.buffer as buffers;
 use core.string_builder as strings;
 use resolver;
 use std.console;
@@ -8,6 +9,248 @@ struct NativeCache<'a> {
     directory: Text<'a>,
     identity: Text<'a>,
     explain: bool,
+    kind_changed: bool,
+    profile_changed: bool,
+}
+
+struct ExplainState {
+    cold: bool,
+    kind_changed: bool,
+    profile_changed: bool,
+}
+
+fn native_kind_tag(kind: NativeKind) -> Text<'static> {
+    return match kind {
+        NativeKind.Static => "static",
+        NativeKind.Shared => "shared",
+        _ => "exe",
+    };
+}
+
+fn native_profile_tag(profile: BuildProfile) -> Text<'static> {
+    return match profile {
+        BuildProfile.Debug => "debug",
+        BuildProfile.Iteration => "iteration",
+        BuildProfile.Shipping => "shipping",
+    };
+}
+
+fn native_trim_ascii(text: Text) -> Text {
+    const data = core.text.bytes(text);
+    var start: usize = 0;
+    var end = core.mem.len(data);
+    while start < end && (data[start] == b' ' || data[start] == b'\t' || data[start] == b'\r' || data[start] == b'\n') {
+        start += 1;
+    }
+    while end > start && (data[end - 1] == b' ' || data[end - 1] == b'\t' || data[end - 1] == b'\r' || data[end - 1] == b'\n') {
+        end -= 1;
+    }
+    return native_part(text, start, end);
+}
+
+fn native_read_text_file(heap: &HeapAllocator, path: Text, out: &mut buffers.ByteBuffer) -> Result<void, NativeError> {
+    var chunk = try core.mem.allocate_heap(heap, 32 * 1024, 0).map_err(native_alloc);
+    defer core.mem.release(move chunk);
+    var input = try file.open(path, file.Mode.Read).map_err(native_file_error);
+    defer { _ = file.close(move input); }
+    while true {
+        const read = try file.read_some(&mut input, &mut chunk).map_err(native_file_error);
+        if read.count != 0 {
+            const data = core.mem.subslice(core.mem.slice(&chunk), 0, read.count);
+            try buffers.append(out, data).map_err(native_alloc);
+        } else {}
+        if read.eof || read.count == 0 {
+            break;
+        } else {}
+    }
+    return Result.Ok();
+}
+
+fn native_read_explain_state(
+    heap: &HeapAllocator, cache_dir: Text, kind: NativeKind, profile: BuildProfile,
+) -> ExplainState {
+    const cold = ExplainState { cold: true, kind_changed: false, profile_changed: false };
+    var path = match strings.heap(heap, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return cold,
+    };
+    defer strings.release(move path);
+    const state_path = match native_join::<comptime 2>(&mut path, [cache_dir, "/last-explain.txt"]) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return cold,
+    };
+    if !native_exists(state_path) {
+        return cold;
+    } else {}
+    var raw = match buffers.heap(heap, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return cold,
+    };
+    defer buffers.release(move raw);
+    match native_read_text_file(heap, state_path, &mut raw) {
+        Result.Ok => {},
+        Result.Err(_) => return cold,
+    }
+    const content = match core.text.validate(buffers.view(&raw)) {
+        Result.Ok(value) => native_trim_ascii(value),
+        Result.Err(_) => return cold,
+    };
+    const bytes = core.text.bytes(content);
+    const len = core.mem.len(bytes);
+    var sep = len;
+    for index in 0..len {
+        if bytes[index] == b' ' {
+            sep = index;
+            break;
+        } else {}
+    }
+    if sep == len {
+        return cold;
+    } else {}
+    const prev_kind = native_part(content, 0, sep);
+    const prev_profile = native_trim_ascii(native_part(content, sep + 1, len));
+    return ExplainState {
+        cold: false,
+        kind_changed: !equals(prev_kind, native_kind_tag(kind)),
+        profile_changed: !equals(prev_profile, native_profile_tag(profile)),
+    };
+}
+
+fn native_write_explain_state(
+    heap: &HeapAllocator, cache_dir: Text, stage_name: Text, kind: NativeKind, profile: BuildProfile,
+) -> Result<void, NativeError> {
+    var path = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move path);
+    var staging_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move staging_buf);
+    var body = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move body);
+    const state_path = try native_join::<comptime 2>(&mut path, [cache_dir, "/last-explain.txt"]);
+    const staging = try native_join::<comptime 4>(&mut staging_buf, [cache_dir, "/", stage_name, ".explain.tmp"]);
+    defer { _ = file.remove_file(staging); }
+    try strings.append(&mut body, native_kind_tag(kind)).map_err(native_alloc);
+    try strings.append(&mut body, " ").map_err(native_alloc);
+    try strings.append(&mut body, native_profile_tag(profile)).map_err(native_alloc);
+    try strings.append(&mut body, "\n").map_err(native_alloc);
+    const data = try strings.view(&body).map_err(native_text);
+    {
+        var output = try file.open(staging, file.Mode.Write).map_err(native_file_error);
+        defer { _ = file.close(move output); }
+        try file.write_all(&mut output, core.text.bytes(data)).map_err(native_file_error);
+        try file.flush(&mut output).map_err(native_file_error);
+    }
+    return file.rename(staging, state_path).map_err(native_file_error);
+}
+
+fn native_seen_line(haystack: Text, needle: Text) -> bool {
+    const hbytes = core.text.bytes(haystack);
+    const hlen = core.mem.len(hbytes);
+    var start: usize = 0;
+    while start < hlen {
+        var end = start;
+        while end < hlen && hbytes[end] != b'\n' {
+            end += 1;
+        }
+        if equals(native_part(haystack, start, end), needle) {
+            return true;
+        } else {}
+        start = end + 1;
+    }
+    return false;
+}
+
+fn native_verify_implicit_libs(heap: &HeapAllocator, deps_path: Text, bytes: &mut Buffer) -> Result<bool, NativeError> {
+    if !native_exists(deps_path) {
+        return Result.Ok(false);
+    } else {}
+    var raw = try buffers.heap(heap, 0).map_err(native_alloc);
+    defer buffers.release(move raw);
+    try native_read_text_file(heap, deps_path, &mut raw);
+    const text = match core.text.validate(buffers.view(&raw)) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return Result.Ok(false),
+    };
+    const data = core.text.bytes(text);
+    const len = core.mem.len(data);
+    var start: usize = 0;
+    var count: usize = 0;
+    while start < len {
+        var end = start;
+        while end < len && data[end] != b'\n' {
+            end += 1;
+        }
+        const line = native_trim_ascii(native_part(text, start, end));
+        start = end + 1;
+        const lbytes = core.text.bytes(line);
+        const llen = core.mem.len(lbytes);
+        if llen == 0 {
+            continue;
+        } else {}
+        if llen < 66 || lbytes[64] != b'\t' {
+            return Result.Ok(false);
+        } else {}
+        const expected = native_part(line, 0, 64);
+        const lib_path = native_part(line, 65, llen);
+        if !native_exists(lib_path) {
+            return Result.Ok(false);
+        } else {}
+        const observed = match native_digest(lib_path, bytes) {
+            Result.Ok(sum) => sum,
+            Result.Err(_) => return Result.Ok(false),
+        };
+        if !equals(expected, try native_digest_text(&observed)) {
+            return Result.Ok(false);
+        } else {}
+        count += 1;
+    }
+    return Result.Ok(count != 0);
+}
+
+fn native_record_implicit_libs(
+    heap: &HeapAllocator, verbose: Text, deps_path: Text, staging: Text, bytes: &mut Buffer,
+) -> Result<void, NativeError> {
+    defer { _ = file.remove_file(staging); }
+    var seen = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move seen);
+    var out = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move out);
+    const data = core.text.bytes(verbose);
+    const len = core.mem.len(data);
+    var start: usize = 0;
+    while start < len {
+        var end = start;
+        while end < len && data[end] != b'\n' {
+            end += 1;
+        }
+        const line = native_trim_ascii(native_part(verbose, start, end));
+        start = end + 1;
+        const lbytes = core.text.bytes(line);
+        const llen = core.mem.len(lbytes);
+        if llen > 11 && core.bytes.starts_with(lbytes, b"Searching ") && lbytes[llen - 1] == b':' {
+            const lib_path = native_trim_ascii(native_part(line, 10, llen - 1));
+            if native_length(lib_path) == 0 || !native_exists(lib_path) {
+                continue;
+            } else {}
+            if native_seen_line(try strings.view(&seen).map_err(native_text), lib_path) {
+                continue;
+            } else {}
+            try strings.append(&mut seen, lib_path).map_err(native_alloc);
+            try strings.append(&mut seen, "\n").map_err(native_alloc);
+            const sum = try native_digest(lib_path, bytes);
+            try strings.append(&mut out, try native_digest_text(&sum)).map_err(native_alloc);
+            try strings.append(&mut out, "\t").map_err(native_alloc);
+            try strings.append(&mut out, lib_path).map_err(native_alloc);
+            try strings.append(&mut out, "\n").map_err(native_alloc);
+        } else {}
+    }
+    const content = try strings.view(&out).map_err(native_text);
+    {
+        var output = try file.open(staging, file.Mode.Write).map_err(native_file_error);
+        defer { _ = file.close(move output); }
+        try file.write_all(&mut output, core.text.bytes(content)).map_err(native_file_error);
+        try file.flush(&mut output).map_err(native_file_error);
+    }
+    return file.rename(staging, deps_path).map_err(native_file_error);
 }
 
 fn native_digest(path: Text, bytes: &mut Buffer) -> Result<[u8; 64], NativeError> {
@@ -89,9 +332,26 @@ fn native_cache_report(cache: NativeCache, hit: bool, source: Text, request_path
         } else {
             source
         };
-        _ = console.eprint("object /");
-        _ = console.eprint(label);
-        _ = console.eprintln(if hit { ": reused;" } else { ": compiled; profile changed" });
+        if hit {
+            _ = console.eprint("object /");
+            _ = console.eprint(label);
+            _ = console.eprintln(": reused;");
+        } else if cache.kind_changed {
+            _ = console.eprint("object /");
+            _ = console.eprint(label);
+            _ = console.eprintln(": artifact kind changed");
+            _ = console.eprint("object /");
+            _ = console.eprint(label);
+            _ = console.eprintln(": compiled; artifact kind changed");
+        } else if cache.profile_changed {
+            _ = console.eprint("object /");
+            _ = console.eprint(label);
+            _ = console.eprintln(": compiled; profile changed");
+        } else {
+            _ = console.eprint("object /");
+            _ = console.eprint(label);
+            _ = console.eprintln(": compiled; input changed");
+        }
     } else {}
 }
 
@@ -106,6 +366,12 @@ fn native_cache_identity(
         BuildProfile.Debug => "debug-od-",
         BuildProfile.Iteration => "iteration-o2-",
         BuildProfile.Shipping => "shipping-o2-",
+    }).map_err(native_alloc);
+    try strings.append(identity, match request.kind {
+        NativeKind.Default => "exe-",
+        NativeKind.Executable => "exe-",
+        NativeKind.Static => "static-",
+        NativeKind.Shared => "shared-",
     }).map_err(native_alloc);
     try strings.append(identity, if request.fast_float { "fast-" } else { "strict-" }).map_err(native_alloc);
     try strings.append(identity, if request.checks { "checks-on-" } else { "checks-off-" }).map_err(native_alloc);
