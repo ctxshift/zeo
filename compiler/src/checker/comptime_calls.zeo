@@ -416,6 +416,7 @@ fn comptime_call_type(
                 return Result.Err(at_anchor(s, tree, node, ProblemKind.Unsupported));
             }
             try queue_eval(node, ty, state);
+            if (*state).lower { try state.row(RowKind.Evaluate, node, head, ty); }
         }
         return Result.Ok(ty);
     }
@@ -501,6 +502,7 @@ fn run_comptime_jobs(
         }
         try run_comptime_job(s, tree, job, start, index, state);
     }
+    if lower { try resolve_evaluated_calls(s, tree, state); }
     return Result.Ok();
 }
 

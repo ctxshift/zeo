@@ -112,7 +112,7 @@ fn execute_block(
                 } else {
                     try resolve_type(s, tree, owner, type_source, state)
                 };
-                if statement - 1 == type_source {
+                if statement - 1 == type_source || node_kind(s, tree, statement - 1) == parser.Kind.Tuple {
                     return Result.Err(at_anchor(s, tree, statement, ProblemKind.ComptimeEffect));
                 }
                 const value = try fold_expression(s, tree, statement - 1, expected, FoldMode.Scalar, state);
