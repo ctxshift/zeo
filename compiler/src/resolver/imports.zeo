@@ -732,7 +732,14 @@ fn resolve_reference(
     var found = match reference.kind {
         ReferenceKind.Type => try lookup_declaration(state, pool, reference.file, module, name, access, Namespace.Type),
         ReferenceKind.Record => try lookup_declaration(state, pool, reference.file, module, name, access, Namespace.Type),
-        ReferenceKind.Value => try lookup_declaration(state, pool, reference.file, module, name, access, Namespace.Value),
+        ReferenceKind.Value => {
+            const value = try lookup_declaration(state, pool, reference.file, module, name, access, Namespace.Value);
+            match value {
+                Option.Some(_) => value,
+                Option.None if !members => try lookup_declaration(state, pool, reference.file, module, name, access, Namespace.Function),
+                Option.None => value,
+            }
+        },
         ReferenceKind.SpecializedCall => {
             if members {
                 try lookup_declaration(state, pool, reference.file, module, name, access, Namespace.Value)

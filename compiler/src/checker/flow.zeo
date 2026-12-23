@@ -1708,7 +1708,7 @@ fn flow_call(
     if node_kind(s, tree, head) == parser.Kind.Member && same(node_text(s, tree, head - 1), "map_err") {
         const mapping = flow_call_row(node, RowKind.MapError, &*state);
         if mapping.target != NO_NODE {
-            return flow_error_mapping(s, tree, head, mapping, cx, version, flow, state);
+            return flow_error_mapping(s, tree, node, head, mapping, cx, version, flow, state);
         }
     }
     const resolved = flow_call_row(node, RowKind.Call, &*state);
@@ -2099,9 +2099,113 @@ fn flow_call(
     });
 }
 
+fn flow_retains_exclusivity(
+    s: Text,
+    tree: &parser.Tree,
+    ty: usize,
+    depth: usize,
+    state: &mut State,
+) -> Result<bool, Problem> {
+    if depth > MAX_LAYOUT_DEPTH {
+        return Result.Err(storage(AllocError.OutOfMemory));
+    } else {}
+    if flow_exclusive(&*state, ty) {
+        return Result.Ok(true);
+    } else {}
+    return match state.shape(ty) {
+        Shape.MemoryOwner(kind) => Result.Ok(match kind {
+            MemoryOwner.HeapAllocator => false,
+            MemoryOwner.File => false,
+            MemoryOwner.MappedFile => false,
+            MemoryOwner.DynLib => false,
+            MemoryOwner.ExecBuffer => false,
+            MemoryOwner.OwnerStorage(_) => false,
+            _ => true,
+        }),
+        Shape.Sync(kind) => Result.Ok(kind.is_guard_or_scoped()),
+        Shape.Array(element, count) => {
+            if count == 0 {
+                return Result.Ok(false);
+            } else {}
+            flow_retains_exclusivity(s, tree, element, depth + 1, state)
+        },
+        Shape.Optional(element) => flow_retains_exclusivity(s, tree, element, depth + 1, state),
+        Shape.Tuple(items) => flow_retains_exclusivity(s, tree, items, depth + 1, state),
+        Shape.Pair(first, rest) => flow_retains_pair_exclusivity(s, tree, first, rest, depth, state),
+        Shape.Result(first, rest) => flow_retains_pair_exclusivity(s, tree, first, rest, depth, state),
+        Shape.Nominal(owner, arguments) => {
+            if requires_transfer(s, tree, &*state, ty) && try flow_property(s, tree, ty, FlowProperty.Borrow, 0, state) {
+                return Result.Ok(true);
+            } else {}
+            if node_kind(s, tree, owner) == parser.Kind.Struct {
+                return flow_fields_exclusivity(s, tree, owner, arguments, owner, depth, state);
+            } else {}
+            flow_variants_exclusivity(s, tree, owner, arguments, depth, state)
+        },
+        _ => Result.Ok(false),
+    };
+}
+
+fn flow_retains_pair_exclusivity(
+    s: Text,
+    tree: &parser.Tree,
+    first: usize,
+    rest: usize,
+    depth: usize,
+    state: &mut State,
+) -> Result<bool, Problem> {
+    if try flow_retains_exclusivity(s, tree, first, depth + 1, state) {
+        return Result.Ok(true);
+    } else {}
+    return flow_retains_exclusivity(s, tree, rest, depth + 1, state);
+}
+
+fn flow_fields_exclusivity(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+    args: usize,
+    container: usize,
+    depth: usize,
+    state: &mut State,
+) -> Result<bool, Problem> {
+    const fields = child_kind(s, tree, container, parser.Kind.Fields);
+    if fields == container {
+        return Result.Ok(false);
+    } else {}
+    var field = first_child(s, tree, fields);
+    while field != fields {
+        const ty = try field_type_with(s, tree, owner, args, field, Resolution.Shape, state);
+        if try flow_retains_exclusivity(s, tree, ty, depth + 1, state) {
+            return Result.Ok(true);
+        } else {}
+        field = next_child(s, tree, fields, field);
+    }
+    return Result.Ok(false);
+}
+
+fn flow_variants_exclusivity(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+    args: usize,
+    depth: usize,
+    state: &mut State,
+) -> Result<bool, Problem> {
+    var variant = first_child(s, tree, owner);
+    while variant != owner {
+        if node_kind(s, tree, variant) == parser.Kind.Variant && try flow_fields_exclusivity(s, tree, owner, args, variant, depth, state) {
+            return Result.Ok(true);
+        } else {}
+        variant = next_child(s, tree, owner, variant);
+    }
+    return Result.Ok(false);
+}
+
 fn flow_error_mapping(
     s: Text,
     tree: &parser.Tree,
+    node: usize,
     head: usize,
     mapping: Row,
     cx: FlowContext,
@@ -2109,6 +2213,15 @@ fn flow_error_mapping(
     flow: &mut Flow,
     state: &mut State,
 ) -> Result<FlowValue, Problem> {
+    const site = next_child(s, tree, node, first_child(s, tree, node));
+    const declaration = fragment(
+        s,
+        tree.node(mapping.target).span.start,
+        tree.node(name_node(s, tree, mapping.target)).span.start,
+    );
+    if (foreign_function(s, tree, mapping.target) || declaration_keyword(declaration, "unsafe")) && !cx.unsafe_block {
+        return Result.Err(at_node(s, tree, site, ProblemKind.MapErrorUnsafe));
+    } else {}
     const receiver = first_child(s, tree, head);
     const value = try flow_expression(s, tree, receiver, FlowUse.Value, cx, version, flow, state);
     if value.stop != FlowStop.None {
@@ -2117,10 +2230,25 @@ fn flow_error_mapping(
     if !try flow_property(s, tree, mapping.ty, FlowProperty.Borrow, 0, state) {
         return Result.Ok(flow_value(value.version));
     }
-    const success = try flow_variant_payload(flow, value.loan, FLOW_SUCCESS, 0);
+    const ok_ty = match (*state).shape(mapping.ty) {
+        Shape.Result(first, _) => first,
+        _ => VOID,
+    };
+    const err_ty = match (*state).shape(mapping.ty) {
+        Shape.Result(_, rest) => rest,
+        _ => VOID,
+    };
+    var success: usize = 0;
+    if try flow_property(s, tree, ok_ty, FlowProperty.Borrow, 0, state) {
+        const raw_ok = try flow_variant_payload(flow, value.loan, FLOW_SUCCESS, 0);
+        success = if try flow_retains_exclusivity(s, tree, ok_ty, 0, state) {
+            raw_ok
+        } else {
+            try flow_downgrade_shared(flow, raw_ok)
+        };
+    } else {}
     var failure: usize = 0;
-    const error = payload(&*state, BuiltinVariant.Err, mapping.ty);
-    if try flow_property(s, tree, error, FlowProperty.Borrow, 0, state) {
+    if try flow_property(s, tree, err_ty, FlowProperty.Borrow, 0, state) {
         const lifetime = flow_lifetime(s, tree, annotation(s, tree, mapping.target));
         failure = if lifetime != NO_NODE && same(node_text(s, tree, lifetime), "'static") {
             try flow_loan(
@@ -2134,9 +2262,14 @@ fn flow_error_mapping(
             )
         } else {
             const incoming = try flow_variant_payload(flow, value.loan, FLOW_FAILURE, 0);
-            try flow_call_origins(flow, incoming)
+            const origins = try flow_call_origins(flow, incoming);
+            if try flow_retains_exclusivity(s, tree, err_ty, 0, state) {
+                origins
+            } else {
+                try flow_downgrade_shared(flow, origins)
+            }
         };
-    }
+    } else {}
     const ok_field = try flow_payload_loan(flow, success);
     const err_field = try flow_payload_loan(flow, failure);
     const ok = try flow_variant_loan(flow, FLOW_SUCCESS, ok_field);

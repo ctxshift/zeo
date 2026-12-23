@@ -224,18 +224,43 @@ fn map_error(
         return Result.Err(at_node(s, tree, head, ProblemKind.MapErrorArity));
     }
     const root = tree.len() - 1;
-    const mapper = top_named(s, tree, site, parser.Kind.Function, node_text(s, tree, site));
-    if node_kind(s, tree, site) != parser.Kind.Name || local_type(s, tree, site, &*state) != END || mapper == root || has_type_parameters(s, tree, mapper) {
+    const site_kind = node_kind(s, tree, site);
+    const mapper = if site_kind == parser.Kind.Name {
+        if local_type(s, tree, site, &*state) != END {
+            root
+        } else {
+            const local_fn = top_named(s, tree, site, parser.Kind.Function, node_text(s, tree, site));
+            if local_fn != root {
+                local_fn
+            } else {
+                match tree.bound(site) {
+                    Option.Some(binding) if node_kind(s, tree, binding) == parser.Kind.Function => binding,
+                    _ => root,
+                }
+            }
+        }
+    } else if site_kind == parser.Kind.Member {
+        match tree.bound(site) {
+            Option.Some(binding) if node_kind(s, tree, binding) == parser.Kind.Function => binding,
+            _ => root,
+        }
+    } else {
+        root
+    };
+    if mapper == root || has_type_parameters(s, tree, mapper) {
         return Result.Err(at_node(s, tree, site, ProblemKind.MapErrorMapper));
-    }
+    } else {}
     const declaration = fragment(
         s,
         tree.node(mapper).span.start,
         tree.node(name_node(s, tree, mapper)).span.start,
     );
-    if foreign_function(s, tree, mapper) || declaration_keyword(declaration, "unsafe") || declaration_keyword(declaration, "async") || child_kind(s, tree, mapper, parser.Kind.Block) == mapper {
+    if declaration_keyword(declaration, "async") {
+        return Result.Err(at_node(s, tree, site, ProblemKind.MapErrorAsync));
+    } else {}
+    if !foreign_function(s, tree, mapper) && child_kind(s, tree, mapper, parser.Kind.Block) == mapper {
         return Result.Err(at_node(s, tree, site, ProblemKind.Unsupported));
-    }
+    } else {}
     const parameters = child_kind(s, tree, mapper, parser.Kind.Parameters);
     const parameter = first_child(s, tree, parameters);
     const matches = if error == VOID {

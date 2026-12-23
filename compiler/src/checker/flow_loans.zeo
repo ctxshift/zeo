@@ -1161,6 +1161,26 @@ fn flow_filter_slots(
     };
 }
 
+fn flow_downgrade_shared(flow: &mut Flow, loan: usize) -> Result<usize, Problem> {
+    return match flow_entry_loan(&(*flow).loans, loan) {
+        FlowLoan.None => Result.Ok(0),
+        FlowLoan.Place(path, _, parent, origin) => flow_loan(flow, FlowLoan.Place(path, false, parent, origin)),
+        FlowLoan.Join(left, right) => {
+            const a = try flow_downgrade_shared(flow, left);
+            const b = try flow_downgrade_shared(flow, right);
+            flow_union(flow, a, b)
+        },
+        FlowLoan.Aggregate(inner) => {
+            const reduced = try flow_downgrade_shared(flow, inner);
+            flow_aggregate(flow, reduced)
+        },
+        FlowLoan.Slot(index, inner) => {
+            const reduced = try flow_downgrade_shared(flow, inner);
+            flow_slot(flow, index, reduced)
+        },
+    };
+}
+
 fn flow_call_origins(flow: &mut Flow, loan: usize) -> Result<usize, Problem> {
     // A signature relates lifetimes, without relating input and output field positions.
     return match flow_entry_loan(&(*flow).loans, loan) {
