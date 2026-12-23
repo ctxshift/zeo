@@ -555,6 +555,7 @@ fn bind_pattern_field(
                 type_source: name,
                 ty,
                 mutable: false,
+                comptime_abstract: false,
             },
         );
     }

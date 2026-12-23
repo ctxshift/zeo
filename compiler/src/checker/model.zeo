@@ -42,6 +42,8 @@ pub derive(Eq) enum ProblemKind {
     FlowPlace,
     FlowRepeatTransfer,
     FlowRepeatResult,
+    FlowFieldDiscardResult,
+    FlowIndexDiscardResult,
     FlowCompoundLifetime,
     FlowUndeclaredLocal,
     FlowUndeclaredParameter,
@@ -416,6 +418,8 @@ impl ProblemKind {
             ProblemKind.FlowPlace => "E0302",
             ProblemKind.FlowRepeatTransfer => "E0302",
             ProblemKind.FlowRepeatResult => "E0302",
+            ProblemKind.FlowFieldDiscardResult => "E0302",
+            ProblemKind.FlowIndexDiscardResult => "E0302",
             ProblemKind.FlowCompoundLifetime => "E0302",
             ProblemKind.FlowUndeclaredLocal => "E0302",
             ProblemKind.FlowUndeclaredParameter => "E0302",
@@ -710,6 +714,8 @@ impl ProblemKind {
             ProblemKind.FlowPlace => "assignment or borrow requires a local place",
             ProblemKind.FlowRepeatTransfer => "resource repetition requires exactly one element; owners cannot be copied or discarded",
             ProblemKind.FlowRepeatResult => "zero-length repetition would discard an unhandled Result",
+            ProblemKind.FlowFieldDiscardResult => "field selection would discard an unhandled Result; bind the aggregate first",
+            ProblemKind.FlowIndexDiscardResult => "index selection would discard an unhandled Result; bind the array first",
             ProblemKind.FlowCompoundLifetime => "compound memory values currently require one common lifetime",
             ProblemKind.FlowUndeclaredLocal => "undeclared local lifetime",
             ProblemKind.FlowUndeclaredParameter => "undeclared parameter lifetime",
@@ -1399,6 +1405,7 @@ struct Binding {
     type_source: usize,
     ty: usize,
     mutable: bool,
+    comptime_abstract: bool,
 }
 
 struct Substitution {

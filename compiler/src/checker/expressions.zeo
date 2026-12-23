@@ -965,6 +965,14 @@ fn statement(
             } else {
                 Option.None()
             };
+            const comptime_abstract = if !mutable && node - 1 != type_node {
+                match fold {
+                    Option.None => comptime_expr_kind(s, tree, cx, node - 1, &*state, 0) == ComptimeExprKind.Abstract,
+                    Option.Some(_) => false,
+                }
+            } else {
+                false
+            };
             try bind_local(
                 s,
                 tree,
@@ -979,6 +987,7 @@ fn statement(
                     },
                     ty: value,
                     mutable,
+                    comptime_abstract,
                 },
             );
             try state.row(RowKind.Local, first, cx.owner, value);
@@ -1037,15 +1046,91 @@ fn statement(
     };
 }
 
+derive(Eq) enum ComptimeExprKind {
+    Runtime,
+    Concrete,
+    Abstract,
+}
+
+fn comptime_expr_kind(s: Text, tree: &parser.Tree, cx: Context, node: usize, state: &State, depth: usize) -> ComptimeExprKind {
+    if depth >= 64 {
+        return ComptimeExprKind.Runtime;
+    } else {}
+    const bare = ungroup(s, tree, node);
+    const kind = node_kind(s, tree, bare);
+    if kind == parser.Kind.Literal {
+        return ComptimeExprKind.Concrete;
+    } else if kind == parser.Kind.Group || kind == parser.Kind.Unary {
+        return comptime_expr_kind(s, tree, cx, first_child(s, tree, bare), state, depth + 1);
+    } else if kind == parser.Kind.Binary {
+        const left_node = first_child(s, tree, bare);
+        const left = comptime_expr_kind(s, tree, cx, left_node, state, depth + 1);
+        const right = comptime_expr_kind(s, tree, cx, bare - 1, state, depth + 1);
+        if left == ComptimeExprKind.Runtime || right == ComptimeExprKind.Runtime {
+            return ComptimeExprKind.Runtime;
+        } else if left == ComptimeExprKind.Abstract || right == ComptimeExprKind.Abstract {
+            return ComptimeExprKind.Abstract;
+        } else {
+            return ComptimeExprKind.Concrete;
+        }
+    } else if kind == parser.Kind.Name {
+        match binding_at(s, tree, bare, state, 0) {
+            Option.Some(b) => {
+                if b.mutable {
+                    return ComptimeExprKind.Runtime;
+                } else {}
+                match b.fold {
+                    Option.Some(_) => return ComptimeExprKind.Concrete,
+                    Option.None => {},
+                }
+                return if b.comptime_abstract {
+                    ComptimeExprKind.Abstract
+                } else {
+                    ComptimeExprKind.Runtime
+                };
+            },
+            Option.None => {},
+        }
+        const name = node_text(s, tree, bare);
+        const parameter = value_parameter(s, tree, cx.owner, name);
+        if parameter != child_kind(s, tree, cx.owner, parser.Kind.Generics) {
+            return match value_argument(state, parameter) {
+                Option.None => ComptimeExprKind.Abstract,
+                Option.Some(_) => ComptimeExprKind.Concrete,
+            };
+        } else {}
+        if top_named(s, tree, bare, parser.Kind.Constant, name) != tree.len() - 1 {
+            return ComptimeExprKind.Concrete;
+        } else {}
+        return ComptimeExprKind.Runtime;
+    } else if kind == parser.Kind.If && tree.node(bare).compile_time {
+        const cond_node = first_child(s, tree, bare);
+        const cond_kind = comptime_expr_kind(s, tree, cx, cond_node, state, depth + 1);
+        if cond_kind == ComptimeExprKind.Runtime {
+            return ComptimeExprKind.Runtime;
+        } else if cond_kind == ComptimeExprKind.Abstract {
+            return ComptimeExprKind.Abstract;
+        } else {}
+        const yes = next_child(s, tree, bare, cond_node);
+        const no = next_child(s, tree, bare, yes);
+        const left = comptime_expr_kind(s, tree, cx, yes, state, depth + 1);
+        if no == bare {
+            return left;
+        } else {}
+        const right = comptime_expr_kind(s, tree, cx, no, state, depth + 1);
+        if left == ComptimeExprKind.Runtime || right == ComptimeExprKind.Runtime {
+            return ComptimeExprKind.Runtime;
+        } else if left == ComptimeExprKind.Abstract || right == ComptimeExprKind.Abstract {
+            return ComptimeExprKind.Abstract;
+        } else {
+            return ComptimeExprKind.Concrete;
+        }
+    } else {}
+    return ComptimeExprKind.Runtime;
+}
+
 fn abstract_value_condition(s: Text, tree: &parser.Tree, cx: Context, node: usize, state: &State) -> bool {
-    const value = ungroup(s, tree, node);
-    if node_kind(s, tree, value) != parser.Kind.Name { return false; }
-    const parameter = value_parameter(s, tree, cx.owner, node_text(s, tree, value));
-    if parameter == child_kind(s, tree, cx.owner, parser.Kind.Generics) { return false; }
-    return match value_argument(state, parameter) {
-        Option.None => true,
-        Option.Some(_) => false,
-    };
+    return comptime_expr_kind(s, tree, cx, node, state, 0) == ComptimeExprKind.Abstract;
 }
 
 fn checked_comptime_branch(
@@ -1077,6 +1162,17 @@ fn checked_comptime_branch(
     (*state).condition_phase = previous;
     try checked;
     return comptime_branch(s, tree, node, state);
+}
+
+fn has_deferred_specialization(tree: &parser.Tree, node: usize) -> bool {
+    var cur = tree.node(node).first;
+    while cur <= node {
+        if tree.node(cur).kind == parser.Kind.Specialize {
+            return true;
+        } else {}
+        cur += 1;
+    }
+    return false;
 }
 
 fn conditional(
@@ -1118,9 +1214,36 @@ fn conditional(
         }
         return infer_with(s, tree, cx, selected, expected, mode, state);
     }
-    if abstract && (*state).record_flow {
-        try flow_fact(state, node, END, END);
-    }
+    if abstract {
+        const yes = next_child(s, tree, node, condition);
+        const no = next_child(s, tree, node, yes);
+        const yes_deferred = has_deferred_specialization(tree, yes);
+        const no_deferred = no != node && has_deferred_specialization(tree, no);
+        if yes_deferred || no_deferred {
+            try expression(s, tree, cx, condition, BOOL, state);
+            if yes_deferred && no_deferred {
+                if (*state).record_flow {
+                    try flow_fact(state, node, END, node);
+                } else {}
+                return Result.Ok(if expected != END { expected } else { NEVER });
+            } else if yes_deferred {
+                if (*state).record_flow {
+                    try flow_fact(state, node, END, no);
+                } else {}
+                if no == node {
+                    return Result.Ok(VOID);
+                } else {}
+                return infer_with(s, tree, cx, no, expected, mode, state);
+            } else {
+                if (*state).record_flow {
+                    try flow_fact(state, node, END, yes);
+                } else {}
+                return infer_with(s, tree, cx, yes, expected, mode, state);
+            }
+        } else if (*state).record_flow {
+            try flow_fact(state, node, END, END);
+        } else {}
+    } else {}
     const yes = next_child(s, tree, node, condition);
     const no = next_child(s, tree, node, yes);
     try expression(s, tree, cx, condition, BOOL, state);
@@ -1457,6 +1580,7 @@ fn for_loop(
             type_source: binding,
             ty,
             mutable: false,
+            comptime_abstract: false,
         },
     );
     const depth = try enter_loop(state, node, 0, Option.None());

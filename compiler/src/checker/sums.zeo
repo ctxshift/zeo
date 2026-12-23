@@ -134,7 +134,7 @@ fn builtin_pattern(
             s,
             tree,
             state,
-            Binding { fold: Option.None(), name: binding, type_source: binding, ty, mutable: false },
+            Binding { fold: Option.None(), name: binding, type_source: binding, ty, mutable: false, comptime_abstract: false },
         );
     }
     return Result.Ok();

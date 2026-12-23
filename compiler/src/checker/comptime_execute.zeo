@@ -64,6 +64,7 @@ fn execute_call(
                 ty,
                 mutable: false,
                 fold: Option.Some(value),
+                comptime_abstract: false,
             },
         );
         argument = next_child(s, tree, node, argument);
@@ -124,6 +125,7 @@ fn execute_block(
                         ty: value.ty,
                         mutable: declaration_keyword(node_text(s, tree, statement), "var"),
                         fold: Option.Some(value),
+                        comptime_abstract: false,
                     },
                 );
             },

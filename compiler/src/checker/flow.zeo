@@ -2427,7 +2427,7 @@ fn flow_call(
     } else {
         0
     };
-    if function && out_loan != 0 {
+    if out_loan != 0 {
         match state.shape(ty) {
             Shape.Result(ok_ty, err_ty) => {
                 var success: usize = 0;
@@ -2466,7 +2466,7 @@ fn flow_call(
                 }
             },
             _ => {
-                if borrows && !try flow_retains_exclusivity(s, tree, ty, 0, state) {
+                if function && borrows && !try flow_retains_exclusivity(s, tree, ty, 0, state) {
                     out_loan = try flow_downgrade_shared(flow, out_loan);
                 } else {}
             },
@@ -2946,6 +2946,13 @@ fn flow_member(
     }
     const holder = try flow_expression(s, tree, first, use_as, cx, version, flow, state);
     const ty = flow_info(&*state, (*flow).floor, first, FlowFactKind.Typed).ty;
+    if holder.stop == FlowStop.None && ty != END {
+        const kept = flow_field_mask(s, tree, ty, node - 1, &*state);
+        const pending = try flow_pending_fields(s, tree, ty, state);
+        if (pending & ~kept) != 0 {
+            return Result.Err(flow_token(s, tree, node, ProblemKind.FlowFieldDiscardResult));
+        } else {}
+    } else {}
     const result_ty = flow_info(&*state, (*flow).floor, node, FlowFactKind.Typed).ty;
     if !try flow_property(s, tree, result_ty, FlowProperty.Borrow, 0, state) {
         return Result.Ok(FlowValue { version: holder.version, loan: 0, stop: holder.stop });
@@ -2983,6 +2990,17 @@ fn flow_index(
         try push_flow_number(&mut (*flow).temporary, base.loan);
     } else {}
     const idx = try flow_expression(s, tree, node - 1, FlowUse.Value, cx, base.version, flow, state);
+    const base_ty = flow_info(&*state, (*flow).floor, first, FlowFactKind.Typed).ty;
+    if idx.stop == FlowStop.None && base_ty != END {
+        match state.shape(base_ty) {
+            Shape.Array(elem, size) => {
+                if size > 1 && try flow_property(s, tree, elem, FlowProperty.Pending, 0, state) {
+                    return Result.Err(flow_token(s, tree, node, ProblemKind.FlowIndexDiscardResult));
+                } else {}
+            },
+            _ => {},
+        }
+    } else {}
     const result_ty = flow_info(&*state, (*flow).floor, node, FlowFactKind.Typed).ty;
     const loan = if idx.stop == FlowStop.None && base.loan != 0 && try flow_property(s, tree, result_ty, FlowProperty.Borrow, 0, state) {
         base.loan
@@ -3245,6 +3263,8 @@ fn flow_sequence(
 ) -> Result<FlowValue, Problem> {
     const temporary = vectors.len::<Row>(&(*flow).temporary);
     defer restore::<Row>(&mut (*flow).temporary, temporary);
+    const pending_mark = vectors.len::<Row>(&(*flow).pending_temps);
+    defer restore::<Row>(&mut (*flow).pending_temps, pending_mark);
     var child = first;
     var value = flow_value(version);
     var index: usize = 0;
@@ -3262,6 +3282,21 @@ fn flow_sequence(
         if item.stop != FlowStop.None {
             return Result.Ok(item);
         }
+        const item_node = if record { child - 1 } else { child };
+        const item_ty = flow_info(&*state, (*flow).floor, item_node, FlowFactKind.Typed).ty;
+        if item_ty != END {
+            if try derive_payload_owns(s, tree, tree.len() - 1, item_ty, state) {
+                try push_flow_entry(
+                    &mut (*flow).pending_temps,
+                    FlowEntry.PendingTemp(FlowPendingTemp { node: item_node, call_node: node, owner: true }),
+                );
+            } else if try flow_property(s, tree, item_ty, FlowProperty.Pending, 0, state) {
+                try push_flow_entry(
+                    &mut (*flow).pending_temps,
+                    FlowEntry.PendingTemp(FlowPendingTemp { node: item_node, call_node: node, owner: false }),
+                );
+            } else {}
+        } else {}
         if item.loan != 0 {
             try push_flow_number(&mut (*flow).temporary, item.loan);
         }

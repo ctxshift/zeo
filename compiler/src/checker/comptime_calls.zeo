@@ -558,6 +558,7 @@ fn run_comptime_job(
                 ty: local.ty,
                 mutable: false,
                 fold: Option.None(),
+                comptime_abstract: false,
             },
         );
     }

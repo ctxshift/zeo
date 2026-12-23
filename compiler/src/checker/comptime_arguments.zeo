@@ -91,6 +91,10 @@ fn bind_value_parameters(
                     ty,
                     mutable: false,
                     fold,
+                    comptime_abstract: match fold {
+                        Option.None => true,
+                        Option.Some(_) => false,
+                    },
                 },
             );
         }

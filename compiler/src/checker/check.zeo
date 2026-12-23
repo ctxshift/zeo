@@ -1765,6 +1765,7 @@ fn bind_parameters(
                 type_source: annotation(s, tree, param),
                 ty,
                 mutable: false,
+                comptime_abstract: false,
             },
         );
         match binding {

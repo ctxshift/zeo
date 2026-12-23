@@ -54,9 +54,14 @@ fn comptime_branch(
     const value = match fold_condition(s, tree, condition, FoldMode.Scalar, state) {
         Result.Ok(value) => value,
         Result.Err(issue) => {
-            if issue.kind != ProblemKind.NotConstant && issue.kind != ProblemKind.ConstantMismatch {
+            if issue.kind != ProblemKind.NotConstant
+                && issue.kind != ProblemKind.ConstantMismatch
+                && issue.kind != ProblemKind.ComptimeOverflow
+                && issue.kind != ProblemKind.ComptimeShift
+                && issue.kind != ProblemKind.ComptimeDivideByZero
+                && issue.kind != ProblemKind.Width {
                 return Result.Err(issue);
-            }
+            } else {}
             return Result.Err(at_anchor(s, tree, condition, ProblemKind.ComptimeCondition));
         },
     };
@@ -358,6 +363,9 @@ fn fold_unary(
         },
         FoldData.Integer(value) => {
             if op == b'-' {
+                if !signed_integer(&*state, inner.ty) {
+                    return Result.Err(fold_operation_error(s, tree, node, inner.ty, ProblemKind.ComptimeOverflow, mode));
+                } else {}
                 const result = folded_integer(value.magnitude, !value.negative);
                 if integer_fits(&*state, inner.ty, result) {
                     return Result.Ok(integer_fold(inner.ty, result));
