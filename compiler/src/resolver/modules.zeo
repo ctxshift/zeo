@@ -11,6 +11,7 @@ struct Module {
     physical: TextId,
     discovery_name: TextId,
     active: bool,
+    exports_c: bool,
 }
 
 struct Source {
@@ -225,7 +226,11 @@ fn resolve_targets(
     }
     for index in 0..vectors.len::<Target>(&*selected) {
         const target = *vectors.get::<Target>(&*selected, index);
-        try load_module(
+        // The unit walk below loads modules containing tests, plus their
+        // imports. Unrelated executable roots need not be buildable.
+        if request.mode == Mode.Test && length(request.target) == 0 && !target.integration &&
+            same(get(&*pool, target.kind), "executable") { continue; }
+        const loaded = try load_module(
             graph,
             heap,
             selection,
@@ -238,6 +243,12 @@ fn resolve_targets(
             &mut *state,
             pool,
         );
+        const kind = get(&*pool, target.kind);
+        if (request.mode == Mode.Check || request.mode == Mode.CheckProduction || request.mode == Mode.Build) &&
+            same(get(&*pool, target.platform), "host") && (same(kind, "static-library") || same(kind, "shared-library")) &&
+            !(*vectors.get::<Module>(&(*state).modules, loaded)).exports_c {
+            return Result.Err(Error.LibraryExports);
+        }
     }
     if request.mode == Mode.Test && selection.units {
         const root = try put(pool, "");
@@ -478,6 +489,7 @@ fn load_module(
             physical,
             discovery_name: request.name,
             active: true,
+            exports_c: false,
         },
     );
     const discover = discovery(graph, &*pool, selection, request, identity);
