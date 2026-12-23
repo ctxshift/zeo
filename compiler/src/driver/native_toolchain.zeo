@@ -8,6 +8,7 @@ use std.console_native;
 use std.file;
 use std.process;
 use std.random;
+use std.time;
 
 fn native_alloc(_: AllocError) -> NativeError {
     return NativeError.Storage;
@@ -415,6 +416,7 @@ fn native_link_verbose_wait(
 fn native_link(
     heap: &HeapAllocator, request: BuildRequest, stage: Text, runtime: Text,
     inputs: Option<&resolver.NativeInputs>, output: Text, cache: Text, image: Text, import_path: Text,
+    timings: &mut NativeTimings,
 ) -> Result<void, NativeError> {
     // A Windows environment value can occupy up to 32,767 UTF-16 units.
     // Reserve enough space for its UTF-8 representation.
@@ -492,7 +494,7 @@ fn native_link(
     if request.cache {
         try file.create_directory_all(cache).map_err(native_file_error);
         try native_cache_identity(heap, bin, request, &mut scratch, &mut identity);
-        explain_state = native_read_explain_state(heap, cache, request.kind, request.profile);
+        explain_state = native_read_explain_state(heap, cache, request.kind, request.profile, request.checks, request.fast_float);
     } else {}
     var compiler_path = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move compiler_path);
@@ -537,8 +539,14 @@ fn native_link(
     var manifest_buf = try strings.heap(heap, 0).map_err(native_alloc);
     var link_state = NativeLinkState { manifest: move manifest_buf, reused: 0, compiled: 0 };
     defer strings.release(move link_state.manifest);
+    const compile_start = time.now().ticks_ns;
     try native_units(heap, build, &mut link, NativePass.Compile, &mut link_state);
     try native_libraries(heap, build, &mut link, NativePass.Compile, &mut link_state);
+    const compile_end = time.now().ticks_ns;
+    (*timings).compile_ns = compile_end - compile_start;
+    (*timings).has_compile = true;
+    (*timings).objects_compiled = link_state.compiled;
+    (*timings).objects_reused = link_state.reused;
     var bytes = try core.mem.allocate_heap(heap, 32 * 1024, 0).map_err(native_alloc);
     defer core.mem.release(move bytes);
     var link_key_buf = try strings.heap(heap, 0).map_err(native_alloc);
@@ -596,6 +604,7 @@ fn native_link(
     } else {}
     var verbose_raw = try buffers.heap(heap, 0).map_err(native_alloc);
     defer buffers.release(move verbose_raw);
+    const link_start = time.now().ticks_ns;
     if !link_reused {
         if !archive {
             try link.arg("ws2_32.lib").map_err(native_process_error);
@@ -613,6 +622,11 @@ fn native_link(
             return Result.Err(NativeError.Link);
         } else {}
     } else {}
+    const link_end = time.now().ticks_ns;
+    (*timings).link_ns = link_end - link_start;
+    (*timings).has_link = true;
+    (*timings).link_reused = link_reused;
+    (*timings).has_link_counts = true;
     try native_units(heap, build, &mut link, NativePass.Verify, &mut link_state);
     if request.kind == NativeKind.Shared {
         try native_libraries(heap, build, &mut link, NativePass.Verify, &mut link_state);
@@ -666,7 +680,7 @@ fn native_link(
         try file.rename(publication, output).map_err(native_file_error);
     }
     if request.cache {
-        _ = native_write_explain_state(heap, cache, native_basename(stage), request.kind, request.profile);
+        _ = native_write_explain_state(heap, cache, native_basename(stage), request.kind, request.profile, request.checks, request.fast_float);
     } else {}
     if request.explain {
         const total_units = link_state.reused + link_state.compiled;

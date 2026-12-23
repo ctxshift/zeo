@@ -17,7 +17,31 @@ const JSON_ESCAPE_EXPANSION: usize = 6;
 
 pub enum Format { Human, Test, Json, Captured(RawPointer) }
 
+extern C fn zdev_diagnostic_capture_open() -> RawPointer;
+extern C fn zdev_diagnostic_capture_size(capture: RawPointer) -> usize;
+extern C fn zdev_diagnostic_capture_copy(capture: RawPointer, output: RawPointer) -> void;
+extern C fn zdev_diagnostic_capture_close(capture: RawPointer) -> void;
 extern C fn zdev_diagnostic_capture_append(capture: RawPointer, data: RawPointer, size: usize) -> u32;
+
+pub fn capture_open() -> RawPointer {
+    // SAFETY: Caller owns this capture until capture_close is called.
+    unsafe { return zdev_diagnostic_capture_open(); }
+}
+
+pub fn capture_size(capture: RawPointer) -> usize {
+    // SAFETY: Caller passes a live capture handle.
+    unsafe { return zdev_diagnostic_capture_size(capture); }
+}
+
+pub fn capture_copy(capture: RawPointer, output: RawPointer) -> void {
+    // SAFETY: Caller provides storage of at least capture_size(capture) bytes.
+    unsafe { zdev_diagnostic_capture_copy(capture, output); }
+}
+
+pub fn capture_close(capture: RawPointer) -> void {
+    // SAFETY: Caller closes its capture exactly once.
+    unsafe { zdev_diagnostic_capture_close(capture); }
+}
 
 fn emit_json(text: Text, format: Format) -> Result<void, RenderError> {
     match format {

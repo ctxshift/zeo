@@ -10,11 +10,6 @@ use parser;
 use resolver;
 use source;
 
-extern C fn zdev_diagnostic_capture_open() -> RawPointer;
-extern C fn zdev_diagnostic_capture_size(capture: RawPointer) -> usize;
-extern C fn zdev_diagnostic_capture_copy(capture: RawPointer, output: RawPointer) -> void;
-extern C fn zdev_diagnostic_capture_close(capture: RawPointer) -> void;
-
 fn source_request(heap: &HeapAllocator, state: &Server, job: Job, output: &mut strings.StringBuilder) -> Result<void, Failure> {
     const doc = *vectors.get::<Document>(&(*state).documents, job.doc);
     const text = try stored(&(*state).documents_text, doc.content);
@@ -608,13 +603,11 @@ fn code_actions(heap: &HeapAllocator, state: &Server, job: Job, output: &mut str
 }
 
 fn open_capture() -> RawPointer {
-    // SAFETY: The current request owns this capture until close_capture.
-    unsafe { return zdev_diagnostic_capture_open(); }
+    return diagnostic.capture_open();
 }
 
 fn close_capture(capture: RawPointer) -> void {
-    // SAFETY: This request closes its capture once after the compiler returns.
-    unsafe { zdev_diagnostic_capture_close(capture); }
+    diagnostic.capture_close(capture);
 }
 
 fn capture_diagnostics_data(
@@ -650,15 +643,13 @@ fn capture_diagnostics_data(
             }
         }
     }
-    const size: usize;
-    // SAFETY: The compiler finished writing to the capture before this read.
-    unsafe { size = zdev_diagnostic_capture_size(capture); }
+    const size = diagnostic.capture_size(capture);
     var data = try core.mem.allocate_heap(heap, size, 0).map_err(storage);
     defer core.mem.release(move data);
     {
         const bytes = core.mem.slice_mut(&mut data);
         // SAFETY: size is the exact byte count in this capture.
-        unsafe { zdev_diagnostic_capture_copy(capture, core.mem.raw_slice_mut(&bytes)); }
+        unsafe { diagnostic.capture_copy(capture, core.mem.raw_slice_mut(&bytes)); }
     }
     return append(captured, try core.text.validate(core.mem.slice(&data)).map_err(invalid));
 }

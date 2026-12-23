@@ -9,6 +9,128 @@ use source;
 use std.console;
 use std.file;
 use std.process;
+use std.time;
+
+struct NativeTimings {
+    start_ns: u64,
+    check_ns: u64,
+    has_check: bool,
+    compile_ns: u64,
+    has_compile: bool,
+    link_ns: u64,
+    has_link: bool,
+    source_files: usize,
+    objects_compiled: usize,
+    objects_reused: usize,
+    link_reused: bool,
+    has_link_counts: bool,
+}
+
+fn new_native_timings() -> NativeTimings {
+    return NativeTimings {
+        start_ns: time.now().ticks_ns,
+        check_ns: 0,
+        has_check: false,
+        compile_ns: 0,
+        has_compile: false,
+        link_ns: 0,
+        has_link: false,
+        source_files: 0,
+        objects_compiled: 0,
+        objects_reused: 0,
+        link_reused: false,
+        has_link_counts: false,
+    };
+}
+
+fn native_append_seconds(out: &mut strings.StringBuilder, ns: u64) -> Result<void, NativeError> {
+    const secs = ns / 1000000000;
+    const frac = ns % 1000000000;
+    try strings.append_u64(&mut *out, secs).map_err(native_format_error);
+    try strings.append(&mut *out, ".").map_err(native_alloc);
+    var div: u64 = 100000000;
+    while div > 1 && frac < div {
+        try strings.append(&mut *out, "0").map_err(native_alloc);
+        div /= 10;
+    }
+    return strings.append_u64(&mut *out, frac).map_err(native_format_error);
+}
+
+fn native_emit_timings(heap: &HeapAllocator, t: &NativeTimings, success: bool) -> void {
+    var out = match strings.heap(heap, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return,
+    };
+    defer strings.release(move out);
+    const total = time.now().ticks_ns - (*t).start_ns;
+    match strings.append(&mut out, "{\"kind\":\"zeo.timings.v1\",\"success\":") {
+        Result.Ok => {},
+        Result.Err(_) => return,
+    }
+    _ = strings.append(&mut out, if success { "true" } else { "false" });
+    _ = strings.append(&mut out, ",\"total_seconds\":");
+    _ = native_append_seconds(&mut out, total);
+    _ = strings.append(&mut out, ",\"phases_seconds\":{");
+    var first_phase = true;
+    if (*t).has_check {
+        _ = strings.append(&mut out, "\"check\":");
+        _ = native_append_seconds(&mut out, (*t).check_ns);
+        first_phase = false;
+    } else {}
+    if (*t).has_compile {
+        if !first_phase { _ = strings.append(&mut out, ","); } else {}
+        _ = strings.append(&mut out, "\"compile\":");
+        _ = native_append_seconds(&mut out, (*t).compile_ns);
+        first_phase = false;
+    } else {}
+    if (*t).has_link {
+        if !first_phase { _ = strings.append(&mut out, ","); } else {}
+        _ = strings.append(&mut out, "\"link\":");
+        _ = native_append_seconds(&mut out, (*t).link_ns);
+    } else {}
+    _ = strings.append(&mut out, "},\"counts\":{\"source_files\":");
+    _ = strings.append_usize(&mut out, (*t).source_files);
+    if (*t).has_link_counts {
+        _ = strings.append(&mut out, ",\"objects_compiled\":");
+        _ = strings.append_usize(&mut out, (*t).objects_compiled);
+        _ = strings.append(&mut out, ",\"objects_reused\":");
+        _ = strings.append_usize(&mut out, (*t).objects_reused);
+        _ = strings.append(&mut out, ",\"link_reused\":");
+        _ = strings.append_usize(&mut out, if (*t).link_reused { 1 } else { 0 });
+    } else {}
+    _ = strings.append(&mut out, "}}");
+    match strings.view(&out) {
+        Result.Ok(line) => { _ = console.eprintln(line); },
+        Result.Err(_) => {},
+    }
+}
+
+fn native_has_timings_flag(heap: &HeapAllocator, arguments: Arguments) -> bool {
+    var buf = match native_buffer(heap) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return false,
+    };
+    defer core.mem.release(move buf);
+    var idx: usize = 2;
+    while idx < arguments.count {
+        const arg = match arguments.read(idx, &mut buf) {
+            Result.Ok(value) => value,
+            Result.Err(_) => return false,
+        };
+        if equals(arg, "--") {
+            return false;
+        } else {}
+        if equals(arg, "--timings") {
+            return true;
+        } else {}
+        if argument_takes_value(arg) {
+            idx += 2;
+        } else {
+            idx += 1;
+        }
+    }
+    return false;
+}
 
 derive(Eq) enum BuildMode { Build, Run, Serve, Test, EmitC }
 derive(Eq) enum BuildProfile { Debug, Iteration, Shipping }
@@ -105,6 +227,7 @@ struct BuildRequest<'a> {
     float_set: bool,
     cache: bool,
     explain: bool,
+    timings: bool,
     test_filter: Text<'a>,
     list_tests: bool,
     run_arg: usize,
@@ -121,16 +244,60 @@ struct BuildRequest<'a> {
 }
 
 fn native_command(heap: &HeapAllocator, arguments: Arguments, format: diagnostic.Format, mode: BuildMode) -> Exit {
-    return match native_arguments(heap, arguments, format, mode) {
+    var timings = new_native_timings();
+    const emit_timings = mode != BuildMode.Test && native_has_timings_flag(heap, arguments);
+    if !emit_timings {
+        return match native_arguments(heap, arguments, format, mode, &mut timings) {
+            Result.Ok(value) => value,
+            Result.Err(problem) => match problem {
+                NativeError.Reported => Exit.Failure,
+                _ => error(heap, problem.message(), format),
+            },
+        };
+    } else {}
+    const capture = diagnostic.capture_open();
+    defer diagnostic.capture_close(capture);
+    const run_format = diagnostic.Format.Captured(capture);
+    const result = native_arguments(heap, arguments, run_format, mode, &mut timings);
+    const exit_val = match result {
         Result.Ok(value) => value,
-        Result.Err(problem) => match problem {
-            NativeError.Reported => Exit.Failure,
-            _ => error(heap, problem.message(), format),
-        },
+        Result.Err(_) => Exit.Failure,
     };
+    const ok = match result {
+        Result.Ok(value) => value.status() == 0,
+        Result.Err(_) => false,
+    };
+    native_emit_timings(heap, &timings, ok);
+    const size = diagnostic.capture_size(capture);
+    if size > 0 {
+        match core.mem.allocate_heap(heap, size, 0) {
+            Result.Ok(buf) => {
+                var owned = move buf;
+                defer core.mem.release(move owned);
+                {
+                    const bytes = core.mem.slice_mut(&mut owned);
+                    // SAFETY: size matches the bytes stored in capture.
+                    unsafe { diagnostic.capture_copy(capture, core.mem.raw_slice_mut(&bytes)); }
+                }
+                match core.text.validate(core.mem.slice(&owned)) {
+                    Result.Ok(text) => { _ = console.eprint(text); },
+                    Result.Err(_) => {},
+                }
+            },
+            Result.Err(_) => {},
+        }
+    } else {}
+    match result {
+        Result.Ok(_) => {},
+        Result.Err(problem) => match problem {
+            NativeError.Reported => {},
+            _ => { _ = error(heap, problem.message(), format); },
+        },
+    }
+    return exit_val;
 }
 
-fn native_arguments(heap: &HeapAllocator, arguments: Arguments, format: diagnostic.Format, mode: BuildMode) -> Result<Exit, NativeError> {
+fn native_arguments(heap: &HeapAllocator, arguments: Arguments, format: diagnostic.Format, mode: BuildMode, timings: &mut NativeTimings) -> Result<Exit, NativeError> {
     var scratch = try native_buffer(heap);
     defer core.mem.release(move scratch);
     var value_data = try native_buffer(heap);
@@ -171,6 +338,7 @@ fn native_arguments(heap: &HeapAllocator, arguments: Arguments, format: diagnost
     var float_set = false;
     var cache = true;
     var explain = false;
+    var wants_timings = false;
     var run_arg = argc;
     var wasi_grants = false;
     var comptime_steps: Option<usize> = Option.None();
@@ -198,18 +366,20 @@ fn native_arguments(heap: &HeapAllocator, arguments: Arguments, format: diagnost
             index += 1;
             continue;
         }
-        if equals(flag, "--no-cache") || equals(flag, "--explain") {
+        if equals(flag, "--no-cache") || equals(flag, "--explain") || equals(flag, "--timings") {
             if equals(flag, "--no-cache") {
                 if mode == BuildMode.EmitC {
                     return Result.Err(NativeError.EmitNoCache);
-                }
+                } else {}
                 cache = false;
-            } else {
+            } else if equals(flag, "--explain") {
                 explain = true;
+            } else {
+                wants_timings = true;
             }
             index += 1;
             continue;
-        }
+        } else {}
         if mode == BuildMode.Test && equals(flag, "--list") {
             list_tests = true;
             index += 1;
@@ -349,7 +519,7 @@ fn native_arguments(heap: &HeapAllocator, arguments: Arguments, format: diagnost
         runtime: try optional_argument(arguments, runtime, &mut runtime_data).map_err(native_argument_error),
         test_filter: try optional_argument(arguments, filter, &mut filter_data).map_err(native_argument_error),
         cross, kind, arguments, link_inputs, selection, wasi_grants, limits, has_comptime_inputs,
-        lock, profile, checks, checks_set, fast_float, float_set, cache, explain, list_tests, run_arg: arguments.original(run_arg), argc: arguments.original(argc), mode,
+        lock, profile, checks, checks_set, fast_float, float_set, cache, explain, timings: wants_timings, list_tests, run_arg: arguments.original(run_arg), argc: arguments.original(argc), mode,
     };
     if (mode == BuildMode.Run || mode == BuildMode.Serve) && bytes.ends_with(core.text.bytes(path), b".wasm") {
         if !equals(request.target, "") || !equals(request.packages, "") || !equals(request.cache_directory, "") ||
@@ -360,10 +530,10 @@ fn native_arguments(heap: &HeapAllocator, arguments: Arguments, format: diagnost
         try wasi_output_selection(request);
         return wasi_prebuilt(heap, request, arguments);
     }
-    return native_build(heap, request, format);
+    return native_build(heap, request, format, timings);
 }
 
-fn native_build(heap: &HeapAllocator, parsed: BuildRequest, format: diagnostic.Format) -> Result<Exit, NativeError> {
+fn native_build(heap: &HeapAllocator, parsed: BuildRequest, format: diagnostic.Format, timings: &mut NativeTimings) -> Result<Exit, NativeError> {
     var request = parsed;
     if request.cross.is_cross() && (request.mode == BuildMode.Run || request.mode == BuildMode.Test) {
         return Result.Err(NativeError.Cross(CrossProblem.Execution));
@@ -426,7 +596,7 @@ fn native_build(heap: &HeapAllocator, parsed: BuildRequest, format: diagnostic.F
             };
             const inputs = try program.native_inputs_for_wasm(heap).map_err(resolver_message);
             defer resolver.release_native_inputs(move inputs);
-            return native_output(heap, request, format, target.name, Option.Some(&program), Option.Some(&inputs), &prefix);
+            return native_output(heap, request, format, target.name, Option.Some(&program), Option.Some(&inputs), &prefix, timings);
         }
         if request.mode == BuildMode.EmitC || request.mode == BuildMode.Build {
             const configured = try cross_kind(program.host_artifact_kind());
@@ -438,7 +608,7 @@ fn native_build(heap: &HeapAllocator, parsed: BuildRequest, format: diagnostic.F
             }
         }
         if request.mode == BuildMode.EmitC {
-            return native_output(heap, request, format, "", Option.Some(&program), Option.None(), &prefix);
+            return native_output(heap, request, format, "", Option.Some(&program), Option.None(), &prefix, timings);
         }
         const name = if request.mode == BuildMode.Test {
             program.native_test_target()
@@ -456,7 +626,7 @@ fn native_build(heap: &HeapAllocator, parsed: BuildRequest, format: diagnostic.F
             try program.native_inputs(heap).map_err(resolver_message)
         };
         defer resolver.release_native_inputs(move inputs);
-        return native_output(heap, request, format, name, Option.Some(&program), Option.Some(&inputs), &prefix);
+        return native_output(heap, request, format, name, Option.Some(&program), Option.Some(&inputs), &prefix, timings);
     }
     if request.mode == BuildMode.Serve || request.wasi_grants { return Result.Err(NativeError.Option); }
     try validate_output(request, ManifestInput.Loose).map_err(output_target_error);
@@ -477,7 +647,7 @@ fn native_build(heap: &HeapAllocator, parsed: BuildRequest, format: diagnostic.F
             return native_emit(heap, request, format, "", "", Option.Some(&program), checker.WasmOutput.None);
         }
         const stem = native_basename(native_trim_directory(request.path));
-        return native_output(heap, request, format, stem, Option.Some(&program), Option.None(), &prefix);
+        return native_output(heap, request, format, stem, Option.Some(&program), Option.None(), &prefix, timings);
     }
     if !bytes.ends_with(core.text.bytes(request.path), b".zeo") {
         return Result.Err(NativeError.Input);
@@ -492,14 +662,14 @@ fn native_build(heap: &HeapAllocator, parsed: BuildRequest, format: diagnostic.F
             return native_emit(heap, request, format, "", "", Option.Some(&program), checker.WasmOutput.None);
         }
         const stem = native_basename(native_trim_directory(parent));
-        return native_output(heap, request, format, stem, Option.Some(&program), Option.None(), &prefix);
+        return native_output(heap, request, format, stem, Option.Some(&program), Option.None(), &prefix, timings);
     } else {}
     if request.list_tests {
         return native_emit(heap, request, format, "", "", Option.None(), checker.WasmOutput.None);
     }
     const name = native_basename(request.path);
     const stem = native_part(name, 0, native_length(name) - 4);
-    return native_output(heap, request, format, stem, Option.None(), Option.None(), &prefix);
+    return native_output(heap, request, format, stem, Option.None(), Option.None(), &prefix, timings);
 }
 
 fn manifest_path(path: Text) -> bool {
@@ -514,6 +684,7 @@ fn native_output(
     program: Option<&resolver.Program>,
     inputs: Option<&resolver.NativeInputs>,
     prefix: &CrossPrefix,
+    timings: &mut NativeTimings,
 ) -> Result<Exit, NativeError> {
     var cwd_data = try native_buffer(heap);
     defer core.mem.release(move cwd_data);
@@ -615,7 +786,15 @@ fn native_output(
         diagnostic.Format.Human if request.mode == BuildMode.Test => diagnostic.Format.Test,
         _ => format,
     };
+    (*timings).source_files = match program {
+        Option.Some(pkg) => pkg.source_count(),
+        Option.None => 1,
+    };
+    const check_start = time.now().ticks_ns;
     const emitted = try native_emit(heap, request, report, stage, output, program, emission);
+    const check_end = time.now().ticks_ns;
+    (*timings).check_ns = check_end - check_start;
+    (*timings).has_check = true;
     if emitted.status() != 0 {
         match report {
             diagnostic.Format.Test => {
@@ -720,7 +899,7 @@ fn native_output(
             }
         }
     } else { comptime if core.comptime.is_windows() {
-        try native_link(heap, request, stage, runtime, inputs, output, cache, image, import_path);
+        try native_link(heap, request, stage, runtime, inputs, output, cache, image, import_path, timings);
     } else {
         try native_link_posix(heap, request, stage, runtime, inputs);
         try posix_publish(heap, image, stage, output, request.mode);

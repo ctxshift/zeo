@@ -66,8 +66,16 @@ fn native_read_text_file(heap: &HeapAllocator, path: Text, out: &mut buffers.Byt
     return Result.Ok();
 }
 
+fn native_write_profile_tag(
+    out: &mut strings.StringBuilder, profile: BuildProfile, checks: bool, fast_float: bool,
+) -> Result<void, NativeError> {
+    try strings.append(out, native_profile_tag(profile)).map_err(native_alloc);
+    try strings.append(out, if checks { ":on:" } else { ":off:" }).map_err(native_alloc);
+    return strings.append(out, if fast_float { "fast" } else { "strict" }).map_err(native_alloc);
+}
+
 fn native_read_explain_state(
-    heap: &HeapAllocator, cache_dir: Text, kind: NativeKind, profile: BuildProfile,
+    heap: &HeapAllocator, cache_dir: Text, kind: NativeKind, profile: BuildProfile, checks: bool, fast_float: bool,
 ) -> ExplainState {
     const cold = ExplainState { cold: true, kind_changed: false, profile_changed: false };
     var path = match strings.heap(heap, 0) {
@@ -109,15 +117,28 @@ fn native_read_explain_state(
     } else {}
     const prev_kind = native_part(content, 0, sep);
     const prev_profile = native_trim_ascii(native_part(content, sep + 1, len));
+    var expected = match strings.heap(heap, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return cold,
+    };
+    defer strings.release(move expected);
+    match native_write_profile_tag(&mut expected, profile, checks, fast_float) {
+        Result.Ok => {},
+        Result.Err(_) => return cold,
+    }
+    const expected_profile = match strings.view(&expected) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return cold,
+    };
     return ExplainState {
         cold: false,
         kind_changed: !equals(prev_kind, native_kind_tag(kind)),
-        profile_changed: !equals(prev_profile, native_profile_tag(profile)),
+        profile_changed: !equals(prev_profile, expected_profile),
     };
 }
 
 fn native_write_explain_state(
-    heap: &HeapAllocator, cache_dir: Text, stage_name: Text, kind: NativeKind, profile: BuildProfile,
+    heap: &HeapAllocator, cache_dir: Text, stage_name: Text, kind: NativeKind, profile: BuildProfile, checks: bool, fast_float: bool,
 ) -> Result<void, NativeError> {
     var path = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move path);
@@ -130,7 +151,7 @@ fn native_write_explain_state(
     defer { _ = file.remove_file(staging); }
     try strings.append(&mut body, native_kind_tag(kind)).map_err(native_alloc);
     try strings.append(&mut body, " ").map_err(native_alloc);
-    try strings.append(&mut body, native_profile_tag(profile)).map_err(native_alloc);
+    try native_write_profile_tag(&mut body, profile, checks, fast_float);
     try strings.append(&mut body, "\n").map_err(native_alloc);
     const data = try strings.view(&body).map_err(native_text);
     {
