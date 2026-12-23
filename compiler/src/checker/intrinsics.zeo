@@ -40,6 +40,36 @@ fn builtin_intrinsic_path(path: Text) -> bool {
     return builtin_import_family(family);
 }
 
+fn reject_bare_intrinsic(s: Text, tree: &parser.Tree, node: usize, state: &State) -> Result<void, Problem> {
+    const written = node_text(s, tree, node);
+    const dot = path_dot(written);
+    if dot == length(written) {
+        return Result.Ok();
+    } else {}
+    const prefix = fragment(written, 0, dot);
+    if !builtin_import_family(prefix) {
+        return Result.Ok();
+    } else {}
+    match imported_module(s, tree, node, prefix) {
+        Option.Some(_) => return Result.Ok(),
+        Option.None => {},
+    }
+    const base = place_root(s, tree, node);
+    if local_type(s, tree, base, state) != END {
+        return Result.Ok();
+    } else {}
+    const root = tree.len() - 1;
+    if static_declaration(s, tree, base) != root {
+        return Result.Ok();
+    } else {}
+    if top_named(s, tree, node, parser.Kind.Constant, prefix) != root ||
+        top_named(s, tree, node, parser.Kind.Struct, prefix) != root ||
+        top_named(s, tree, node, parser.Kind.Enum, prefix) != root {
+        return Result.Ok();
+    } else {}
+    return Result.Err(at_node(s, tree, node, ProblemKind.UnqualifiedIntrinsic));
+}
+
 fn bootstrap_call(
     s: Text,
     tree: &parser.Tree,
@@ -61,6 +91,10 @@ fn bootstrap_call(
     const module = match imported_module(s, tree, head, prefix) {
         Option.Some(value) => value,
         Option.None if same(written, "intrinsic.test.expect") => prefix,
+        Option.None if builtin_import_family(prefix) => {
+            try reject_bare_intrinsic(s, tree, head, &*state);
+            return Result.Ok(END);
+        },
         Option.None if intrinsic_family(prefix) => return Result.Err(at_node(s, tree, head, ProblemKind.UnknownCall)),
         Option.None => return Result.Ok(END),
     };

@@ -627,7 +627,10 @@ fn numeric_conversion(
         const mode_node = next_child(s, tree, node, value);
         mode = match numeric_rounding_mode(s, tree, mode_node) {
             Option.Some(parsed) => parsed,
-            Option.None => return Result.Err(at_node(s, tree, head, ProblemKind.UnknownRoundingMode)),
+            Option.None => {
+                try reject_bare_intrinsic(s, tree, ungroup(s, tree, mode_node), &*state);
+                return Result.Err(at_node(s, tree, head, ProblemKind.UnknownRoundingMode));
+            },
         };
     }
     const literal = converted_literal(s, tree, value);

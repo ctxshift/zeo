@@ -785,7 +785,9 @@ fn flow_unreachable_repetitions(
         return Result.Ok();
     }
     for node in tree.node(first).first..block_node {
-        if tree.node(node).kind == parser.Kind.Repeat && flow_info(&*state, (*flow).floor, node, FlowFactKind.Typed).ty != END {
+        const kind = tree.node(node).kind;
+        if (kind == parser.Kind.Repeat && flow_info(&*state, (*flow).floor, node, FlowFactKind.Typed).ty != END) ||
+            kind == parser.Kind.Defer {
             var dead = cx;
             dead.unreachable = true;
             var item = first;
@@ -1543,6 +1545,11 @@ fn flow_loop_join(
             Option.None => continue,
         };
         if before.initialized != after.initialized || before.moved != after.moved || before.owner != after.owner || before.pending != after.pending || before.moved_fields != after.moved_fields || before.live_fields != after.live_fields {
+            if (!before.moved && after.moved) || (before.owner && !after.owner) ||
+                ((after.moved_fields & before.moved_fields) != before.moved_fields) ||
+                ((before.live_fields & after.live_fields) != before.live_fields) {
+                return Result.Err(flow_token(s, tree, site, ProblemKind.FlowLoopMove));
+            } else {}
             return Result.Err(flow_token(s, tree, site, ProblemKind.Unsupported));
         }
         if before.loan != after.loan {

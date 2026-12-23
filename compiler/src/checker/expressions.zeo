@@ -1451,11 +1451,12 @@ fn repeated_array(
         _ => END,
     };
     const element = try infer(s, tree, cx, first_child(s, tree, node), hint, state);
-    try require_storable(s, tree, node, &*state, element);
+    const effective = if element == NEVER && hint != END { hint } else { element };
+    try require_storable(s, tree, node, &*state, effective);
     if !(*state).record_flow {
-        try validate_repetition(s, tree, node, element, size, state);
+        try validate_repetition(s, tree, node, effective, size, state);
     }
-    return state.intern(Shape.Array(element, size));
+    return state.intern(Shape.Array(effective, size));
 }
 
 fn validate_repetition(

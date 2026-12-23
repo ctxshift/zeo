@@ -2833,6 +2833,16 @@ fn describe(
             try add(message, fragment(s, issue.span.start, issue.span.end));
             add(message, "'")
         },
+        ProblemKind.UnqualifiedIntrinsic => {
+            const full = fragment(s, issue.span.start, issue.span.end);
+            const dot = path_dot(full);
+            const ns = fragment(full, 0, dot);
+            try add(message, "unqualified intrinsic namespace '");
+            try add(message, ns);
+            try add(message, "'; write 'use intrinsic;' and call 'intrinsic.");
+            try add(message, full);
+            add(message, "'")
+        },
         ProblemKind.FloatWidth => {
             try add(message, "floating literal is outside ");
             try render_type(s, tree, state, issue.expected, TypeText.Diagnostic, message);

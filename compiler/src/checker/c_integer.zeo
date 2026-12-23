@@ -129,6 +129,29 @@ fn c_arithmetic(
     const integer = try c_integer(input, tree, state, ty);
     const rhs = try c_integer(input, tree, state, right_type);
     const operation = c_opcode(op);
+    if integer.width <= 64 && (*w).checks && (operation <= 6 || operation == 10) {
+        const value = try c_temp(w, input, tree, state, ty);
+        try w.put(" = ");
+        if integer.signed != 0 {
+            try w.put("zeo_decode_signed(");
+        } else {}
+        try w.ids("zeo_require_number(zeo_calculate(@, (uint64_t)zv@, ", operation, left, 0, 0);
+        if right == 0 {
+            try w.put("0");
+        } else if rhs.width > 64 {
+            try w.ids("zeo_wide_count(zv@)", right, 0, 0, 0);
+        } else {
+            try w.ids("(uint64_t)zv@", right, 0, 0, 0);
+        }
+        try w.ids(", @, @), ", integer.width, integer.signed, 0, 0);
+        try c_site(w, input, tree, state, node);
+        try w.put(")");
+        if integer.signed != 0 {
+            try w.ids(", @)", integer.width, 0, 0, 0);
+        } else {}
+        try w.put(";\n");
+        return Result.Ok(value);
+    } else {}
     const calculation = w.fresh();
     if integer.width > 64 {
         try w.ids(
@@ -216,6 +239,22 @@ fn c_binary(
         Option.None => return Result.Ok(CExpression.Diverges),
     };
     const ty = (try c_node(input, tree, state, lhs)).ty;
+    if c_opcode(op) == 6 {
+        match (*state).shape(ty) {
+            Shape.Integer(signed, width) if !signed && (width == 8 || width == 16 || width == 32 || width == 64) => {
+                const rhs_node = try c_node(input, tree, state, rhs);
+                match rhs_node.operation {
+                    CheckedOperation.Integer(val) if !val.negative && val.magnitude < core.num.assert_exact(u128, width) => {
+                        const result = try c_temp(w, input, tree, state, ty);
+                        try w.ids(" = (zv@ >> zv@);\n", left, right, 0, 0);
+                        return Result.Ok(CExpression.Value(result));
+                    },
+                    _ => {},
+                }
+            },
+            _ => {},
+        }
+    } else {}
     if c_opcode(op) != NO_NODE {
         const result = try c_arithmetic(
             w,
@@ -492,6 +531,19 @@ fn c_convert(
     const source_ty = (try c_node(input, tree, state, source_node)).ty;
     const source_float = is_float(state, source_ty);
     const target_float = is_float(state, destination);
+    if !source_float && !target_float && mode == ConversionMode.Truncate {
+        const origin = try c_integer(input, tree, state, source_ty);
+        const target = try c_integer(input, tree, state, destination);
+        if origin.signed == 0 && target.signed == 0 &&
+            (origin.width == 8 || origin.width == 16 || origin.width == 32 || origin.width == 64) &&
+            (target.width == 8 || target.width == 16 || target.width == 32 || target.width == 64) {
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.put(" = ((");
+            try c_type(w, input, tree, state, destination);
+            try w.ids(")zv@);\n", value, 0, 0, 0);
+            return Result.Ok(CExpression.Value(result));
+        } else {}
+    } else {}
     const number = w.fresh();
     if !source_float && !target_float && !mode.is_round() {
         const origin = try c_integer(input, tree, state, source_ty);

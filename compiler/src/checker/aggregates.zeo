@@ -189,6 +189,7 @@ fn member(
         try state.row(RowKind.Call, node, variant, ty);
         return Result.Ok(ty);
     }
+    try reject_bare_intrinsic(s, tree, node, &*state);
     const value = try expression(s, tree, cx, receiver, END, state);
     return project_member(s, tree, node, value, state);
 }

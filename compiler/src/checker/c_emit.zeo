@@ -33,6 +33,7 @@ resource struct CWriter {
     cleanup_copy: usize,
     fast_float: bool,
     strict_float: bool,
+    checks: bool,
     test_sites: bool,
     uses_heap_text: bool,
     current_params: CheckedSequence,
@@ -246,6 +247,7 @@ fn emit_checked_c(
         next: 0, cleanup_copy: 0,
         fast_float: output.fast_float,
         strict_float: floating && !output.fast_float,
+        checks: output.checks,
         test_sites: false,
         uses_heap_text: false,
         current_params: checked_empty(),
@@ -256,6 +258,7 @@ fn emit_checked_c(
         next: 0, cleanup_copy: 0,
         fast_float: false,
         strict_float: false,
+        checks: false,
         test_sites: false,
         uses_heap_text: false,
         current_params: checked_empty(),
@@ -539,7 +542,7 @@ fn emit_checked_c(
         // The parent reads the plan before launching any test process.
         var plan = CWriter {
             text: try strings.heap(heap, 0).map_err(storage),
-            next: 0, cleanup_copy: 0, fast_float: false, strict_float: false, test_sites: false, uses_heap_text: false, current_params: checked_empty(),
+            next: 0, cleanup_copy: 0, fast_float: false, strict_float: false, checks: false, test_sites: false, uses_heap_text: false, current_params: checked_empty(),
         };
         defer strings.release(move plan.text);
         try c_test_plan(&mut plan, input, tree, heap);
