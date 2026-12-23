@@ -97,6 +97,8 @@ fn checked_supported_type(state: &State, ty: usize) -> bool {
         Shape.Text => true,
         Shape.Slice => true,
         Shape.SliceMut => true,
+        Shape.Lease => true,
+        Shape.LeaseMut => true,
         Shape.RawPointer => true,
         Shape.Function(_, _) => true,
         Shape.Nominal(_, _) => true,

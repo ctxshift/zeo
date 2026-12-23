@@ -1942,6 +1942,8 @@ fn derive_eq_field(
         Shape.MemoryOwner(_) => Result.Ok(false),
         Shape.Slice => Result.Ok(true),
         Shape.SliceMut => Result.Ok(true),
+        Shape.Lease => Result.Ok(true),
+        Shape.LeaseMut => Result.Ok(true),
         Shape.Variable(_) => Result.Ok(true),
         Shape.UnresolvedType(_, _, _) => Result.Ok(true),
         Shape.Reference(_, _) => Result.Ok(true),
@@ -2015,6 +2017,8 @@ fn derive_payload_owns(
         Shape.MemoryOwner(_) => Result.Ok(true),
         Shape.Slice => Result.Ok(false),
         Shape.SliceMut => Result.Ok(false),
+        Shape.Lease => Result.Ok(false),
+        Shape.LeaseMut => Result.Ok(false),
         Shape.UnresolvedType(_, _, _) => Result.Ok(false),
         Shape.Reference(_, _) => Result.Ok(false),
         Shape.Function(_, _) => Result.Ok(false),
@@ -2466,6 +2470,8 @@ fn render_type(
         },
         Shape.Slice => add(buffer, "Slice"),
         Shape.SliceMut => add(buffer, "SliceMut"),
+        Shape.Lease => add(buffer, "Lease"),
+        Shape.LeaseMut => add(buffer, "LeaseMut"),
         Shape.Variable(param) => add(buffer, node_text(s, tree, name_node(s, tree, param))),
         Shape.Nominal(declaration, args) => {
             if form != TypeText.Inventory {

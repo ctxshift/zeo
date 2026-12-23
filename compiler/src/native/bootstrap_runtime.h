@@ -49,7 +49,11 @@
 #endif
 
 #include "byte_vectors.h"
+#if defined(_M_X64) || defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 #include "memory.c"
+#include "search.c"
 #include "heap.c"
 #include "map.c"
 #include "buffer.c"

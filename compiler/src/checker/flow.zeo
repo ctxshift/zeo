@@ -340,6 +340,8 @@ fn flow_reference(state: &State, ty: usize) -> bool {
         Shape.Text => true,
         Shape.Slice => true,
         Shape.SliceMut => true,
+        Shape.Lease => true,
+        Shape.LeaseMut => true,
         _ => false,
     };
 }
@@ -348,6 +350,7 @@ derive(Eq) enum FlowProperty {
     Borrow,
     Pending,
     Transfer,
+    Lease,
 }
 
 fn flow_property(
@@ -360,6 +363,12 @@ fn flow_property(
 ) -> Result<bool, Problem> {
     if (property == FlowProperty.Borrow && flow_reference(&*state, ty)) || (property == FlowProperty.Transfer && requires_transfer(s, tree, &*state, ty)) {
         return Result.Ok(true);
+    }
+    if property == FlowProperty.Lease {
+        const shape = state.shape(ty);
+        if shape == Shape.Lease || shape == Shape.LeaseMut {
+            return Result.Ok(true);
+        }
     }
     if depth > MAX_LAYOUT_DEPTH {
         return Result.Err(storage(AllocError.OutOfMemory));
@@ -445,7 +454,8 @@ fn flow_fields_property(
 }
 
 fn flow_exclusive(state: &State, ty: usize) -> bool {
-    return state.shape(ty) == Shape.SliceMut || place_reference(state, ty) == PlaceReference.Mutable;
+    const shape = state.shape(ty);
+    return shape == Shape.SliceMut || shape == Shape.LeaseMut || place_reference(state, ty) == PlaceReference.Mutable;
 }
 
 fn flow_bind(
@@ -1653,6 +1663,9 @@ fn flow_call(
                 if operation == BootstrapIntrinsic.RawToCallback {
                     return Result.Err(at_node(s, tree, head, ProblemKind.RawToCallbackUnsafe));
                 }
+                if operation == BootstrapIntrinsic.AssumeInit {
+                    return Result.Err(at_node(s, tree, head, ProblemKind.RawUnsafe));
+                }
             },
             Option.None => {},
         }
@@ -1666,7 +1679,12 @@ fn flow_call(
             Option.Some(entry) => match entry {
                 FlowEntry.CheckedRaw(op) => {
                     if op == RawOperation.Ref || op == RawOperation.RefMut || op == RawOperation.Slice
-                        || op == RawOperation.SliceMut || op == RawOperation.Copy || op == RawOperation.Address {
+                        || op == RawOperation.SliceMut || op == RawOperation.Copy || op == RawOperation.Address
+                        || op == RawOperation.FromAddr || op == RawOperation.Read || op == RawOperation.Write
+                        || op == RawOperation.ReadU32 || op == RawOperation.WriteU32
+                        || op == RawOperation.ReadU64 || op == RawOperation.WriteU64
+                        || op == RawOperation.ReadUsize || op == RawOperation.WriteUsize
+                        || op == RawOperation.SliceFromRaw {
                         return Result.Err(at_node(s, tree, head, ProblemKind.RawUnsafe));
                     }
                 },
@@ -1875,9 +1893,21 @@ fn flow_call(
             return Result.Err(flow_token(s, tree, head, ProblemKind.Unsupported));
         }
     }
+    const raw_lease = match resolved.flow {
+        Option.Some(entry) => match entry {
+            FlowEntry.CheckedRaw(op) => op == RawOperation.Lease || op == RawOperation.LeaseMut,
+            _ => false,
+        },
+        Option.None => false,
+    };
+    const borrows = try flow_property(s, tree, ty, FlowProperty.Borrow, 0, state);
+    if borrows && loan != 0 && (raw_lease || try flow_property(s, tree, ty, FlowProperty.Lease, 0, state)) {
+        const nested = try flow_nested_referent_loans(s, tree, loan, current.version, flow, &*state, 0);
+        loan = try flow_union(flow, loan, nested);
+    }
     return Result.Ok(FlowValue {
         version: current.version,
-        loan: if try flow_property(s, tree, ty, FlowProperty.Borrow, 0, state) {
+        loan: if borrows {
             if function {
                 try flow_call_origins(flow, loan)
             } else {

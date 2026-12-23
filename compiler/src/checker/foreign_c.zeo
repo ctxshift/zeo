@@ -185,12 +185,24 @@ fn validate_c_boundary(
 fn raw_operation(name: Text) -> RawOperation {
     if same(name, "raw_copy") { return RawOperation.Copy; }
     if same(name, "raw_addr") { return RawOperation.Address; }
+    if same(name, "raw_from_addr") { return RawOperation.FromAddr; }
     if same(name, "raw_null") { return RawOperation.Null; }
     if same(name, "raw_is_null") { return RawOperation.IsNull; }
     if same(name, "raw_slice") { return RawOperation.Slice; }
     if same(name, "raw_slice_mut") { return RawOperation.SliceMut; }
     if same(name, "raw_ref") { return RawOperation.Ref; }
     if same(name, "raw_ref_mut") { return RawOperation.RefMut; }
+    if same(name, "raw_read") { return RawOperation.Read; }
+    if same(name, "raw_write") { return RawOperation.Write; }
+    if same(name, "raw_read_u32") { return RawOperation.ReadU32; }
+    if same(name, "raw_write_u32") { return RawOperation.WriteU32; }
+    if same(name, "raw_read_u64") { return RawOperation.ReadU64; }
+    if same(name, "raw_write_u64") { return RawOperation.WriteU64; }
+    if same(name, "raw_read_usize") { return RawOperation.ReadUsize; }
+    if same(name, "raw_write_usize") { return RawOperation.WriteUsize; }
+    if same(name, "lease") { return RawOperation.Lease; }
+    if same(name, "lease_mut") { return RawOperation.LeaseMut; }
+    if same(name, "slice_from_raw") { return RawOperation.SliceFromRaw; }
     if same(name, "raw") { return RawOperation.Buffer; }
     return RawOperation.None;
 }
@@ -226,8 +238,11 @@ fn raw_call(
         return Result.Ok(END);
     }
     const operand = next_child(s, tree, node, first_child(s, tree, node));
-    const arity: usize = if op == RawOperation.Copy {
+    const arity: usize = if op == RawOperation.Copy || op == RawOperation.Write || op == RawOperation.WriteU32
+        || op == RawOperation.WriteU64 || op == RawOperation.WriteUsize || op == RawOperation.SliceFromRaw {
         3
+    } else if op == RawOperation.Read || op == RawOperation.ReadU32 || op == RawOperation.ReadU64 || op == RawOperation.ReadUsize {
+        2
     } else if op == RawOperation.Null {
         0
     } else {
@@ -236,7 +251,36 @@ fn raw_call(
     if arguments != END || child_count(s, tree, node, operand) != arity {
         return Result.Err(at_anchor(s, tree, node, ProblemKind.MemoryArity));
     }
-    if op != RawOperation.Null {
+    const word = try state.intern(Shape.Word(false));
+    const raw_ptr = try state.intern(Shape.RawPointer);
+    var result_ty = raw_ptr;
+    var signature_params = END;
+    if op == RawOperation.FromAddr {
+        try expression(s, tree, cx, operand, word, state);
+    } else if op == RawOperation.Lease || op == RawOperation.LeaseMut {
+        const mutable = op == RawOperation.LeaseMut;
+        const value = try expression(s, tree, cx, operand, END, state);
+        match state.shape(value) {
+            Shape.Reference(actual, _) if actual == mutable => {},
+            _ => return Result.Err(at_node(s, tree, head, if mutable { ProblemKind.RawMutableRef } else { ProblemKind.RawSharedRef })),
+        }
+        result_ty = try state.intern(if mutable { Shape.LeaseMut } else { Shape.Lease });
+        signature_params = try state.intern(Shape.Pair(value, END));
+    } else if op == RawOperation.SliceFromRaw {
+        const lease_ty = try state.intern(Shape.Lease);
+        const second = next_child(s, tree, node, operand);
+        const third = next_child(s, tree, node, second);
+        try expression(s, tree, cx, operand, lease_ty, state);
+        const ptr_ty = try expression(s, tree, cx, second, END, state);
+        if state.shape(ptr_ty) != Shape.RawPointer {
+            return Result.Err(at_node(s, tree, head, ProblemKind.RawPointerRequired));
+        }
+        try expression(s, tree, cx, third, word, state);
+        result_ty = try state.intern(Shape.Slice);
+        const tail = try state.intern(Shape.Pair(word, END));
+        const mid = try state.intern(Shape.Pair(raw_ptr, tail));
+        signature_params = try state.intern(Shape.Pair(lease_ty, mid));
+    } else if op != RawOperation.Null {
         const value = try expression(s, tree, cx, operand, END, state);
         if op == RawOperation.Ref || op == RawOperation.RefMut {
             const mutable = op == RawOperation.RefMut;
@@ -248,7 +292,11 @@ fn raw_call(
                 return Result.Err(at_node(s, tree, head, if mutable { ProblemKind.RawCopyPointee } else { ProblemKind.RawSharedCopy }));
             }
         }
-        if op == RawOperation.IsNull || op == RawOperation.Address || op == RawOperation.Copy {
+        if op == RawOperation.IsNull || op == RawOperation.Address || op == RawOperation.Copy
+            || op == RawOperation.Read || op == RawOperation.Write
+            || op == RawOperation.ReadU32 || op == RawOperation.WriteU32
+            || op == RawOperation.ReadU64 || op == RawOperation.WriteU64
+            || op == RawOperation.ReadUsize || op == RawOperation.WriteUsize {
             if state.shape(value) != Shape.RawPointer {
                 return Result.Err(at_node(s, tree, head, ProblemKind.RawPointerRequired));
             }
@@ -260,8 +308,51 @@ fn raw_call(
                 if state.shape(pointer) != Shape.RawPointer {
                     return Result.Err(at_node(s, tree, head, ProblemKind.RawPointerRequired));
                 }
-                const word = try state.intern(Shape.Word(false));
                 try expression(s, tree, cx, next_child(s, tree, node, source), word, state);
+                result_ty = VOID;
+            },
+            RawOperation.Read => {
+                try expression(s, tree, cx, next_child(s, tree, node, operand), word, state);
+                result_ty = try state.intern(Shape.Integer(false, 8));
+            },
+            RawOperation.Write => {
+                const off = next_child(s, tree, node, operand);
+                const byte = try state.intern(Shape.Integer(false, 8));
+                try expression(s, tree, cx, off, word, state);
+                try expression(s, tree, cx, next_child(s, tree, node, off), byte, state);
+                result_ty = VOID;
+            },
+            RawOperation.ReadU32 => {
+                try expression(s, tree, cx, next_child(s, tree, node, operand), word, state);
+                result_ty = try state.intern(Shape.Integer(false, 32));
+            },
+            RawOperation.WriteU32 => {
+                const off = next_child(s, tree, node, operand);
+                const u32_ty = try state.intern(Shape.Integer(false, 32));
+                try expression(s, tree, cx, off, word, state);
+                try expression(s, tree, cx, next_child(s, tree, node, off), u32_ty, state);
+                result_ty = VOID;
+            },
+            RawOperation.ReadU64 => {
+                try expression(s, tree, cx, next_child(s, tree, node, operand), word, state);
+                result_ty = try state.intern(Shape.Integer(false, 64));
+            },
+            RawOperation.WriteU64 => {
+                const off = next_child(s, tree, node, operand);
+                const u64_ty = try state.intern(Shape.Integer(false, 64));
+                try expression(s, tree, cx, off, word, state);
+                try expression(s, tree, cx, next_child(s, tree, node, off), u64_ty, state);
+                result_ty = VOID;
+            },
+            RawOperation.ReadUsize => {
+                try expression(s, tree, cx, next_child(s, tree, node, operand), word, state);
+                result_ty = word;
+            },
+            RawOperation.WriteUsize => {
+                const off = next_child(s, tree, node, operand);
+                try expression(s, tree, cx, off, word, state);
+                try expression(s, tree, cx, next_child(s, tree, node, off), word, state);
+                result_ty = VOID;
             },
             RawOperation.Slice => {
                 if state.shape(value) != Shape.Slice {
@@ -276,24 +367,28 @@ fn raw_call(
             },
             RawOperation.Buffer => {
                 const buffer = try state.intern(Shape.MemoryOwner(MemoryOwner.Buffer));
-                const reference = try state.intern(Shape.Reference(true, buffer));
-                try require_expression_type(s, tree, operand, &*state, value, reference);
+                const uninit = try state.intern(Shape.MemoryOwner(MemoryOwner.UninitBuffer));
+                const ref_buffer = try state.intern(Shape.Reference(true, buffer));
+                const ref_uninit = try state.intern(Shape.Reference(true, uninit));
+                if value != ref_buffer && value != ref_uninit {
+                    try require_expression_type(s, tree, operand, &*state, value, ref_buffer);
+                }
             },
             _ => {
             },
         }
+        if op == RawOperation.IsNull {
+            result_ty = BOOL;
+        } else if op == RawOperation.Address {
+            result_ty = word;
+        }
     }
-    const ty = if op == RawOperation.IsNull {
-        BOOL
-    } else if op == RawOperation.Address {
-        try state.intern(Shape.Word(false))
-    } else if op == RawOperation.Copy {
-        VOID
-    } else {
-        try state.intern(Shape.RawPointer)
-    };
-    try typed_builtin_call(node, head, ty, FlowEntry.CheckedRaw(op), state);
-    return Result.Ok(ty);
+    try typed_builtin_call(node, head, result_ty, FlowEntry.CheckedRaw(op), state);
+    if signature_params != END {
+        const sig = try state.intern(Shape.Function(signature_params, result_ty));
+        try state.row(RowKind.Signature, node, head, sig);
+    }
+    return Result.Ok(result_ty);
 }
 
 

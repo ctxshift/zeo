@@ -128,6 +128,8 @@ fn c_type_uses_pointer_width(state: &State, ty: usize) -> bool {
         Shape.Text => true,
         Shape.Slice => true,
         Shape.SliceMut => true,
+        Shape.Lease => false,
+        Shape.LeaseMut => false,
         Shape.MemoryOwner(_) => true,
         Shape.RawPointer => true,
         Shape.Reference(_, _) => true,

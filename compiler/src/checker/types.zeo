@@ -251,6 +251,8 @@ fn require_storable_elements(
             Shape.MemoryOwner(_) => break,
             Shape.Slice => break,
             Shape.SliceMut => break,
+            Shape.Lease => break,
+            Shape.LeaseMut => break,
             Shape.Variable(_) => break,
             Shape.UnresolvedType(_, _, _) => break,
             Shape.Nominal(_, _) => break,
@@ -401,7 +403,7 @@ fn resolve_type_shape_with(
                 }
                 return Result.Err(at_node(s, tree, first_child(s, tree, node), ProblemKind.UnknownType));
             }
-            if unshadowed && (same(name, "Text") || same(name, "Slice") || same(name, "SliceMut") || same(name, "Buffer") || same(name, "Arena") || same(name, "Region")) {
+            if unshadowed && (same(name, "Text") || same(name, "Slice") || same(name, "SliceMut") || same(name, "Buffer") || same(name, "FixedAllocator") || same(name, "Arena") || same(name, "Region") || same(name, "Lease") || same(name, "LeaseMut")) {
                 return capability_type(s, tree, owner, node, arguments, name, resolution, state);
             }
             const callback = unshadowed && same(name, "Callback");
@@ -555,6 +557,9 @@ fn capability_type(
             if resolves_storage(resolution) {
                 try require_storable(s, tree, site, &*state, ty);
             }
+            if state.shape(ty) == Shape.Integer(false, 8) {
+                return state.intern(if same(name, "SliceMut") { Shape.SliceMut } else { Shape.Slice });
+            }
             const contents = try state.intern(Shape.Pair(ty, END));
             return slice_shape(s, tree, site, contents, name, resolution, state);
         } else {
@@ -646,6 +651,10 @@ fn builtin_type(
                 },
                 Shape.SliceMut => {
                 },
+                Shape.Lease => {
+                },
+                Shape.LeaseMut => {
+                },
                 Shape.Variable(_) => {
                 },
                 Shape.UnresolvedType(_, _, _) => {
@@ -707,6 +716,10 @@ fn builtin_type(
         Shape.Slice => {
         },
         Shape.SliceMut => {
+        },
+        Shape.Lease => {
+        },
+        Shape.LeaseMut => {
         },
         Shape.Variable(_) => {
         },
@@ -849,6 +862,12 @@ fn resolve_named_type(
     }
     if same(name, "SliceMut") {
         return state.intern(Shape.SliceMut);
+    }
+    if same(name, "Lease") {
+        return state.intern(Shape.Lease);
+    }
+    if same(name, "LeaseMut") {
+        return state.intern(Shape.LeaseMut);
     }
     if same(name, "HeapAllocator") {
         return state.intern(Shape.MemoryOwner(MemoryOwner.HeapAllocator));
@@ -995,6 +1014,8 @@ fn reverse_type_list(
             Shape.MemoryOwner(_) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.Slice => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.SliceMut => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
+            Shape.Lease => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
+            Shape.LeaseMut => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.Variable(_) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.UnresolvedType(_, _, _) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.Nominal(_, _) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
@@ -1191,6 +1212,10 @@ fn bind_arguments(
                 },
                 Shape.SliceMut => {
                 },
+                Shape.Lease => {
+                },
+                Shape.LeaseMut => {
+                },
                 Shape.Variable(_) => {
                 },
                 Shape.UnresolvedType(_, _, _) => {
@@ -1286,6 +1311,8 @@ fn integer_limit(state: &State, ty: usize, negative: bool) -> Option<u128> {
         Shape.MemoryOwner(_) => return Option.None(),
         Shape.Slice => return Option.None(),
         Shape.SliceMut => return Option.None(),
+        Shape.Lease => return Option.None(),
+        Shape.LeaseMut => return Option.None(),
         Shape.Variable(_) => return Option.None(),
         Shape.UnresolvedType(_, _, _) => return Option.None(),
         Shape.Nominal(_, _) => return Option.None(),
@@ -1331,6 +1358,8 @@ fn is_integer(state: &State, ty: usize) -> bool {
         Shape.MemoryOwner(_) => false,
         Shape.Slice => false,
         Shape.SliceMut => false,
+        Shape.Lease => false,
+        Shape.LeaseMut => false,
         Shape.Variable(_) => false,
         Shape.UnresolvedType(_, _, _) => false,
         Shape.Nominal(_, _) => false,
@@ -1451,6 +1480,8 @@ fn type_count(state: &State, list: usize) -> usize {
             Shape.MemoryOwner(_) => break,
             Shape.Slice => break,
             Shape.SliceMut => break,
+            Shape.Lease => break,
+            Shape.LeaseMut => break,
             Shape.Variable(_) => break,
             Shape.UnresolvedType(_, _, _) => break,
             Shape.Nominal(_, _) => break,

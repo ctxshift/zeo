@@ -233,6 +233,28 @@ fn bootstrap_call(
         BootstrapIntrinsic.Fill
     } else if same(path, "mem.copy") {
         BootstrapIntrinsic.Copy
+    } else if memory_or_text && same(path, "mem.allocate_uninit") {
+        BootstrapIntrinsic.AllocateUninit
+    } else if memory_or_text && same(path, "mem.allocate_uninit_or_panic") {
+        BootstrapIntrinsic.AllocateUninitOrPanic
+    } else if memory_or_text && same(path, "mem.assume_init") {
+        BootstrapIntrinsic.AssumeInit
+    } else if same(path, "mem.slices_equal") {
+        BootstrapIntrinsic.SlicesEqual
+    } else if same(path, "mem.cmp") {
+        BootstrapIntrinsic.SliceCompare
+    } else if same(path, "mem.find_byte") {
+        BootstrapIntrinsic.SliceFindByte
+    } else if same(path, "mem.find_any_byte2") {
+        BootstrapIntrinsic.SliceFindAny2
+    } else if same(path, "mem.find_any_byte3") {
+        BootstrapIntrinsic.SliceFindAny3
+    } else if same(path, "mem.find_any_byte4") {
+        BootstrapIntrinsic.SliceFindAny4
+    } else if same(path, "mem.index_of") {
+        BootstrapIntrinsic.SliceIndexOf
+    } else if same(path, "mem.ascii_prefix_len") {
+        BootstrapIntrinsic.SliceAsciiPrefixLen
     } else {
         return Result.Ok(END);
     };
@@ -295,6 +317,17 @@ fn bootstrap_call(
         BootstrapIntrinsic.ProtectExec => 1,
         BootstrapIntrinsic.FreeExec => 1,
         BootstrapIntrinsic.RawToCallback => 2,
+        BootstrapIntrinsic.AllocateUninit => 2,
+        BootstrapIntrinsic.AllocateUninitOrPanic => 2,
+        BootstrapIntrinsic.AssumeInit => 1,
+        BootstrapIntrinsic.SlicesEqual => 2,
+        BootstrapIntrinsic.SliceCompare => 2,
+        BootstrapIntrinsic.SliceFindByte => 2,
+        BootstrapIntrinsic.SliceFindAny2 => 3,
+        BootstrapIntrinsic.SliceFindAny3 => 4,
+        BootstrapIntrinsic.SliceFindAny4 => 5,
+        BootstrapIntrinsic.SliceIndexOf => 2,
+        BootstrapIntrinsic.SliceAsciiPrefixLen => 1,
         BootstrapIntrinsic.ParseI64 => 1,
         BootstrapIntrinsic.ParseU64 => 1,
         BootstrapIntrinsic.TextAscii => 1,
@@ -692,9 +725,100 @@ fn bootstrap_call(
             VOID
         },
         BootstrapIntrinsic.ReleaseBuffer => {
-            const owner = try state.intern(Shape.MemoryOwner(MemoryOwner.Buffer));
-            try expression(s, tree, cx, first, owner, state);
+            const buffer = try state.intern(Shape.MemoryOwner(MemoryOwner.Buffer));
+            const uninit = try state.intern(Shape.MemoryOwner(MemoryOwner.UninitBuffer));
+            const value = try infer(s, tree, cx, first, buffer, state);
+            if value != uninit {
+                try require_expression_type(s, tree, first, &*state, value, buffer);
+            }
             VOID
+        },
+        BootstrapIntrinsic.AllocateUninit => {
+            const fixed = try state.intern(Shape.MemoryOwner(MemoryOwner.FixedAllocator));
+            const formal = try state.intern(Shape.Reference(true, fixed));
+            try expression(s, tree, cx, first, formal, state);
+            try expression(s, tree, cx, second, word, state);
+            const uninit = try state.intern(Shape.MemoryOwner(MemoryOwner.UninitBuffer));
+            const error = try state.intern(Shape.AllocError);
+            const result = try state.intern(Shape.Result(uninit, error));
+            const tail = try state.intern(Shape.Pair(word, END));
+            const params = try state.intern(Shape.Pair(formal, tail));
+            const sig = try state.intern(Shape.Function(params, result));
+            try state.row(RowKind.Signature, node, head, sig);
+            result
+        },
+        BootstrapIntrinsic.AllocateUninitOrPanic => {
+            const fixed = try state.intern(Shape.MemoryOwner(MemoryOwner.FixedAllocator));
+            const formal = try state.intern(Shape.Reference(true, fixed));
+            try expression(s, tree, cx, first, formal, state);
+            try expression(s, tree, cx, second, word, state);
+            const uninit = try state.intern(Shape.MemoryOwner(MemoryOwner.UninitBuffer));
+            const tail = try state.intern(Shape.Pair(word, END));
+            const params = try state.intern(Shape.Pair(formal, tail));
+            const sig = try state.intern(Shape.Function(params, uninit));
+            try state.row(RowKind.Signature, node, head, sig);
+            uninit
+        },
+        BootstrapIntrinsic.AssumeInit => {
+            const uninit = try state.intern(Shape.MemoryOwner(MemoryOwner.UninitBuffer));
+            const buffer = try state.intern(Shape.MemoryOwner(MemoryOwner.Buffer));
+            try expression(s, tree, cx, first, uninit, state);
+            const params = try state.intern(Shape.Pair(uninit, END));
+            const sig = try state.intern(Shape.Function(params, buffer));
+            try state.row(RowKind.Signature, node, head, sig);
+            buffer
+        },
+        BootstrapIntrinsic.SlicesEqual => {
+            try expression(s, tree, cx, first, bytes, state);
+            try expression(s, tree, cx, second, bytes, state);
+            BOOL
+        },
+        BootstrapIntrinsic.SliceCompare => {
+            try expression(s, tree, cx, first, bytes, state);
+            try expression(s, tree, cx, second, bytes, state);
+            integer
+        },
+        BootstrapIntrinsic.SliceFindByte => {
+            const byte = try state.intern(Shape.Integer(false, 8));
+            try expression(s, tree, cx, first, bytes, state);
+            try expression(s, tree, cx, second, byte, state);
+            try state.intern(Shape.Optional(word))
+        },
+        BootstrapIntrinsic.SliceFindAny2 => {
+            const byte = try state.intern(Shape.Integer(false, 8));
+            try expression(s, tree, cx, first, bytes, state);
+            try expression(s, tree, cx, second, byte, state);
+            try expression(s, tree, cx, third, byte, state);
+            try state.intern(Shape.Optional(word))
+        },
+        BootstrapIntrinsic.SliceFindAny3 => {
+            const byte = try state.intern(Shape.Integer(false, 8));
+            const fourth = next_child(s, tree, node, third);
+            try expression(s, tree, cx, first, bytes, state);
+            try expression(s, tree, cx, second, byte, state);
+            try expression(s, tree, cx, third, byte, state);
+            try expression(s, tree, cx, fourth, byte, state);
+            try state.intern(Shape.Optional(word))
+        },
+        BootstrapIntrinsic.SliceFindAny4 => {
+            const byte = try state.intern(Shape.Integer(false, 8));
+            const fourth = next_child(s, tree, node, third);
+            const fifth = next_child(s, tree, node, fourth);
+            try expression(s, tree, cx, first, bytes, state);
+            try expression(s, tree, cx, second, byte, state);
+            try expression(s, tree, cx, third, byte, state);
+            try expression(s, tree, cx, fourth, byte, state);
+            try expression(s, tree, cx, fifth, byte, state);
+            try state.intern(Shape.Optional(word))
+        },
+        BootstrapIntrinsic.SliceIndexOf => {
+            try expression(s, tree, cx, first, bytes, state);
+            try expression(s, tree, cx, second, bytes, state);
+            try state.intern(Shape.Optional(word))
+        },
+        BootstrapIntrinsic.SliceAsciiPrefixLen => {
+            try expression(s, tree, cx, first, bytes, state);
+            word
         },
         BootstrapIntrinsic.BufferSlice => try buffer_slice(s, tree, cx, node, head, first, false, state),
         BootstrapIntrinsic.MutableBufferSlice => try buffer_slice(s, tree, cx, node, head, first, true, state),
@@ -788,7 +912,10 @@ fn buffer_slice(
 ) -> Result<usize, Problem> {
     const owner = try state.intern(Shape.MemoryOwner(MemoryOwner.Buffer));
     const formal = try state.intern(Shape.Reference(mutable, owner));
-    try expression(s, tree, cx, arg, formal, state);
+    const actual = try infer(s, tree, cx, arg, formal, state);
+    if actual != NEVER && actual != formal {
+        return Result.Err(at_node(s, tree, arg, if mutable { ProblemKind.ExpectedBufferMutRef } else { ProblemKind.ExpectedBufferRef }));
+    }
     const slice = try state.intern(if mutable {
         Shape.SliceMut
     } else {

@@ -211,7 +211,7 @@ fn flow_written_lifetime(
         if core.bytes.starts_with(core.text.bytes(name), b"'") {
             return Result.Ok(WrittenLifetime.Named(written));
         }
-        if same(name, "Text") || same(name, "Slice") || same(name, "SliceMut") || same(name, "Buffer") || same(name, "FixedAllocator") || same(name, "Arena") || same(name, "Region") {
+        if same(name, "Text") || same(name, "Slice") || same(name, "SliceMut") || same(name, "Lease") || same(name, "LeaseMut") || same(name, "Buffer") || same(name, "FixedAllocator") || same(name, "Arena") || same(name, "Region") {
             const ty = try resolve_type_shape(s, tree, owner, written, state);
             const shape = state.shape(ty);
             const elided = match shape {
@@ -219,6 +219,8 @@ fn flow_written_lifetime(
                 Shape.Text => true,
                 Shape.Slice => true,
                 Shape.SliceMut => true,
+                Shape.Lease => true,
+                Shape.LeaseMut => true,
                 Shape.MemoryOwner(kind) => kind == MemoryOwner.Buffer || kind == MemoryOwner.FixedAllocator || kind == MemoryOwner.Arena || kind == MemoryOwner.Region,
                 _ => false,
             };

@@ -281,6 +281,80 @@ fn c_intrinsic(
             try w.ids("zeo_release(zv@);\n", a, 0, 0, 0);
             return Result.Ok(CExpression.Void);
         },
+        BootstrapIntrinsic.AssumeInit => return Result.Ok(CExpression.Value(a)),
+        BootstrapIntrinsic.AllocateUninit => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = !zeo_allocate(zv@, zv@, 0, false, &zv@.payload.v0.f0);\n", result, a, b, result);
+            return Result.Ok(CExpression.Value(result));
+        },
+        BootstrapIntrinsic.AllocateUninitOrPanic => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zdev_require(zeo_allocate(zv@, zv@, 0, false, &zv@), \"allocation failed\", ", a, b, result, 0);
+            try c_site(w, input, tree, state, node);
+            try w.put(");\n");
+            return Result.Ok(CExpression.Value(result));
+        },
+        BootstrapIntrinsic.SlicesEqual => {
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.ids(" = zeo_slices_equal(zv@, zv@);\n", a, b, 0, 0);
+            return Result.Ok(CExpression.Value(result));
+        },
+        BootstrapIntrinsic.SliceCompare => {
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.ids(" = (int32_t)zeo_slices_cmp(zv@, zv@) - 1;\n", a, b, 0, 0);
+            return Result.Ok(CExpression.Value(result));
+        },
+        BootstrapIntrinsic.SliceAsciiPrefixLen => {
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.ids(" = zeo_ascii_prefix_len(zv@);\n", a, 0, 0, 0);
+            return Result.Ok(CExpression.Value(result));
+        },
+        BootstrapIntrinsic.SliceFindByte => {
+            const found = try c_zero(w, input, tree, state, node.ty);
+            const off = w.fresh();
+            try w.ids("uintptr_t zf@ = zeo_find_any(zv@, &zv@, 1);\n", off, a, b, 0);
+            try w.ids("if (zf@ != zv@.length) { zv@.tag = 1; zv@.payload.v1.f0 = ", off, a, found, found);
+            try w.ids("zf@; }\n", off, 0, 0, 0);
+            return Result.Ok(CExpression.Value(found));
+        },
+        BootstrapIntrinsic.SliceFindAny2 => {
+            const found = try c_zero(w, input, tree, state, node.ty);
+            const off = w.fresh();
+            const keys = w.fresh();
+            try w.ids("uint8_t zk@[] = {zv@, zv@};\n", keys, b, c, 0);
+            try w.ids("uintptr_t zf@ = zeo_find_any(zv@, zk@, 2);\n", off, a, keys, 0);
+            try w.ids("if (zf@ != zv@.length) { zv@.tag = 1; zv@.payload.v1.f0 = ", off, a, found, found);
+            try w.ids("zf@; }\n", off, 0, 0, 0);
+            return Result.Ok(CExpression.Value(found));
+        },
+        BootstrapIntrinsic.SliceFindAny3 => {
+            const found = try c_zero(w, input, tree, state, node.ty);
+            const off = w.fresh();
+            const keys = w.fresh();
+            try w.ids("uint8_t zk@[] = {zv@, zv@, zv@};\n", keys, b, c, a + 3);
+            try w.ids("uintptr_t zf@ = zeo_find_any(zv@, zk@, 3);\n", off, a, keys, 0);
+            try w.ids("if (zf@ != zv@.length) { zv@.tag = 1; zv@.payload.v1.f0 = ", off, a, found, found);
+            try w.ids("zf@; }\n", off, 0, 0, 0);
+            return Result.Ok(CExpression.Value(found));
+        },
+        BootstrapIntrinsic.SliceFindAny4 => {
+            const found = try c_zero(w, input, tree, state, node.ty);
+            const off = w.fresh();
+            const keys = w.fresh();
+            try w.ids("uint8_t zk@[] = {zv@, zv@, zv@, ", keys, b, c, a + 3);
+            try w.ids("zv@};\n", a + 4, 0, 0, 0);
+            try w.ids("uintptr_t zf@ = zeo_find_any(zv@, zk@, 4);\n", off, a, keys, 0);
+            try w.ids("if (zf@ != zv@.length) { zv@.tag = 1; zv@.payload.v1.f0 = ", off, a, found, found);
+            try w.ids("zf@; }\n", off, 0, 0, 0);
+            return Result.Ok(CExpression.Value(found));
+        },
+        BootstrapIntrinsic.SliceIndexOf => {
+            const found = try c_zero(w, input, tree, state, node.ty);
+            const off = w.fresh();
+            try w.ids("uintptr_t zf@ = zeo_index_of(zv@, zv@);\n", off, a, b, 0);
+            try w.ids("if (zf@ != UINTPTR_MAX) { zv@.tag = 1; zv@.payload.v1.f0 = zf@; }\n", off, found, found, off);
+            return Result.Ok(CExpression.Value(found));
+        },
         BootstrapIntrinsic.Copy => {
             try w.ids(
                 "zdev_require(zv@.length <= zv@.length, \"copy destination too small\", ",
@@ -430,10 +504,41 @@ fn c_raw(
         try w.ids("zeo_raw_copy(zv@, zv@, zv@);\n", a, a + 1, a + 2, 0);
         return Result.Ok(CExpression.Void);
     }
+    if op == RawOperation.Write {
+        try w.ids("zv@[zv@] = zv@;\n", a, a + 1, a + 2, 0);
+        return Result.Ok(CExpression.Void);
+    }
+    if op == RawOperation.WriteU32 {
+        try w.ids("zeo_raw_write_u32(zv@, zv@, zv@);\n", a, a + 1, a + 2, 0);
+        return Result.Ok(CExpression.Void);
+    }
+    if op == RawOperation.WriteU64 {
+        try w.ids("zeo_raw_write_u64(zv@, zv@, zv@);\n", a, a + 1, a + 2, 0);
+        return Result.Ok(CExpression.Void);
+    }
+    if op == RawOperation.WriteUsize {
+        try w.ids("zeo_raw_write_usize(zv@, zv@, zv@);\n", a, a + 1, a + 2, 0);
+        return Result.Ok(CExpression.Void);
+    }
+    if op == RawOperation.SliceFromRaw {
+        try w.ids("(void)zv@;\n", a, 0, 0, 0);
+        try w.ids("#if ZDEV_CHECKS\nif (zv@) { zdev_require(zv@ != NULL, \"null data for non-empty slice\", ", a + 2, a + 1, 0, 0);
+        try c_site(w, input, tree, state, node);
+        try w.put("); }\n#endif\n");
+        const result = try c_temp(w, input, tree, state, node.ty);
+        try w.ids(" = {zv@ ? (uint8_t const *)(void *)zv@ : zeo_empty_byte_ptr(), zv@};\n", a + 2, a + 1, a + 2, 0);
+        return Result.Ok(CExpression.Value(result));
+    }
     const result = try c_temp(w, input, tree, state, node.ty);
     match op {
         RawOperation.Copy => return Result.Err(checked_invariant()),
+        RawOperation.Write => return Result.Err(checked_invariant()),
+        RawOperation.WriteU32 => return Result.Err(checked_invariant()),
+        RawOperation.WriteU64 => return Result.Err(checked_invariant()),
+        RawOperation.WriteUsize => return Result.Err(checked_invariant()),
+        RawOperation.SliceFromRaw => return Result.Err(checked_invariant()),
         RawOperation.Address => try w.ids(" = (uintptr_t)zv@;\n", a, 0, 0, 0),
+        RawOperation.FromAddr => try w.ids(" = (uint8_t *)(uintptr_t)zv@;\n", a, 0, 0, 0),
         RawOperation.IsNull => try w.ids(" = zv@ == NULL;\n", a, 0, 0, 0),
         RawOperation.Ref => try w.ids(" = (uint8_t *)(void *)zv@;\n", a, 0, 0, 0),
         RawOperation.Null => try w.put(" = NULL;\n"),
@@ -442,6 +547,12 @@ fn c_raw(
         RawOperation.SliceMut => try w.ids(" = zv@->data;\n", a, 0, 0, 0),
         RawOperation.RefMut => try w.ids(" = (uint8_t *)(void *)zv@;\n", a, 0, 0, 0),
         RawOperation.Buffer => try w.ids(" = zv@->data;\n", a, 0, 0, 0),
+        RawOperation.Read => try w.ids(" = zv@[zv@];\n", a, a + 1, 0, 0),
+        RawOperation.ReadU32 => try w.ids(" = zeo_raw_read_u32(zv@, zv@);\n", a, a + 1, 0, 0),
+        RawOperation.ReadU64 => try w.ids(" = zeo_raw_read_u64(zv@, zv@);\n", a, a + 1, 0, 0),
+        RawOperation.ReadUsize => try w.ids(" = zeo_raw_read_usize(zv@, zv@);\n", a, a + 1, 0, 0),
+        RawOperation.Lease => try w.ids(" = {0}; (void)zv@;\n", a, 0, 0, 0),
+        RawOperation.LeaseMut => try w.ids(" = {0}; (void)zv@;\n", a, 0, 0, 0),
         RawOperation.Callback(function) => {
             try w.put(" = &");
             try c_symbol(w, input, tree, state, try c_find_function(input, tree, state, function, END));

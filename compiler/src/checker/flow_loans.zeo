@@ -1198,3 +1198,45 @@ fn flow_project_place(
     const ty = flow_info(state, (*flow).floor, base, FlowFactKind.Typed).ty;
     return flow_project_member(s, tree, place, ty, parent, flow, state);
 }
+
+fn flow_nested_referent_loans(
+    s: Text,
+    tree: &parser.Tree,
+    loan: usize,
+    version: usize,
+    flow: &mut Flow,
+    state: &State,
+    depth: usize,
+) -> Result<usize, Problem> {
+    if loan == 0 || depth > 32 {
+        return Result.Ok(0);
+    }
+    return match flow_entry_loan(&(*flow).loans, loan) {
+        FlowLoan.None => Result.Ok(0),
+        FlowLoan.Join(left, right) => {
+            const a = try flow_nested_referent_loans(s, tree, left, version, flow, state, depth + 1);
+            const b = try flow_nested_referent_loans(s, tree, right, version, flow, state, depth + 1);
+            flow_union(flow, a, b)
+        },
+        FlowLoan.Aggregate(inner) => flow_nested_referent_loans(s, tree, inner, version, flow, state, depth + 1),
+        FlowLoan.Slot(_, inner) => flow_nested_referent_loans(s, tree, inner, version, flow, state, depth + 1),
+        FlowLoan.Place(path, _, _, _) => match path.root {
+            FlowRoot.Local(binding) => match flow_cell(&*flow, version, binding) {
+                Option.Some(cell) => {
+                    if cell.loan == 0 {
+                        return Result.Ok(0);
+                    }
+                    const projected = if path.projection != NO_NODE {
+                        try flow_project_place(s, tree, path.projection, place_root(s, tree, path.projection), cell.loan, flow, state)
+                    } else {
+                        try flow_call_origins(flow, cell.loan)
+                    };
+                    const deeper = try flow_nested_referent_loans(s, tree, projected, version, flow, state, depth + 1);
+                    flow_union(flow, projected, deeper)
+                },
+                Option.None => Result.Ok(0),
+            },
+            _ => Result.Ok(0),
+        },
+    };
+}
