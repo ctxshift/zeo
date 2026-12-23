@@ -655,14 +655,14 @@ fn flow_referent(
                 root: origin.root,
                 region_slot: origin.region_slot,
                 field: if origin.opaque {
-                    NO_NODE
+                    origin.field
                 } else if origin.field == NO_NODE {
                     field
                 } else {
                     origin.field
                 },
                 projection: if origin.opaque {
-                    NO_NODE
+                    origin.projection
                 } else if origin.field == NO_NODE {
                     projection
                 } else {
@@ -898,6 +898,93 @@ fn flow_pending_fields(
         field = next_child(s, tree, fields, field);
     }
     return Result.Ok(mask);
+}
+
+fn flow_pending_leaf_count(
+    s: Text,
+    tree: &parser.Tree,
+    ty: usize,
+    depth: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    if depth > MAX_LAYOUT_DEPTH {
+        return Result.Ok(2);
+    } else {}
+    return match state.shape(ty) {
+        Shape.Result(_, _) => Result.Ok(1),
+        Shape.Optional(inner) => flow_pending_leaf_count(s, tree, inner, depth + 1, state),
+        Shape.Array(elem, size) => {
+            if size == 0 {
+                return Result.Ok(0);
+            } else {}
+            const inner = try flow_pending_leaf_count(s, tree, elem, depth + 1, state);
+            if inner == 0 {
+                return Result.Ok(0);
+            } else if size > 1 || inner > 1 {
+                return Result.Ok(2);
+            } else {
+                return Result.Ok(1);
+            }
+        },
+        Shape.Tuple(items) => {
+            var rest = items;
+            var total: usize = 0;
+            while rest != END && total < 2 {
+                match state.shape(rest) {
+                    Shape.Pair(field, next) => {
+                        total += try flow_pending_leaf_count(s, tree, field, depth + 1, state);
+                        rest = next;
+                    },
+                    _ => return Result.Ok(2),
+                }
+            }
+            Result.Ok(if total > 2 { 2 } else { total })
+        },
+        Shape.Nominal(owner, args) => {
+            if node_kind(s, tree, owner) != parser.Kind.Struct {
+                return Result.Ok(if try flow_property(s, tree, ty, FlowProperty.Pending, 0, state) { 1 } else { 0 });
+            } else {}
+            const fields = child_kind(s, tree, owner, parser.Kind.Fields);
+            var field = first_child(s, tree, fields);
+            var total: usize = 0;
+            while field != fields && total < 2 {
+                const field_ty = try field_type_with(s, tree, owner, args, field, Resolution.Shape, state);
+                total += try flow_pending_leaf_count(s, tree, field_ty, depth + 1, state);
+                field = next_child(s, tree, fields, field);
+            }
+            Result.Ok(if total > 2 { 2 } else { total })
+        },
+        _ => Result.Ok(0),
+    };
+}
+
+fn flow_check_resource_partial_move(
+    s: Text,
+    tree: &parser.Tree,
+    place: usize,
+    root: usize,
+    site: usize,
+    floor: usize,
+    state: &State,
+) -> Result<void, Problem> {
+    var node = place;
+    while node != root {
+        if node_kind(s, tree, node) != parser.Kind.Member {
+            break;
+        } else {}
+        const base = ungroup(s, tree, first_child(s, tree, node));
+        const base_ty = flow_info(state, floor, base, FlowFactKind.Typed).ty;
+        match state.shape(base_type(state, base_ty)) {
+            Shape.Nominal(decl, _) => {
+                if node_kind(s, tree, decl) == parser.Kind.Struct && map_struct_resource(s, tree, decl) && !same_module(tree, decl, place) {
+                    return Result.Err(flow_token(s, tree, site, ProblemKind.FlowResourceWhole));
+                } else {}
+            },
+            _ => {},
+        }
+        node = base;
+    }
+    return Result.Ok();
 }
 
 fn flow_tuple_pending_fields(
@@ -1352,6 +1439,7 @@ fn flow_place(
             );
         }
         if place != root {
+            try flow_check_resource_partial_move(s, tree, place, root, site, (*flow).floor, &*state);
             const selector = node_text(s, tree, place - 1);
             if mask == 0 || node_kind(s, tree, place) != parser.Kind.Member || ungroup(s, tree, first_child(s, tree, place)) != root || path_dot(selector) != length(selector) {
                 return Result.Err(flow_token(s, tree, site, ProblemKind.Unsupported));
@@ -1392,6 +1480,20 @@ fn flow_place(
         } else if index_mask != 0 && node_kind(s, tree, place) == parser.Kind.Index && ungroup(s, tree, first_child(s, tree, place)) == root && (updated.pending_fields & index_mask) != 0 {
             updated.pending_fields = updated.pending_fields & ~index_mask;
             updated.pending = updated.pending_fields != 0;
+        } else if node_kind(s, tree, place) == parser.Kind.Index && index_mask == 0 {
+            // Dynamic array index read cannot discharge a statically known slot.
+        } else if nested_field && mask != 0 && (updated.pending_fields & mask) != 0 {
+            var top_m = place;
+            while top_m != root && ungroup(s, tree, first_child(s, tree, top_m)) != root {
+                top_m = ungroup(s, tree, first_child(s, tree, top_m));
+            }
+            const top_field_ty = flow_info(&*state, (*flow).floor, top_m, FlowFactKind.Typed).ty;
+            if try flow_pending_leaf_count(s, tree, top_field_ty, 0, state) == 1 {
+                updated.pending_fields = updated.pending_fields & ~mask;
+                updated.pending = updated.pending_fields != 0;
+            } else {
+                return Result.Err(flow_token(s, tree, site, ProblemKind.Unsupported));
+            }
         } else {
             return Result.Err(flow_token(s, tree, site, ProblemKind.Unsupported));
         }
@@ -1543,7 +1645,21 @@ fn flow_call_origins(flow: &mut Flow, loan: usize) -> Result<usize, Problem> {
             flow_union(flow, a, b)
         },
         FlowLoan.None => Result.Ok(loan),
-        FlowLoan.Place(_, _, _, _) => Result.Ok(loan),
+        FlowLoan.Place(path, exclusive, id, scope) => flow_loan(
+            flow,
+            FlowLoan.Place(
+                FlowPath {
+                    root: path.root,
+                    field: path.field,
+                    projection: path.projection,
+                    region_slot: path.region_slot,
+                    opaque: true,
+                },
+                exclusive,
+                id,
+                scope,
+            ),
+        ),
     };
 }
 

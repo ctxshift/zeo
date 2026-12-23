@@ -2339,6 +2339,19 @@ fn writable_place(
             _ => Result.Err(at_anchor(s, tree, root, ProblemKind.CheckedReference)),
         };
     }
+    if kind != parser.Kind.Name && kind != parser.Kind.Dereference && base != root && (kind == parser.Kind.Call || kind == parser.Kind.Member || kind == parser.Kind.Index || kind == parser.Kind.If || kind == parser.Kind.Match) {
+        const root_ty = try expression(s, tree, cx, root, END, state);
+        match place_reference(&*state, root_ty) {
+            PlaceReference.Mutable => return Result.Ok(WriteAccess.Borrowed),
+            PlaceReference.Shared => return Result.Err(at_anchor(
+                s,
+                tree,
+                if projected == parser.Kind.Index { base } else { root },
+                ProblemKind.SharedMutation,
+            )),
+            PlaceReference.Value => {},
+        }
+    } else {}
     if slice_write {
         return Result.Ok(WriteAccess.Borrowed);
     }

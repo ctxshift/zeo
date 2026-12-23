@@ -73,6 +73,7 @@ pub derive(Eq) enum ProblemKind {
     FlowReleaseValue,
     FlowReleaseUnsafe,
     FlowReleaseArity,
+    FlowResourceWhole,
 
     BuiltinRedeclaration,
     EmptyEnum,
@@ -446,6 +447,7 @@ impl ProblemKind {
             ProblemKind.FlowReleaseValue => "E0302",
             ProblemKind.FlowReleaseUnsafe => "E0302",
             ProblemKind.FlowReleaseArity => "E0302",
+            ProblemKind.FlowResourceWhole => "E0302",
 
             ProblemKind.MemoryArity => "E0302",
             ProblemKind.MapMutableReceiver => "E0302",
@@ -739,6 +741,7 @@ impl ProblemKind {
             ProblemKind.FlowReleaseValue => "ownership operation requires a resource-owning value",
             ProblemKind.FlowReleaseUnsafe => "ownership.assume_released requires an unsafe block and an audited release contract",
             ProblemKind.FlowReleaseArity => "expected ownership.leak(owner) or ownership.assume_released(owner)",
+            ProblemKind.FlowResourceWhole => "designated resource must be transferred whole; use a non-resource aggregate for partial field moves",
 
             ProblemKind.EmptyEnum => "empty enums are not supported in this slice",
             ProblemKind.VoidParameter => "void parameters are not supported",

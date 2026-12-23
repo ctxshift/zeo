@@ -243,19 +243,7 @@ fn check_flow(
     while param != params {
         const name = name_node(s, tree, param);
         const fact = flow_info(&*state, floor, name, FlowFactKind.Typed);
-        const loan = if try flow_property(s, tree, fact.ty, FlowProperty.Borrow, 0, state) {
-            try flow_loan(
-                &mut flow,
-                FlowLoan.Place(
-                    FlowPath { root: FlowRoot.Input(name), field: NO_NODE, projection: NO_NODE, region_slot: NO_NODE, opaque: false },
-                    flow_exclusive(&*state, fact.ty),
-                    0,
-                    NO_NODE,
-                ),
-            )
-        } else {
-            0
-        };
+        const loan = try flow_param_loan(s, tree, name, fact.ty, &mut flow, state);
         version = try flow_bind(s, tree, body, name, true, loan, version, &mut flow, state);
         param = next_child(s, tree, params, param);
     }
@@ -1151,7 +1139,8 @@ fn flow_assign_struct_field(
     updated.possibly_initialized = true;
     updated.initialized = cell.initialized || (all != 0 && (updated.init_fields & all) == all && updated.moved_fields == 0);
     const field_pending = try flow_property(s, tree, field_ty, FlowProperty.Pending, 0, state);
-    if direct && field_pending && (cell.pending_fields & mask) != 0 {
+    const single_nested_pending = !direct && field_pending && try flow_pending_leaf_count(s, tree, top_ty, 0, state) == 1;
+    if (direct || single_nested_pending) && field_pending && (cell.pending_fields & mask) != 0 {
         return Result.Err(related(
             flow_token(s, tree, place, ProblemKind.FlowOverwriteResult),
             tree,
@@ -1532,7 +1521,7 @@ fn flow_loop(
     var pass_result = try flow_loop_pass(s, tree, node, cx, version, LoopPass.Initial, flow, state);
     var exit = pass_result.exit;
     var iter: usize = 0;
-    while flow_loop_widened(&*flow, pass_result.entry, pass_result.head) {
+    while flow_loop_widened(s, tree, &*flow, pass_result.entry, pass_result.head) {
         if iter >= 16 {
             return Result.Err(flow_token(s, tree, node, ProblemKind.Unsupported));
         } else {}
@@ -1673,7 +1662,46 @@ fn flow_loop_pass(
     return Result.Ok(LoopResult { entry: incoming, head: next.version, exit: joined });
 }
 
-fn flow_loop_widened(flow: &Flow, entry: usize, head: usize) -> bool {
+fn flow_same_field_node(s: Text, tree: &parser.Tree, left: usize, right: usize) -> bool {
+    if left == right {
+        return true;
+    } else {}
+    if left == NO_NODE || right == NO_NODE {
+        return false;
+    } else {}
+    const a = node_text(s, tree, left);
+    const b = node_text(s, tree, right);
+    return same_projection_part(fragment(a, 0, path_dot(a)), fragment(b, 0, path_dot(b)));
+}
+
+fn flow_same_projection(s: Text, tree: &parser.Tree, left: usize, right: usize) -> bool {
+    if left == right {
+        return true;
+    } else {}
+    if left == NO_NODE || right == NO_NODE {
+        return false;
+    } else {}
+    if projection_depth(s, tree, left) != projection_depth(s, tree, right) {
+        return false;
+    } else {}
+    var a = projection_part(s, tree, left);
+    var b = projection_part(s, tree, right);
+    while a.member != NO_NODE && b.member != NO_NODE {
+        const a_start = projection_start(s, tree, a);
+        const b_start = projection_start(s, tree, b);
+        if !same_projection_part(
+            fragment(projection_part_text(s, tree, a), a_start, a.end),
+            fragment(projection_part_text(s, tree, b), b_start, b.end),
+        ) {
+            return false;
+        } else {}
+        a = projection_parent(s, tree, a, a_start);
+        b = projection_parent(s, tree, b, b_start);
+    }
+    return a.member == NO_NODE && b.member == NO_NODE;
+}
+
+fn flow_loop_widened(s: Text, tree: &parser.Tree, flow: &Flow, entry: usize, head: usize) -> bool {
     for index in 0..vectors.len::<Row>(&(*flow).bindings) {
         const name = flow_entry_number(&(*flow).bindings, index);
         const before = match flow_cell(flow, entry, name) {
@@ -1684,46 +1712,49 @@ fn flow_loop_widened(flow: &Flow, entry: usize, head: usize) -> bool {
             Option.Some(cell) => cell,
             Option.None => continue,
         };
-        if !flow_origins_within(flow, after.loan, before.loan) {
+        if (!before.pending && after.pending) || ((after.pending_fields & ~before.pending_fields) != 0) {
+            return true;
+        } else {}
+        if !flow_origins_within(s, tree, flow, after.loan, before.loan) {
             return true;
         }
     }
     return false;
 }
 
-fn flow_origins_within(flow: &Flow, loan: usize, incoming: usize) -> bool {
+fn flow_origins_within(s: Text, tree: &parser.Tree, flow: &Flow, loan: usize, incoming: usize) -> bool {
     if loan == incoming {
         return true;
     }
     return match flow_entry_loan(&(*flow).loans, loan) {
         FlowLoan.None => true,
-        FlowLoan.Place(path, exclusive, _, _) => flow_has_origin(flow, incoming, path, exclusive),
-        FlowLoan.Join(left, right) => flow_origins_within(flow, left, incoming) && flow_origins_within(flow, right, incoming),
-        FlowLoan.Aggregate(inner) => flow_origins_within(flow, inner, incoming),
-        FlowLoan.Slot(index, inner) => flow_slot_origins_within(flow, index, inner, incoming),
+        FlowLoan.Place(path, exclusive, _, _) => flow_has_origin(s, tree, flow, incoming, path, exclusive),
+        FlowLoan.Join(left, right) => flow_origins_within(s, tree, flow, left, incoming) && flow_origins_within(s, tree, flow, right, incoming),
+        FlowLoan.Aggregate(inner) => flow_origins_within(s, tree, flow, inner, incoming),
+        FlowLoan.Slot(index, inner) => flow_slot_origins_within(s, tree, flow, index, inner, incoming),
     };
 }
 
-fn flow_has_origin(flow: &Flow, loan: usize, path: FlowPath, exclusive: bool) -> bool {
+fn flow_has_origin(s: Text, tree: &parser.Tree, flow: &Flow, loan: usize, path: FlowPath, exclusive: bool) -> bool {
     return match flow_entry_loan(&(*flow).loans, loan) {
         FlowLoan.None => false,
-        FlowLoan.Place(other, other_exclusive, _, _) => other_exclusive == exclusive && other.opaque == path.opaque && other.root == path.root && other.field == path.field && other.projection == path.projection && other.region_slot == path.region_slot,
-        FlowLoan.Join(left, right) => flow_has_origin(flow, left, path, exclusive) || flow_has_origin(flow, right, path, exclusive),
-        FlowLoan.Aggregate(_) => false,
+        FlowLoan.Place(other, other_exclusive, _, _) => other_exclusive == exclusive && other.opaque == path.opaque && other.root == path.root && other.region_slot == path.region_slot && flow_same_field_node(s, tree, other.field, path.field) && flow_same_projection(s, tree, other.projection, path.projection),
+        FlowLoan.Join(left, right) => flow_has_origin(s, tree, flow, left, path, exclusive) || flow_has_origin(s, tree, flow, right, path, exclusive),
+        FlowLoan.Aggregate(inner) => flow_has_origin(s, tree, flow, inner, path, exclusive),
         FlowLoan.Slot(_, _) => false,
     };
 }
 
-fn flow_slot_origins_within(flow: &Flow, index: usize, loan: usize, incoming: usize) -> bool {
+fn flow_slot_origins_within(s: Text, tree: &parser.Tree, flow: &Flow, index: usize, loan: usize, incoming: usize) -> bool {
     return match flow_entry_loan(&(*flow).loans, incoming) {
         FlowLoan.None => loan == 0,
-        FlowLoan.Place(_, _, _, _) => flow_origins_within(flow, loan, incoming),
-        FlowLoan.Aggregate(slots) => flow_slot_origins_within(flow, index, loan, slots),
-        FlowLoan.Slot(slot, value) => slot == index && flow_origins_within(flow, loan, value),
+        FlowLoan.Place(_, _, _, _) => flow_origins_within(s, tree, flow, loan, incoming),
+        FlowLoan.Aggregate(slots) => flow_slot_origins_within(s, tree, flow, index, loan, slots),
+        FlowLoan.Slot(slot, value) => slot == index && flow_origins_within(s, tree, flow, loan, value),
         FlowLoan.Join(left, right) => {
             match flow_entry_loan(&(*flow).loans, loan) {
-                FlowLoan.Join(a, b) => flow_slot_origins_within(flow, index, a, incoming) && flow_slot_origins_within(flow, index, b, incoming),
-                _ => flow_slot_origins_within(flow, index, loan, left) || flow_slot_origins_within(flow, index, loan, right),
+                FlowLoan.Join(a, b) => flow_slot_origins_within(s, tree, flow, index, a, incoming) && flow_slot_origins_within(s, tree, flow, index, b, incoming),
+                _ => flow_slot_origins_within(s, tree, flow, index, loan, left) || flow_slot_origins_within(s, tree, flow, index, loan, right),
             }
         },
     };
@@ -1754,7 +1785,7 @@ fn flow_loop_join(
             Option.Some(cell) => cell,
             Option.None => continue,
         };
-        if before.initialized != after.initialized || before.moved != after.moved || before.owner != after.owner || before.pending != after.pending || before.moved_fields != after.moved_fields || before.live_fields != after.live_fields {
+        if before.initialized != after.initialized || before.moved != after.moved || before.owner != after.owner || before.moved_fields != after.moved_fields || before.live_fields != after.live_fields {
             if (!before.moved && after.moved) || (before.owner && !after.owner) ||
                 ((after.moved_fields & before.moved_fields) != before.moved_fields) ||
                 ((before.live_fields & after.live_fields) != before.live_fields) {
@@ -1864,7 +1895,7 @@ fn flow_call_operand(
         return Result.Ok(value);
     }
     if value.loan == 0 {
-        return Result.Err(flow_token(s, tree, node, ProblemKind.Unsupported));
+        return Result.Ok(FlowValue { version: value.version, loan: 0, stop: value.stop });
     }
     const access = if expected_ref == PlaceReference.Mutable {
         FlowUse.Exclusive
@@ -2358,6 +2389,78 @@ fn flow_call(
     });
 }
 
+fn flow_param_loan(
+    s: Text,
+    tree: &parser.Tree,
+    name: usize,
+    ty: usize,
+    flow: &mut Flow,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    if !try flow_property(s, tree, ty, FlowProperty.Borrow, 0, state) {
+        return Result.Ok(0);
+    } else {}
+    return match state.shape(ty) {
+        Shape.Result(ok_ty, err_ty) => {
+            var success: usize = 0;
+            if try flow_property(s, tree, ok_ty, FlowProperty.Borrow, 0, state) {
+                success = try flow_loan(
+                    flow,
+                    FlowLoan.Place(
+                        FlowPath { root: FlowRoot.Input(name), field: NO_NODE, projection: NO_NODE, region_slot: NO_NODE, opaque: false },
+                        try flow_retains_exclusivity(s, tree, ok_ty, 0, state),
+                        0,
+                        NO_NODE,
+                    ),
+                );
+            } else {}
+            var failure: usize = 0;
+            if try flow_property(s, tree, err_ty, FlowProperty.Borrow, 0, state) {
+                failure = try flow_loan(
+                    flow,
+                    FlowLoan.Place(
+                        FlowPath { root: FlowRoot.Input(name), field: NO_NODE, projection: NO_NODE, region_slot: NO_NODE, opaque: false },
+                        try flow_retains_exclusivity(s, tree, err_ty, 0, state),
+                        0,
+                        NO_NODE,
+                    ),
+                );
+            } else {}
+            const ok_field = try flow_payload_loan(flow, success);
+            const err_field = try flow_payload_loan(flow, failure);
+            const ok = try flow_variant_loan(flow, FLOW_SUCCESS, ok_field);
+            const err = try flow_variant_loan(flow, FLOW_FAILURE, err_field);
+            flow_union(flow, ok, err)
+        },
+        Shape.Optional(inner_ty) => {
+            if try flow_property(s, tree, inner_ty, FlowProperty.Borrow, 0, state) {
+                const inner = try flow_loan(
+                    flow,
+                    FlowLoan.Place(
+                        FlowPath { root: FlowRoot.Input(name), field: NO_NODE, projection: NO_NODE, region_slot: NO_NODE, opaque: false },
+                        try flow_retains_exclusivity(s, tree, inner_ty, 0, state),
+                        0,
+                        NO_NODE,
+                    ),
+                );
+                const inner_field = try flow_payload_loan(flow, inner);
+                flow_variant_loan(flow, FLOW_SUCCESS, inner_field)
+            } else {
+                Result.Ok(0)
+            }
+        },
+        _ => flow_loan(
+            flow,
+            FlowLoan.Place(
+                FlowPath { root: FlowRoot.Input(name), field: NO_NODE, projection: NO_NODE, region_slot: NO_NODE, opaque: false },
+                try flow_retains_exclusivity(s, tree, ty, 0, state),
+                0,
+                NO_NODE,
+            ),
+        ),
+    };
+}
+
 fn flow_retains_exclusivity(
     s: Text,
     tree: &parser.Tree,
@@ -2632,7 +2735,6 @@ fn flow_expression(
                 } else {}
             }
             const current = try flow_exit(s, tree, frame.node - 1, false, version, cx, flow, state);
-            try flow_loop_join(s, tree, node, frame.node - 1, frame.entry, current, &*flow, &*state);
             try push_flow_entry(&mut (*flow).loop_exits, FlowEntry.LoopEdge(frame.node, FlowLoopEdge.Break(current)));
             Result.Ok(FlowValue { version: current, loan: 0, stop: FlowStop.Break })
         },
@@ -2746,7 +2848,7 @@ fn flow_member(
 ) -> Result<FlowValue, Problem> {
     const root = place_root(s, tree, node);
     const owner = flow_info(&*state, (*flow).floor, root, FlowFactKind.Typed);
-    if owner.binding != NO_NODE || node_kind(s, tree, root) == parser.Kind.Dereference || (node_kind(s, tree, root) == parser.Kind.Name && static_declaration(s, tree, root) != tree.len() - 1) {
+    if owner.binding != NO_NODE || node_kind(s, tree, root) == parser.Kind.Dereference || (node_kind(s, tree, root) == parser.Kind.Name && static_declaration(s, tree, root) != tree.len() - 1) || (owner.binding == NO_NODE && node_kind(s, tree, root) != parser.Kind.Name && place_reference(&*state, owner.ty) != PlaceReference.Value) {
         return flow_place(s, tree, node, node - 1, use_as, cx, version, flow, state);
     }
     if node_kind(s, tree, root) == parser.Kind.Name {
@@ -2754,6 +2856,10 @@ fn flow_member(
     }
     const holder = try flow_expression(s, tree, first, use_as, cx, version, flow, state);
     const ty = flow_info(&*state, (*flow).floor, first, FlowFactKind.Typed).ty;
+    const result_ty = flow_info(&*state, (*flow).floor, node, FlowFactKind.Typed).ty;
+    if !try flow_property(s, tree, result_ty, FlowProperty.Borrow, 0, state) {
+        return Result.Ok(FlowValue { version: holder.version, loan: 0, stop: holder.stop });
+    } else {}
     return Result.Ok(FlowValue {
         version: holder.version,
         loan: try flow_project_member(s, tree, node, ty, holder.loan, flow, &*state),
@@ -2778,7 +2884,22 @@ fn flow_index(
         return flow_place(s, tree, node, root, use_as, cx, version, flow, state);
     }
     const base = try flow_expression(s, tree, first, FlowUse.Read, cx, version, flow, state);
-    return flow_expression(s, tree, node - 1, FlowUse.Value, cx, base.version, flow, state);
+    if base.stop != FlowStop.None {
+        return Result.Ok(base);
+    } else {}
+    const temp = vectors.len::<Row>(&(*flow).temporary);
+    defer restore::<Row>(&mut (*flow).temporary, temp);
+    if base.loan != 0 {
+        try push_flow_number(&mut (*flow).temporary, base.loan);
+    } else {}
+    const idx = try flow_expression(s, tree, node - 1, FlowUse.Value, cx, base.version, flow, state);
+    const result_ty = flow_info(&*state, (*flow).floor, node, FlowFactKind.Typed).ty;
+    const loan = if idx.stop == FlowStop.None && base.loan != 0 && try flow_property(s, tree, result_ty, FlowProperty.Borrow, 0, state) {
+        base.loan
+    } else {
+        0
+    };
+    return Result.Ok(FlowValue { version: idx.version, loan, stop: idx.stop });
 }
 
 fn flow_try_expression(
