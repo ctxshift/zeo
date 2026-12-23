@@ -549,11 +549,11 @@ fn write_checked_operation(
             try add(buffer, "\tunsafe");
             try checked_column(buffer, body);
         },
-        CheckedOperation.Break(cleanup) => {
+        CheckedOperation.Break(_, cleanup) => {
             try add(buffer, "\tbreak");
             try write_checked_cleanup(buffer, cleanup);
         },
-        CheckedOperation.Continue(cleanup) => {
+        CheckedOperation.Continue(_, cleanup) => {
             try add(buffer, "\tcontinue");
             try write_checked_cleanup(buffer, cleanup);
         },

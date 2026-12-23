@@ -62,7 +62,6 @@ struct FlowContext {
     scope: usize,
     loop_scope: usize,
     outer_loop: usize,
-    loop_entry: usize,
     unsafe_block: bool,
     cleanup: usize,
     cleanup_scope: usize,
@@ -246,7 +245,6 @@ fn check_flow(
         scope: body,
         loop_scope: NO_NODE,
         outer_loop: NO_NODE,
-        loop_entry: 0,
         unsafe_block: false,
         cleanup: NO_NODE,
         cleanup_scope: NO_NODE,
@@ -1249,7 +1247,7 @@ fn flow_loop_pass(
     flow: &mut Flow,
     state: &mut State,
 ) -> Result<LoopResult, Problem> {
-    const first = first_child(s, tree, node);
+    const first = loop_header(s, tree, node);
     const body = node - 1;
     const bindings = vectors.len::<Row>(&(*flow).bindings);
     defer restore::<Row>(&mut (*flow).bindings, bindings);
@@ -1306,7 +1304,8 @@ fn flow_loop_pass(
         try flow_loop_join(s, tree, node, body, version, boundary.version, &*flow, &*state);
     }
     const exits = vectors.len::<Row>(&(*flow).loop_exits);
-    defer restore::<Row>(&mut (*flow).loop_exits, exits);
+    var retained = exits;
+    defer restore::<Row>(&mut (*flow).loop_exits, retained);
     const incoming = if counted {
         boundary.version
     } else {
@@ -1316,7 +1315,8 @@ fn flow_loop_pass(
     if counted {
         entry = try flow_bind(s, tree, body, first, true, 0, entry, flow, state);
     }
-    nested.loop_entry = entry;
+    const depth = try enter_loop(state, node, entry, Option.None());
+    defer restore::<LoopFrame>(&mut (*state).loops, depth);
     const checked = try flow_prefix_item(s, tree, body, nested, entry, flow, state);
     if checked.stop == FlowStop.Cutoff {
         return Result.Ok(LoopResult { entry, head: entry, exit: checked });
@@ -1325,7 +1325,7 @@ fn flow_loop_pass(
         try flow_loop_join(s, tree, node, body, boundary.version, checked.version, &*flow, &*state);
         try push_flow_entry(
             &mut (*flow).loop_exits,
-            FlowEntry.LoopEdge(FlowLoopEdge.Back(checked.version)),
+            FlowEntry.LoopEdge(node, FlowLoopEdge.Back(checked.version)),
         );
     }
     var joined = boundary;
@@ -1334,7 +1334,15 @@ fn flow_loop_pass(
         const row = *vectors.get::<Row>(&(*flow).loop_exits, index);
         const edge = match row.flow {
             Option.Some(value) => match value {
-                FlowEntry.LoopEdge(edge) => edge,
+                FlowEntry.LoopEdge(target, edge) => {
+                    // Retain transfers to an outer loop until its own join.
+                    if target != node {
+                        *vectors.get_mut::<Row>(&mut (*flow).loop_exits, retained) = row;
+                        retained += 1;
+                        continue;
+                    }
+                    edge
+                },
                 _ => return Result.Err(flow_token(s, tree, node, ProblemKind.Unsupported)),
             },
             Option.None => return Result.Err(flow_token(s, tree, node, ProblemKind.Unsupported)),
@@ -1998,18 +2006,20 @@ fn flow_expression(
             if cx.unreachable {
                 return Result.Ok(FlowValue { version, loan: 0, stop: FlowStop.Break });
             }
-            const current = try flow_exit(s, tree, cx.loop_scope, false, version, cx, flow, state);
-            try flow_loop_join(s, tree, node, cx.loop_scope, cx.loop_entry, current, &*flow, &*state);
-            try push_flow_entry(&mut (*flow).loop_exits, FlowEntry.LoopEdge(FlowLoopEdge.Break(current)));
+            const frame = try jump_frame(s, tree, node, &*state);
+            const current = try flow_exit(s, tree, frame.node - 1, false, version, cx, flow, state);
+            try flow_loop_join(s, tree, node, frame.node - 1, frame.entry, current, &*flow, &*state);
+            try push_flow_entry(&mut (*flow).loop_exits, FlowEntry.LoopEdge(frame.node, FlowLoopEdge.Break(current)));
             Result.Ok(FlowValue { version: current, loan: 0, stop: FlowStop.Break })
         },
         parser.Kind.Continue => {
             if cx.unreachable {
                 return Result.Ok(FlowValue { version, loan: 0, stop: FlowStop.Continue });
             }
-            const current = try flow_exit(s, tree, cx.loop_scope, false, version, cx, flow, state);
-            try flow_loop_join(s, tree, node, cx.loop_scope, cx.loop_entry, current, &*flow, &*state);
-            try push_flow_entry(&mut (*flow).loop_exits, FlowEntry.LoopEdge(FlowLoopEdge.Back(current)));
+            const frame = try jump_frame(s, tree, node, &*state);
+            const current = try flow_exit(s, tree, frame.node - 1, false, version, cx, flow, state);
+            try flow_loop_join(s, tree, node, frame.node - 1, frame.entry, current, &*flow, &*state);
+            try push_flow_entry(&mut (*flow).loop_exits, FlowEntry.LoopEdge(frame.node, FlowLoopEdge.Back(current)));
             Result.Ok(FlowValue { version: current, loan: 0, stop: FlowStop.Continue })
         },
         parser.Kind.Record => flow_sequence(

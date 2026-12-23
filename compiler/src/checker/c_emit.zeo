@@ -30,7 +30,7 @@ pub struct COutput<'a> {
 resource struct CWriter {
     text: strings.StringBuilder,
     next: usize,
-    loop_label: Option<usize>,
+    cleanup_copy: usize,
     fast_float: bool,
     strict_float: bool,
     test_sites: bool,
@@ -241,8 +241,7 @@ fn emit_checked_c(
     const wasm = output.wasm != WasmOutput.None;
     var w = CWriter {
         text: try strings.heap(heap, 0).map_err(storage),
-        next: 0,
-        loop_label: Option.None(),
+        next: 0, cleanup_copy: 0,
         fast_float: output.fast_float,
         strict_float: floating && !output.fast_float,
         test_sites: false,
@@ -250,8 +249,7 @@ fn emit_checked_c(
     defer strings.release(move w.text);
     var path = CWriter {
         text: try strings.heap(heap, 0).map_err(storage),
-        next: 0,
-        loop_label: Option.None(),
+        next: 0, cleanup_copy: 0,
         fast_float: false,
         strict_float: false,
         test_sites: false,
@@ -329,7 +327,7 @@ fn emit_checked_c(
         // The parent reads the plan before launching any test process.
         var plan = CWriter {
             text: try strings.heap(heap, 0).map_err(storage),
-            next: 0, loop_label: Option.None(), fast_float: false, strict_float: false, test_sites: false,
+            next: 0, cleanup_copy: 0, fast_float: false, strict_float: false, test_sites: false,
         };
         defer strings.release(move plan.text);
         try c_test_plan(&mut plan, input, tree, heap);

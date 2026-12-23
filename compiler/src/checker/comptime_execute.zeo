@@ -152,6 +152,9 @@ fn execute_block(
                 }
             },
             parser.Kind.While => {
+                if loop_header(s, tree, statement) != first {
+                    return Result.Err(at_anchor(s, tree, statement, ProblemKind.ComptimeEffect));
+                }
                 while try execute_condition(s, tree, first, state) {
                     match try execute_block(s, tree, owner, statement - 1, returns, state) {
                         EvalFlow.Next => {

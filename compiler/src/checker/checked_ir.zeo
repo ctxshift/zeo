@@ -149,7 +149,6 @@ struct Lowering {
     function: usize,
     function_body: usize,
     cleanup: Option<usize>,
-    loop_cleanup: Option<usize>,
 }
 
 fn capture_lowering(
@@ -170,7 +169,6 @@ fn capture_lowering(
         function: node,
         function_body: body,
         cleanup: Option.None(),
-        loop_cleanup: Option.None(),
     };
     match lower_function(s, tree, node, body, cx, returns, state) {
         Result.Ok => {
@@ -242,7 +240,7 @@ fn lower_parameters(s: Text, tree: &parser.Tree, declaration: usize, cx: Lowerin
 fn lower_law(s: Text, tree: &parser.Tree, declaration: usize, requires: usize, ensures: usize, facts: usize, rows: usize, state: &mut State) -> Result<void, Problem> {
     const cx = Lowering {
         facts, rows, returns: BOOL, function: declaration, function_body: declaration,
-        cleanup: Option.None(), loop_cleanup: Option.None(),
+        cleanup: Option.None(),
     };
     const parameters = try lower_parameters(s, tree, declaration, cx, state);
     const precondition = if requires == declaration {
@@ -366,16 +364,19 @@ fn lower_statement(
             CheckedOperation.Declare(first, value)
         },
         parser.Kind.Return => return lower_return(s, tree, node, cx, state),
-        parser.Kind.Break => CheckedOperation.Break(CheckedCleanup { head: cx.cleanup, stop: cx.loop_cleanup }),
-        parser.Kind.Continue => CheckedOperation.Continue(CheckedCleanup {
-            head: cx.cleanup,
-            stop: cx.loop_cleanup,
-        }),
+        parser.Kind.Break => {
+            const frame = try jump_frame(s, tree, node, &*state);
+            CheckedOperation.Break(tree.node(frame.node).span.start, CheckedCleanup { head: cx.cleanup, stop: frame.cleanup })
+        },
+        parser.Kind.Continue => {
+            const frame = try jump_frame(s, tree, node, &*state);
+            CheckedOperation.Continue(tree.node(frame.node).span.start, CheckedCleanup { head: cx.cleanup, stop: frame.cleanup })
+        },
         parser.Kind.While => {
-            const condition = try lower_expression(s, tree, first, cx, state);
-            var nested = cx;
-            nested.loop_cleanup = cx.cleanup;
-            const body = try lower_block(s, tree, node - 1, nested, VOID, state);
+            const condition = try lower_expression(s, tree, loop_header(s, tree, node), cx, state);
+            const depth = try enter_loop(state, node, 0, cx.cleanup);
+            defer restore::<LoopFrame>(&mut (*state).loops, depth);
+            const body = try lower_block(s, tree, node - 1, cx, VOID, state);
             CheckedOperation.While(condition, body)
         },
         parser.Kind.For => return lower_range(s, tree, node, cx, state),
@@ -383,6 +384,7 @@ fn lower_statement(
         parser.Kind.ExpressionStatement => CheckedOperation.Evaluate(try lower_expression(s, tree, first, cx, state)),
         parser.Kind.Tail => CheckedOperation.Tail(try lower_expression(s, tree, first, cx, state)),
         parser.Kind.If => return lower_if(s, tree, node, cx, VOID, state),
+        parser.Kind.Dispatch => return lower_match(s, tree, node, cx, VOID, state),
         parser.Kind.Match => return lower_match(s, tree, node, cx, VOID, state),
         _ => return Result.Err(at_node(s, tree, node, ProblemKind.LoweringUnsupported)),
     };
@@ -1073,7 +1075,7 @@ fn lower_range(
     cx: Lowering,
     state: &mut State,
 ) -> Result<usize, Problem> {
-    const binding = first_child(s, tree, node);
+    const binding = loop_header(s, tree, node);
     const start = next_child(s, tree, node, binding);
     const end = next_child(s, tree, node, start);
     const lower = try lower_expression(s, tree, start, cx, state);
@@ -1085,9 +1087,9 @@ fn lower_range(
     } else {
         RangeEnd.Exclusive
     };
-    var nested = cx;
-    nested.loop_cleanup = cx.cleanup;
-    const body = try lower_block(s, tree, node - 1, nested, VOID, state);
+    const depth = try enter_loop(state, node, 0, cx.cleanup);
+    defer restore::<LoopFrame>(&mut (*state).loops, depth);
+    const body = try lower_block(s, tree, node - 1, cx, VOID, state);
     const ty = flow_info(&*state, cx.facts, binding, FlowFactKind.Typed).ty;
     return checked_add(
         state,

@@ -907,8 +907,8 @@ fn statement(
         parser.Kind.Tail => expression(s, tree, cx, first, expected, state),
         parser.Kind.Return => return_value(s, tree, cx, node, state),
         parser.Kind.TailReturn => return_value(s, tree, cx, node, state),
-        parser.Kind.Break => loop_jump(s, tree, cx, node),
-        parser.Kind.Continue => loop_jump(s, tree, cx, node),
+        parser.Kind.Break => loop_jump(s, tree, cx, node, &*state),
+        parser.Kind.Continue => loop_jump(s, tree, cx, node, &*state),
         parser.Kind.For => for_loop(s, tree, cx, node, state),
         parser.Kind.Defer => {
             if declaration_keyword(node_text(s, tree, node), "errdefer") {
@@ -921,15 +921,16 @@ fn statement(
                 };
             }
             try flow_validate_defer(s, tree, first, false);
+            const depth = try enter_loop(state, node, 0, Option.None());
+            defer restore::<LoopFrame>(&mut (*state).loops, depth);
             try expression(s, tree, cx, first, END, state);
             Result.Ok(VOID)
         },
         parser.Kind.ExpressionStatement => { try expression(s, tree, cx, first, END, state); Result.Ok(VOID) },
         parser.Kind.While => {
-            if node_kind(s, tree, first) == parser.Kind.Name && core.bytes.starts_with(core.text.bytes(node_text(s, tree, first)), b"'") {
-                return Result.Err(at_node(s, tree, node, ProblemKind.Unsupported));
-            }
-            try expression(s, tree, cx, first, BOOL, state);
+            try expression(s, tree, cx, loop_header(s, tree, node), BOOL, state);
+            const depth = try enter_loop(state, node, 0, Option.None());
+            defer restore::<LoopFrame>(&mut (*state).loops, depth);
             try block(
                 s,
                 tree,
@@ -1257,15 +1258,54 @@ fn return_value(
     return Result.Ok(NEVER);
 }
 
-fn loop_jump(s: Text, tree: &parser.Tree, cx: Context, node: usize) -> Result<usize, Problem> {
-    if cx.in_loop && first_child(s, tree, node) == node {
-        return Result.Ok(NEVER);
+// The same lexical stack carries entry versions during flow checking
+// and the enclosing cleanup boundary during lowering.
+struct LoopFrame {
+    node: usize,
+    entry: usize,
+    cleanup: Option<usize>,
+}
+
+fn loop_header(s: Text, tree: &parser.Tree, node: usize) -> usize {
+    const first = first_child(s, tree, node);
+    if node_kind(s, tree, first) == parser.Kind.Name && core.bytes.starts_with(core.text.bytes(node_text(s, tree, first)), b"'") {
+        return next_child(s, tree, node, first);
     }
+    return first;
+}
+
+fn enter_loop(state: &mut State, node: usize, entry: usize, cleanup: Option<usize>) -> Result<usize, Problem> {
+    const depth = vectors.len::<LoopFrame>(&(*state).loops);
+    try push::<LoopFrame>(&mut (*state).loops, LoopFrame { node, entry, cleanup });
+    return Result.Ok(depth);
+}
+
+fn jump_frame(s: Text, tree: &parser.Tree, node: usize, state: &State) -> Result<LoopFrame, Problem> {
+    const label = first_child(s, tree, node);
+    var depth = vectors.len::<LoopFrame>(&(*state).loops);
+    while depth != 0 {
+        depth -= 1;
+        const frame = *vectors.get::<LoopFrame>(&(*state).loops, depth);
+        if node_kind(s, tree, frame.node) == parser.Kind.Defer {
+            return Result.Err(flow_token(s, tree, node, ProblemKind.FlowDeferredLoop));
+        }
+        const body = tree.node(frame.node - 1);
+        if node < body.first || node >= frame.node { continue; }
+        if label == node { return Result.Ok(frame); }
+        const name = first_child(s, tree, frame.node);
+        if name != loop_header(s, tree, frame.node) && same(node_text(s, tree, name), node_text(s, tree, label)) {
+            return Result.Ok(frame);
+        }
+    }
+    return Result.Err(at_node(s, tree, label, ProblemKind.UnknownLoopLabel));
+}
+
+fn loop_jump(s: Text, tree: &parser.Tree, cx: Context, node: usize, state: &State) -> Result<usize, Problem> {
     if !cx.in_loop {
         return Result.Err(flow_token(s, tree, node, ProblemKind.FlowDeferredLoop));
     }
-    const label = first_child(s, tree, node);
-    return Result.Err(at_node(s, tree, label, ProblemKind.UnknownLoopLabel));
+    _ = try jump_frame(s, tree, node, state);
+    return Result.Ok(NEVER);
 }
 
 fn for_loop(
@@ -1275,10 +1315,7 @@ fn for_loop(
     node: usize,
     state: &mut State,
 ) -> Result<usize, Problem> {
-    const binding = first_child(s, tree, node);
-    if core.bytes.starts_with(core.text.bytes(node_text(s, tree, binding)), b"'") {
-        return Result.Err(at_node(s, tree, node, ProblemKind.Unsupported));
-    }
+    const binding = loop_header(s, tree, node);
     const start = next_child(s, tree, node, binding);
     const end = next_child(s, tree, node, start);
     const left_untyped = node_kind(s, tree, start) == parser.Kind.Literal;
@@ -1318,6 +1355,8 @@ fn for_loop(
             mutable: false,
         },
     );
+    const depth = try enter_loop(state, node, 0, Option.None());
+    defer restore::<LoopFrame>(&mut (*state).loops, depth);
     try block(
         s,
         tree,

@@ -88,33 +88,25 @@ fn c_statement(
                 },
             };
             try w.ids("if (!zv@) break;\n", value, 0, 0, 0);
-            const label = w.fresh();
-            const previous = (*w).loop_label;
-            (*w).loop_label = Option.Some(label);
+            const label = node.span.start;
             _ = try c_statement(w, input, tree, state, body, Option.None());
-            (*w).loop_label = previous;
-            try w.ids("zn@: ;\n}\nzb@: ;\n", label, label, 0, 0);
+            const copy = (*w).cleanup_copy;
+            try w.ids("zn@_@: ;\n}\nzb@_@: ;\n", label, copy, label, copy);
             return Result.Ok(true);
         },
-        CheckedOperation.ForRange(binding, lower, upper, body, end) => return c_range(w, input, tree, state, node.ty, binding, lower, upper, body, end),
+        CheckedOperation.ForRange(binding, lower, upper, body, end) => return c_range(w, input, tree, state, node.span.start, node.ty, binding, lower, upper, body, end),
         CheckedOperation.Unsafe(body) => return c_statement(w, input, tree, state, body, destination),
         CheckedOperation.Defer(_) => return Result.Ok(true),
-        CheckedOperation.Break(cleanup) => {
+        CheckedOperation.Break(label, cleanup) => {
             try c_cleanups(w, input, tree, state, cleanup, FlowOutcome.Normal, Option.None());
-            const label = match (*w).loop_label {
-                Option.Some(target) => target,
-                Option.None => return Result.Err(checked_invariant()),
-            };
-            try w.ids("goto zb@;\n", label, 0, 0, 0);
+            const copy = (*w).cleanup_copy;
+            try w.ids("goto zb@_@;\n", label, copy, 0, 0);
             return Result.Ok(false);
         },
-        CheckedOperation.Continue(cleanup) => {
+        CheckedOperation.Continue(label, cleanup) => {
             try c_cleanups(w, input, tree, state, cleanup, FlowOutcome.Normal, Option.None());
-            const label = match (*w).loop_label {
-                Option.Some(target) => target,
-                Option.None => return Result.Err(checked_invariant()),
-            };
-            try w.ids("goto zn@;\n", label, 0, 0, 0);
+            const copy = (*w).cleanup_copy;
+            try w.ids("goto zn@_@;\n", label, copy, 0, 0);
             return Result.Ok(false);
         },
         CheckedOperation.Evaluate(value) => {
@@ -163,12 +155,17 @@ fn c_cleanups(
     outcome: FlowOutcome,
     result: Option<(usize, usize)>,
 ) -> Result<void, Problem> {
+    // A deferred block can be emitted at several exits in one C function.
+    const previous = (*w).cleanup_copy;
+    defer { (*w).cleanup_copy = previous; }
     var cursor = c_optional(cleanup.head);
     const stop = c_optional(cleanup.stop);
     while cursor != stop {
         const node = try c_node(input, tree, state, cursor);
         match node.operation {
             CheckedOperation.Cleanup(action, parent, condition) => {
+                const copy = w.fresh();
+                (*w).cleanup_copy = copy;
                 match condition {
                     CleanupCondition.Always => _ = try c_expression(w, input, tree, state, action),
                     CleanupCondition.OnError => match outcome {
@@ -203,6 +200,7 @@ fn c_range(
     input: CheckInput,
     tree: &parser.Tree,
     state: &State,
+    label: usize,
     ty: usize,
     binding: usize,
     lower: usize,
@@ -218,7 +216,6 @@ fn c_range(
         Option.Some(temporary) => temporary,
         Option.None => return Result.Ok(false),
     };
-    const label = w.fresh();
     const integer = try c_integer(input, tree, state, ty);
     const inclusive = match end {
         RangeEnd.Inclusive => true,
@@ -250,11 +247,9 @@ fn c_range(
         try w.ids("zv@", last, 0, 0, 0);
     }
     try w.put(") break;\n");
-    const previous = (*w).loop_label;
-    (*w).loop_label = Option.Some(label);
     _ = try c_statement(w, input, tree, state, body, Option.None());
-    (*w).loop_label = previous;
-    try w.ids("zn@: ;\n", label, 0, 0, 0);
+    const copy = (*w).cleanup_copy;
+    try w.ids("zn@_@: ;\n", label, copy, 0, 0);
     if inclusive {
         if integer.width > 64 {
             try w.ids("if (zeo_wide_unsigned_compare(zl@, zv@) == 0) break;\n", binding, last, 0, 0);
@@ -273,7 +268,7 @@ fn c_range(
     } else {
         try w.ids("++zl@;\n", binding, 0, 0, 0);
     }
-    try w.ids("}\n}\nzb@: ;\n", label, 0, 0, 0);
+    try w.ids("}\n}\nzb@_@: ;\n", label, copy, 0, 0);
     return Result.Ok(true);
 }
 

@@ -1161,8 +1161,8 @@ enum CheckedOperation {
     While(usize, usize),
     ForRange(usize, usize, usize, usize, RangeEnd),
     Unsafe(usize),
-    Break(CheckedCleanup),
-    Continue(CheckedCleanup),
+    Break(usize, CheckedCleanup),
+    Continue(usize, CheckedCleanup),
     // A defer site is a verification barrier even if it has no runtime exit.
     Defer(usize),
     Cleanup(usize, Option<usize>, CleanupCondition),
@@ -1312,7 +1312,7 @@ enum FlowEntry {
     Change(FlowChange),
     Loan(FlowLoan),
     Deferred(FlowDefer),
-    LoopEdge(FlowLoopEdge),
+    LoopEdge(usize, FlowLoopEdge),
     Number(usize),
     Evidence(PackageEvidence),
     CheckedNode(CheckedNode),
@@ -1355,6 +1355,7 @@ derive(Eq) enum ComptimeConditionPhase {
 resource struct State<'a> {
     program: Option<&'a resolver.Program>,
     headers: HeaderBindings,
+    loops: vectors.Vec<LoopFrame>,
     flow_facts: vectors.Vec<Row>,
     record_flow: bool,
     lower: bool,
@@ -1444,6 +1445,8 @@ fn state<'a>(
     errdefer vectors.release::<Binding>(move locals);
     var substitutions = try vectors.heap::<Substitution>(heap, 0).map_err(storage);
     errdefer vectors.release::<Substitution>(move substitutions);
+    var loops = try vectors.heap::<LoopFrame>(heap, 0).map_err(storage);
+    errdefer vectors.release::<LoopFrame>(move loops);
     var flow_facts = try vectors.heap::<Row>(heap, 0).map_err(storage);
     errdefer vectors.release::<Row>(move flow_facts);
     var rows = try vectors.heap::<Row>(heap, 0).map_err(storage);
@@ -1457,6 +1460,7 @@ fn state<'a>(
     return Result.Ok(State {
         program,
         headers: move headers,
+        loops: move loops,
         flow_facts: move flow_facts,
         record_flow: false,
         lower: false,
@@ -1500,6 +1504,7 @@ fn release(state: State) -> void {
     release_checked_program(move state.checked);
     release_header_bindings(move state.headers);
     vectors.release::<Row>(move state.evidence);
+    vectors.release::<LoopFrame>(move state.loops);
     vectors.release::<Row>(move state.flow_facts);
     release_inputs(move state.inputs);
     vectors.release::<Row>(move state.folds);
