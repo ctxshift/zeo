@@ -198,7 +198,7 @@ pub fn resolve_check_directory<'a>(path: Text, format: diagnostic.Format, heap: 
     errdefer release_text_pool(move pool);
     var graph = try packages(heap);
     errdefer release_packages(move graph);
-    var state = try modules(heap, Option.Some(format), Option.None());
+    var state = try modules(heap, Option.Some(format));
     errdefer release_modules(move state);
     var selected = try vectors.heap::<Target>(heap, 0).map_err(storage);
     errdefer vectors.release::<Target>(move selected);
@@ -355,17 +355,19 @@ fn resolve_graph<'a>(
             return Result.Err(Error.Lock);
         }
     }
-    var state = try modules(heap, diagnostics, overlays);
+    var state = try modules(heap, diagnostics);
     errdefer release_modules(move state);
+    try copy_overlays(&mut state.overlays, overlays);
     var selected = try vectors.heap::<Target>(heap, 0).map_err(storage);
     errdefer vectors.release::<Target>(move selected);
     try resolve_targets(request, visibility, &graph, &mut pool, heap, &mut state, &mut selected);
+    const mode = request.mode;
     return Result.Ok(Program {
         pool: move pool,
         graph: move graph,
         modules: move state,
         selected: move selected,
-        mode: request.mode,
+        mode,
     });
 }
 

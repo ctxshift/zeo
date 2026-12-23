@@ -35,6 +35,21 @@ fn intrinsic_family(family: Text) -> bool {
     return same(family, "intrinsic") || same(family, "core") || same(family, "std");
 }
 
+fn import_binding_name(family: Text) -> Text {
+    const fbytes = core.text.bytes(family);
+    const flen = length(family);
+    var last = flen;
+    for i in 0..flen {
+        if fbytes[i] == b'.' {
+            last = i;
+        } else {}
+    }
+    if last < flen {
+        return fragment(family, last + 1, flen);
+    } else {}
+    return family;
+}
+
 fn imported_module<'a>(s: Text<'a>, tree: &parser.Tree, head: usize, prefix: Text) -> Option<Text<'a>> {
     const root = tree.len() - 1;
     var node = first_child(s, tree, root);
@@ -44,12 +59,7 @@ fn imported_module<'a>(s: Text<'a>, tree: &parser.Tree, head: usize, prefix: Tex
             const alias = next_child(s, tree, node, module);
             const family = node_text(s, tree, module);
             const name = if alias == node {
-                const dot = path_dot(family);
-                if dot < length(family) && same(fragment(family, 0, dot), "intrinsic") {
-                    fragment(family, dot + 1, length(family))
-                } else {
-                    family
-                }
+                import_binding_name(family)
             } else {
                 node_text(s, tree, alias)
             };

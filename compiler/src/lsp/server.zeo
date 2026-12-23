@@ -82,7 +82,12 @@ pub fn run(heap: &HeapAllocator, count: usize, first: usize) -> i32 {
 
 fn serve(heap: &HeapAllocator, count: usize, first: usize) -> Result<i32, Failure> {
     var state = try server(heap);
-    defer release_server(move state);
+    const result = serve_inner(heap, count, first, &mut state);
+    release_server(move state);
+    return result;
+}
+
+fn serve_inner(heap: &HeapAllocator, count: usize, first: usize, state: &mut Server) -> Result<i32, Failure> {
     var arg_data = try core.mem.allocate_heap(heap, 4096, 0).map_err(storage);
     defer core.mem.release(move arg_data);
     var value_data = try core.mem.allocate_heap(heap, 4096, 0).map_err(storage);
@@ -92,26 +97,28 @@ fn serve(heap: &HeapAllocator, count: usize, first: usize) -> Result<i32, Failur
         const flag = try argument(arg, &mut arg_data);
         if equal(flag, "--version") && count == first + 1 {
             return Result.Ok(build_identity.print_version("zeo-lsp"));
-        }
+        } else {}
         if equal(flag, "--build-info") && count == first + 1 {
             return Result.Ok(build_identity.print_info(heap, "zeo-lsp"));
-        }
+        } else {}
         const value = try argument(arg + 1, &mut value_data);
         if equal(flag, "--mode") {
-            state.mode = if equal(value, "law") { resolver.Mode.Law }
+            (*state).mode = if equal(value, "law") { resolver.Mode.Law }
                 else if equal(value, "test") { resolver.Mode.Test }
                 else if equal(value, "build") { resolver.Mode.Build }
                 else { return Result.Err(Failure.Invalid); };
         } else if equal(flag, "--target") {
-            state.target = try store_text(&mut state.settings, value);
+            const target = try store_text(&mut (*state).settings, value);
+            (*state).target = target;
         } else if equal(flag, "--package-cache") {
-            state.cache = try store_text(&mut state.settings, value);
+            const cache = try store_text(&mut (*state).settings, value);
+            (*state).cache = cache;
         } else {
             return Result.Err(Failure.Invalid);
         }
         arg += 2;
     }
-    return event_loop(heap, &mut state);
+    return event_loop(heap, &mut *state);
 }
 
 fn argument<'a>(index: usize, data: &'a mut Buffer) -> Result<Text<'a>, Failure> {

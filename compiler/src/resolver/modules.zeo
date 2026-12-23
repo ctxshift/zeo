@@ -44,9 +44,9 @@ resource struct Modules<'a> {
     missing_modules: vectors.Vec<MissingModule>,
 }
 
-fn modules<'a>(heap: &'a HeapAllocator, diagnostics: Option<diagnostic.Format>, source_overlays: Option<&Overlays>) -> Result<Modules<'a>, Error> {
-    const overlays = try clone_overlays(heap, source_overlays);
-    errdefer release_overlays(move overlays);
+fn modules<'a>(heap: &'a HeapAllocator, diagnostics: Option<diagnostic.Format>) -> Result<Modules<'a>, Error> {
+    const empty_overlays = try overlays(heap);
+    errdefer release_overlays(move empty_overlays);
     var texts = try text_pool(heap);
     errdefer release_text_pool(move texts);
     var modules = try vectors.heap::<Module>(heap, 0).map_err(storage);
@@ -68,7 +68,7 @@ fn modules<'a>(heap: &'a HeapAllocator, diagnostics: Option<diagnostic.Format>, 
     const missing_modules = try vectors.heap::<MissingModule>(heap, 0).map_err(storage);
     return Result.Ok(Modules {
         diagnostics,
-        overlays: move overlays,
+        overlays: move empty_overlays,
         texts: move texts,
         modules: move modules,
         files: move files,

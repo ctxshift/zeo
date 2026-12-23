@@ -149,6 +149,8 @@ fn wasi_record_selection(heap: &HeapAllocator, receipt: Text, tools: [Text; 5], 
     try wasi_append(&mut text, ",\"sysroot\":");
     try wasi_quote_sysroot_path(heap, &mut text, sysroot);
     try wasi_append(&mut text, ",\"sysroot_files\":[");
+    var digest_scratch = try strings.heap(heap, 0).map_err(wasi_storage);
+    defer strings.release(move digest_scratch);
     const names = ["crt1-command.o", "libc.a"];
     for index in 0..2 {
         const file = try native_join::<comptime 3>(&mut scratch, [sysroot, "/lib/wasm32-wasip3/", names[index]]).map_err(wasi_native);
@@ -156,7 +158,7 @@ fn wasi_record_selection(heap: &HeapAllocator, receipt: Text, tools: [Text; 5], 
         try wasi_append(&mut text, if index == 0 { "{\"path\":" } else { ",{\"path\":" });
         try wasi_quote_sysroot_path(heap, &mut text, path);
         try wasi_append(&mut text, ",\"sha256\":");
-        try wasi_append_digest(heap, &mut text, path, &mut scratch);
+        try wasi_append_digest(heap, &mut text, path, &mut digest_scratch);
         try wasi_append(&mut text, "}");
     }
     try wasi_append(&mut text, "]}\n");

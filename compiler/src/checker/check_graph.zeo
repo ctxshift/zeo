@@ -443,7 +443,8 @@ fn graph_candidate(cx: CheckInput, tree: &parser.Tree, target: usize, candidates
     try push::<usize>(candidates, target);
     var index = count;
     while index > pos {
-        *vectors.get_mut::<usize>(candidates, index) = *vectors.get::<usize>(&*candidates, index - 1);
+        const prev = *vectors.get::<usize>(&*candidates, index - 1);
+        *vectors.get_mut::<usize>(candidates, index) = prev;
         index -= 1;
     }
     *vectors.get_mut::<usize>(candidates, pos) = target;
@@ -735,7 +736,8 @@ fn graph_store_extra(
     const item = GraphExtraModule { id, path };
     try push::<GraphExtraModule>(modules, item);
     while tail > pos {
-        *vectors.get_mut::<GraphExtraModule>(modules, tail) = *vectors.get::<GraphExtraModule>(&*modules, tail - 1);
+        const prev = *vectors.get::<GraphExtraModule>(&*modules, tail - 1);
+        *vectors.get_mut::<GraphExtraModule>(modules, tail) = prev;
         tail -= 1;
     }
     *vectors.get_mut::<GraphExtraModule>(modules, pos) = item;

@@ -122,8 +122,8 @@ fn native_test_execute(
     try strings.append_usize(&mut *command, index).map_err(native_test_format_error);
     try strings.append(&mut *command, "\0").map_err(native_alloc);
     const args = core.text.bytes(try strings.view(&*command).map_err(native_text));
-    const out = core.mem.slice_mut(stdout);
-    const err = core.mem.slice_mut(stderr);
+    const out = core.mem.slice_mut(&mut *stdout);
+    const err = core.mem.slice_mut(&mut *stderr);
     const outcome: NativeTestOutcome;
     // SAFETY: The adapter drains both streams synchronously and bounds writes to the supplied slices.
     unsafe {

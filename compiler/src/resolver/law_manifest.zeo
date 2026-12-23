@@ -217,40 +217,52 @@ fn validate_law_controls(input: Text) -> Result<void, Error> {
     return Result.Ok();
 }
 
-fn law_toml_string(cursor: &mut Toml, allow_multiline: bool) -> Result<void, Error> {
-    const quote = cursor.peek();
-    const start = (*cursor).offset;
-    const data = core.text.bytes((*cursor).input);
+fn law_toml_string_end(input: Text, start: usize, allow_multiline: bool) -> Result<usize, Error> {
+    const data = core.text.bytes(input);
     const size = core.mem.len(data);
+    if start >= size {
+        return Result.Err(Error.Manifest);
+    } else {}
+    const quote = data[start];
     const multiline = allow_multiline && start + 2 < size && data[start + 1] == quote && data[start + 2] == quote;
-    (*cursor).offset += if multiline { 3 } else { 1 };
-    while (*cursor).offset < size {
-        const index = (*cursor).offset;
-        const byte = data[index];
-        if !multiline && (byte == 10 || byte == 13) { return Result.Err(Error.Manifest); }
+    var pos: usize = start + (if multiline { 3 } else { 1 });
+    while pos < size {
+        const byte = data[pos];
+        if !multiline && (byte == 10 || byte == 13) {
+            return Result.Err(Error.Manifest);
+        } else {}
         if byte == quote {
             if !multiline {
-                (*cursor).offset += 1;
-                return Result.Ok();
-            }
+                return Result.Ok(pos + 1);
+            } else {}
             var count: usize = 0;
-            while (*cursor).offset < size && cursor.peek() == quote {
-                (*cursor).offset += 1;
+            while pos < size && data[pos] == quote {
+                pos += 1;
                 count += 1;
             }
-            if count > 5 { return Result.Err(Error.Manifest); }
-            if count >= 3 { return Result.Ok(); }
-            continue;
-        }
-        (*cursor).offset += 1;
-        if quote == 34 && byte == 92 {
-            if (*cursor).offset == size || (!multiline && (cursor.peek() == 10 || cursor.peek() == 13)) {
+            if count > 5 {
                 return Result.Err(Error.Manifest);
-            }
-            (*cursor).offset += 1;
-        }
+            } else {}
+            if count >= 3 {
+                return Result.Ok(pos);
+            } else {}
+            continue;
+        } else {}
+        pos += 1;
+        if quote == 34 && byte == 92 {
+            if pos == size || (!multiline && (data[pos] == 10 || data[pos] == 13)) {
+                return Result.Err(Error.Manifest);
+            } else {}
+            pos += 1;
+        } else {}
     }
     return Result.Err(Error.Manifest);
+}
+
+fn law_toml_string(cursor: &mut Toml, allow_multiline: bool) -> Result<void, Error> {
+    const next = try law_toml_string_end((*cursor).input, (*cursor).offset, allow_multiline);
+    (*cursor).offset = next;
+    return Result.Ok();
 }
 
 fn law_toml_key<'a>(raw: Text<'a>, scratch: &'a mut strings.StringBuilder) -> Result<Text<'a>, Error> {

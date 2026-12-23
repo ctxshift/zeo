@@ -61,18 +61,16 @@ fn overlay_text<'a>(overlays: Option<&'a Overlays>, path: Text) -> Option<Text<'
     return Option.None();
 }
 
-fn clone_overlays<'a>(heap: &'a HeapAllocator, source: Option<&Overlays>) -> Result<Overlays<'a>, Error> {
-    var copy = try overlays(heap);
-    errdefer release_overlays(move copy);
+fn copy_overlays(dest: &mut Overlays, source: Option<&Overlays>) -> Result<void, Error> {
     const files = match source {
         Option.Some(value) => value,
-        Option.None => return Result.Ok(move copy),
+        Option.None => return Result.Ok(),
     };
     for index in 0..vectors.len::<Overlay>(&(*files).files) {
         const entry = *vectors.get::<Overlay>(&(*files).files, index);
-        try overlay_add(&mut copy, get(&(*files).texts, entry.path), get(&(*files).texts, entry.text));
+        try overlay_add(dest, get(&(*files).texts, entry.path), get(&(*files).texts, entry.text));
     }
-    return Result.Ok(move copy);
+    return Result.Ok();
 }
 
 fn add_overlay_names(

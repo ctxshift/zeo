@@ -67,7 +67,7 @@ fn verification_write<comptime N: usize>(out: &mut strings.StringBuilder, parts:
 fn verification_json_error(_: json.Error) -> Error { return Error.Manifest; }
 
 fn verification_quote(out: &mut strings.StringBuilder, buffer: &mut Buffer, text: Text) -> Result<void, Error> {
-    var writer = json.buffer(core.mem.slice_mut(buffer));
+    var writer = json.buffer(core.mem.slice_mut(&mut *buffer));
     try writer.write_string(text).map_err(verification_json_error);
     return strings.append(out, try writer.finish().map_err(verification_json_error)).map_err(storage);
 }
