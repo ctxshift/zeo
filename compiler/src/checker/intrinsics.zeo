@@ -85,6 +85,10 @@ fn bootstrap_call(
         BootstrapIntrinsic.TextEquals
     } else if same(path, "text.is_ascii") {
         BootstrapIntrinsic.TextAscii
+    } else if same(path, "text.parse_i64") {
+        BootstrapIntrinsic.ParseI64
+    } else if same(path, "text.parse_u64") {
+        BootstrapIntrinsic.ParseU64
     } else if same(path, "text.find") {
         BootstrapIntrinsic.TextFind
     } else if same(path, "text.find_byte") {
@@ -171,6 +175,8 @@ fn bootstrap_call(
         BootstrapIntrinsic.Bytes => 1,
         BootstrapIntrinsic.ValidateText => 1,
         BootstrapIntrinsic.TextLength => 1,
+        BootstrapIntrinsic.ParseI64 => 1,
+        BootstrapIntrinsic.ParseU64 => 1,
         BootstrapIntrinsic.TextAscii => 1,
         BootstrapIntrinsic.Length => 1,
         BootstrapIntrinsic.Subslice => 3,
@@ -228,6 +234,16 @@ fn bootstrap_call(
             BOOL
         },
         BootstrapIntrinsic.TextAscii => { try expression(s, tree, cx, first, text, state); BOOL },
+        BootstrapIntrinsic.ParseI64 => {
+            try expression(s, tree, cx, first, text, state);
+            const parsed = try state.intern(Shape.Integer(true, 64));
+            try state.intern(Shape.Optional(parsed))
+        },
+        BootstrapIntrinsic.ParseU64 => {
+            try expression(s, tree, cx, first, text, state);
+            const parsed = try state.intern(Shape.Integer(false, 64));
+            try state.intern(Shape.Optional(parsed))
+        },
         BootstrapIntrinsic.TextFind => {
             try expression(s, tree, cx, first, text, state);
             try expression(s, tree, cx, second, text, state);

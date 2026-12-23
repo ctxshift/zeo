@@ -1037,6 +1037,8 @@ derive(Eq) enum BootstrapIntrinsic {
     TextCompare,
     TextEquals,
     TextAscii,
+    ParseI64,
+    ParseU64,
     TextFind,
     TextFindByte,
     BytesCompare,

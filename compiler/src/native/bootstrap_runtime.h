@@ -226,6 +226,30 @@ static inline bool zdev_ascii(zeo_slice text) {
     return true;
 }
 
+static inline bool zdev_decimal(zeo_slice text, uintptr_t start, uint64_t limit, uint64_t *out) {
+    if (start >= text.length) return false;
+    uint64_t value = 0;
+    for (uintptr_t i = start; i < text.length; ++i) {
+        unsigned digit = (unsigned)text.data[i] - '0';
+        if (digit > 9 || value > (limit - digit) / 10) return false;
+        value = value * 10 + digit;
+    }
+    *out = value;
+    return true;
+}
+
+static inline bool zdev_parse_u64(zeo_slice text, uint64_t *out) {
+    return zdev_decimal(text, 0, UINT64_MAX, out);
+}
+
+static inline bool zdev_parse_i64(zeo_slice text, int64_t *out) {
+    bool negative = text.length && text.data[0] == '-';
+    uint64_t magnitude;
+    if (!zdev_decimal(text, negative, (uint64_t)INT64_MAX + negative, &magnitude)) return false;
+    *out = magnitude > INT64_MAX ? INT64_MIN : negative ? -(int64_t)magnitude : (int64_t)magnitude;
+    return true;
+}
+
 static inline bool zdev_find(zeo_slice text, zeo_slice needle, uintptr_t *offset) {
     if (needle.length > text.length) return false;
     if (needle.length == 0) {

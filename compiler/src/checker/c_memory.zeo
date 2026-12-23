@@ -17,6 +17,16 @@ fn c_intrinsic(
     const b = a + 1;
     const c = a + 2;
     match op {
+        BootstrapIntrinsic.ParseI64 => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = zdev_parse_i64(zv@, &zv@.payload.v1.f0);\n", result, a, result, 0);
+            return Result.Ok(CExpression.Value(result));
+        },
+        BootstrapIntrinsic.ParseU64 => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = zdev_parse_u64(zv@, &zv@.payload.v1.f0);\n", result, a, result, 0);
+            return Result.Ok(CExpression.Value(result));
+        },
         BootstrapIntrinsic.TextFind => {
             const found = try c_zero(w, input, tree, state, node.ty);
             try w.ids("zv@.tag = zdev_find(zv@, zv@, &zv@.payload.v1.f0);\n", found, a, b, found);
