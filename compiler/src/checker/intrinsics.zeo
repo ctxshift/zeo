@@ -715,7 +715,7 @@ fn type_permitted(
         Shape.Ordering => Result.Ok(true),
         Shape.NetError => Result.Ok(true),
         Shape.Interior(kind) => Result.Ok(!shared || kind.is_atomic()),
-        Shape.SendRawPtr => Result.Ok(!shared),
+        Shape.SendRawPtr => Result.Ok(true),
         Shape.Net(_) => Result.Ok(!shared),
         Shape.Sync(kind) => match kind {
             SyncKind.Mutex => Result.Ok(true),

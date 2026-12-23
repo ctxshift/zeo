@@ -311,3 +311,306 @@ fn decimal_at_most(text: Text, coefficient: Text, power: i64) -> Result<bool, Pr
 fn decimal_separator(bytes: Slice, index: usize, size: usize) -> bool {
     return bytes[index] == b'_' && index > 0 && index + 1 < size && decimal_digit(bytes[index - 1]) && decimal_digit(bytes[index + 1]);
 }
+
+fn integer_digit_value(byte: u8, radix: u128) -> Option<u128> {
+    if byte >= b'0' && byte <= b'9' {
+        const d = core.num.assert_exact(u128, byte - b'0');
+        return if d < radix { Option.Some(d) } else { Option.None() };
+    }
+    if radix == 16 && byte >= b'a' && byte <= b'f' {
+        return Option.Some(core.num.assert_exact(u128, byte - b'a' + 10));
+    }
+    if radix == 16 && byte >= b'A' && byte <= b'F' {
+        return Option.Some(core.num.assert_exact(u128, byte - b'A' + 10));
+    }
+    return Option.None();
+}
+
+fn parse_wrapping_u128(text: Text) -> Option<u128> {
+    const bytes = core.text.bytes(text);
+    const size = length(text);
+    if size == 0 { return Option.None(); }
+    var radix: u128 = 10;
+    var index: usize = 0;
+    if size >= 2 && bytes[0] == b'0' {
+        if bytes[1] == b'x' { radix = 16; index = 2; }
+        else if bytes[1] == b'o' { radix = 8; index = 2; }
+        else if bytes[1] == b'b' { radix = 2; index = 2; }
+        else {}
+    }
+    var value: u128 = 0;
+    var digits: usize = 0;
+    while index < size {
+        const b = bytes[index];
+        if b == b'_' {
+            index += 1;
+            continue;
+        }
+        const digit = match integer_digit_value(b, radix) {
+            Option.Some(d) => d,
+            Option.None => return Option.None(),
+        };
+        value = core.num.wrapping_add(core.num.wrapping_mul(value, radix), digit);
+        digits += 1;
+        index += 1;
+    }
+    if digits == 0 { return Option.None(); }
+    return Option.Some(value);
+}
+
+fn decimal_fill(
+    text: Text,
+    digits: &mut [u8; FLOAT_DECIMAL_DIGITS],
+) -> (usize, usize, bool, bool) {
+    const bytes = core.text.bytes(text);
+    const size = length(text);
+    var integral: i64 = 0;
+    var end: usize = 0;
+    var dot = false;
+    while end < size && bytes[end] != b'e' && bytes[end] != b'E' {
+        if bytes[end] == b'.' {
+            dot = true;
+        } else if !dot && decimal_digit(bytes[end]) {
+            integral += 1;
+        } else {}
+        end += 1;
+    }
+    const exponent = if end < size {
+        decimal_exponent(bytes, end + 1, size)
+    } else {
+        0
+    };
+    var position = core.num.assert_exact(i64, FLOAT_WHOLE_DIGITS) - integral - exponent;
+    var whole_start = FLOAT_WHOLE_DIGITS;
+    var fraction_end = FLOAT_WHOLE_DIGITS;
+    var trailing = false;
+    var huge = false;
+    for index in 0..end {
+        const digit = bytes[index];
+        if decimal_digit(digit) {
+            if digit != b'0' {
+                if position < 0 {
+                    huge = true;
+                } else if position < core.num.assert_exact(i64, FLOAT_DECIMAL_DIGITS) {
+                    const place = core.num.assert_exact(usize, position);
+                    (*digits)[place] = digit - b'0';
+                    if place < whole_start { whole_start = place; }
+                    if place >= FLOAT_WHOLE_DIGITS { fraction_end = place + 1; }
+                } else {
+                    trailing = true;
+                }
+            }
+            position += 1;
+        }
+    }
+    return (whole_start, fraction_end, trailing, huge);
+}
+
+fn convert_decimal_to_integer(
+    text: Text,
+    negative: bool,
+    mode: ConversionMode,
+    state: &State,
+    destination: usize,
+) -> CheckedIntegerConversion {
+    var digits: [u8; FLOAT_DECIMAL_DIGITS] = [0; FLOAT_DECIMAL_DIGITS];
+    const info = decimal_fill(number_magnitude(text), &mut digits);
+    var whole_start = info.0;
+    const fraction_end = info.1;
+    const trailing = info.2;
+    const huge = info.3;
+    const has_frac = fraction_end > FLOAT_WHOLE_DIGITS || trailing;
+    const exact = !mode.is_round();
+    if huge {
+        return CheckedIntegerConversion { value: folded_integer(0, false), failed: true };
+    }
+    var whole: [u8; 1024] = [0; 1024];
+    var count: usize = 0;
+    while whole_start < FLOAT_WHOLE_DIGITS {
+        var carry: u8 = 0;
+        for place in whole_start..FLOAT_WHOLE_DIGITS {
+            const d = digits[place] + 10 * carry;
+            digits[place] = d / 2;
+            carry = d % 2;
+        }
+        whole[count] = carry;
+        count += 1;
+        if digits[whole_start] == 0 { whole_start += 1; }
+    }
+    if count > 128 {
+        return CheckedIntegerConversion { value: folded_integer(0, false), failed: true };
+    }
+    var magnitude: u128 = 0;
+    var bit_index = count;
+    while bit_index > 0 {
+        bit_index -= 1;
+        magnitude = (magnitude << 1) | core.num.assert_exact(u128, whole[bit_index]);
+    }
+    var increment = false;
+    if has_frac {
+        if mode == ConversionMode.RoundTowardPositive {
+            increment = !negative;
+        } else if mode == ConversionMode.RoundTowardNegative {
+            increment = negative;
+        } else if mode == ConversionMode.RoundTowardZero {
+            increment = false;
+        } else {
+            const first_frac = if fraction_end > FLOAT_WHOLE_DIGITS { digits[FLOAT_WHOLE_DIGITS] } else { 0 };
+            var after_half = trailing;
+            if !after_half && fraction_end > FLOAT_WHOLE_DIGITS + 1 {
+                for p in (FLOAT_WHOLE_DIGITS + 1)..fraction_end {
+                    if digits[p] != 0 { after_half = true; }
+                }
+            }
+            if first_frac > 5 || (first_frac == 5 && (after_half || (magnitude & 1) != 0)) {
+                increment = true;
+            }
+        }
+    }
+    var overflow = false;
+    if increment {
+        if magnitude == 0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff {
+            overflow = true;
+        } else {
+            magnitude += 1;
+        }
+    }
+    const candidate = folded_integer(magnitude, negative && magnitude != 0);
+    const fits = !overflow && integer_fits(state, destination, candidate);
+    const failed = (exact && has_frac) || !fits;
+    return CheckedIntegerConversion {
+        value: if fits { candidate } else { folded_integer(0, false) },
+        failed,
+    };
+}
+
+fn convert_decimal_to_float(
+    text: Text,
+    negative: bool,
+    mode: ConversionMode,
+    width: u32,
+) -> CheckedFloatConversion {
+    const exact = !mode.is_round();
+    const precision: i32 = if width == 32 { 24 } else { 53 };
+    const frac_bits: u32 = if width == 32 { 23 } else { 52 };
+    const minimum: i32 = if width == 32 { -149 } else { -1074 };
+    const max_power: i32 = if width == 32 { 127 } else { 1023 };
+    const bias: i32 = max_power;
+    const exp_mask: u64 = if width == 32 { 255 } else { 2047 };
+    const sign: u64 = if negative { core.num.assert_exact(u64, 1) << (width - 1) } else { 0 };
+    const infinity: u64 = exp_mask << frac_bits;
+    const to_inf = (!mode.is_round())
+        || mode == ConversionMode.RoundNearestEven
+        || (mode == ConversionMode.RoundTowardPositive && !negative)
+        || (mode == ConversionMode.RoundTowardNegative && negative);
+
+    var digits: [u8; FLOAT_DECIMAL_DIGITS] = [0; FLOAT_DECIMAL_DIGITS];
+    const info = decimal_fill(number_magnitude(text), &mut digits);
+    var whole_start = info.0;
+    var fraction_end = info.1;
+    const trailing = info.2;
+    const huge = info.3;
+    if huge {
+        return CheckedFloatConversion {
+            bits: sign | (if to_inf { infinity } else { infinity - 1 }),
+            failed: exact,
+        };
+    }
+    if whole_start == FLOAT_WHOLE_DIGITS && fraction_end == FLOAT_WHOLE_DIGITS && !trailing {
+        return CheckedFloatConversion { bits: sign, failed: false };
+    }
+    var whole: [u8; 1024] = [0; 1024];
+    var count: usize = 0;
+    while whole_start < FLOAT_WHOLE_DIGITS {
+        var carry: u8 = 0;
+        for place in whole_start..FLOAT_WHOLE_DIGITS {
+            const d = digits[place] + 10 * carry;
+            digits[place] = d / 2;
+            carry = d % 2;
+        }
+        whole[count] = carry;
+        count += 1;
+        if digits[whole_start] == 0 { whole_start += 1; }
+    }
+    var power = core.num.assert_exact(i32, count) - 1;
+    var cutoff = minimum;
+    var significand: u64 = 0;
+    var inexact = false;
+    while power >= cutoff - 1 {
+        const bit = if power >= 0 {
+            whole[core.num.assert_exact(usize, power)]
+        } else {
+            var carry: u8 = 0;
+            var place = fraction_end;
+            while place > FLOAT_WHOLE_DIGITS {
+                place -= 1;
+                const d = digits[place] * 2 + carry;
+                digits[place] = d % 10;
+                carry = d / 10;
+            }
+            if fraction_end > FLOAT_WHOLE_DIGITS && digits[fraction_end - 1] == 0 {
+                fraction_end -= 1;
+            }
+            carry
+        };
+        if power < cutoff {
+            var sticky = trailing || fraction_end > FLOAT_WHOLE_DIGITS;
+            if !sticky && power > 0 {
+                for index in 0..core.num.assert_exact(usize, power) {
+                    if whole[index] != 0 { sticky = true; }
+                }
+            }
+            inexact = bit != 0 || sticky;
+            const increment = inexact && (if mode == ConversionMode.RoundTowardPositive {
+                !negative
+            } else if mode == ConversionMode.RoundTowardNegative {
+                negative
+            } else if mode == ConversionMode.RoundTowardZero {
+                false
+            } else {
+                bit != 0 && (sticky || (significand & 1) != 0)
+            });
+            if increment {
+                significand += 1;
+            }
+            break;
+        }
+        if bit != 0 && significand == 0 && power - precision + 1 > minimum {
+            cutoff = power - precision + 1;
+        }
+        significand = significand * 2 + core.num.assert_exact(u64, bit);
+        if significand == 0 && fraction_end == FLOAT_WHOLE_DIGITS && power < 0 {
+            if trailing {
+                inexact = true;
+                if (mode == ConversionMode.RoundTowardPositive && !negative)
+                    || (mode == ConversionMode.RoundTowardNegative && negative) {
+                    significand = 1;
+                }
+            }
+            break;
+        }
+        power -= 1;
+    }
+    const carry_limit = core.num.assert_exact(u64, 1) << core.num.assert_exact(u32, precision);
+    if significand >= carry_limit {
+        significand = significand >> 1;
+        cutoff += 1;
+    }
+    const normal_min = core.num.assert_exact(u64, 1) << frac_bits;
+    if significand < normal_min {
+        return CheckedFloatConversion { bits: sign | significand, failed: exact && inexact };
+    }
+    const highest = cutoff + precision - 1;
+    if highest > max_power {
+        return CheckedFloatConversion {
+            bits: sign | (if to_inf { infinity } else { infinity - 1 }),
+            failed: exact,
+        };
+    }
+    const exp_bits = core.num.assert_exact(u64, highest + bias) << frac_bits;
+    const frac_mask = normal_min - 1;
+    return CheckedFloatConversion {
+        bits: sign | exp_bits | (significand & frac_mask),
+        failed: exact && inexact,
+    };
+}

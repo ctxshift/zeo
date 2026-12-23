@@ -559,6 +559,18 @@ fn intrinsic_imports_only(s: Text, tree: &parser.Tree, root: usize) -> bool {
     return true;
 }
 
+fn numeric_rounding_mode(s: Text, tree: &parser.Tree, node: usize) -> Option<ConversionMode> {
+    const operation = match comptime_operation(s, tree, node) {
+        Option.Some(value) => value,
+        Option.None => return Option.None(),
+    };
+    if same(operation, "num.nearest_even") { return Option.Some(ConversionMode.RoundNearestEven); }
+    if same(operation, "num.toward_zero") { return Option.Some(ConversionMode.RoundTowardZero); }
+    if same(operation, "num.toward_positive") { return Option.Some(ConversionMode.RoundTowardPositive); }
+    if same(operation, "num.toward_negative") { return Option.Some(ConversionMode.RoundTowardNegative); }
+    return Option.None();
+}
+
 fn numeric_conversion(
     s: Text,
     tree: &parser.Tree,
@@ -574,7 +586,8 @@ fn numeric_conversion(
     };
     const truncate = same(operation, "num.truncate");
     const checked = same(operation, "num.exact");
-    if !truncate && !checked && !same(operation, "num.assert_exact") {
+    const rounding = same(operation, "num.round");
+    if !truncate && !checked && !rounding && !same(operation, "num.assert_exact") {
         return Result.Ok(END);
     }
     if arguments != END {
@@ -582,36 +595,59 @@ fn numeric_conversion(
     }
     const type_node = next_child(s, tree, node, first_child(s, tree, node));
     if type_node == node {
-        return Result.Err(at_node(s, tree, head, ProblemKind.Call));
+        return Result.Err(at_node(s, tree, head, if rounding { ProblemKind.RoundingModeRequired } else { ProblemKind.Call }));
     }
-    const target = try named_type(s, tree, cx.owner, type_node, node_text(s, tree, type_node), state);
-    const value = next_child(s, tree, node, type_node);
-    const numeric_target = is_integer(&*state, target) || (!truncate && is_float(&*state, target));
-    if !numeric_target || value == node || next_child(s, tree, node, value) != node {
-        return Result.Err(at_node(s, tree, head, ProblemKind.Call));
+    const arity: usize = if rounding { 3 } else { 2 };
+    if child_count(s, tree, node, type_node) != arity {
+        return Result.Err(at_node(s, tree, head, if rounding { ProblemKind.RoundingModeRequired } else { ProblemKind.Call }));
     }
-    const literal = converted_literal(s, tree, value);
-    if literal == END {
-        const input = try expression(s, tree, cx, value, END, state);
-        if !is_integer(&*state, input) && (truncate || !is_float(&*state, input)) {
-            return Result.Err(at_node(s, tree, head, ProblemKind.ConversionSource));
-        }
-    } else if truncate && float_spelling(node_text(s, tree, literal)) {
-        return Result.Err(at_node(s, tree, head, ProblemKind.ConversionSource));
-    } else if !valid_conversion_literal(node_text(s, tree, literal)) {
-        return Result.Err(at_node(s, tree, ungroup(s, tree, value), ProblemKind.MalformedConversionLiteral));
+    if node_kind(s, tree, type_node) != parser.Kind.Name {
+        return Result.Err(at_node(s, tree, head, ProblemKind.ConversionDestination));
     }
-    const ty = if checked {
-        try state.intern(Shape.Optional(target))
-    } else {
-        target
+    const target = match named_type(s, tree, cx.owner, type_node, node_text(s, tree, type_node), state) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return Result.Err(at_node(s, tree, head, ProblemKind.ConversionDestination)),
     };
-    const mode = if truncate {
+    const numeric_target = is_integer(&*state, target) || is_float(&*state, target);
+    if !numeric_target {
+        return Result.Err(at_node(s, tree, head, ProblemKind.ConversionDestination));
+    }
+    if truncate && is_float(&*state, target) {
+        return Result.Err(at_node(s, tree, head, ProblemKind.TruncateRequiresInteger));
+    }
+    const value = next_child(s, tree, node, type_node);
+    var mode = if truncate {
         ConversionMode.Truncate
     } else if checked {
         ConversionMode.Exact
     } else {
         ConversionMode.Assert
+    };
+    if rounding {
+        const mode_node = next_child(s, tree, node, value);
+        mode = match numeric_rounding_mode(s, tree, mode_node) {
+            Option.Some(parsed) => parsed,
+            Option.None => return Result.Err(at_node(s, tree, head, ProblemKind.UnknownRoundingMode)),
+        };
+    }
+    const literal = converted_literal(s, tree, value);
+    if literal == END {
+        const input = try expression(s, tree, cx, value, END, state);
+        if !is_integer(&*state, input) && !is_float(&*state, input) {
+            return Result.Err(at_node(s, tree, head, ProblemKind.ConversionSource));
+        }
+        if truncate && is_float(&*state, input) {
+            return Result.Err(at_node(s, tree, head, ProblemKind.TruncateRequiresInteger));
+        }
+    } else if truncate && float_spelling(node_text(s, tree, literal)) {
+        return Result.Err(at_node(s, tree, head, ProblemKind.TruncateRequiresInteger));
+    } else if !valid_conversion_literal(node_text(s, tree, literal)) {
+        return Result.Err(at_node(s, tree, ungroup(s, tree, value), ProblemKind.MalformedConversionLiteral));
+    }
+    const ty = if mode.is_checked() {
+        try state.intern(Shape.Optional(target))
+    } else {
+        target
     };
     try typed_builtin_call(node, head, ty, FlowEntry.CheckedConversion(mode, target), state);
     return Result.Ok(ty);

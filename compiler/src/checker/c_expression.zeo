@@ -172,6 +172,7 @@ fn c_expression(
         CheckedOperation.Numeric(op, args) => return c_numeric(w, input, tree, state, node, op, args),
         CheckedOperation.Convert(mode, destination, value) => return c_convert(w, input, tree, state, node, mode, destination, value),
         CheckedOperation.ConvertedInteger(mode, destination, folded) => return Result.Ok(CExpression.Value(try c_folded_conversion(w, input, tree, state, node, mode, destination, folded))),
+        CheckedOperation.ConvertedFloat(mode, destination, folded) => return Result.Ok(CExpression.Value(try c_folded_float_conversion(w, input, tree, state, node, mode, destination, folded))),
         CheckedOperation.Aggregate(fields) => return c_aggregate(w, input, tree, state, node.ty, NO_NODE, fields),
         CheckedOperation.VariantFields(tag, fields) => return c_aggregate(w, input, tree, state, node.ty, tag, fields),
         CheckedOperation.Variant(tag, value) => {

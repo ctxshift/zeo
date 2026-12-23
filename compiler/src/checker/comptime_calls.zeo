@@ -97,7 +97,17 @@ fn fold_call(
         Option.Some(name) => {
             const value = try fold_input(s, tree, node, name, expected, mode, state);
             if (*state).record_evidence && (*state).record_flow {
-                try state.row(RowKind.Call, node, head, value.ty);
+                try push::<Row>(
+                    &mut (*state).rows,
+                    Row {
+                        kind: RowKind.Call,
+                        node,
+                        target: head,
+                        ty: value.ty,
+                        flow: Option.None(),
+                        fold: Option.Some(value),
+                    },
+                );
             }
             return Result.Ok(value);
         },
@@ -167,6 +177,11 @@ fn fold_call(
                 Option.None => {
                 },
             };
+            match bitop_operation(op) {
+                Option.Some(operation) => return fold_bitop(s, tree, node, expected, operation, state),
+                Option.None => {
+                },
+            };
         }
         if (*state).executing && mode == FoldMode.Scalar {
             if same(op, "num.truncate") || same(op, "num.assert_exact") {
@@ -180,7 +195,17 @@ fn fold_call(
         return Result.Err(at_anchor(s, tree, head, ProblemKind.ComptimePropertyArity));
     }
     if (*state).record_evidence && (*state).record_flow {
-        try state.row(RowKind.Call, node, head, result.ty);
+        try push::<Row>(
+            &mut (*state).rows,
+            Row {
+                kind: RowKind.Call,
+                node,
+                target: head,
+                ty: result.ty,
+                flow: Option.None(),
+                fold: Option.Some(result),
+            },
+        );
     }
     return Result.Ok(result);
 }
@@ -332,6 +357,13 @@ fn comptime_call_type(
                 );
             }
             return Result.Ok(ty);
+        },
+        Option.None => {
+        },
+    }
+    match bitop_operation(op) {
+        Option.Some(operation) => {
+            return check_bitop(s, tree, cx, node, head, expected, operation, state);
         },
         Option.None => {
         },

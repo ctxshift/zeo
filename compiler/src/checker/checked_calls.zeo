@@ -162,6 +162,7 @@ fn lower_call(
                 const argument = match operation {
                     RuntimeNumeric.FromBits => next_child(s, tree, node, first),
                     RuntimeNumeric.ToBits => first,
+                    RuntimeNumeric.BitOp(_) => first,
                     RuntimeNumeric.Classify(_) => first,
                     RuntimeNumeric.Fma => first,
                     RuntimeNumeric.IsOk => first,
@@ -336,21 +337,36 @@ fn lower_conversion(
         CheckedOperation.Convert(mode, destination, try lower_expression(s, tree, value, cx, state))
     } else {
         const spelling = node_text(s, tree, literal);
-        if !is_integer(&*state, destination) || float_spelling(spelling) {
-            return Result.Err(at_node(s, tree, value, ProblemKind.LoweringUnsupported));
-        }
-        const magnitude = match integer_value(spelling, ~0) {
-            Result.Ok(number) => number,
-            Result.Err(_) => return Result.Err(at_node(s, tree, value, ProblemKind.LoweringUnsupported)),
-        };
         const negative = core.text.bytes(node_text(s, tree, ungroup(s, tree, value)))[0] == b'-';
-        const original = folded_integer(magnitude, negative);
-        const converted = from_bits(&*state, destination, integer_bits(original));
-        const failed = mode != ConversionMode.Truncate && !integer_fits(&*state, destination, original);
-        CheckedOperation.ConvertedInteger(mode, destination, CheckedIntegerConversion {
-            value: converted,
-            failed,
-        })
+        if is_float(&*state, destination) {
+            const width = match state.shape(destination) {
+                Shape.Float(bits) => bits,
+                _ => return Result.Err(at_node(s, tree, value, ProblemKind.LoweringUnsupported)),
+            };
+            CheckedOperation.ConvertedFloat(mode, destination, convert_decimal_to_float(spelling, negative, mode, width))
+        } else if float_spelling(spelling) || mode.is_round() {
+            CheckedOperation.ConvertedInteger(mode, destination, convert_decimal_to_integer(spelling, negative, mode, &*state, destination))
+        } else if mode == ConversionMode.Truncate {
+            const raw = match parse_wrapping_u128(spelling) {
+                Option.Some(number) => number,
+                Option.None => return Result.Err(at_node(s, tree, value, ProblemKind.LoweringUnsupported)),
+            };
+            const original = folded_integer(raw, negative);
+            const converted = from_bits(&*state, destination, integer_bits(original));
+            CheckedOperation.ConvertedInteger(mode, destination, CheckedIntegerConversion { value: converted, failed: false })
+        } else {
+            const magnitude = match integer_value(spelling, 0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff) {
+                Result.Ok(number) => number,
+                Result.Err(_) => return Result.Err(at_node(s, tree, value, ProblemKind.LoweringUnsupported)),
+            };
+            const original = folded_integer(magnitude, negative);
+            const converted = from_bits(&*state, destination, integer_bits(original));
+            const failed = !integer_fits(&*state, destination, original);
+            CheckedOperation.ConvertedInteger(mode, destination, CheckedIntegerConversion {
+                value: converted,
+                failed,
+            })
+        }
     };
     return checked_add(
         state,

@@ -963,6 +963,12 @@ fn optional_runtime_name(include_slice: Slice) -> Text<'static> {
     if core.bytes.compare(include_slice, core.text.bytes("net.c")) == 0 {
         return "net.c";
     }
+    if core.bytes.compare(include_slice, core.text.bytes("bitops.c")) == 0 {
+        return "bitops.c";
+    }
+    if core.bytes.compare(include_slice, core.text.bytes("float_conversion.c")) == 0 {
+        return "float_conversion.c";
+    }
     return "";
 }
 

@@ -318,6 +318,37 @@ fn c_numeric(
     match op {
         RuntimeNumeric.FromBits => return c_float_bit_cast(w, input, tree, state, node, left),
         RuntimeNumeric.ToBits => return c_float_bit_cast(w, input, tree, state, node, left),
+        RuntimeNumeric.BitOp(bitop) => {
+            const integer = try c_integer(input, tree, state, ty);
+            const name = match bitop {
+                BitOp.LeadingZeros => "zeo_leading_zeros",
+                BitOp.TrailingZeros => "zeo_trailing_zeros",
+                BitOp.CountOnes => "zeo_count_ones",
+                BitOp.ByteSwap => "zeo_byte_swap",
+                BitOp.RotateLeft => "zeo_rotate_left",
+                BitOp.RotateRight => "zeo_rotate_right",
+            };
+            const rotates = bitop == BitOp.RotateLeft || bitop == BitOp.RotateRight;
+            const shift = if rotates {
+                match try c_operand(w, input, tree, state, c_next(input, tree, state, first)) {
+                    Option.Some(temporary) => temporary,
+                    Option.None => return Result.Ok(CExpression.Diverges),
+                }
+            } else {
+                0
+            };
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.put(" = (");
+            try c_type(w, input, tree, state, node.ty);
+            try w.put(")");
+            try w.put(name);
+            if rotates {
+                try w.ids("((uint64_t)zv@, (uint32_t)zv@, @);\n", left, shift, integer.width, 0);
+            } else {
+                try w.ids("((uint64_t)zv@, @);\n", left, integer.width, 0, 0);
+            }
+            return Result.Ok(CExpression.Value(result));
+        },
         RuntimeNumeric.Classify(predicate) => {
             const bits = match state.shape(ty) {
                 Shape.Float(width) => core.num.assert_exact(usize, width),
@@ -458,32 +489,47 @@ fn c_convert(
         Option.Some(temporary) => temporary,
         Option.None => return Result.Ok(CExpression.Diverges),
     };
-    const origin = try c_integer(input, tree, state, (try c_node(input, tree, state, source_node)).ty);
-    const target = try c_integer(input, tree, state, destination);
+    const source_ty = (try c_node(input, tree, state, source_node)).ty;
+    const source_float = is_float(state, source_ty);
+    const target_float = is_float(state, destination);
     const number = w.fresh();
-    try w.ids("zeo_wide_number zc@ = zeo_convert_integer(", number, 0, 0, 0);
-    try c_wide_value(w, value, origin);
-    try w.ids(", @, @, @, @, ", origin.width, origin.signed, target.width, target.signed);
-    try w.put(if mode == ConversionMode.Truncate {
-        "true);\n"
+    if !source_float && !target_float && !mode.is_round() {
+        const origin = try c_integer(input, tree, state, source_ty);
+        const target = try c_integer(input, tree, state, destination);
+        try w.ids("zeo_wide_number zc@ = zeo_convert_integer(", number, 0, 0, 0);
+        try c_wide_value(w, value, origin);
+        try w.ids(", @, @, @, @, ", origin.width, origin.signed, target.width, target.signed);
+        try w.put(if mode == ConversionMode.Truncate { "true);\n" } else { "false);\n" });
     } else {
-        "false);\n"
-    });
-    const bits = if target.width > 64 {
-        ".bits"
-    } else {
-        ".bits.lo"
-    };
-    if mode == ConversionMode.Exact {
+        try w.ids("zeo_wide_number zc@ = zeo_convert_number(", number, 0, 0, 0);
+        if source_float {
+            const src_bits = match state.shape(source_ty) {
+                Shape.Float(width) => core.num.assert_exact(usize, width),
+                _ => return Result.Err(checked_invariant()),
+            };
+            try w.ids("zeo_conversion_float((uint64_t)zeo_f@_bits(zv@), @)", src_bits, value, src_bits, 0);
+        } else {
+            const origin = try c_integer(input, tree, state, source_ty);
+            try w.put("zeo_conversion_integer(");
+            try c_wide_value(w, value, origin);
+            try w.ids(", @, @)", origin.width, origin.signed, 0, 0);
+        }
+        if target_float {
+            const dst_bits = match state.shape(destination) {
+                Shape.Float(width) => core.num.assert_exact(usize, width),
+                _ => return Result.Err(checked_invariant()),
+            };
+            try w.ids(", @, false, true, ", dst_bits, 0, 0, 0);
+        } else {
+            const target = try c_integer(input, tree, state, destination);
+            try w.ids(", @, @, false, ", target.width, target.signed, 0, 0);
+        }
+        try w.ids("@, @);\n", if mode.is_round() { 0 } else { 1 }, mode.rounding_code(), 0, 0);
+    }
+    if mode.is_checked() {
         const result = try c_zero(w, input, tree, state, node.ty);
-        try w.ids(
-            "if (!zc@.error) { zv@.tag = 1; zv@.payload.v1.f0 = ",
-            number,
-            result,
-            result,
-            0,
-        );
-        try c_decode(w, target, bits, number);
+        try w.ids("if (!zc@.error) { zv@.tag = 1; zv@.payload.v1.f0 = ", number, result, result, 0);
+        try c_decode_converted(w, input, tree, state, destination, number);
         try w.put("; }\n");
         return Result.Ok(CExpression.Value(result));
     }
@@ -494,9 +540,32 @@ fn c_convert(
     }
     const result = try c_temp(w, input, tree, state, node.ty);
     try w.put(" = ");
-    try c_decode(w, target, bits, number);
+    try c_decode_converted(w, input, tree, state, destination, number);
     try w.put(";\n");
     return Result.Ok(CExpression.Value(result));
+}
+
+fn c_decode_converted(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    destination: usize,
+    number: usize,
+) -> Result<void, Problem> {
+    if is_float(state, destination) {
+        const dst_bits = match state.shape(destination) {
+            Shape.Float(width) => core.num.assert_exact(usize, width),
+            _ => return Result.Err(checked_invariant()),
+        };
+        if dst_bits == 32 {
+            return w.ids("zeo_f32_literal((uint32_t)zc@.bits.lo)", number, 0, 0, 0);
+        }
+        return w.ids("zeo_f64_literal(zc@.bits.lo)", number, 0, 0, 0);
+    }
+    const target = try c_integer(input, tree, state, destination);
+    const bits = if target.width > 64 { ".bits" } else { ".bits.lo" };
+    return c_decode(w, target, bits, number);
 }
 
 fn c_folded_conversion(
@@ -514,7 +583,7 @@ fn c_folded_conversion(
         try c_site(w, input, tree, state, node);
         try w.put(");\n");
     }
-    const exact = mode == ConversionMode.Exact;
+    const exact = mode.is_checked();
     if exact && conversion.failed {
         return c_zero(w, input, tree, state, node.ty);
     }
@@ -522,6 +591,44 @@ fn c_folded_conversion(
     try w.put(" = ");
     try c_integer_literal(w, input, tree, state, destination, conversion.value);
     try w.put(";\n");
+    if !exact {
+        return Result.Ok(value);
+    }
+    const result = try c_zero(w, input, tree, state, node.ty);
+    try w.ids("zv@.tag = 1; zv@.payload.v1.f0 = zv@;\n", result, result, value, 0);
+    return Result.Ok(result);
+}
+
+fn c_folded_float_conversion(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    node: CheckedNode,
+    mode: ConversionMode,
+    destination: usize,
+    conversion: CheckedFloatConversion,
+) -> Result<usize, Problem> {
+    if mode == ConversionMode.Assert && conversion.failed {
+        try w.put("zeo_require_conversion(1, ");
+        try c_site(w, input, tree, state, node);
+        try w.put(");\n");
+    }
+    const exact = mode.is_checked();
+    if exact && conversion.failed {
+        return c_zero(w, input, tree, state, node.ty);
+    }
+    const dst_bits = match state.shape(destination) {
+        Shape.Float(width) => core.num.assert_exact(usize, width),
+        _ => return Result.Err(checked_invariant()),
+    };
+    const value = try c_temp(w, input, tree, state, destination);
+    try w.ids(" = zeo_f@_literal(", dst_bits, 0, 0, 0);
+    if dst_bits == 32 {
+        try w.put("(uint32_t)");
+    }
+    try c_u64(w, conversion.bits);
+    try w.put(");\n");
     if !exact {
         return Result.Ok(value);
     }

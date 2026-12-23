@@ -270,6 +270,8 @@ fn emit_checked_c(
     var heap_text = false;
     var uses_atomic = false;
     var uses_sync = false;
+    var uses_bitops = false;
+    var uses_float_convert = false;
     for index in 0..vectors.len::<Shape>(&(*state).shapes) {
         match state.shape(index) {
             Shape.Interior(kind) if kind.is_atomic() => { uses_atomic = true; },
@@ -329,6 +331,18 @@ fn emit_checked_c(
                     uses_sync = true;
                 } else {
                 }
+            },
+            CheckedOperation.Numeric(op, _) => {
+                match op {
+                    RuntimeNumeric.BitOp(_) => { uses_bitops = true; },
+                    _ => {},
+                }
+            },
+            CheckedOperation.Convert(mode, destination, source_node) => {
+                const source_ty = (try c_node(input, tree, state, source_node)).ty;
+                if mode.is_round() || is_float(state, destination) || is_float(state, source_ty) {
+                    uses_float_convert = true;
+                } else {}
             },
             _ => {},
         }
@@ -461,6 +475,12 @@ fn emit_checked_c(
     }
     if uses_sync {
         try w.put("#include \"sync.c\"\n");
+    }
+    if uses_bitops {
+        try w.put("#include \"bitops.c\"\n");
+    }
+    if uses_float_convert {
+        try w.put("#include \"float_conversion.c\"\n");
     }
     if wasm || output.native_target || (*state).target.bits == host_target().bits || c_needs_pointer_width(state) {
         try w.ids(

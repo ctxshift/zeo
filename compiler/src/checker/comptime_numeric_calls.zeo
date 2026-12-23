@@ -305,3 +305,168 @@ fn checked_numeric_consumer(
     try typed_builtin_call(node, head, ty, FlowEntry.CheckedNumeric(operation), state);
     return Result.Ok(ty);
 }
+
+fn bitop_operation(path: Text) -> Option<BitOp> {
+    if same(path, "num.leading_zeros") { return Option.Some(BitOp.LeadingZeros); }
+    if same(path, "num.trailing_zeros") { return Option.Some(BitOp.TrailingZeros); }
+    if same(path, "num.count_ones") { return Option.Some(BitOp.CountOnes); }
+    if same(path, "num.byte_swap") { return Option.Some(BitOp.ByteSwap); }
+    if same(path, "num.rotate_left") { return Option.Some(BitOp.RotateLeft); }
+    if same(path, "num.rotate_right") { return Option.Some(BitOp.RotateRight); }
+    return Option.None();
+}
+
+fn bitop_counts(op: BitOp) -> bool {
+    return op == BitOp.LeadingZeros || op == BitOp.TrailingZeros || op == BitOp.CountOnes;
+}
+
+fn bitop_rotates(op: BitOp) -> bool {
+    return op == BitOp.RotateLeft || op == BitOp.RotateRight;
+}
+
+fn bitop_width(state: &State, ty: usize) -> Option<u32> {
+    return match state.shape(ty) {
+        Shape.Integer(signed, width) if !signed && (width == 8 || width == 16 || width == 32 || width == 64) => Option.Some(width),
+        Shape.Word(signed) if !signed => Option.Some((*state).target.bits),
+        _ => Option.None(),
+    };
+}
+
+fn check_bitop(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    head: usize,
+    expected: usize,
+    op: BitOp,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const args = numeric_arguments(s, tree, node);
+    const arity: usize = if bitop_rotates(op) { 2 } else { 1 };
+    if child_count(s, tree, node, args.0) != arity {
+        return Result.Err(at_anchor(s, tree, node, ProblemKind.Call));
+    }
+    var hint = binary_hint(s, tree, args.0, state);
+    if hint == END && !bitop_counts(op) {
+        hint = expected;
+    }
+    const source = try infer(s, tree, cx, args.0, hint, state);
+    match bitop_width(&*state, source) {
+        Option.Some(_) => {},
+        Option.None => return Result.Err(at_node(s, tree, head, ProblemKind.BitOpOperand)),
+    }
+    if bitop_rotates(op) {
+        const count_ty = try state.intern(Shape.Integer(false, 32));
+        try expression(s, tree, cx, args.1, count_ty, state);
+    }
+    const ty = if bitop_counts(op) {
+        try state.intern(Shape.Integer(false, 32))
+    } else {
+        source
+    };
+    try typed_builtin_call(node, head, ty, FlowEntry.CheckedNumeric(RuntimeNumeric.BitOp(op)), state);
+    return Result.Ok(ty);
+}
+
+fn evaluate_bitop(op: BitOp, raw: u64, bits: u32, shift: u32) -> u64 {
+    const mask: u64 = if bits >= 64 { 0xffff_ffff_ffff_ffff } else { (core.num.assert_exact(u64, 1) << bits) - 1 };
+    const value = raw & mask;
+    return match op {
+        BitOp.LeadingZeros => {
+            var count: u64 = 0;
+            var rem = bits;
+            while rem > 0 {
+                rem -= 1;
+                if ((value >> rem) & 1) != 0 { break; }
+                count += 1;
+            }
+            count
+        },
+        BitOp.TrailingZeros => {
+            if value == 0 {
+                core.num.assert_exact(u64, bits)
+            } else {
+                var count: u64 = 0;
+                var cur = value;
+                while (cur & 1) == 0 {
+                    cur = cur >> 1;
+                    count += 1;
+                }
+                count
+            }
+        },
+        BitOp.CountOnes => {
+            var count: u64 = 0;
+            var cur = value;
+            while cur != 0 {
+                cur = cur & (cur - 1);
+                count += 1;
+            }
+            count
+        },
+        BitOp.ByteSwap => {
+            var result: u64 = 0;
+            var cur = value;
+            var i: u32 = 0;
+            while i < bits {
+                result = (result << 8) | (cur & 0xff);
+                cur = cur >> 8;
+                i += 8;
+            }
+            result
+        },
+        BitOp.RotateLeft => {
+            const n = shift % bits;
+            if n == 0 { value } else { ((value << n) | (value >> (bits - n))) & mask }
+        },
+        BitOp.RotateRight => {
+            const n = shift % bits;
+            if n == 0 { value } else { ((value >> n) | (value << (bits - n))) & mask }
+        },
+    };
+}
+
+fn fold_bitop(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    expected: usize,
+    op: BitOp,
+    state: &mut State,
+) -> Result<FoldValue, Problem> {
+    const args = numeric_arguments(s, tree, node);
+    const arity: usize = if bitop_rotates(op) { 2 } else { 1 };
+    if child_count(s, tree, node, args.0) != arity {
+        return Result.Err(at_anchor(s, tree, node, ProblemKind.Call));
+    }
+    var hint = binary_hint(s, tree, args.0, state);
+    if hint == END && !bitop_counts(op) {
+        hint = expected;
+    }
+    const left = try fold_expression(s, tree, args.0, hint, FoldMode.Scalar, state);
+    const bits = match bitop_width(&*state, left.ty) {
+        Option.Some(width) => width,
+        Option.None => return Result.Err(at_anchor(s, tree, args.0, ProblemKind.BitOpOperand)),
+    };
+    const raw = match left.data {
+        FoldData.Integer(value) if !value.negative && value.magnitude <= 0xffff_ffff_ffff_ffff => core.num.assert_exact(u64, value.magnitude),
+        _ => return Result.Err(at_anchor(s, tree, args.0, ProblemKind.BitOpOperand)),
+    };
+    var shift: u32 = 0;
+    if bitop_rotates(op) {
+        const count_ty = try state.intern(Shape.Integer(false, 32));
+        const right = try fold_expression(s, tree, args.1, count_ty, FoldMode.Scalar, state);
+        shift = match right.data {
+            FoldData.Integer(value) if !value.negative && value.magnitude <= 0xffff_ffff => core.num.assert_exact(u32, value.magnitude),
+            _ => return Result.Err(at_anchor(s, tree, args.1, ProblemKind.ComptimeIntegerOperand)),
+        };
+    }
+    const result = evaluate_bitop(op, raw, bits, shift);
+    const ty = if bitop_counts(op) {
+        try state.intern(Shape.Integer(false, 32))
+    } else {
+        left.ty
+    };
+    return Result.Ok(integer_fold(ty, folded_integer(core.num.assert_exact(u128, result), false)));
+}

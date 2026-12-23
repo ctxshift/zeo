@@ -85,6 +85,11 @@ pub derive(Eq) enum ProblemKind {
     MemoryLengthSource,
     ConversionSource,
     MalformedConversionLiteral,
+    ConversionDestination,
+    TruncateRequiresInteger,
+    RoundingModeRequired,
+    UnknownRoundingMode,
+    BitOpOperand,
     DirectSpecialization,
     NamedStructConstruction,
     TupleStructConstruction,
@@ -430,6 +435,11 @@ impl ProblemKind {
             ProblemKind.MemoryLengthSource => "E0302",
             ProblemKind.ConversionSource => "E0302",
             ProblemKind.MalformedConversionLiteral => "E0302",
+            ProblemKind.ConversionDestination => "E0302",
+            ProblemKind.TruncateRequiresInteger => "E0302",
+            ProblemKind.RoundingModeRequired => "E0302",
+            ProblemKind.UnknownRoundingMode => "E0302",
+            ProblemKind.BitOpOperand => "E0302",
             ProblemKind.DirectSpecialization => "E0302",
             ProblemKind.NamedStructConstruction => "E0302",
             ProblemKind.TupleStructConstruction => "E0302",
@@ -702,6 +712,11 @@ impl ProblemKind {
             ProblemKind.MemoryLengthSource => "mem.len requires a checked slice",
             ProblemKind.ConversionSource => "numeric conversion source required",
             ProblemKind.MalformedConversionLiteral => "malformed numeric literal",
+            ProblemKind.ConversionDestination => "numeric conversion destination required",
+            ProblemKind.TruncateRequiresInteger => "truncate requires integer source and destination",
+            ProblemKind.RoundingModeRequired => "conversion expects a destination type, a value, and an explicit mode for round",
+            ProblemKind.UnknownRoundingMode => "unknown rounding mode",
+            ProblemKind.BitOpOperand => "bit operations require u8, u16, u32, u64, or usize",
             ProblemKind.DirectSpecialization => "generic specialization requires a direct function call",
             ProblemKind.NamedStructConstruction => "named struct requires brace construction Type { fields }",
             ProblemKind.TupleStructConstruction => "tuple struct requires positional construction Type(...)",
@@ -1732,11 +1747,21 @@ struct NumericOperation {
 
 enum FloatPredicate { IsNan, IsInf, SignBit }
 
+derive(Eq) enum BitOp {
+    LeadingZeros,
+    TrailingZeros,
+    CountOnes,
+    ByteSwap,
+    RotateLeft,
+    RotateRight,
+}
+
 enum RuntimeNumeric {
     Classify(FloatPredicate),
     Fma,
     ToBits,
     FromBits,
+    BitOp(BitOp),
     Arithmetic(NumericOperation),
     IsOk,
     ValueOr,
@@ -1746,6 +1771,37 @@ derive(Eq) enum ConversionMode {
     Truncate,
     Exact,
     Assert,
+    RoundNearestEven,
+    RoundTowardZero,
+    RoundTowardPositive,
+    RoundTowardNegative,
+}
+
+impl ConversionMode {
+    fn is_round(self: Self) -> bool {
+        return self == ConversionMode.RoundNearestEven
+            || self == ConversionMode.RoundTowardZero
+            || self == ConversionMode.RoundTowardPositive
+            || self == ConversionMode.RoundTowardNegative;
+    }
+
+    fn is_checked(self: Self) -> bool {
+        return self == ConversionMode.Exact || self.is_round();
+    }
+
+    fn rounding_code(self: Self) -> usize {
+        return match self {
+            ConversionMode.RoundTowardZero => 1,
+            ConversionMode.RoundTowardPositive => 2,
+            ConversionMode.RoundTowardNegative => 3,
+            _ => 0,
+        };
+    }
+}
+
+struct CheckedFloatConversion {
+    bits: u64,
+    failed: bool,
 }
 
 derive(Eq) enum VectorOperation {
@@ -1808,6 +1864,7 @@ enum CheckedOperation {
     Vector(VectorOperation, usize, CheckedSequence),
     Convert(ConversionMode, usize, usize),
     ConvertedInteger(ConversionMode, usize, CheckedIntegerConversion),
+    ConvertedFloat(ConversionMode, usize, CheckedFloatConversion),
     Raw(RawOperation, CheckedSequence),
     Aggregate(CheckedSequence),
     FieldValue(usize, usize),

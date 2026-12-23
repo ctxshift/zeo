@@ -685,6 +685,14 @@ fn write_checked_operation(
             match operation {
                 RuntimeNumeric.FromBits => try add(buffer, "from_bits"),
                 RuntimeNumeric.ToBits => try add(buffer, "to_bits"),
+                RuntimeNumeric.BitOp(bitop) => try add(buffer, match bitop {
+                    BitOp.LeadingZeros => "leading_zeros",
+                    BitOp.TrailingZeros => "trailing_zeros",
+                    BitOp.CountOnes => "count_ones",
+                    BitOp.ByteSwap => "byte_swap",
+                    BitOp.RotateLeft => "rotate_left",
+                    BitOp.RotateRight => "rotate_right",
+                }),
                 RuntimeNumeric.Fma => try add(buffer, "fma"),
                 RuntimeNumeric.Classify(predicate) => try add(buffer, match predicate {
                     FloatPredicate.IsNan => "is_nan",
@@ -754,6 +762,17 @@ fn write_checked_operation(
             try write_conversion(s, tree, state, mode, destination, buffer);
             try add(buffer, "\t");
             try render_integer_value(result.value.magnitude, result.value.negative, buffer);
+            try add(buffer, if result.failed {
+                "\ttrue"
+            } else {
+                "\tfalse"
+            });
+        },
+        CheckedOperation.ConvertedFloat(mode, destination, result) => {
+            try add(buffer, "\tconverted-float\t");
+            try write_conversion(s, tree, state, mode, destination, buffer);
+            try add(buffer, "\t");
+            try render_integer_value(core.num.assert_exact(u128, result.bits), false, buffer);
             try add(buffer, if result.failed {
                 "\ttrue"
             } else {
@@ -911,6 +930,10 @@ fn write_conversion(
             ConversionMode.Truncate => "Truncate",
             ConversionMode.Exact => "Exact",
             ConversionMode.Assert => "Assert",
+            ConversionMode.RoundNearestEven => "RoundNearestEven",
+            ConversionMode.RoundTowardZero => "RoundTowardZero",
+            ConversionMode.RoundTowardPositive => "RoundTowardPositive",
+            ConversionMode.RoundTowardNegative => "RoundTowardNegative",
         },
     );
     try add(buffer, "\t");
