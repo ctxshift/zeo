@@ -56,7 +56,7 @@ fn lean_find(heap: &HeapAllocator, out: &mut strings.StringBuilder, selected: Te
     defer core.mem.release(move storage);
     const search = match try process.environment("PATH", &mut storage).map_err(proof_process_error) {
         Option.Some(path) => path,
-        Option.None => { return Result.Err(ProofError.LeanPin); },
+        Option.None => { return Result.Err(ProofError.LeanMissing); },
     };
     const delimiter = comptime if core.comptime.is_windows() { b';' } else { b':' };
     var path = try strings.heap(heap, 0).map_err(proof_alloc);
@@ -73,7 +73,7 @@ fn lean_find(heap: &HeapAllocator, out: &mut strings.StringBuilder, selected: Te
         }
         start = end + 1;
     }
-    return Result.Err(ProofError.LeanPin);
+    return Result.Err(ProofError.LeanMissing);
 }
 
 fn lean_root(exe: Text) -> Result<Text, ProofError> {

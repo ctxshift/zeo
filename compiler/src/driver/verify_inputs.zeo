@@ -158,7 +158,7 @@ fn proof_revalidate(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions,
     try proof_base_inputs(heap, pool, opts, paths, &mut first, &mut second);
     if !equals(try proof_view(&first), inputs) || !equals(try proof_view(&second), base) { return Result.Err(ProofError.InputChanged); }
     if opts.laws.size == 0 && !opts.contracts && proof_has_suffix(paths.source, ".zeo") {
-        const pair = try proof_pair(heap, paths.source, &mut first);
+        const pair = try proof_pair(heap, paths.source, &mut second, &mut first);
         if !equals(pair, paths.paired) { return Result.Err(ProofError.InputChanged); }
     }
     strings.clear(&mut first);

@@ -51,6 +51,10 @@ fn verify_command(heap: &HeapAllocator, args: Arguments, format: diagnostic.Form
     return match verify_options(heap, args) {
         Result.Ok => Exit.Success,
         Result.Err(problem) if problem == ProofError.Reported => Exit.Failure,
+        Result.Err(problem) if problem == ProofError.CheckUsage || problem == ProofError.VerifyUsage => {
+            _ = error(heap, problem.message(), format);
+            Exit.Child(2)
+        },
         Result.Err(problem) => error(heap, problem.message(), format),
     };
 }
@@ -91,6 +95,7 @@ fn parse_verify_options(heap: &HeapAllocator, args: Arguments, pool: &mut ProofP
         action, json_diagnostics: proof_json_diagnostics(args.format), input, output: empty, laws: empty, proofs: empty, target: empty, packages: empty,
         lean: empty, profile: resolver.VerificationProfileKind.Iteration, checks_on: false, contracts: false, total: false, locked: false,
     };
+    var profile_seen = false;
     var index: usize = 4;
     while index < args.count {
         const flag = try args.read(index, &mut text).map_err(proof_argument);
@@ -103,11 +108,15 @@ fn parse_verify_options(heap: &HeapAllocator, args: Arguments, pool: &mut ProofP
         if equals(raw, "") || core.bytes.starts_with(core.text.bytes(raw), b"--") { return Result.Err(ProofError.VerifyUsage); }
         index += 1;
         if equals(flag, "--runtime-checks") {
+            if options.checks_on { return Result.Err(ProofError.VerifyUsage); }
+            if !equals(raw, "on") && !equals(raw, "off") { return Result.Err(ProofError.CheckUsage); }
             if !equals(raw, "on") { return Result.Err(ProofError.VerifyChecks); }
             options.checks_on = true;
             continue;
         }
         if equals(flag, "--profile") {
+            if profile_seen { return Result.Err(ProofError.VerifyUsage); }
+            profile_seen = true;
             options.profile = if equals(raw, "debug") { resolver.VerificationProfileKind.Debug }
                 else if equals(raw, "iteration") { resolver.VerificationProfileKind.Iteration }
                 else if equals(raw, "shipping") { resolver.VerificationProfileKind.Shipping }
@@ -280,7 +289,7 @@ fn proof_has_suffix(path: Text, suffix: Text) -> bool {
     return size >= tail && proof_equal_case(proof_part(path, size - tail, size), suffix);
 }
 
-fn proof_pair<'a>(heap: &HeapAllocator, input: Text, out: &'a mut strings.StringBuilder) -> Result<Text<'a>, ProofError> {
+fn proof_pair<'a>(heap: &HeapAllocator, input: Text, details: &mut strings.StringBuilder, out: &'a mut strings.StringBuilder) -> Result<Text<'a>, ProofError> {
     const basename = native_basename(input);
     if proof_has_suffix(basename, "_law.zeo") { return Result.Err(ProofError.PairInput); }
     var expected = try strings.heap(heap, 0).map_err(proof_alloc);
@@ -298,7 +307,10 @@ fn proof_pair<'a>(heap: &HeapAllocator, input: Text, out: &'a mut strings.String
             Option.None => { break; },
             Option.Some(entry) => {
                 if proof_equal_case(entry, name) {
-                    if !equals(entry, name) { return Result.Err(ProofError.PairCase); }
+                    if !equals(entry, name) {
+                        try proof_write::<comptime 2>(&mut *details, ["paired law must be in the same directory with exact case: ", entry]);
+                        return Result.Err(ProofError.PairCase);
+                    }
                     found = true;
                 }
             },
@@ -367,7 +379,7 @@ fn verify_attempt(heap: &HeapAllocator, pool: &ProofPool, options: VerifyOptions
     if !manifest && (options.locked || options.target.size != 0 || options.packages.size != 0) { return Result.Err(ProofError.VerifyUsage); }
     const inline = loose && !options.contracts && options.laws.size == 0;
     if inline && !equals(native_basename(requested), native_basename(source)) { return Result.Err(ProofError.PairCase); }
-    const pair = if inline { try proof_pair(heap, source, &mut pair_path) } else { "" };
+    const pair = if inline { try proof_pair(heap, source, details, &mut pair_path) } else { "" };
     const input = if equals(pair, "") { source } else { try proof_paired_manifest(heap, stage, source, pair, &mut input_path) };
     const exe = try process.current_exe(&mut image).map_err(proof_process_error);
     const semantics = try proof_semantics_root(heap, exe, &mut semantics_path);

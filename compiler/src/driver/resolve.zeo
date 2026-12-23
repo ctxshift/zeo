@@ -105,7 +105,7 @@ fn package_command_at(
             continue;
         }
         if index + 1 == arguments.count {
-            return error(heap, "missing resolver option value", format);
+            return error(heap, "unknown or incomplete option", format);
         }
         const option = if equals(flag, "--target") {
             ResolveOption.Target
@@ -114,7 +114,7 @@ fn package_command_at(
         } else if equals(flag, "--mode") {
             ResolveOption.Mode
         } else {
-            return error(heap, "unsupported resolver option", format);
+            return error(heap, "unknown or incomplete option", format);
         };
         match option {
             ResolveOption.Target => {

@@ -25,7 +25,7 @@ pub fn write_verified(input: Text, tree: &parser.Tree, heap: &HeapAllocator, out
         Result.Ok(text) => text,
         Result.Err(_) => return Result.Err(Error.Storage),
     };
-    if !preserves_tokens(input, candidate) {
+    if !verify_tokens(input, candidate, Option.Some(tree)) {
         return Result.Err(Error.Tokens);
     }
     return Result.Ok();
@@ -74,6 +74,10 @@ pub fn write(input: Text, tree: &parser.Tree, heap: &HeapAllocator, output: &mut
         }
         const gap = core.mem.subslice(data, before.token.span.end, current.token.span.start - before.token.span.end);
         const continuation = continuation_at(&tokens, &stack, core.mem.slice(&blocks));
+        if current.closes && core.mem.slice(&blocks)[current.token.span.start] == LIST_END &&
+            !bytes.equal(previous, b",") && !is_open(previous) {
+            try strings.append(output, ",").map_err(storage);
+        }
         if !whitespace(gap) {
             try comment_gap(output, gap, depth);
         } else if !(bytes.equal(previous, b"{") && bytes.equal(spelling, b"}")) {
@@ -138,6 +142,24 @@ fn append_trailing_comment(output: &mut strings.StringBuilder, suffix: Slice, ne
 }
 
 const CPP_TOKEN: u8 = 2;
+const LIST_END: u8 = 2;
+const INLINE_ARM: u8 = 3;
+const LINE_WIDTH: usize = 100;
+const RECORD_WIDTH: usize = 76;
+const SHORT_ARM: usize = 40;
+
+// Width includes the return type. Parameters may already be on several
+// lines, so retain a split signature on subsequent formatting passes.
+fn wrap_parameters(data: Slice, start: usize, end: usize) -> bool {
+    var line = start;
+    while line > 0 && data[line - 1] != b'\n' { line -= 1; }
+    var stop = end;
+    while stop < core.mem.len(data) && data[stop] != b'{' && data[stop] != b';' && data[stop] != b'\n' {
+        stop += 1;
+    }
+    return stop - line > LINE_WIDTH || contains(core.mem.subslice(data, start, end - start), b"\n") ||
+        (stop < core.mem.len(data) && data[stop] == b'\n');
+}
 
 fn mark_syntax(data: Slice, tree: &parser.Tree, blocks: &mut Buffer, operators: &mut Buffer, boundaries: &mut Buffer) -> void {
     const count = tree.len();
@@ -163,6 +185,23 @@ fn mark_syntax(data: Slice, tree: &parser.Tree, blocks: &mut Buffer, operators: 
         }
         if node.kind == parser.Kind.Block {
             block_flags[node.span.start] = 1;
+        }
+        if node.span.end > node.span.start && node.span.end <= size {
+            const end = node.span.end - 1;
+            if (node.kind == parser.Kind.Fields && data[node.span.start] == b'{') ||
+                (node.kind == parser.Kind.Parameters && data[node.span.start] == b'(' && wrap_parameters(data, node.span.start, node.span.end)) ||
+                (node.kind == parser.Kind.Record && (node.span.end - node.span.start > RECORD_WIDTH ||
+                    contains(node.span.bytes(data), b"\n"))) {
+                block_flags[end] = LIST_END;
+            }
+            if node.kind == parser.Kind.Arm && index >= 2 {
+                const body = tree.node(index - 1);
+                if body.kind == parser.Kind.Block && body.span.end - body.span.start <= SHORT_ARM &&
+                    body.first < index - 1 && tree.node(index - 2).first == body.first &&
+                    !contains(body.span.bytes(data), b"\n") {
+                    block_flags[body.span.start] = INLINE_ARM;
+                }
+            }
         }
         if node.kind == parser.Kind.Operator {
             operator_flags[node.span.start] = 1;
@@ -206,7 +245,8 @@ fn collect(input: Text, blocks: Slice, tokens: &mut vectors.Vec<LayoutToken>, st
             const following = *vectors.get::<LayoutToken>(&*tokens, if anchor + 1 < index { anchor + 1 } else { anchor });
             const first_end = if anchor + 1 < index { following.token.span.start } else { token.span.start };
             const gap = core.mem.subslice(data, open.token.span.end, first_end - open.token.span.end);
-            closes = blocks[open.token.span.start] != 0 ||
+            closes = blocks[open.token.span.start] == 1 ||
+                (blocks[token.span.start] == LIST_END && anchor + 1 < index) ||
                 ((anchor + 1 < index || !whitespace(gap)) && contains(gap, b"\n"));
             (*vectors.get_mut::<LayoutToken>(&mut *tokens, anchor)).opens = closes;
         } else if is_open(spelling) {
@@ -228,7 +268,7 @@ fn continuation_at(tokens: &vectors.Vec<LayoutToken>, stack: &vectors.Vec<usize>
         return Continuation.File;
     }
     const open = *vectors.get::<LayoutToken>(tokens, *vectors.get::<usize>(stack, count - 1));
-    if blocks[open.token.span.start] != 0 {
+    if blocks[open.token.span.start] == 1 {
         return Continuation.Block;
     }
     return if open.opens { Continuation.List } else { Continuation.Inline };
@@ -327,6 +367,20 @@ fn append_bytes(output: &mut strings.StringBuilder, data: Slice) -> Result<void,
 }
 
 pub fn preserves_tokens(before: Text, after: Text) -> bool {
+    return verify_tokens(before, after, Option.None());
+}
+
+fn list_end(tree: &parser.Tree, end: usize) -> bool {
+    for index in 0..tree.len() {
+        const node = tree.node(index);
+        if node.span.end == end && (node.kind == parser.Kind.Fields || node.kind == parser.Kind.Parameters || node.kind == parser.Kind.Record) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn verify_tokens(before: Text, after: Text, syntax: Option<&parser.Tree>) -> bool {
     var original = lexer.Scanner.new(before);
     var formatted = lexer.Scanner.new(after);
     while true {
@@ -334,10 +388,19 @@ pub fn preserves_tokens(before: Text, after: Text) -> bool {
             lexer.Item.Token(token) => token,
             lexer.Item.Error(_) => return false,
         };
-        const right = match formatted.next() {
+        var right = match formatted.next() {
             lexer.Item.Token(token) => token,
             lexer.Item.Error(_) => return false,
         };
+        const spelling = left.span.bytes(core.text.bytes(before));
+        if (bytes.equal(spelling, b"}") || bytes.equal(spelling, b")")) && bytes.equal(right.span.bytes(core.text.bytes(after)), b",") {
+            const tree = match syntax { Option.Some(value) => value, Option.None => return false };
+            if !list_end(tree, left.span.end) { return false; }
+            right = match formatted.next() {
+                lexer.Item.Token(token) => token,
+                lexer.Item.Error(_) => return false,
+            };
+        }
         if left.kind != right.kind || !bytes.equal(left.span.bytes(core.text.bytes(before)), right.span.bytes(core.text.bytes(after))) {
             return false;
         }

@@ -6,7 +6,7 @@ use parser;
 use source;
 use std.file;
 
-pub derive(Eq) enum CLayout { Units, SingleFile }
+pub derive(Eq) enum CLayout { Units, PublicUnits, SingleFile }
 pub derive(Eq) enum CArtifact { Executable, StaticLibrary, SharedLibrary }
 
 pub derive(Eq) enum WasmOutput { None, Command, Library, DirectModule, DirectObject }
@@ -313,7 +313,7 @@ fn emit_checked_c(
     }
     try c_statics(&mut w, input, tree, state, false);
     try w.put("#endif\n");
-    const split = output.layout == CLayout.Units || vectors.len::<HeaderImport>(&(*state).headers.imports) != 0;
+    const split = output.layout != CLayout.SingleFile || vectors.len::<HeaderImport>(&(*state).headers.imports) != 0;
     try validate_header_outputs(&mut path, output, &(*state).headers, split, count);
     if split {
         try c_save_unit(&mut w, &mut path, output.directory, "zeo_program.h", Option.None());
@@ -367,7 +367,7 @@ fn emit_checked_c(
             w.next = 0;
             const named_test = node_kind(input.text(), tree, item.declaration) == parser.Kind.Test;
             w.test_sites = output.tests && named_test;
-            if !split {
+            if !split || output.layout == CLayout.PublicUnits {
                 try c_function_location(&mut w, input, tree, item);
             }
             try c_signature(CSignature.Definition, &mut w, input, tree, state, item);

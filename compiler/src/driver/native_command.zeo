@@ -535,6 +535,13 @@ fn native_output(
     const emission = if mixed { checker.WasmOutput.DirectObject } else { wasm_output(request) };
     const emitted = try native_emit(heap, request, format, stage, output, program, emission);
     if emitted.status() != 0 {
+        if request.mode == BuildMode.Run {
+            match format {
+                diagnostic.Format.Human => { _ = console.eprintln("compilation failed; program was not run"); },
+                diagnostic.Format.Json => {},
+                diagnostic.Format.Captured(_) => {},
+            }
+        }
         return Result.Ok(emitted);
     }
     if request.mode == BuildMode.EmitC {
@@ -738,6 +745,7 @@ fn native_emit(
 ) -> Result<Exit, NativeError> {
     const layout = match program {
         Option.None if request.mode == BuildMode.EmitC => checker.CLayout.SingleFile,
+        Option.Some(_) if request.mode == BuildMode.EmitC => checker.CLayout.PublicUnits,
         _ => checker.CLayout.Units,
     };
     const emission = checker.COutput {
