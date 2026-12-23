@@ -59,9 +59,48 @@ test("reports both passes, all failure pairings, skips and diagnostic symptoms",
     assert.deepEqual(rows.map(row => row.comparison), [
         "both pass", "candidate failure", "reference failure", "shared failure", "skipped", "skipped",
     ]);
-    assert.deepEqual(rows[1].candidate.failure, { symptom: "unsupported type checking", codes: ["EDEV"] });
+    assert.deepEqual(rows[1].candidate.failure, {
+        symptom: "unsupported type checking",
+        codes: ["EDEV"],
+        excerpt: "error[EDEV]: type checking is not implemented | test injected ... ok",
+    });
     assert.equal(rows[4].candidate.skip, "WAC");
     assert.equal(rows[5].reference.skip, "optional Lean");
+});
+
+test("records concise failure excerpts and omits empty details", () => {
+    const names = ["asserted", "capped", "empty"];
+    const longDetail = "x".repeat(320);
+    const log = [
+        ...names.map(name => "test " + name + " ... FAILED"),
+        "",
+        "failures:",
+        "---- asserted stdout ----",
+        "thread 'asserted' (1234) panicked at tests\\suite\\demo.rs:12:5:",
+        "assertion `left == right` failed",
+        "  left: Number(-32601)",
+        " right: -32800",
+        "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace",
+        "---- capped stdout ----",
+        "thread 'capped' (42) panicked at tests\\suite\\long.rs:9:1:",
+        longDetail,
+        "stack backtrace:",
+        "   0: ignored",
+        summary(0, 3),
+    ].join("\n");
+    const parsed = parseRun(log, 101, names, new Map());
+    assert.deepEqual(parsed.get("asserted")?.failure, {
+        symptom: "other assertion",
+        codes: [],
+        excerpt: "panicked at tests\\suite\\demo.rs:12:5: | assertion `left == right` failed | left: Number(-32601) | right: -32800",
+    });
+    const capped = parsed.get("capped")?.failure?.excerpt;
+    assert.ok(capped && capped.length <= 280 && capped.endsWith("..."));
+    assert.match(capped, /^panicked at tests\\suite\\long\.rs:9:1: \| x+/);
+    assert.deepEqual(parsed.get("empty")?.failure, {
+        symptom: "other assertion",
+        codes: [],
+    });
 });
 
 test("rejects incomplete listings, partial runs, and inconsistent exit or skip states", () => {

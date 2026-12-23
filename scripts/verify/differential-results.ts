@@ -47,11 +47,30 @@ const symptoms = [
     ["timed out|timeout|no diagnostics within", "timeout"],
 ];
 
+function excerpt(output: string): string | undefined {
+    const clean = output.replace(/\r\n?/g, "\n").replace(/\x1b\[[0-9;]*m/g, "");
+    const raw = clean.split("\n");
+    let start = raw.findIndex(line => /^thread '[^']+'(?: \(\d+\))? panicked at /.test(line));
+    if (start < 0) start = raw.findIndex(line => /^error(?:\[[^\]]+\])?:/.test(line));
+    if (start < 0) start = 0;
+    const picked: string[] = [];
+    for (let index = start; index < raw.length && picked.length < 4; index++) {
+        const line = raw[index].trim().replace(/[ \t]+/g, " ");
+        if (!line) continue;
+        if (line.startsWith("note: run with `RUST_BACKTRACE=1`") || line.startsWith("stack backtrace:")) break;
+        picked.push(index === start ? line.replace(/^thread '[^']+'(?: \(\d+\))? panicked at /, "panicked at ") : line);
+    }
+    if (!picked.length) return undefined;
+    const text = picked.join(" | ");
+    return text.length > 280 ? text.slice(0, 277).trimEnd() + "..." : text;
+}
+
 function failure(output: string) {
     const codes = [...new Set(output.match(/\bE(?:DEV|\d{4})\b/g))].sort();
     const symptom = symptoms.find(([pattern]) => new RegExp(pattern, "i").test(output))?.[1] ??
         (codes.length ? "diagnostic" : "other assertion");
-    return { symptom, codes };
+    const detail = excerpt(output);
+    return detail ? { symptom, codes, excerpt: detail } : { symptom, codes };
 }
 
 type CaseResult = {
