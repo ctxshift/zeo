@@ -47,6 +47,7 @@ fn bootstrap_call(
     node: usize,
     head: usize,
     arguments: usize,
+    expected: usize,
     state: &mut State,
 ) -> Result<usize, Problem> {
     const written = node_text(s, tree, head);
@@ -87,10 +88,51 @@ fn bootstrap_call(
         else if same(tail, "compare_exchange") { "atomic.compare_exchange" }
         else if same(tail, "compare_exchange_weak") { "atomic.compare_exchange_weak" }
         else { return Result.Ok(END); }
+    } else if same(module, "intrinsic.thread") {
+        if same(tail, "send_raw") { "thread.send_raw" }
+        else if same(tail, "raw_ptr") { "thread.raw_ptr" }
+        else if same(tail, "require_send") { "thread.require_send" }
+        else if same(tail, "require_sync") { "thread.require_sync" }
+        else { return Result.Ok(END); }
+    } else if same(module, "intrinsic.sync") {
+        if same(tail, "mutex") { "sync.mutex" }
+        else if same(tail, "rwlock") { "sync.rwlock" }
+        else if same(tail, "condvar") { "sync.condvar" }
+        else if same(tail, "spinlock") { "sync.spinlock" }
+        else if same(tail, "lock") { "sync.lock" }
+        else if same(tail, "try_lock") { "sync.try_lock" }
+        else if same(tail, "read_lock") { "sync.read_lock" }
+        else if same(tail, "try_read_lock") { "sync.try_read_lock" }
+        else if same(tail, "write_lock") { "sync.write_lock" }
+        else if same(tail, "try_write_lock") { "sync.try_write_lock" }
+        else if same(tail, "read_unlock") { "sync.read_unlock" }
+        else if same(tail, "write_unlock") { "sync.write_unlock" }
+        else if same(tail, "unlock") { "sync.unlock" }
+        else if same(tail, "guard_get") { "sync.guard_get" }
+        else if same(tail, "guard_get_mut") { "sync.guard_get_mut" }
+        else if same(tail, "into_inner") { "sync.into_inner" }
+        else if same(tail, "cond_signal") { "sync.cond_signal" }
+        else if same(tail, "cond_broadcast") { "sync.cond_broadcast" }
+        else if same(tail, "cond_wait") { "sync.cond_wait" }
+        else if same(tail, "cond_wait_timeout") { "sync.cond_wait_timeout" }
+        else if same(tail, "destroy") { "sync.destroy" }
+        else if same(tail, "destroy_rwlock") { "sync.destroy_rwlock" }
+        else if same(tail, "destroy_condvar") { "sync.destroy_condvar" }
+        else if same(tail, "arc") { "sync.arc" }
+        else if same(tail, "try_arc") { "sync.try_arc" }
+        else if same(tail, "arc_clone") { "sync.arc_clone" }
+        else if same(tail, "arc_get") { "sync.arc_get" }
+        else if same(tail, "arc_count") { "sync.arc_count" }
+        else if same(tail, "arc_release") { "sync.arc_release" }
+        else if same(tail, "arc_drop") { "sync.arc_drop" }
+        else if same(tail, "spawn_thread") { "sync.spawn_thread" }
+        else if same(tail, "join_thread") { "sync.join_thread" }
+        else if same(tail, "join") { "sync.join" }
+        else { return Result.Ok(END); }
     } else {
         tail
     };
-    const family: Text = if same(module, "intrinsic.mem") || same(module, "intrinsic.text") || same(module, "intrinsic.cell") || same(module, "intrinsic.atomic") { "intrinsic" } else { module };
+    const family: Text = if same(module, "intrinsic.mem") || same(module, "intrinsic.text") || same(module, "intrinsic.cell") || same(module, "intrinsic.atomic") || same(module, "intrinsic.thread") || same(module, "intrinsic.sync") { "intrinsic" } else { module };
     const memory_or_text = tree.file_count() != 0 || same(family, "intrinsic");
     const op = if same(family, "intrinsic") && same(path, "test.expect") {
         BootstrapIntrinsic.TestExpect
@@ -125,6 +167,79 @@ fn bootstrap_call(
         BootstrapIntrinsic.RequireSend
     } else if same(family, "intrinsic") && same(path, "thread.require_sync") {
         BootstrapIntrinsic.RequireSync
+    } else if same(family, "intrinsic") && same(path, "thread.send_raw") {
+        BootstrapIntrinsic.SendRaw
+    } else if same(family, "intrinsic") && same(path, "thread.raw_ptr") {
+        BootstrapIntrinsic.UnwrapRaw
+    } else if same(family, "intrinsic") && same(path, "sync.mutex") {
+        BootstrapIntrinsic.SyncMutex
+    } else if same(family, "intrinsic") && same(path, "sync.rwlock") {
+        BootstrapIntrinsic.SyncRwLock
+    } else if same(family, "intrinsic") && same(path, "sync.condvar") {
+        BootstrapIntrinsic.SyncCondvar
+    } else if same(family, "intrinsic") && same(path, "sync.spinlock") {
+        if !(*state).target.atomic32 && !(*state).target.single_threaded {
+            return Result.Err(at_node(s, tree, head, ProblemKind.NoAtomics32));
+        }
+        BootstrapIntrinsic.SyncSpinLock
+    } else if same(family, "intrinsic") && same(path, "sync.lock") {
+        BootstrapIntrinsic.SyncLock
+    } else if same(family, "intrinsic") && same(path, "sync.try_lock") {
+        BootstrapIntrinsic.SyncTryLock
+    } else if same(family, "intrinsic") && same(path, "sync.read_lock") {
+        BootstrapIntrinsic.SyncReadLock
+    } else if same(family, "intrinsic") && same(path, "sync.try_read_lock") {
+        BootstrapIntrinsic.SyncTryReadLock
+    } else if same(family, "intrinsic") && same(path, "sync.write_lock") {
+        BootstrapIntrinsic.SyncWriteLock
+    } else if same(family, "intrinsic") && same(path, "sync.try_write_lock") {
+        BootstrapIntrinsic.SyncTryWriteLock
+    } else if same(family, "intrinsic") && same(path, "sync.read_unlock") {
+        BootstrapIntrinsic.SyncReadUnlock
+    } else if same(family, "intrinsic") && same(path, "sync.write_unlock") {
+        BootstrapIntrinsic.SyncWriteUnlock
+    } else if same(family, "intrinsic") && same(path, "sync.unlock") {
+        BootstrapIntrinsic.SyncUnlock
+    } else if same(family, "intrinsic") && same(path, "sync.guard_get") {
+        BootstrapIntrinsic.SyncGuardGet
+    } else if same(family, "intrinsic") && same(path, "sync.guard_get_mut") {
+        BootstrapIntrinsic.SyncGuardGetMut
+    } else if same(family, "intrinsic") && same(path, "sync.into_inner") {
+        BootstrapIntrinsic.SyncIntoInner
+    } else if same(family, "intrinsic") && same(path, "sync.cond_signal") {
+        BootstrapIntrinsic.SyncCondSignal
+    } else if same(family, "intrinsic") && same(path, "sync.cond_broadcast") {
+        BootstrapIntrinsic.SyncCondBroadcast
+    } else if same(family, "intrinsic") && same(path, "sync.cond_wait") {
+        BootstrapIntrinsic.SyncCondWait
+    } else if same(family, "intrinsic") && same(path, "sync.cond_wait_timeout") {
+        BootstrapIntrinsic.SyncCondWaitTimeout
+    } else if same(family, "intrinsic") && same(path, "sync.destroy") {
+        BootstrapIntrinsic.SyncDestroyMutex
+    } else if same(family, "intrinsic") && same(path, "sync.destroy_rwlock") {
+        BootstrapIntrinsic.SyncDestroyRwLock
+    } else if same(family, "intrinsic") && same(path, "sync.destroy_condvar") {
+        BootstrapIntrinsic.SyncDestroyCondvar
+    } else if same(family, "intrinsic") && same(path, "sync.arc") {
+        BootstrapIntrinsic.SyncArc
+    } else if same(family, "intrinsic") && same(path, "sync.try_arc") {
+        BootstrapIntrinsic.SyncTryArc
+    } else if same(family, "intrinsic") && same(path, "sync.arc_clone") {
+        BootstrapIntrinsic.SyncArcClone
+    } else if same(family, "intrinsic") && same(path, "sync.arc_get") {
+        BootstrapIntrinsic.SyncArcGet
+    } else if same(family, "intrinsic") && same(path, "sync.arc_count") {
+        BootstrapIntrinsic.SyncArcCount
+    } else if same(family, "intrinsic") && same(path, "sync.arc_release") {
+        BootstrapIntrinsic.SyncArcRelease
+    } else if same(family, "intrinsic") && same(path, "sync.arc_drop") {
+        BootstrapIntrinsic.SyncArcDrop
+    } else if same(family, "intrinsic") && same(path, "sync.spawn_thread") {
+        BootstrapIntrinsic.SyncSpawnThread
+    } else if same(family, "intrinsic") && same(path, "sync.join_thread") {
+        BootstrapIntrinsic.SyncJoinThread
+    } else if same(family, "intrinsic") && same(path, "sync.join") {
+        BootstrapIntrinsic.SyncJoinClosure
     } else if same(family, "intrinsic") && (same(path, "env.arg_count") || same(path, "env.arg_at") || same(path, "env.var")) {
         if (*state).target.architecture == Architecture.Wasm {
             return Result.Err(at_node(s, tree, head, ProblemKind.HostWasmEnv));
@@ -441,6 +556,41 @@ fn bootstrap_call(
         BootstrapIntrinsic.AtomicWrappingFetchAdd => count,
         BootstrapIntrinsic.AtomicCompareExchange => count,
         BootstrapIntrinsic.AtomicCompareExchangeWeak => count,
+        BootstrapIntrinsic.SendRaw => 1,
+        BootstrapIntrinsic.UnwrapRaw => 1,
+        BootstrapIntrinsic.SyncMutex => count,
+        BootstrapIntrinsic.SyncRwLock => count,
+        BootstrapIntrinsic.SyncCondvar => 0,
+        BootstrapIntrinsic.SyncSpinLock => 1,
+        BootstrapIntrinsic.SyncLock => 1,
+        BootstrapIntrinsic.SyncTryLock => 1,
+        BootstrapIntrinsic.SyncReadLock => 1,
+        BootstrapIntrinsic.SyncTryReadLock => 1,
+        BootstrapIntrinsic.SyncWriteLock => 1,
+        BootstrapIntrinsic.SyncTryWriteLock => 1,
+        BootstrapIntrinsic.SyncReadUnlock => 1,
+        BootstrapIntrinsic.SyncWriteUnlock => 1,
+        BootstrapIntrinsic.SyncUnlock => 1,
+        BootstrapIntrinsic.SyncGuardGet => 1,
+        BootstrapIntrinsic.SyncGuardGetMut => 1,
+        BootstrapIntrinsic.SyncIntoInner => 1,
+        BootstrapIntrinsic.SyncCondSignal => 1,
+        BootstrapIntrinsic.SyncCondBroadcast => 1,
+        BootstrapIntrinsic.SyncCondWait => 2,
+        BootstrapIntrinsic.SyncCondWaitTimeout => 3,
+        BootstrapIntrinsic.SyncDestroyMutex => 1,
+        BootstrapIntrinsic.SyncDestroyRwLock => 1,
+        BootstrapIntrinsic.SyncDestroyCondvar => 1,
+        BootstrapIntrinsic.SyncArc => 1,
+        BootstrapIntrinsic.SyncTryArc => 1,
+        BootstrapIntrinsic.SyncArcClone => 1,
+        BootstrapIntrinsic.SyncArcGet => 1,
+        BootstrapIntrinsic.SyncArcCount => 1,
+        BootstrapIntrinsic.SyncArcRelease => 1,
+        BootstrapIntrinsic.SyncArcDrop => 1,
+        BootstrapIntrinsic.SyncSpawnThread => 2,
+        BootstrapIntrinsic.SyncJoinThread => 1,
+        BootstrapIntrinsic.SyncJoinClosure => 1,
         _ => 2,
     };
     const valid_interior_arity = if op == BootstrapIntrinsic.AtomicLoad {
@@ -449,6 +599,8 @@ fn bootstrap_call(
         count == 2 || count == 3
     } else if op == BootstrapIntrinsic.AtomicCompareExchange || op == BootstrapIntrinsic.AtomicCompareExchangeWeak {
         count == 3 || count == 5
+    } else if op == BootstrapIntrinsic.SyncMutex || op == BootstrapIntrinsic.SyncRwLock {
+        count == 0 || count == 1
     } else {
         count == arity
     };
@@ -458,6 +610,7 @@ fn bootstrap_call(
         }
         return Result.Err(at_node(s, tree, head, ProblemKind.Call));
     }
+    var resolved_op = op;
     const ty = match op {
         BootstrapIntrinsic.Bytes => { try expression(s, tree, cx, first, text, state); bytes },
         BootstrapIntrinsic.ValidateText => {
@@ -1023,6 +1176,106 @@ fn bootstrap_call(
         BootstrapIntrinsic.AtomicWrappingFetchAdd => try check_interior_op(s, tree, cx, node, head, first, count, true, op, state),
         BootstrapIntrinsic.AtomicCompareExchange => try check_interior_op(s, tree, cx, node, head, first, count, true, op, state),
         BootstrapIntrinsic.AtomicCompareExchangeWeak => try check_interior_op(s, tree, cx, node, head, first, count, true, op, state),
+        BootstrapIntrinsic.SendRaw => {
+            const raw_ty = try state.intern(Shape.RawPointer);
+            const actual = try infer(s, tree, cx, first, raw_ty, state);
+            if actual != NEVER && actual != raw_ty {
+                return Result.Err(at_node(s, tree, head, ProblemKind.SendRawType));
+            } else {}
+            const send_ty = try state.intern(Shape.SendRawPtr);
+            const params = try state.intern(Shape.Pair(raw_ty, END));
+            const sig = try state.intern(Shape.Function(params, send_ty));
+            try state.row(RowKind.Signature, node, head, sig);
+            send_ty
+        },
+        BootstrapIntrinsic.UnwrapRaw => {
+            const send_ty = try state.intern(Shape.SendRawPtr);
+            const actual = try infer(s, tree, cx, first, send_ty, state);
+            if actual != NEVER && actual != send_ty {
+                return Result.Err(at_node(s, tree, head, ProblemKind.RawPtrSendType));
+            } else {}
+            const raw_ty = try state.intern(Shape.RawPointer);
+            const params = try state.intern(Shape.Pair(send_ty, END));
+            const sig = try state.intern(Shape.Function(params, raw_ty));
+            try state.row(RowKind.Signature, node, head, sig);
+            raw_ty
+        },
+        BootstrapIntrinsic.SyncMutex => {
+            if count == 0 {
+                try state.intern(Shape.Sync(SyncKind.Mutex))
+            } else {
+                resolved_op = BootstrapIntrinsic.SyncMutexValue;
+                try check_sync_typed_create(s, tree, cx, node, head, first, expected, op, state)
+            }
+        },
+        BootstrapIntrinsic.SyncRwLock => {
+            if count == 0 {
+                try state.intern(Shape.Sync(SyncKind.RwLock))
+            } else {
+                resolved_op = BootstrapIntrinsic.SyncRwLockValue;
+                try check_sync_typed_create(s, tree, cx, node, head, first, expected, op, state)
+            }
+        },
+        BootstrapIntrinsic.SyncCondvar => try state.intern(Shape.Sync(SyncKind.Condvar)),
+        BootstrapIntrinsic.SyncSpinLock => try check_sync_typed_create(s, tree, cx, node, head, first, expected, op, state),
+        BootstrapIntrinsic.SyncArc => try check_sync_typed_create(s, tree, cx, node, head, first, expected, op, state),
+        BootstrapIntrinsic.SyncTryArc => try check_sync_typed_create(s, tree, cx, node, head, first, expected, op, state),
+        BootstrapIntrinsic.SyncLock => try check_sync_lock(s, tree, cx, node, head, first, false, &mut resolved_op, state),
+        BootstrapIntrinsic.SyncTryLock => try check_sync_lock(s, tree, cx, node, head, first, true, &mut resolved_op, state),
+        BootstrapIntrinsic.SyncReadLock => try check_sync_rwlock(s, tree, cx, node, head, first, false, false, &mut resolved_op, state),
+        BootstrapIntrinsic.SyncTryReadLock => try check_sync_rwlock(s, tree, cx, node, head, first, false, true, &mut resolved_op, state),
+        BootstrapIntrinsic.SyncWriteLock => try check_sync_rwlock(s, tree, cx, node, head, first, true, false, &mut resolved_op, state),
+        BootstrapIntrinsic.SyncTryWriteLock => try check_sync_rwlock(s, tree, cx, node, head, first, true, true, &mut resolved_op, state),
+        BootstrapIntrinsic.SyncReadUnlock => try check_sync_rw_unlock(s, tree, cx, node, head, first, state),
+        BootstrapIntrinsic.SyncWriteUnlock => try check_sync_rw_unlock(s, tree, cx, node, head, first, state),
+        BootstrapIntrinsic.SyncUnlock => try check_sync_unlock(s, tree, cx, node, head, first, &mut resolved_op, state),
+        BootstrapIntrinsic.SyncGuardGet => try check_sync_guard_get(s, tree, cx, node, head, first, false, state),
+        BootstrapIntrinsic.SyncGuardGetMut => try check_sync_guard_get(s, tree, cx, node, head, first, true, state),
+        BootstrapIntrinsic.SyncIntoInner => try check_sync_into_inner(s, tree, cx, node, head, first, state),
+        BootstrapIntrinsic.SyncCondSignal => try check_sync_cond_notify(s, tree, cx, node, head, first, state),
+        BootstrapIntrinsic.SyncCondBroadcast => try check_sync_cond_notify(s, tree, cx, node, head, first, state),
+        BootstrapIntrinsic.SyncCondWait => try check_sync_cond_wait(s, tree, cx, node, head, first, second, third, false, &mut resolved_op, state),
+        BootstrapIntrinsic.SyncCondWaitTimeout => try check_sync_cond_wait(s, tree, cx, node, head, first, second, third, true, &mut resolved_op, state),
+        BootstrapIntrinsic.SyncDestroyMutex => try check_sync_destroy(s, tree, cx, node, head, first, false, &mut resolved_op, state),
+        BootstrapIntrinsic.SyncDestroyRwLock => try check_sync_destroy(s, tree, cx, node, head, first, true, &mut resolved_op, state),
+        BootstrapIntrinsic.SyncDestroyCondvar => {
+            const cv = try state.intern(Shape.Sync(SyncKind.Condvar));
+            try expression(s, tree, cx, first, cv, state);
+            const params = try state.intern(Shape.Pair(cv, END));
+            const sig = try state.intern(Shape.Function(params, VOID));
+            try state.row(RowKind.Signature, node, head, sig);
+            VOID
+        },
+        BootstrapIntrinsic.SyncArcClone => try check_sync_arc_ref(s, tree, cx, node, head, first, op, state),
+        BootstrapIntrinsic.SyncArcGet => try check_sync_arc_ref(s, tree, cx, node, head, first, op, state),
+        BootstrapIntrinsic.SyncArcCount => try check_sync_arc_ref(s, tree, cx, node, head, first, op, state),
+        BootstrapIntrinsic.SyncArcRelease => try check_sync_arc_move(s, tree, cx, node, head, first, false, state),
+        BootstrapIntrinsic.SyncArcDrop => try check_sync_arc_move(s, tree, cx, node, head, first, true, state),
+        BootstrapIntrinsic.SyncSpawnThread => {
+            const raw_ty = try state.intern(Shape.RawPointer);
+            const i32_ty = try state.intern(Shape.Integer(true, 32));
+            const cb_params = try state.intern(Shape.Pair(raw_ty, END));
+            const cb_ty = try state.intern(Shape.Function(cb_params, i32_ty));
+            const send_ty = try state.intern(Shape.SendRawPtr);
+            try expression(s, tree, cx, first, cb_ty, state);
+            try expression(s, tree, cx, second, send_ty, state);
+            const th_ty = try state.intern(Shape.Sync(SyncKind.Thread));
+            const tail = try state.intern(Shape.Pair(send_ty, END));
+            const params = try state.intern(Shape.Pair(cb_ty, tail));
+            const sig = try state.intern(Shape.Function(params, th_ty));
+            try state.row(RowKind.Signature, node, head, sig);
+            th_ty
+        },
+        BootstrapIntrinsic.SyncJoinThread => {
+            const th_ty = try state.intern(Shape.Sync(SyncKind.Thread));
+            try expression(s, tree, cx, first, th_ty, state);
+            const i32_ty = try state.intern(Shape.Integer(true, 32));
+            const params = try state.intern(Shape.Pair(th_ty, END));
+            const sig = try state.intern(Shape.Function(params, i32_ty));
+            try state.row(RowKind.Signature, node, head, sig);
+            i32_ty
+        },
+        BootstrapIntrinsic.SyncJoinClosure => try check_sync_join(s, tree, cx, node, head, first, &mut resolved_op, state),
         _ => return Result.Err(checked_invariant()),
     };
     try push::<Row>(
@@ -1032,7 +1285,7 @@ fn bootstrap_call(
             node,
             target: head,
             ty,
-            flow: Option.Some(FlowEntry.CheckedIntrinsic(op)),
+            flow: Option.Some(FlowEntry.CheckedIntrinsic(resolved_op)),
             fold: Option.None(),
         },
     );
@@ -1291,6 +1544,39 @@ fn type_permitted(
         Shape.AllocError => Result.Ok(true),
         Shape.Ordering => Result.Ok(true),
         Shape.Interior(kind) => Result.Ok(!shared || kind.is_atomic()),
+        Shape.SendRawPtr => Result.Ok(!shared),
+        Shape.Sync(kind) => match kind {
+            SyncKind.Mutex => Result.Ok(true),
+            SyncKind.RwLock => Result.Ok(true),
+            SyncKind.Condvar => Result.Ok(true),
+            SyncKind.Thread => Result.Ok(!shared),
+            SyncKind.MutexValue(inner) => type_permitted(s, tree, state, inner, false, depth + 1),
+            SyncKind.SpinLock(inner) => type_permitted(s, tree, state, inner, false, depth + 1),
+            SyncKind.RwLockValue(inner) => {
+                if !try type_permitted(s, tree, state, inner, false, depth + 1) {
+                    Result.Ok(false)
+                } else if !shared {
+                    Result.Ok(true)
+                } else {
+                    type_permitted(s, tree, state, inner, true, depth + 1)
+                }
+            },
+            SyncKind.Arc(inner) => {
+                if !try type_permitted(s, tree, state, inner, false, depth + 1) {
+                    Result.Ok(false)
+                } else {
+                    type_permitted(s, tree, state, inner, true, depth + 1)
+                }
+            },
+            SyncKind.JoinHandle(res) => {
+                if shared {
+                    Result.Ok(false)
+                } else {
+                    type_permitted(s, tree, state, res, false, depth + 1)
+                }
+            },
+            _ => Result.Ok(false),
+        },
         Shape.Function(_, _) => Result.Ok(true),
         Shape.RawPointer => Result.Ok(false),
         Shape.RawPtr(_) => Result.Ok(false),
@@ -1549,4 +1835,485 @@ fn check_interior_op(
     const sig = try state.intern(Shape.Function(params, result_ty));
     try state.row(RowKind.Signature, node, head, sig);
     return Result.Ok(result_ty);
+}
+
+fn sync_expected_inner(state: &State, expected: usize, op: BootstrapIntrinsic) -> usize {
+    const wrapped = if op == BootstrapIntrinsic.SyncTryArc {
+        match state.shape(expected) {
+            Shape.Result(ok, _) => ok,
+            _ => return END,
+        }
+    } else {
+        expected
+    };
+    return match state.shape(wrapped) {
+        Shape.Sync(kind) => match kind {
+            SyncKind.MutexValue(inner) if op == BootstrapIntrinsic.SyncMutex => inner,
+            SyncKind.RwLockValue(inner) if op == BootstrapIntrinsic.SyncRwLock => inner,
+            SyncKind.SpinLock(inner) if op == BootstrapIntrinsic.SyncSpinLock => inner,
+            SyncKind.Arc(inner) if op == BootstrapIntrinsic.SyncArc || op == BootstrapIntrinsic.SyncTryArc => inner,
+            _ => END,
+        },
+        _ => END,
+    };
+}
+
+fn check_sync_typed_create(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    head: usize,
+    first: usize,
+    expected: usize,
+    op: BootstrapIntrinsic,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const hint = sync_expected_inner(&*state, expected, op);
+    const val_ty = try expression(s, tree, cx, first, hint, state);
+    try validate_owner_element(s, tree, head, val_ty, state);
+    const kind = if op == BootstrapIntrinsic.SyncMutex {
+        SyncKind.MutexValue(val_ty)
+    } else if op == BootstrapIntrinsic.SyncRwLock {
+        SyncKind.RwLockValue(val_ty)
+    } else if op == BootstrapIntrinsic.SyncSpinLock {
+        SyncKind.SpinLock(val_ty)
+    } else {
+        SyncKind.Arc(val_ty)
+    };
+    const sync_ty = try state.intern(Shape.Sync(kind));
+    const out_ty = if op == BootstrapIntrinsic.SyncTryArc {
+        try state.intern(Shape.Result(sync_ty, val_ty))
+    } else {
+        sync_ty
+    };
+    const params = try state.intern(Shape.Pair(val_ty, END));
+    const sig = try state.intern(Shape.Function(params, out_ty));
+    try state.row(RowKind.Signature, node, head, sig);
+    return Result.Ok(out_ty);
+}
+
+fn check_sync_lock(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    head: usize,
+    first: usize,
+    is_try: bool,
+    resolved_op: &mut BootstrapIntrinsic,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const target_ref = try expression(s, tree, cx, first, END, state);
+    const inner_ty = match state.shape(target_ref) {
+        Shape.Reference(mutable, target) if !mutable => target,
+        _ => return Result.Err(at_node(s, tree, head, ProblemKind.SyncMutexOrSpinRef)),
+    };
+    const kind = match state.shape(inner_ty) {
+        Shape.Sync(k) => k,
+        _ => return Result.Err(at_node(s, tree, head, ProblemKind.SyncMutexOrSpinRef)),
+    };
+    const out_ty = match kind {
+        SyncKind.Mutex => {
+            *resolved_op = if is_try { BootstrapIntrinsic.SyncTryLock } else { BootstrapIntrinsic.SyncLock };
+            if is_try { BOOL } else { VOID }
+        },
+        SyncKind.MutexValue(val_ty) => {
+            *resolved_op = if is_try { BootstrapIntrinsic.SyncTryLockValue } else { BootstrapIntrinsic.SyncLockValue };
+            const guard_ty = try state.intern(Shape.Sync(SyncKind.MutexGuard(val_ty)));
+            if is_try { try state.intern(Shape.Optional(guard_ty)) } else { guard_ty }
+        },
+        SyncKind.SpinLock(val_ty) => {
+            if !(*state).target.atomic32 && !(*state).target.single_threaded {
+                return Result.Err(at_node(s, tree, head, ProblemKind.NoAtomics32));
+            } else {}
+            *resolved_op = if is_try { BootstrapIntrinsic.SyncTryLockSpin } else { BootstrapIntrinsic.SyncLockSpin };
+            const guard_ty = try state.intern(Shape.Sync(SyncKind.SpinGuard(val_ty)));
+            if is_try { try state.intern(Shape.Optional(guard_ty)) } else { guard_ty }
+        },
+        _ => return Result.Err(at_node(s, tree, head, ProblemKind.SyncMutexOrSpinRef)),
+    };
+    const params = try state.intern(Shape.Pair(target_ref, END));
+    const sig = try state.intern(Shape.Function(params, out_ty));
+    try state.row(RowKind.Signature, node, head, sig);
+    return Result.Ok(out_ty);
+}
+
+fn check_sync_rwlock(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    head: usize,
+    first: usize,
+    is_write: bool,
+    is_try: bool,
+    resolved_op: &mut BootstrapIntrinsic,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const target_ref = try expression(s, tree, cx, first, END, state);
+    const inner_ty = match state.shape(target_ref) {
+        Shape.Reference(mutable, target) if !mutable => target,
+        _ => return Result.Err(at_node(s, tree, head, ProblemKind.SyncRwLockRef)),
+    };
+    const kind = match state.shape(inner_ty) {
+        Shape.Sync(k) => k,
+        _ => return Result.Err(at_node(s, tree, head, ProblemKind.SyncRwLockRef)),
+    };
+    const out_ty = match kind {
+        SyncKind.RwLock => {
+            *resolved_op = if is_write {
+                if is_try { BootstrapIntrinsic.SyncTryWriteLock } else { BootstrapIntrinsic.SyncWriteLock }
+            } else {
+                if is_try { BootstrapIntrinsic.SyncTryReadLock } else { BootstrapIntrinsic.SyncReadLock }
+            };
+            if is_try { BOOL } else { VOID }
+        },
+        SyncKind.RwLockValue(val_ty) => {
+            *resolved_op = if is_write {
+                if is_try { BootstrapIntrinsic.SyncTryWriteLockValue } else { BootstrapIntrinsic.SyncWriteLockValue }
+            } else {
+                if is_try { BootstrapIntrinsic.SyncTryReadLockValue } else { BootstrapIntrinsic.SyncReadLockValue }
+            };
+            const guard_kind = if is_write { SyncKind.RwWriteGuard(val_ty) } else { SyncKind.RwReadGuard(val_ty) };
+            const guard_ty = try state.intern(Shape.Sync(guard_kind));
+            if is_try { try state.intern(Shape.Optional(guard_ty)) } else { guard_ty }
+        },
+        _ => return Result.Err(at_node(s, tree, head, ProblemKind.SyncRwLockRef)),
+    };
+    const params = try state.intern(Shape.Pair(target_ref, END));
+    const sig = try state.intern(Shape.Function(params, out_ty));
+    try state.row(RowKind.Signature, node, head, sig);
+    return Result.Ok(out_ty);
+}
+
+fn check_sync_rw_unlock(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    head: usize,
+    first: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const target_ref = try expression(s, tree, cx, first, END, state);
+    const rw_ty = try state.intern(Shape.Sync(SyncKind.RwLock));
+    const expected_ref = try state.intern(Shape.Reference(false, rw_ty));
+    if target_ref != expected_ref {
+        return Result.Err(at_node(s, tree, head, ProblemKind.SyncRwLockRef));
+    }
+    const params = try state.intern(Shape.Pair(target_ref, END));
+    const sig = try state.intern(Shape.Function(params, VOID));
+    try state.row(RowKind.Signature, node, head, sig);
+    return Result.Ok(VOID);
+}
+
+fn check_sync_unlock(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    head: usize,
+    first: usize,
+    resolved_op: &mut BootstrapIntrinsic,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const actual = try expression(s, tree, cx, first, END, state);
+    const is_bare_ref = match state.shape(actual) {
+        Shape.Reference(mutable, target) if !mutable => match state.shape(target) {
+            Shape.Sync(k) => k == SyncKind.Mutex,
+            _ => false,
+        },
+        _ => false,
+    };
+    if is_bare_ref {
+        *resolved_op = BootstrapIntrinsic.SyncUnlock;
+    } else {
+        const is_guard = match state.shape(actual) {
+            Shape.Sync(k) => match k {
+                SyncKind.MutexGuard(_) => true,
+                SyncKind.RwReadGuard(_) => true,
+                SyncKind.RwWriteGuard(_) => true,
+                SyncKind.SpinGuard(_) => true,
+                _ => false,
+            },
+            _ => false,
+        };
+        if !is_guard {
+            return Result.Err(at_node(s, tree, head, ProblemKind.SyncUnlockArg));
+        }
+        *resolved_op = BootstrapIntrinsic.SyncUnlockGuard;
+    }
+    const params = try state.intern(Shape.Pair(actual, END));
+    const sig = try state.intern(Shape.Function(params, VOID));
+    try state.row(RowKind.Signature, node, head, sig);
+    return Result.Ok(VOID);
+}
+
+fn check_sync_guard_get(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    head: usize,
+    first: usize,
+    want_mut: bool,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const target_ref = try expression(s, tree, cx, first, END, state);
+    const ref_parts = match state.shape(target_ref) {
+        Shape.Reference(mutable, target) => (mutable, target),
+        _ => return Result.Err(at_node(s, tree, head, if want_mut { ProblemKind.SyncGuardGetMutRef } else { ProblemKind.SyncGuardGetRef })),
+    };
+    const kind = match state.shape(ref_parts.1) {
+        Shape.Sync(k) => k,
+        _ => return Result.Err(at_node(s, tree, head, if want_mut { ProblemKind.SyncGuardGetMutRef } else { ProblemKind.SyncGuardGetRef })),
+    };
+    const inner_ty = match kind {
+        SyncKind.MutexGuard(t) if ref_parts.0 == want_mut => t,
+        SyncKind.RwWriteGuard(t) if ref_parts.0 == want_mut => t,
+        SyncKind.SpinGuard(t) if ref_parts.0 == want_mut => t,
+        SyncKind.RwReadGuard(t) if !want_mut && !ref_parts.0 => t,
+        SyncKind.RwReadGuard(_) if want_mut && ref_parts.0 => {
+            return Result.Err(at_node(s, tree, head, ProblemKind.SyncReadGuardMut));
+        },
+        _ => return Result.Err(at_node(s, tree, head, if want_mut { ProblemKind.SyncGuardGetMutRef } else { ProblemKind.SyncGuardGetRef })),
+    };
+    const out_ref = try state.intern(Shape.Reference(want_mut, inner_ty));
+    const params = try state.intern(Shape.Pair(target_ref, END));
+    const sig = try state.intern(Shape.Function(params, out_ref));
+    try state.row(RowKind.Signature, node, head, sig);
+    return Result.Ok(out_ref);
+}
+
+fn check_sync_into_inner(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    head: usize,
+    first: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const target = try expression(s, tree, cx, first, END, state);
+    const out_ty = match state.shape(target) {
+        Shape.Sync(k) => match k {
+            SyncKind.MutexValue(t) => t,
+            SyncKind.RwLockValue(t) => t,
+            SyncKind.SpinLock(t) => t,
+            _ => return Result.Err(at_node(s, tree, first, ProblemKind.SyncIntoInnerArg)),
+        },
+        _ => return Result.Err(at_node(s, tree, first, ProblemKind.SyncIntoInnerArg)),
+    };
+    const params = try state.intern(Shape.Pair(target, END));
+    const sig = try state.intern(Shape.Function(params, out_ty));
+    try state.row(RowKind.Signature, node, head, sig);
+    return Result.Ok(out_ty);
+}
+
+fn check_sync_cond_notify(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    head: usize,
+    first: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const target_ref = try expression(s, tree, cx, first, END, state);
+    const cv_ty = try state.intern(Shape.Sync(SyncKind.Condvar));
+    const expected_ref = try state.intern(Shape.Reference(false, cv_ty));
+    if target_ref != expected_ref {
+        return Result.Err(at_node(s, tree, head, ProblemKind.SyncCondvarRef));
+    }
+    const params = try state.intern(Shape.Pair(target_ref, END));
+    const sig = try state.intern(Shape.Function(params, VOID));
+    try state.row(RowKind.Signature, node, head, sig);
+    return Result.Ok(VOID);
+}
+
+fn check_sync_cond_wait(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    head: usize,
+    first: usize,
+    second: usize,
+    third: usize,
+    timed: bool,
+    resolved_op: &mut BootstrapIntrinsic,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const cv_ref = try expression(s, tree, cx, first, END, state);
+    const cv_ty = try state.intern(Shape.Sync(SyncKind.Condvar));
+    const expected_cv = try state.intern(Shape.Reference(false, cv_ty));
+    if cv_ref != expected_cv {
+        return Result.Err(at_node(s, tree, head, ProblemKind.SyncCondvarRef));
+    }
+    const lock_ref = try expression(s, tree, cx, second, END, state);
+    const is_guard = match state.shape(lock_ref) {
+        Shape.Reference(mutable, target) => match state.shape(target) {
+            Shape.Sync(k) => match k {
+                SyncKind.Mutex if !mutable => false,
+                SyncKind.MutexGuard(_) if mutable => true,
+                _ => return Result.Err(at_node(s, tree, second, ProblemKind.SyncCondWaitLock)),
+            },
+            _ => return Result.Err(at_node(s, tree, second, ProblemKind.SyncCondWaitLock)),
+        },
+        _ => return Result.Err(at_node(s, tree, second, ProblemKind.SyncCondWaitLock)),
+    };
+    const out_ty = if timed {
+        const u64_ty = try state.intern(Shape.Integer(false, 64));
+        try expression(s, tree, cx, third, u64_ty, state);
+        *resolved_op = if is_guard { BootstrapIntrinsic.SyncCondWaitTimeoutGuard } else { BootstrapIntrinsic.SyncCondWaitTimeout };
+        BOOL
+    } else {
+        *resolved_op = if is_guard { BootstrapIntrinsic.SyncCondWaitGuard } else { BootstrapIntrinsic.SyncCondWait };
+        VOID
+    };
+    var params = if timed {
+        const u64_ty = try state.intern(Shape.Integer(false, 64));
+        try state.intern(Shape.Pair(u64_ty, END))
+    } else {
+        END
+    };
+    params = try state.intern(Shape.Pair(lock_ref, params));
+    params = try state.intern(Shape.Pair(cv_ref, params));
+    const sig = try state.intern(Shape.Function(params, out_ty));
+    try state.row(RowKind.Signature, node, head, sig);
+    return Result.Ok(out_ty);
+}
+
+fn check_sync_destroy(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    head: usize,
+    first: usize,
+    rw_only: bool,
+    resolved_op: &mut BootstrapIntrinsic,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const target = try expression(s, tree, cx, first, END, state);
+    const kind = match state.shape(target) {
+        Shape.Sync(k) => k,
+        _ => return Result.Err(at_node(s, tree, first, if rw_only { ProblemKind.SyncDestroyRwLockArg } else { ProblemKind.SyncDestroyArg })),
+    };
+    match kind {
+        SyncKind.Mutex if !rw_only => { *resolved_op = BootstrapIntrinsic.SyncDestroyMutex; },
+        SyncKind.RwLock => { *resolved_op = BootstrapIntrinsic.SyncDestroyRwLock; },
+        SyncKind.Condvar if !rw_only => { *resolved_op = BootstrapIntrinsic.SyncDestroyCondvar; },
+        SyncKind.MutexValue(inner) if !rw_only => {
+            if try derive_payload_owns(s, tree, tree.len() - 1, inner, state) || try flow_property(s, tree, inner, FlowProperty.Pending, 0, state) {
+                return Result.Err(at_node(s, tree, first, ProblemKind.SyncDestroyResource));
+            } else {}
+            *resolved_op = BootstrapIntrinsic.SyncDestroyMutexValue;
+        },
+        SyncKind.RwLockValue(inner) => {
+            if try derive_payload_owns(s, tree, tree.len() - 1, inner, state) || try flow_property(s, tree, inner, FlowProperty.Pending, 0, state) {
+                return Result.Err(at_node(s, tree, first, ProblemKind.SyncDestroyResource));
+            } else {}
+            *resolved_op = BootstrapIntrinsic.SyncDestroyRwLockValue;
+        },
+        _ => return Result.Err(at_node(s, tree, first, if rw_only { ProblemKind.SyncDestroyRwLockArg } else { ProblemKind.SyncDestroyArg })),
+    }
+    const params = try state.intern(Shape.Pair(target, END));
+    const sig = try state.intern(Shape.Function(params, VOID));
+    try state.row(RowKind.Signature, node, head, sig);
+    return Result.Ok(VOID);
+}
+
+fn check_sync_arc_ref(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    head: usize,
+    first: usize,
+    op: BootstrapIntrinsic,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const target_ref = try expression(s, tree, cx, first, END, state);
+    const arc_ty = match state.shape(target_ref) {
+        Shape.Reference(mutable, target) if !mutable => target,
+        _ => return Result.Err(at_node(s, tree, head, ProblemKind.SyncArcRef)),
+    };
+    const inner_ty = match state.shape(arc_ty) {
+        Shape.Sync(k) => match k {
+            SyncKind.Arc(t) => t,
+            _ => return Result.Err(at_node(s, tree, head, ProblemKind.SyncArcRef)),
+        },
+        _ => return Result.Err(at_node(s, tree, head, ProblemKind.SyncArcRef)),
+    };
+    const out_ty = if op == BootstrapIntrinsic.SyncArcClone {
+        arc_ty
+    } else if op == BootstrapIntrinsic.SyncArcCount {
+        try state.intern(Shape.Word(false))
+    } else {
+        try state.intern(Shape.Reference(false, inner_ty))
+    };
+    const params = try state.intern(Shape.Pair(target_ref, END));
+    const sig = try state.intern(Shape.Function(params, out_ty));
+    try state.row(RowKind.Signature, node, head, sig);
+    return Result.Ok(out_ty);
+}
+
+fn check_sync_arc_move(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    head: usize,
+    first: usize,
+    drop_only: bool,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const target = try expression(s, tree, cx, first, END, state);
+    const inner_ty = match state.shape(target) {
+        Shape.Sync(k) => match k {
+            SyncKind.Arc(t) => t,
+            _ => return Result.Err(at_node(s, tree, first, ProblemKind.SyncArcMove)),
+        },
+        _ => return Result.Err(at_node(s, tree, first, ProblemKind.SyncArcMove)),
+    };
+    const out_ty = if drop_only {
+        VOID
+    } else {
+        try state.intern(Shape.Optional(inner_ty))
+    };
+    const params = try state.intern(Shape.Pair(target, END));
+    const sig = try state.intern(Shape.Function(params, out_ty));
+    try state.row(RowKind.Signature, node, head, sig);
+    return Result.Ok(out_ty);
+}
+
+fn check_sync_join(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    head: usize,
+    first: usize,
+    resolved_op: &mut BootstrapIntrinsic,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const target = try expression(s, tree, cx, first, END, state);
+    const out_ty = match state.shape(target) {
+        Shape.Sync(k) => match k {
+            SyncKind.Thread => {
+                *resolved_op = BootstrapIntrinsic.SyncJoinThread;
+                try state.intern(Shape.Integer(true, 32))
+            },
+            SyncKind.JoinHandle(res) => res,
+            SyncKind.ScopedThread(res) => res,
+            _ => return Result.Err(at_node(s, tree, first, ProblemKind.SyncJoinArg)),
+        },
+        _ => return Result.Err(at_node(s, tree, first, ProblemKind.SyncJoinArg)),
+    };
+    const params = try state.intern(Shape.Pair(target, END));
+    const sig = try state.intern(Shape.Function(params, out_ty));
+    try state.row(RowKind.Signature, node, head, sig);
+    return Result.Ok(out_ty);
 }

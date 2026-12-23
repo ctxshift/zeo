@@ -249,6 +249,8 @@ fn require_storable_elements(
             Shape.AllocError => break,
             Shape.Ordering => break,
             Shape.Interior(_) => break,
+            Shape.SendRawPtr => break,
+            Shape.Sync(_) => break,
             Shape.RawPointer => break,
             Shape.RawPtr(_) => break,
             Shape.MemoryOwner(_) => break,
@@ -385,6 +387,43 @@ fn resolve_type_shape_with(
                             return state.intern(Shape.MemoryOwner(MemoryOwner.HashMap(key, value)));
                         },
                         _ => {},
+                    },
+                    _ => {},
+                }
+                return Result.Err(at_node(s, tree, first_child(s, tree, node), ProblemKind.UnknownType));
+            }
+            if unshadowed && (same(name, "Mutex") || same(name, "MutexGuard") || same(name, "RwLock") || same(name, "RwReadGuard") || same(name, "RwWriteGuard") || same(name, "SpinLock") || same(name, "SpinGuard") || same(name, "Arc") || same(name, "JoinHandle") || same(name, "ScopedThread")) {
+                if (same(name, "SpinLock") || same(name, "SpinGuard")) && !(*state).target.atomic32 && !(*state).target.single_threaded {
+                    return Result.Err(at_node(s, tree, first_child(s, tree, node), ProblemKind.NoAtomics32));
+                }
+                const items = try type_list_with(s, tree, owner, arguments, nested_resolution(resolution), state);
+                match state.shape(items) {
+                    Shape.Pair(inner, rest) if rest == END => {
+                        if resolves_storage(resolution) && !same(name, "JoinHandle") && !same(name, "ScopedThread") {
+                            try validate_owner_element(s, tree, first_child(s, tree, node), inner, state);
+                        } else {}
+                        const kind = if same(name, "Mutex") {
+                            SyncKind.MutexValue(inner)
+                        } else if same(name, "MutexGuard") {
+                            SyncKind.MutexGuard(inner)
+                        } else if same(name, "RwLock") {
+                            SyncKind.RwLockValue(inner)
+                        } else if same(name, "RwReadGuard") {
+                            SyncKind.RwReadGuard(inner)
+                        } else if same(name, "RwWriteGuard") {
+                            SyncKind.RwWriteGuard(inner)
+                        } else if same(name, "SpinLock") {
+                            SyncKind.SpinLock(inner)
+                        } else if same(name, "SpinGuard") {
+                            SyncKind.SpinGuard(inner)
+                        } else if same(name, "Arc") {
+                            SyncKind.Arc(inner)
+                        } else if same(name, "JoinHandle") {
+                            SyncKind.JoinHandle(inner)
+                        } else {
+                            SyncKind.ScopedThread(inner)
+                        };
+                        return state.intern(Shape.Sync(kind));
                     },
                     _ => {},
                 }
@@ -653,6 +692,10 @@ fn builtin_type(
                 },
                 Shape.Interior(_) => {
                 },
+                Shape.SendRawPtr => {
+                },
+                Shape.Sync(_) => {
+                },
                 Shape.RawPointer => {
                 },
                 Shape.RawPtr(_) => {
@@ -724,6 +767,10 @@ fn builtin_type(
         Shape.Ordering => {
         },
         Shape.Interior(_) => {
+        },
+        Shape.SendRawPtr => {
+        },
+        Shape.Sync(_) => {
         },
         Shape.RawPointer => {
         },
@@ -868,6 +915,21 @@ fn resolve_named_type(
     }
     if same(name, "Ordering") {
         return state.intern(Shape.Ordering);
+    }
+    if same(name, "SendRawPtr") {
+        return state.intern(Shape.SendRawPtr);
+    }
+    if same(name, "Mutex") {
+        return state.intern(Shape.Sync(SyncKind.Mutex));
+    }
+    if same(name, "RwLock") {
+        return state.intern(Shape.Sync(SyncKind.RwLock));
+    }
+    if same(name, "Condvar") {
+        return state.intern(Shape.Sync(SyncKind.Condvar));
+    }
+    if same(name, "Thread") {
+        return state.intern(Shape.Sync(SyncKind.Thread));
     }
     if same(name, "CellI32") {
         return state.intern(Shape.Interior(InteriorKind.CellI32));
@@ -1061,6 +1123,8 @@ fn reverse_type_list(
             Shape.AllocError => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.Ordering => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.Interior(_) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
+            Shape.SendRawPtr => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
+            Shape.Sync(_) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.RawPointer => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.RawPtr(_) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.MemoryOwner(_) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
@@ -1260,6 +1324,10 @@ fn bind_arguments(
                 },
                 Shape.Interior(_) => {
                 },
+                Shape.SendRawPtr => {
+                },
+                Shape.Sync(_) => {
+                },
                 Shape.RawPointer => {
                 },
                 Shape.RawPtr(_) => {
@@ -1367,6 +1435,8 @@ fn integer_limit(state: &State, ty: usize, negative: bool) -> Option<u128> {
         Shape.AllocError => return Option.None(),
         Shape.Ordering => return Option.None(),
         Shape.Interior(_) => return Option.None(),
+        Shape.SendRawPtr => return Option.None(),
+        Shape.Sync(_) => return Option.None(),
         Shape.RawPointer => return Option.None(),
         Shape.RawPtr(_) => return Option.None(),
         Shape.MemoryOwner(_) => return Option.None(),
@@ -1417,6 +1487,8 @@ fn is_integer(state: &State, ty: usize) -> bool {
         Shape.AllocError => false,
         Shape.Ordering => false,
         Shape.Interior(_) => false,
+        Shape.SendRawPtr => false,
+        Shape.Sync(_) => false,
         Shape.RawPointer => false,
         Shape.RawPtr(_) => false,
         Shape.MemoryOwner(_) => false,
@@ -1542,6 +1614,8 @@ fn type_count(state: &State, list: usize) -> usize {
             Shape.AllocError => break,
             Shape.Ordering => break,
             Shape.Interior(_) => break,
+            Shape.SendRawPtr => break,
+            Shape.Sync(_) => break,
             Shape.RawPointer => break,
             Shape.RawPtr(_) => break,
             Shape.MemoryOwner(_) => break,

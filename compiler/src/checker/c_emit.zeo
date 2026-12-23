@@ -269,9 +269,18 @@ fn emit_checked_c(
     }
     var heap_text = false;
     var uses_atomic = false;
+    var uses_sync = false;
     for index in 0..vectors.len::<Shape>(&(*state).shapes) {
         match state.shape(index) {
             Shape.Interior(kind) if kind.is_atomic() => { uses_atomic = true; },
+            Shape.Sync(kind) => {
+                if kind.is_atomic() {
+                    uses_atomic = true;
+                } else {}
+                if kind.is_os_sync() {
+                    uses_sync = true;
+                } else {}
+            },
             _ => {},
         }
     }
@@ -288,6 +297,36 @@ fn emit_checked_c(
                     || op == BootstrapIntrinsic.AtomicWrappingFetchAdd || op == BootstrapIntrinsic.AtomicCompareExchange
                     || op == BootstrapIntrinsic.AtomicCompareExchangeWeak {
                     uses_atomic = true;
+                } else if op == BootstrapIntrinsic.SyncSpinLock || op == BootstrapIntrinsic.SyncLockSpin
+                    || op == BootstrapIntrinsic.SyncTryLockSpin {
+                    uses_atomic = true;
+                } else if op == BootstrapIntrinsic.SyncArc || op == BootstrapIntrinsic.SyncTryArc
+                    || op == BootstrapIntrinsic.SyncArcClone || op == BootstrapIntrinsic.SyncArcGet
+                    || op == BootstrapIntrinsic.SyncArcCount || op == BootstrapIntrinsic.SyncArcRelease
+                    || op == BootstrapIntrinsic.SyncArcDrop {
+                    uses_atomic = true;
+                    uses_sync = true;
+                } else if op == BootstrapIntrinsic.SyncMutex || op == BootstrapIntrinsic.SyncMutexValue
+                    || op == BootstrapIntrinsic.SyncLock || op == BootstrapIntrinsic.SyncLockValue
+                    || op == BootstrapIntrinsic.SyncTryLock || op == BootstrapIntrinsic.SyncTryLockValue
+                    || op == BootstrapIntrinsic.SyncUnlock
+                    || op == BootstrapIntrinsic.SyncRwLock || op == BootstrapIntrinsic.SyncRwLockValue
+                    || op == BootstrapIntrinsic.SyncReadLock || op == BootstrapIntrinsic.SyncReadLockValue
+                    || op == BootstrapIntrinsic.SyncTryReadLock || op == BootstrapIntrinsic.SyncTryReadLockValue
+                    || op == BootstrapIntrinsic.SyncReadUnlock
+                    || op == BootstrapIntrinsic.SyncWriteLock || op == BootstrapIntrinsic.SyncWriteLockValue
+                    || op == BootstrapIntrinsic.SyncTryWriteLock || op == BootstrapIntrinsic.SyncTryWriteLockValue
+                    || op == BootstrapIntrinsic.SyncWriteUnlock
+                    || op == BootstrapIntrinsic.SyncCondvar || op == BootstrapIntrinsic.SyncCondWait
+                    || op == BootstrapIntrinsic.SyncCondWaitGuard || op == BootstrapIntrinsic.SyncCondWaitTimeout
+                    || op == BootstrapIntrinsic.SyncCondWaitTimeoutGuard
+                    || op == BootstrapIntrinsic.SyncCondSignal || op == BootstrapIntrinsic.SyncCondBroadcast
+                    || op == BootstrapIntrinsic.SyncDestroyMutex || op == BootstrapIntrinsic.SyncDestroyMutexValue
+                    || op == BootstrapIntrinsic.SyncDestroyRwLock || op == BootstrapIntrinsic.SyncDestroyRwLockValue
+                    || op == BootstrapIntrinsic.SyncDestroyCondvar
+                    || op == BootstrapIntrinsic.SyncSpawnThread || op == BootstrapIntrinsic.SyncJoinThread
+                    || op == BootstrapIntrinsic.SyncJoinClosure {
+                    uses_sync = true;
                 } else {
                 }
             },
@@ -380,12 +419,18 @@ fn emit_checked_c(
         try w.put("#include \"exec.c\"\n");
     }
     const single_threaded = (*state).target.single_threaded || !(*state).target.atomic32;
+    if (uses_atomic || uses_sync) && single_threaded {
+        try w.put("#define ZEO_SINGLE_THREADED 1\n");
+    }
     if uses_atomic {
         if single_threaded {
-            try w.put("#define ZEO_SINGLE_THREADED 1\n#include \"atomic_single_threaded.c\"\n");
+            try w.put("#include \"atomic_single_threaded.c\"\n");
         } else {
             try w.put("#include \"atomic.c\"\n");
         }
+    }
+    if uses_sync {
+        try w.put("#include \"sync.c\"\n");
     }
     if wasm || output.native_target || (*state).target.bits == host_target().bits || c_needs_pointer_width(state) {
         try w.ids(

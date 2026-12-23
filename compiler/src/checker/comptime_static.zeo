@@ -16,6 +16,10 @@ fn checked_static_type(state: &State, ty: usize) -> bool {
         Shape.Bool => true,
         Shape.Float(_) => true,
         Shape.Interior(kind) => kind.is_atomic(),
+        Shape.Sync(kind) => match kind {
+            SyncKind.SpinLock(inner) => checked_static_type(state, inner),
+            _ => false,
+        },
         _ => is_integer(state, ty),
     };
 }
@@ -97,6 +101,10 @@ fn static_fold_supported(state: &State, ty: usize) -> bool {
         Shape.Float(_) => return true,
         Shape.Nominal(_, _) => return true,
         Shape.Interior(kind) => return kind.is_atomic(),
+        Shape.Sync(kind) => return match kind {
+            SyncKind.SpinLock(inner) => static_fold_supported(state, inner),
+            _ => false,
+        },
         _ => return is_integer(state, ty),
     }
 }
@@ -186,7 +194,37 @@ fn fold_static(
             });
         },
         Shape.Nominal(owner, arguments) => {
-            return fold_static_record(s, tree, value, owner, arguments, state);
+            return fold_static_record(s, tree, value, ty, owner, arguments, lower, state);
+        },
+        Shape.Sync(kind) => match kind {
+            SyncKind.SpinLock(inner) => {
+                if node_kind(s, tree, value) != parser.Kind.Call {
+                    return Result.Err(at_anchor(s, tree, value, ProblemKind.Unsupported));
+                } else {}
+                const head = first_child(s, tree, value);
+                const arg = next_child(s, tree, value, head);
+                if arg == value || next_child(s, tree, value, arg) != value {
+                    return Result.Err(at_anchor(s, tree, value, ProblemKind.Unsupported));
+                } else {}
+                const inner_fold = try fold_static(s, tree, arg, inner, lower, state);
+                var initializer: Option<usize> = Option.None();
+                if lower {
+                    match inner_fold.initializer {
+                        Option.Some(index) => {
+                            const seq = checked_append(state, checked_empty(), index);
+                            initializer = Option.Some(try checked_add(state, CheckedOperation.Intrinsic(BootstrapIntrinsic.SyncSpinLock, seq), ty, tree.node(value).span, Option.None()));
+                        },
+                        Option.None => {},
+                    }
+                } else {}
+                return Result.Ok(StaticFold {
+                    scalar: Option.None(),
+                    initializer,
+                    bytes: core.num.saturating_add(STATIC_NODE_BYTES, inner_fold.bytes),
+                    all_zero: inner_fold.all_zero,
+                });
+            },
+            _ => return Result.Err(at_anchor(s, tree, value, ProblemKind.Unsupported)),
         },
         Shape.Interior(kind) if kind.is_atomic() => {
             if node_kind(s, tree, value) != parser.Kind.Call {
@@ -243,11 +281,55 @@ fn fold_static_record(
     s: Text,
     tree: &parser.Tree,
     node: usize,
+    ty: usize,
     owner: usize,
     arguments: usize,
+    lower: bool,
     state: &mut State,
 ) -> Result<StaticFold, Problem> {
-    if node_kind(s, tree, node) != parser.Kind.Call || node_kind(s, tree, owner) != parser.Kind.Struct {
+    if node_kind(s, tree, owner) != parser.Kind.Struct {
+        return Result.Err(at_anchor(s, tree, node, ProblemKind.Unsupported));
+    }
+    const fields = child_kind(s, tree, owner, parser.Kind.Fields);
+    if node_kind(s, tree, node) == parser.Kind.Record {
+        var bytes = STATIC_NODE_BYTES;
+        var all_zero = true;
+        var items = checked_empty();
+        var field = first_child(s, tree, fields);
+        while field != fields {
+            const fname = node_text(s, tree, name_node(s, tree, field));
+            var init = next_child(s, tree, node, first_child(s, tree, node));
+            var found = node;
+            while init != node {
+                if same(fname, node_text(s, tree, name_node(s, tree, init))) {
+                    found = init;
+                    break;
+                }
+                init = next_child(s, tree, node, init);
+            }
+            if found == node {
+                return Result.Err(at_anchor(s, tree, node, ProblemKind.Unsupported));
+            }
+            const element = try field_type(s, tree, owner, arguments, field, state);
+            const item = try fold_static(s, tree, found - 1, element, lower, state);
+            bytes = core.num.saturating_add(bytes, item.bytes);
+            all_zero = all_zero && item.all_zero;
+            if lower {
+                match item.initializer {
+                    Option.Some(index) => { items = checked_append(state, items, index); },
+                    Option.None => {},
+                }
+            }
+            field = next_child(s, tree, fields, field);
+        }
+        const initializer = if lower {
+            Option.Some(try checked_add(state, CheckedOperation.Aggregate(items), ty, tree.node(node).span, Option.None()))
+        } else {
+            Option.None()
+        };
+        return Result.Ok(StaticFold { scalar: Option.None(), initializer, bytes, all_zero });
+    }
+    if node_kind(s, tree, node) != parser.Kind.Call {
         return Result.Err(at_anchor(s, tree, node, ProblemKind.Unsupported));
     }
     const written = first_child(s, tree, node);
@@ -264,7 +346,6 @@ fn fold_static_record(
     }
     var bytes = STATIC_NODE_BYTES;
     var all_zero = true;
-    const fields = child_kind(s, tree, owner, parser.Kind.Fields);
     var field = first_child(s, tree, fields);
     var argument = next_child(s, tree, node, written);
     while argument != node && field != fields {

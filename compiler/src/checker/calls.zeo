@@ -120,6 +120,9 @@ fn call(
             return Result.Err(at_anchor(s, tree, node, ProblemKind.FlowReleaseArity));
         }
         const ty = try expression(s, tree, cx, arg, END, state);
+        if completion_obligation(&*state, ty) {
+            return Result.Err(at_node(s, tree, head, ProblemKind.CompletionDischarge));
+        }
         if !try derive_payload_owns(s, tree, tree.len() - 1, ty, state) {
             return Result.Err(at_anchor(s, tree, node, ProblemKind.FlowReleaseValue));
         }
@@ -216,7 +219,7 @@ fn call(
                 return Result.Ok(compile_time);
             }
         }
-        const intrinsic = try bootstrap_call(s, tree, cx, node, head, arguments, state);
+        const intrinsic = try bootstrap_call(s, tree, cx, node, head, arguments, expected, state);
         if intrinsic != END {
             return Result.Ok(intrinsic);
         }
@@ -1051,16 +1054,27 @@ fn has_type_parameters(s: Text, tree: &parser.Tree, node: usize) -> bool {
     return generic != node && (child_kind(s, tree, generic, parser.Kind.TypeParameter) != generic || child_kind(s, tree, generic, parser.Kind.ValueParameter) != generic);
 }
 
+fn completion_obligation(state: &State, ty: usize) -> bool {
+    return match state.shape(ty) {
+        Shape.Sync(kind) => kind.is_guard_or_scoped(),
+        _ => false,
+    };
+}
+
 fn ownership_call(s: Text, tree: &parser.Tree, head: usize, state: &State) -> bool {
     const name = node_text(s, tree, head - 1);
     if !same(name, "assume_released") && !same(name, "leak") { return false; }
     const base = place_root(s, tree, head);
     if node_kind(s, tree, base) != parser.Kind.Name || local_type(s, tree, base, state) != END { return false; }
+    const receiver = first_child(s, tree, head);
     const family = match imported_module(s, tree, head, node_text(s, tree, base)) {
         Option.Some(value) => value,
-        Option.None => return false,
+        Option.None => {
+            return same(node_text(s, tree, base), "intrinsic")
+                && node_kind(s, tree, receiver) == parser.Kind.Member
+                && first_child(s, tree, receiver) == base && same(node_text(s, tree, receiver - 1), "ownership");
+        },
     };
-    const receiver = first_child(s, tree, head);
     if receiver == base { return same(family, "intrinsic.ownership"); }
     return (same(family, "intrinsic") || same(family, "std"))
         && node_kind(s, tree, receiver) == parser.Kind.Member

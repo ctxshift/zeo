@@ -96,6 +96,8 @@ fn checked_supported_type(state: &State, ty: usize) -> bool {
         Shape.TextError => true,
         Shape.Ordering => true,
         Shape.Interior(_) => true,
+        Shape.SendRawPtr => true,
+        Shape.Sync(_) => true,
         Shape.Text => true,
         Shape.Slice => true,
         Shape.SliceMut => true,

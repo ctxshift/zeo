@@ -72,6 +72,14 @@ fn c_type(
             InteriorKind.CellI32 => w.ids("zt@", ty, 0, 0, 0),
             _ => w.put(kind.c_type()),
         },
+        Shape.SendRawPtr => return w.put("uint8_t *"),
+        Shape.Sync(kind) => return match kind {
+            SyncKind.Mutex => w.put("zeo_mutex"),
+            SyncKind.RwLock => w.put("zeo_rwlock"),
+            SyncKind.Condvar => w.put("zeo_condvar"),
+            SyncKind.Thread => w.put("zeo_thread_handle"),
+            _ => w.ids("zt@", ty, 0, 0, 0),
+        },
         Shape.MemoryOwner(kind) => return match kind {
             MemoryOwner.HeapAllocator => w.put("zeo_heap_allocator"),
             MemoryOwner.FixedAllocator => w.put("zeo_fixed_allocator"),
@@ -218,6 +226,14 @@ fn c_forward(
             InteriorKind.CellI32 => {},
             _ => return Result.Ok(),
         },
+        Shape.Sync(kind) => {
+            const inner = kind.inner();
+            if inner == END {
+                return Result.Ok();
+            } else {
+                try c_forward(w, input, tree, state, inner, &mut *emitted);
+            }
+        },
         Shape.Result(ok, err) => {
             try c_forward(w, input, tree, state, ok, &mut *emitted);
             try c_forward(w, input, tree, state, err, &mut *emitted);
@@ -319,6 +335,7 @@ fn c_define_type(
             InteriorKind.CellI32 => w.ids("struct zt@ { int32_t value; };\n", ty, 0, 0, 0),
             _ => Result.Ok(),
         },
+        Shape.Sync(kind) => return c_sync_layout(w, input, tree, state, ty, kind, emitted),
         Shape.RawPtr(inner) => {
             if c_transparent(input, tree, state, inner) {
                 try c_define_type(w, input, tree, state, inner, emitted);
@@ -372,6 +389,102 @@ fn c_tuple_layout(
         }
     }
     return Result.Ok();
+}
+
+fn c_sync_layout(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    ty: usize,
+    kind: SyncKind,
+    emitted: &mut Buffer,
+) -> Result<void, Problem> {
+    return match kind {
+        SyncKind.Mutex => Result.Ok(),
+        SyncKind.RwLock => Result.Ok(),
+        SyncKind.Condvar => Result.Ok(),
+        SyncKind.Thread => Result.Ok(),
+        SyncKind.MutexValue(inner) => {
+            try c_define_dependency(w, input, tree, state, inner, emitted);
+            try w.ids("struct zt@ { zeo_mutex lock; ", ty, 0, 0, 0);
+            try c_type(w, input, tree, state, inner);
+            w.put(" value; };\n")
+        },
+        SyncKind.MutexGuard(inner) => {
+            if c_transparent(input, tree, state, inner) {
+                try c_define_type(w, input, tree, state, inner, emitted);
+            } else {}
+            try w.ids("struct zt@ { zeo_mutex *lock; ", ty, 0, 0, 0);
+            try c_type(w, input, tree, state, inner);
+            w.put(" *value; };\n")
+        },
+        SyncKind.RwLockValue(inner) => {
+            try c_define_dependency(w, input, tree, state, inner, emitted);
+            try w.ids("struct zt@ { zeo_rwlock lock; ", ty, 0, 0, 0);
+            try c_type(w, input, tree, state, inner);
+            w.put(" value; };\n")
+        },
+        SyncKind.RwReadGuard(inner) => {
+            if c_transparent(input, tree, state, inner) {
+                try c_define_type(w, input, tree, state, inner, emitted);
+            } else {}
+            try w.ids("struct zt@ { zeo_rwlock *lock; const ", ty, 0, 0, 0);
+            try c_type(w, input, tree, state, inner);
+            w.put(" *value; };\n")
+        },
+        SyncKind.RwWriteGuard(inner) => {
+            if c_transparent(input, tree, state, inner) {
+                try c_define_type(w, input, tree, state, inner, emitted);
+            } else {}
+            try w.ids("struct zt@ { zeo_rwlock *lock; ", ty, 0, 0, 0);
+            try c_type(w, input, tree, state, inner);
+            w.put(" *value; };\n")
+        },
+        SyncKind.SpinLock(inner) => {
+            try c_define_dependency(w, input, tree, state, inner, emitted);
+            try w.ids("struct zt@ { zeo_atomic_u32 state; ", ty, 0, 0, 0);
+            try c_type(w, input, tree, state, inner);
+            w.put(" value; };\n")
+        },
+        SyncKind.SpinGuard(inner) => {
+            if c_transparent(input, tree, state, inner) {
+                try c_define_type(w, input, tree, state, inner, emitted);
+            } else {}
+            try w.ids("struct zt@ { zeo_atomic_u32 *lock; ", ty, 0, 0, 0);
+            try c_type(w, input, tree, state, inner);
+            w.put(" *value; };\n")
+        },
+        SyncKind.Arc(inner) => {
+            try c_define_dependency(w, input, tree, state, inner, emitted);
+            try w.put("typedef struct { zeo_atomic_usize count; ");
+            try c_type(w, input, tree, state, inner);
+            try w.ids(" value; } zt@_block;\nstruct zt@ { zt@_block *block; };\n", ty, ty, ty, 0);
+            Result.Ok()
+        },
+        SyncKind.JoinHandle(res) => c_thread_slot_layout(w, input, tree, state, ty, res, emitted),
+        SyncKind.ScopedThread(res) => c_thread_slot_layout(w, input, tree, state, ty, res, emitted),
+    };
+}
+
+fn c_thread_slot_layout(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    ty: usize,
+    res: usize,
+    emitted: &mut Buffer,
+) -> Result<void, Problem> {
+    if res == VOID {
+        try w.ids("typedef struct { unsigned char empty; } zt@_slot;\n", ty, 0, 0, 0);
+    } else {
+        try c_define_dependency(w, input, tree, state, res, emitted);
+        try w.put("typedef struct { ");
+        try c_type(w, input, tree, state, res);
+        try w.ids(" value; } zt@_slot;\n", ty, 0, 0, 0);
+    }
+    return w.ids("struct zt@ { zeo_thread_handle handle; zt@_slot *slot; void *ctx; };\n", ty, ty, ty, 0);
 }
 
 fn c_sum_layout(

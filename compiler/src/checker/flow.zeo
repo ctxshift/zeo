@@ -385,6 +385,7 @@ fn flow_property(
                 _ => true,
             }
         ),
+        Shape.Sync(kind) => Result.Ok(property == FlowProperty.Borrow && kind.is_guard_or_scoped()),
         Shape.Array(element, count) => {
             if count == 0 {
                 return Result.Ok(false);
@@ -1669,6 +1670,9 @@ fn flow_call(
                 if operation == BootstrapIntrinsic.AssumeInit {
                     return Result.Err(at_node(s, tree, head, ProblemKind.RawUnsafe));
                 }
+                if operation == BootstrapIntrinsic.SendRaw {
+                    return Result.Err(at_node(s, tree, head, ProblemKind.SendRawUnsafe));
+                }
             },
             Option.None => {},
         }
@@ -1941,6 +1945,35 @@ fn flow_call(
     }
     if raw_op == RawOperation.RefFromRaw || raw_op == RawOperation.MutFromRaw {
         loan = try flow_opaque_loan(flow, loan);
+    }
+    match intrinsic {
+        Option.Some(op) if op == BootstrapIntrinsic.SyncGuardGet || op == BootstrapIntrinsic.SyncGuardGetMut || op == BootstrapIntrinsic.SyncArcGet => {
+            loan = try flow_opaque_loan(flow, loan);
+        },
+        Option.Some(op) if op == BootstrapIntrinsic.SyncArcDrop => {
+            const sig_ty = flow_call_row(node, RowKind.Signature, &*state).ty;
+            const params = match state.shape(sig_ty) {
+                Shape.Function(p, _) => p,
+                _ => END,
+            };
+            const arg_ty = match state.shape(params) {
+                Shape.Pair(first_ty, _) => first_ty,
+                _ => END,
+            };
+            const inner_ty = match state.shape(arg_ty) {
+                Shape.Sync(k) => match k {
+                    SyncKind.Arc(t) => t,
+                    _ => END,
+                },
+                _ => END,
+            };
+            if inner_ty != END {
+                if try derive_payload_owns(s, tree, tree.len() - 1, inner_ty, state) || try flow_property(s, tree, inner_ty, FlowProperty.Pending, 0, state) {
+                    return Result.Err(at_node(s, tree, next_child(s, tree, node, written), ProblemKind.SyncArcDropResource));
+                } else {}
+            } else {}
+        },
+        _ => {},
     }
     const raw_lease = raw_op == RawOperation.Lease || raw_op == RawOperation.LeaseMut;
     const borrows = try flow_property(s, tree, ty, FlowProperty.Borrow, 0, state);

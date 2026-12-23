@@ -813,6 +813,15 @@ fn c_initializer(
             return w.put("}}");
         },
         CheckedOperation.Intrinsic(op, args) => {
+            if op == BootstrapIntrinsic.SyncSpinLock {
+                const arg = c_optional(args.first);
+                if c_is_zero_init(input, tree, state, arg) {
+                    return w.put("{0}");
+                }
+                try w.put("{{0}, ");
+                try c_initializer(w, input, tree, state, arg);
+                return w.put("}");
+            }
             return if op == BootstrapIntrinsic.AtomicBool || op == BootstrapIntrinsic.AtomicI32
                 || op == BootstrapIntrinsic.AtomicU32 || op == BootstrapIntrinsic.AtomicUsize
                 || op == BootstrapIntrinsic.AtomicI64 || op == BootstrapIntrinsic.AtomicU64 {
@@ -823,13 +832,69 @@ fn c_initializer(
                 Result.Err(checked_invariant())
             };
         },
+        CheckedOperation.Aggregate(fields) => {
+            if c_is_zero_init(input, tree, state, index) {
+                return w.put("{0}");
+            }
+            var cursor = c_optional(fields.first);
+            try w.put("{");
+            while cursor != NO_NODE {
+                try c_initializer(w, input, tree, state, cursor);
+                try w.put(",");
+                cursor = c_next(input, tree, state, cursor);
+            }
+            return w.put("}");
+        },
         _ => return Result.Err(checked_invariant()),
     }
+}
+
+fn c_is_zero_init(
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    index: usize,
+) -> bool {
+    const item = match c_node(input, tree, state, index) {
+        Result.Ok(node) => node,
+        Result.Err(_) => return false,
+    };
+    return match item.operation {
+        CheckedOperation.Integer(value) => value.magnitude == 0,
+        CheckedOperation.Boolean(value) => !value,
+        CheckedOperation.Array(_, all_zero) => all_zero,
+        CheckedOperation.Repeat(_, _, all_zero) => all_zero,
+        CheckedOperation.Aggregate(fields) => {
+            var cursor = c_optional(fields.first);
+            while cursor != NO_NODE {
+                if !c_is_zero_init(input, tree, state, cursor) {
+                    return false;
+                }
+                cursor = c_next(input, tree, state, cursor);
+            }
+            true
+        },
+        CheckedOperation.Intrinsic(op, args) => {
+            if op == BootstrapIntrinsic.SyncSpinLock || op == BootstrapIntrinsic.AtomicBool
+                || op == BootstrapIntrinsic.AtomicI32 || op == BootstrapIntrinsic.AtomicU32
+                || op == BootstrapIntrinsic.AtomicUsize || op == BootstrapIntrinsic.AtomicI64
+                || op == BootstrapIntrinsic.AtomicU64 {
+                c_is_zero_init(input, tree, state, c_optional(args.first))
+            } else {
+                false
+            }
+        },
+        _ => false,
+    };
 }
 
 fn static_is_interior_mutable(state: &State, ty: usize) -> bool {
     return match (*state).shape(ty) {
         Shape.Interior(_) => true,
+        Shape.Sync(kind) => match kind {
+            SyncKind.SpinLock(_) => true,
+            _ => false,
+        },
         Shape.Array(element, count) => count != 0 && static_is_interior_mutable(state, element),
         Shape.Optional(inner) => static_is_interior_mutable(state, inner),
         Shape.Result(ok, err) => static_is_interior_mutable(state, ok) || static_is_interior_mutable(state, err),
