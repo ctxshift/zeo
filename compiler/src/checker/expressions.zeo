@@ -2264,7 +2264,8 @@ fn writable_place(
                 if binding.mutable {
                     return Result.Ok(WriteAccess.Direct);
                 }
-                if initialization && base == root {
+                const direct_field = node_kind(s, tree, base) == parser.Kind.Member && ungroup(s, tree, first_child(s, tree, base)) == root;
+                if initialization && (base == root || direct_field) {
                     const declaration = flow_binding_declaration(tree, binding.name);
                     if node_kind(s, tree, declaration) == parser.Kind.Local && annotation(s, tree, declaration) == declaration - 1 {
                         return Result.Ok(WriteAccess.Direct);

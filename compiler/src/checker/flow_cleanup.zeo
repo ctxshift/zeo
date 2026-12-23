@@ -135,7 +135,7 @@ fn flow_obligations(
         match flow_cell(flow, version, binding) {
             Option.Some(cell) => {
                 if flow_within(tree, cell.scope, scope) {
-                    if cell.owner {
+                    if cell.owner || cell.live_fields != 0 {
                         return Result.Err(flow_token(s, tree, binding, ProblemKind.FlowOwner));
                     }
                     if cell.pending && pending == NO_NODE {

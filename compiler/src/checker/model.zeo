@@ -1389,6 +1389,7 @@ struct FlowCell {
     initialized: bool,
     possibly_initialized: bool,
     moved: bool,
+    init_fields: u128,
     moved_fields: u128,
     live_fields: u128,
     owner: bool,
