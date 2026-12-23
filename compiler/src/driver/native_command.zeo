@@ -377,17 +377,21 @@ fn native_build(heap: &HeapAllocator, parsed: BuildRequest, format: diagnostic.F
             defer resolver.release_native_inputs(move inputs);
             return native_output(heap, request, format, target.name, Option.Some(&program), Option.Some(&inputs), &prefix);
         }
+        if request.mode == BuildMode.EmitC || request.mode == BuildMode.Build {
+            const configured = try cross_kind(program.host_artifact_kind());
+            if request.kind != NativeKind.Default && request.kind != configured {
+                return Result.Err(NativeError.Cross(CrossProblem.KindConflict));
+            }
+            if request.mode == BuildMode.EmitC || prefix.driver() == NativeDriver.Zig {
+                request.kind = configured;
+            }
+        }
         if request.mode == BuildMode.EmitC {
             return native_output(heap, request, format, "", Option.Some(&program), Option.None(), &prefix);
         }
         const name = if request.mode == BuildMode.Test {
             program.native_test_target()
         } else if prefix.driver() == NativeDriver.Zig && request.mode == BuildMode.Build {
-            const configured = try cross_kind(program.host_artifact_kind());
-            if request.kind != NativeKind.Default && request.kind != configured {
-                return Result.Err(NativeError.Cross(CrossProblem.KindConflict));
-            }
-            request.kind = configured;
             program.host_artifact_name()
         } else {
             program.native_target()

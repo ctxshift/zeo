@@ -503,6 +503,7 @@ fn resolve_package_entry(
     if !relative_source_root(source_root) {
         return Result.Err(Error.Manifest);
     }
+    try validate_native_sources(heap, directory, source_root, input, &fields);
     const namespace = try optional_string(field_value(input, &fields, "package", 0, "namespace"));
     if length(namespace) != 0 && (!module_path(namespace) || separator(namespace, b'.') != length(namespace)) {
         return Result.Err(Error.Manifest);

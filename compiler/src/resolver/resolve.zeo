@@ -461,7 +461,18 @@ impl Program {
         for position in 0..vectors.len::<usize>(&selected) {
             const index = *vectors.get::<usize>(&selected, position);
             const package = *vectors.get::<Package>(&(*self).graph.entries, index);
-            try wasm_native_manifest(heap, get(&(*self).pool, package.directory), index, &mut result);
+            match wasm_native_manifest(heap, get(&(*self).pool, package.directory), index, &mut result) {
+                Result.Ok => {},
+                Result.Err(problem) => {
+                    if problem == Error.NativeWasmSources && vectors.len::<Target>(&(*self).selected) == 1 {
+                        const target = *vectors.get::<Target>(&(*self).selected, 0);
+                        const platform = get(&(*self).pool, target.platform);
+                        if same(platform, "wasm32-wasip3") { return Result.Err(Error.NativeWasiBackend); }
+                        if same(platform, "wasm64-freestanding") { return Result.Err(Error.NativeMemory64Backend); }
+                    }
+                    return Result.Err(problem);
+                },
+            }
         }
         return Result.Ok(move result);
     }

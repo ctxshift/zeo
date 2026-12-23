@@ -359,3 +359,68 @@ fn native_defines(value: Text, owner: usize, result: &mut NativeInputs, scratch:
     }
     return Result.Ok();
 }
+
+struct SourceSelection {
+    field: usize,
+    identity: FileIdentity,
+}
+
+// Common sources participate in both backends. Different platform overlays
+// are mutually exclusive, so the same file may appear in each of them.
+fn shared_source_set(input: Text, a: Field, b: Field) -> bool {
+    const left = at(input, a.key);
+    const right = at(input, b.key);
+    if same(left, "common-sources") || same(right, "common-sources") { return true; }
+    if same(left, "wasi-sources") || same(right, "wasi-sources") { return same(left, right); }
+    const x = at(input, a.section);
+    const y = at(input, b.section);
+    return same(x, y) || separator(x, b'.') == length(x) || separator(y, b'.') == length(y);
+}
+
+fn validate_native_sources(
+    heap: &HeapAllocator, directory: Text, root: Text, input: Text, fields: &vectors.Vec<Field>,
+) -> Result<void, Error> {
+    var seen = try vectors.heap::<SourceSelection>(heap, 0).map_err(storage);
+    defer vectors.release::<SourceSelection>(move seen);
+    var scratch = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move scratch);
+    var portable = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move portable);
+    var bad_c_path = false;
+    for index in 0..vectors.len::<Field>(fields) {
+        const field = *vectors.get::<Field>(fields, index);
+        const section = at(input, field.section);
+        const key = at(input, field.key);
+        const legacy = length(section) == 0 && (same(key, "native-sources") || same(key, "common-sources") || same(key, "wasi-sources"));
+        if !legacy && !(same(key, "sources") && host_c_section(section)) { continue; }
+        const value = at(input, field.value);
+        var cursor = Toml { input: value, offset: 0 };
+        try cursor.require(b'[');
+        cursor.lines();
+        while !cursor.eat(b']') {
+            const id = try cursor.value(0);
+            const path = try portable_path(try string_value(at(value, id)), &mut portable);
+            const absolute = try build_text::<comptime 3>(&mut scratch, [directory, "/", path]);
+            if source.is_regular_entry(absolute) {
+                const file_id = try source_identity(absolute);
+                for i in 0..vectors.len::<SourceSelection>(&seen) {
+                    const prior = *vectors.get::<SourceSelection>(&seen, i);
+                    if file_id == prior.identity && shared_source_set(input, field, *vectors.get::<Field>(fields, prior.field)) {
+                        return Result.Err(Error.NativeDuplicate);
+                    }
+                }
+                try append::<SourceSelection>(&mut seen, SourceSelection { field: index, identity: file_id });
+            }
+            if same(section, "c") || core.bytes.starts_with(core.text.bytes(section), b"c.") {
+                if !core.bytes.ends_with(core.text.bytes(path), b".c") || !relative_source_root(path) || !below_directory(path, root) {
+                    bad_c_path = true;
+                }
+            }
+            cursor.lines();
+            if !cursor.eat(b',') { try cursor.require(b']'); break; }
+            cursor.lines();
+        }
+    }
+    if bad_c_path { return Result.Err(Error.NativeCPath); }
+    return Result.Ok();
+}

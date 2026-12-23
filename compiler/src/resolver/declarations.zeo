@@ -238,6 +238,10 @@ fn collect_declaration(
         var scanner = lexer.Scanner.new(declaration);
         const first = next_token(&mut scanner);
         const qualifier = spelling(declaration, first.span);
+        if node.kind == parser.Kind.Function && same(qualifier, "export") {
+            const module = (*vectors.get::<Source>(&(*state).files, collect.file)).module;
+            (*vectors.get_mut::<Module>(&mut (*state).modules, module)).exports_c = true;
+        }
         const visibility = if same(qualifier, "pub") {
             Visibility.Public
         } else if same(qualifier, "private") {
