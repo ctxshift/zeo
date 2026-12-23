@@ -572,7 +572,7 @@ fn load_directory_sources(
                 continue;
             }
             if discover == Discovery.Unit {
-                try require_pair(text, &names, &*pool);
+                try require_pair(heap, (*state).diagnostics, text, &names, &*pool);
             }
         } else if ends(text, b"_law.zeo") {
             if request.law {
@@ -581,7 +581,7 @@ fn load_directory_sources(
             if discover != Discovery.Law {
                 continue;
             }
-            try require_pair(text, &names, &*pool);
+            try require_pair(heap, (*state).diagnostics, text, &names, &*pool);
         }
         try load_source(
             heap,
@@ -690,6 +690,8 @@ fn paired(sidecar: Text, implementation: Text) -> bool {
 }
 
 fn require_pair(
+    heap: &HeapAllocator,
+    diagnostics: Option<diagnostic.Format>,
     name: Text,
     names: &vectors.Vec<TextId>,
     pool: &TextPool,
@@ -699,5 +701,22 @@ fn require_pair(
             return Result.Ok();
         }
     }
-    return Result.Err(Error.Sidecar);
+    const format = match diagnostics {
+        Option.Some(value) => value,
+        Option.None => return Result.Err(Error.Sidecar),
+    };
+    const unit = ends(name, b"_test.zeo");
+    const suffix = if unit { "_test.zeo" } else { "_law.zeo" };
+    var message = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move message);
+    try strings.append(&mut message, name).map_err(storage);
+    try strings.append(&mut message, if unit {
+        ": unit-test sidecar needs paired implementation file "
+    } else {
+        ": paired declaration file requires its exact-case implementation sibling "
+    }).map_err(storage);
+    try strings.append(&mut message, fragment(name, 0, length(name) - length(suffix))).map_err(storage);
+    try strings.append(&mut message, ".zeo").map_err(storage);
+    diagnostic.report(heap, diagnostic.plain(try strings.view(&message).map_err(text_error)), format);
+    return Result.Err(Error.Reported);
 }

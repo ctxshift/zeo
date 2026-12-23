@@ -318,9 +318,8 @@ fn diagnostic_result(
         var cache_path = try strings.heap(heap, 0).map_err(storage);
         defer strings.release(move cache_path);
         const config = try request(state, doc, &mut cache_path);
-        if length(config.manifest) != 0 {
-            try package_diagnostics(heap, state, index, config, format, log);
-        } else {
+        const covered = length(config.manifest) != 0 && try package_diagnostics(heap, state, index, config, format, log);
+        if !covered {
             const input = try document_source(state, doc);
             const tree = try parser.parse(input.text(), heap).map_err(parse_storage);
             defer parser.release(move tree);
@@ -364,25 +363,61 @@ fn report_syntax(heap: &HeapAllocator, input: source.View, format: diagnostic.Fo
     return Result.Ok(true);
 }
 
+derive(Eq) enum OverlaySelection { Automatic, Explicit }
+
 fn package_diagnostics(
     heap: &HeapAllocator, state: &Server, index: usize, config: resolver.Request,
     format: diagnostic.Format, log: &mut strings.StringBuilder,
-) -> Result<void, Failure> {
+) -> Result<bool, Failure> {
     const overlays = try group_overlays(heap, state, index);
     defer resolver.release_overlays(move overlays);
-    const program = match resolver.analyze_overlays(config, format, &overlays, heap) {
+    const doc = *vectors.get::<Document>(&(*state).documents, index);
+    const path = try stored(&(*state).documents_text, doc.path);
+    const selection = if length(config.target) == 0 && config.mode == resolver.Mode.Build {
+        OverlaySelection.Automatic
+    } else {
+        OverlaySelection.Explicit
+    };
+    if try check_overlay_program(heap, state, path, config, &overlays, format, log, selection) {
+        return Result.Ok(true);
+    }
+    // The build graph can omit test targets and modules reachable only from tests.
+    if selection == OverlaySelection.Automatic {
+        var tests = config;
+        tests.mode = resolver.Mode.Test;
+        return check_overlay_program(heap, state, path, tests, &overlays, format, log, selection);
+    }
+    return Result.Ok(true);
+}
+
+fn check_overlay_program(
+    heap: &HeapAllocator, state: &Server, path: Text, config: resolver.Request,
+    overlays: &resolver.Overlays, format: diagnostic.Format, log: &mut strings.StringBuilder, selection: OverlaySelection,
+) -> Result<bool, Failure> {
+    const program = match resolver.analyze_overlays(config, format, overlays, heap) {
         Result.Ok(value) => move value,
         Result.Err(problem) => {
+            if selection == OverlaySelection.Automatic && (problem == resolver.Error.Target || problem == resolver.Error.NoTests) {
+                return Result.Ok(false);
+            }
             if problem != resolver.Error.Reported { try append(log, problem.message()); }
-            return Result.Ok();
+            return Result.Ok(true);
         },
     };
     defer resolver.release_program(move program);
+    var included = false;
+    for file in 0..program.source_count() {
+        match program.source_file(file).physical_path {
+            Option.Some(value) if resolver.same_source_path(value, path) => { included = true; break; },
+            _ => {},
+        }
+    }
+    if !included { return Result.Ok(false); }
     match checker.check_program_for_target(&program, heap, format, checker.Mode.Analyze, Option.None(), (*state).check_target) {
         Result.Ok(_) => {},
         Result.Err(problem) => try append(log, problem.kind.message()),
     }
-    return Result.Ok();
+    return Result.Ok(true);
 }
 
 fn write_diagnostics(

@@ -54,7 +54,7 @@ fn discover_units(
             continue;
         }
         if ends(filename, b"_test.zeo") {
-            try require_pair(filename, &names, &*pool);
+            try require_pair(heap, (*state).diagnostics, filename, &names, &*pool);
         }
         if try source_has_test(heap, try build_text::<comptime 3>(&mut joined,[path, "/", filename]), Option.Some(&(*state).overlays)) {
             tested = true;
