@@ -15,7 +15,7 @@ const JSON_FIXED_CAPACITY: usize = 512;
 // Escaping one control byte as \u00xx takes six bytes.
 const JSON_ESCAPE_EXPANSION: usize = 6;
 
-pub enum Format { Human, Json, Captured(RawPointer) }
+pub enum Format { Human, Test, Json, Captured(RawPointer) }
 
 extern C fn zdev_diagnostic_capture_append(capture: RawPointer, data: RawPointer, size: usize) -> u32;
 
@@ -84,7 +84,8 @@ pub enum RenderError { Buffer, Output }
 
 pub fn report(heap: &HeapAllocator, error: Error, format: Format) -> void {
     const result = match format {
-        Format.Human => human(heap, error),
+        Format.Test => human(heap, error, format),
+        Format.Human => human(heap, error, format),
         _ => structured(heap, error, format),
     };
     match result {
@@ -96,7 +97,7 @@ pub fn report(heap: &HeapAllocator, error: Error, format: Format) -> void {
     }
 }
 
-fn human(heap: &HeapAllocator, error: Error) -> Result<void, RenderError> {
+fn human(heap: &HeapAllocator, error: Error, format: Format) -> Result<void, RenderError> {
     var output = try builder.heap(heap, INITIAL_TEXT_CAPACITY).map_err(allocation_error);
     defer builder.release(move output);
     match error.origin {
@@ -120,7 +121,10 @@ fn human(heap: &HeapAllocator, error: Error) -> Result<void, RenderError> {
     try builder.append(&mut output, error.code).map_err(allocation_error);
     try builder.append(&mut output, "]").map_err(allocation_error);
     const text = try builder.view(&output).map_err(text_error);
-    return console.eprintln(text).map_err(output_error);
+    return match format {
+        Format.Test => console.println(text).map_err(output_error),
+        _ => console.eprintln(text).map_err(output_error),
+    };
 }
 
 fn append_message(output: &mut builder.StringBuilder, error: Error) -> Result<void, RenderError> {
@@ -177,7 +181,8 @@ pub fn append_report(
     index: usize,
 ) -> Result<void, RenderError> {
     match format {
-        Format.Human => return human(heap, error),
+        Format.Test => return human(heap, error, format),
+        Format.Human => return human(heap, error, format),
         _ => {},
     }
     var message = try builder.heap(heap, INITIAL_TEXT_CAPACITY).map_err(allocation_error);
@@ -297,6 +302,7 @@ pub fn check_report(
     index: usize,
 ) -> Result<void, RenderError> {
     match format {
+        Format.Test => return human(heap, Error { severity: Severity.Error, code: error.code, message: error.message, origin: Origin.Span(error.location) }, format),
         Format.Human => return human(
             heap,
             Error {
@@ -304,7 +310,7 @@ pub fn check_report(
                 code: error.code,
                 message: error.message,
                 origin: Origin.Span(error.location),
-            },
+            }, format,
         ),
         _ => {
         },
@@ -337,6 +343,7 @@ pub fn finish_check_report(
     batch: &mut builder.StringBuilder,
 ) -> Result<void, RenderError> {
     match format {
+        Format.Test => return Result.Ok(),
         Format.Human => return Result.Ok(),
         _ => {
         },

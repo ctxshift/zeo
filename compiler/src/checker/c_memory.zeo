@@ -1,4 +1,5 @@
 use parser;
+use source;
 
 fn c_intrinsic(
     w: &mut CWriter,
@@ -17,6 +18,14 @@ fn c_intrinsic(
     const b = a + 1;
     const c = a + 2;
     match op {
+        BootstrapIntrinsic.TestExpect => {
+            const site = try located_span(input, tree, node.span, SourceLocation.Physical).map_err(test_span_error);
+            const location = source.location(site);
+            try w.ids("if (!zv@) { fputs(\"Zeo test assertion failed at \" ", a, 0, 0, 0);
+            try c_quoted(w, location.id.path());
+            try w.ids(" \":@:@\\n\", stderr); fflush(stderr); exit(1); }\n", location.start.line, location.start.column, 0, 0);
+            return Result.Ok(CExpression.Void);
+        },
         BootstrapIntrinsic.ParseI64 => {
             const result = try c_zero(w, input, tree, state, node.ty);
             try w.ids("zv@.tag = zdev_parse_i64(zv@, &zv@.payload.v1.f0);\n", result, a, result, 0);

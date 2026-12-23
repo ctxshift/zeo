@@ -73,6 +73,7 @@ fn cross_link(
         match format {
             diagnostic.Format.Human => { _ = console.eprintln(explanation); },
             diagnostic.Format.Json => { _ = console.println(explanation); },
+            diagnostic.Format.Test => { _ = console.println(explanation); },
             diagnostic.Format.Captured(_) => { _ = console.println(explanation); },
         }
     }

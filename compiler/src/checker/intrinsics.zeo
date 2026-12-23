@@ -59,6 +59,7 @@ fn bootstrap_call(
     if local_type(s, tree, place_root(s, tree, head), &*state) != END { return Result.Ok(END); }
     const module = match imported_module(s, tree, head, prefix) {
         Option.Some(value) => value,
+        Option.None if same(written, "intrinsic.test.expect") => prefix,
         Option.None if intrinsic_family(prefix) => return Result.Err(at_node(s, tree, head, ProblemKind.UnknownCall)),
         Option.None => return Result.Ok(END),
     };
@@ -73,7 +74,9 @@ fn bootstrap_call(
     };
     const family: Text = if same(module, "intrinsic.mem") || same(module, "intrinsic.text") { "intrinsic" } else { module };
     const memory_or_text = tree.file_count() != 0 || same(family, "intrinsic");
-    const op = if same(path, "text.bytes") {
+    const op = if same(family, "intrinsic") && same(path, "test.expect") {
+        BootstrapIntrinsic.TestExpect
+    } else if same(path, "text.bytes") {
         BootstrapIntrinsic.Bytes
     } else if same(path, "text.validate") {
         BootstrapIntrinsic.ValidateText
@@ -175,6 +178,7 @@ fn bootstrap_call(
         BootstrapIntrinsic.Bytes => 1,
         BootstrapIntrinsic.ValidateText => 1,
         BootstrapIntrinsic.TextLength => 1,
+        BootstrapIntrinsic.TestExpect => 1,
         BootstrapIntrinsic.ParseI64 => 1,
         BootstrapIntrinsic.ParseU64 => 1,
         BootstrapIntrinsic.TextAscii => 1,
@@ -234,6 +238,7 @@ fn bootstrap_call(
             BOOL
         },
         BootstrapIntrinsic.TextAscii => { try expression(s, tree, cx, first, text, state); BOOL },
+        BootstrapIntrinsic.TestExpect => { try expression(s, tree, cx, first, BOOL, state); VOID },
         BootstrapIntrinsic.ParseI64 => {
             try expression(s, tree, cx, first, text, state);
             const parsed = try state.intern(Shape.Integer(true, 64));

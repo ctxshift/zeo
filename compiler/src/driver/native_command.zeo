@@ -537,13 +537,26 @@ fn native_output(
     const stage = try native_stage(&mut stage_data, parent, heap);
     defer native_cleanup(heap, stage);
     const emission = if mixed { checker.WasmOutput.DirectObject } else { wasm_output(request) };
-    const emitted = try native_emit(heap, request, format, stage, output, program, emission);
+    const report = match format {
+        diagnostic.Format.Human if request.mode == BuildMode.Test => diagnostic.Format.Test,
+        _ => format,
+    };
+    const emitted = try native_emit(heap, request, report, stage, output, program, emission);
     if emitted.status() != 0 {
+        match report {
+            diagnostic.Format.Test => {
+                _ = console.print("FAIL ");
+                _ = console.print(name);
+                _ = console.println(": compilation failed");
+            },
+            _ => {},
+        }
         if request.mode == BuildMode.Run {
             match format {
                 diagnostic.Format.Human => { _ = console.eprintln("compilation failed; program was not run"); },
                 diagnostic.Format.Json => {},
                 diagnostic.Format.Captured(_) => {},
+                diagnostic.Format.Test => {},
             }
         }
         return Result.Ok(emitted);
@@ -749,6 +762,7 @@ fn native_emit(
 ) -> Result<Exit, NativeError> {
     const layout = match program {
         Option.None if request.mode == BuildMode.EmitC => checker.CLayout.SingleFile,
+        Option.Some(_) if request.mode == BuildMode.EmitC && (request.kind == NativeKind.Static || request.kind == NativeKind.Shared) => checker.CLayout.SingleFile,
         Option.Some(_) if request.mode == BuildMode.EmitC => checker.CLayout.PublicUnits,
         _ => checker.CLayout.Units,
     };

@@ -121,8 +121,13 @@ fn cross_generated(heap: &HeapAllocator, stage: Text, cache: Text) -> Result<voi
     defer strings.release(move scratch);
     var data = try native_buffer(heap);
     defer core.mem.release(move data);
-    try cross_snapshot_unit(heap, stage, temp, "zeo_program.h", &mut key, &mut scratch, &mut data);
-    try cross_snapshot_unit(heap, stage, temp, "zeo_entry.c", &mut key, &mut scratch, &mut data);
+    const single = try native_join::<comptime 2>(&mut path, [stage, "/program.c"]);
+    if native_exists(single) {
+        try cross_snapshot_unit(heap, stage, temp, "program.c", &mut key, &mut scratch, &mut data);
+    } else {
+        try cross_snapshot_unit(heap, stage, temp, "zeo_program.h", &mut key, &mut scratch, &mut data);
+        try cross_snapshot_unit(heap, stage, temp, "zeo_entry.c", &mut key, &mut scratch, &mut data);
+    }
     var name = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move name);
     var index: usize = 0;

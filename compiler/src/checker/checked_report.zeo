@@ -884,6 +884,7 @@ fn checked_intrinsic_name(operation: BootstrapIntrinsic) -> Text<'static> {
         BootstrapIntrinsic.Length => "length",
         BootstrapIntrinsic.TextEquals => "text-equals",
         BootstrapIntrinsic.TextAscii => "text-is-ascii",
+        BootstrapIntrinsic.TestExpect => "test-expect",
         BootstrapIntrinsic.ParseI64 => "parse-i64",
         BootstrapIntrinsic.ParseU64 => "parse-u64",
         BootstrapIntrinsic.TextFind => "text-find",
