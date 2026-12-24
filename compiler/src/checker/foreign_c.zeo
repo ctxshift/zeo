@@ -114,7 +114,7 @@ fn c_value(
             c_value(s, tree, element, true, depth + 1, state)
         },
         Shape.Nominal(owner, arguments) => {
-            if node_kind(s, tree, owner) != parser.Kind.Struct {
+            if node_kind(s, tree, owner) != parser.Kind.Struct || map_struct_resource(s, tree, owner) {
                 return Result.Ok(false);
             }
             if !c_record(s, tree, owner) {
@@ -361,6 +361,30 @@ fn is_nominal_shadow_field(s: Text, tree: &parser.Tree, base: usize, field_name:
 fn is_mem_family(tree: &parser.Tree, family: Text) -> bool {
     return same(family, "intrinsic.mem")
         || (tree.file_count() != 0 && (same(family, "core.mem") || same(family, "std.mem")));
+}
+
+fn is_callback_null_head(s: Text, tree: &parser.Tree, head: usize) -> bool {
+    if node_kind(s, tree, head) != parser.Kind.Member { return false; }
+    const path = node_text(s, tree, head);
+    return same(path, "intrinsic.ffi.callback_null") || same(path, "core.ffi.callback_null");
+}
+
+fn is_callback_head(s: Text, tree: &parser.Tree, head: usize) -> bool {
+    if node_kind(s, tree, head) != parser.Kind.Member { return false; }
+    const path = node_text(s, tree, head);
+    return same(path, "intrinsic.ffi.callback") || same(path, "core.ffi.callback");
+}
+
+fn callback_module(s: Text, tree: &parser.Tree, head: usize) -> Text<'static> {
+    return if core.bytes.starts_with(core.text.bytes(node_text(s, tree, head)), b"core.") { "core" } else { "intrinsic" };
+}
+
+fn call_has_type_operand(s: Text, tree: &parser.Tree, call: usize) -> bool {
+    if is_layout_call(s, tree, call) { return true; }
+    return match tree.bound(call) {
+        Option.Some(_) => false,
+        Option.None => is_callback_null_head(s, tree, ungroup(s, tree, first_child(s, tree, call))),
+    };
 }
 
 fn is_layout_call(s: Text, tree: &parser.Tree, call: usize) -> bool {

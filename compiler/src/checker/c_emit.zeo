@@ -678,6 +678,9 @@ fn emit_checked_c(
         0,
         0,
     );
+    if c_header_uses_callback_address(state) {
+        try w.put("static inline void zeo_callback_from_address(void *out, uintptr_t address) { void *raw = (void *)address; memcpy(out, &raw, sizeof raw); }\n");
+    }
     // net.c includes <winsock2.h>, which must precede <windows.h> in host_os.c/exec.c/sync.c.
     if uses_net {
         try w.put("#include \"net.c\"\n");

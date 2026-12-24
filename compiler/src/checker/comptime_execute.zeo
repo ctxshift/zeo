@@ -17,24 +17,29 @@ fn execute_call(
     _: usize,
     state: &mut State,
 ) -> Result<FoldValue, Problem> {
-    if node_kind(s, tree, head) != parser.Kind.Name {
+    const specialized = node_kind(s, tree, head) == parser.Kind.Specialize;
+    const callee = if specialized { ungroup(s, tree, first_child(s, tree, head)) } else { head };
+    if node_kind(s, tree, callee) != parser.Kind.Name {
         return Result.Err(at_anchor(s, tree, node, ProblemKind.ComptimeEffect));
     }
     const root = tree.len() - 1;
-    const function = top_named(s, tree, node, parser.Kind.Function, node_text(s, tree, head));
+    const function = top_named(s, tree, node, parser.Kind.Function, node_text(s, tree, callee));
     if function == root {
         return Result.Err(at_anchor(s, tree, node, ProblemKind.ComptimeEffect));
     }
     const body = child_kind(s, tree, function, parser.Kind.Block);
     if foreign_function(s, tree, function) || body == function {
-        if c_import(s, tree, function) && (*state).evaluation_depth == 0 {
-            return Result.Err(at_anchor(s, tree, node, ProblemKind.CCallUnsafe));
-        } else {}
         return Result.Err(at_anchor(s, tree, node, ProblemKind.ComptimeForeign));
     }
     const depth = (*state).evaluation_depth;
     if depth >= COMPTIME_CALL_DEPTH_LIMIT {
         return Result.Err(at_anchor(s, tree, node, ProblemKind.ComptimeDepth));
+    }
+    const substitutions = vectors.len::<Substitution>(&(*state).substitutions);
+    defer restore::<Substitution>(&mut (*state).substitutions, substitutions);
+    if specialized {
+        const arguments = try resolve_function_arguments(s, tree, (*state).current_owner, function, head, callee, state);
+        try bind_arguments(s, tree, function, arguments, state);
     }
     const params = child_kind(s, tree, function, parser.Kind.Parameters);
     const returns = try resolve_type(s, tree, function, annotation(s, tree, function), state);
@@ -78,10 +83,13 @@ fn execute_call(
         return Result.Err(at_anchor(s, tree, node, ProblemKind.Call));
     }
     const floor = (*state).evaluation_floor;
+    const owner = (*state).current_owner;
+    (*state).current_owner = function;
     (*state).evaluation_floor = frame;
     (*state).evaluation_limit = END;
     (*state).evaluation_depth = depth + 1;
     defer {
+        (*state).current_owner = owner;
         (*state).evaluation_floor = floor;
         (*state).evaluation_depth = depth;
     }
@@ -106,7 +114,7 @@ fn execute_block(
         const first = first_child(s, tree, statement);
         const kind = node_kind(s, tree, statement);
         try comptime_tick(s, tree, statement, state);
-        match kind {
+        match if kind == parser.Kind.Unsafe { parser.Kind.Block } else { kind } {
             parser.Kind.Return => return Result.Ok(EvalFlow.Returned(try fold_expression(s, tree, first, returns, FoldMode.Scalar, state))),
             parser.Kind.TailReturn => return Result.Ok(EvalFlow.Returned(try fold_expression(s, tree, first, returns, FoldMode.Scalar, state))),
             parser.Kind.Tail => return Result.Ok(EvalFlow.Returned(try fold_expression(s, tree, first, returns, FoldMode.Scalar, state))),
@@ -135,7 +143,8 @@ fn execute_block(
                 );
             },
             parser.Kind.Block => {
-                match try execute_block(s, tree, owner, statement, returns, state) {
+                const inner = if kind == parser.Kind.Unsafe { first } else { statement };
+                match try execute_block(s, tree, owner, inner, returns, state) {
                     EvalFlow.Next => {
                     },
                     EvalFlow.Returned(value) => return Result.Ok(EvalFlow.Returned(value)),

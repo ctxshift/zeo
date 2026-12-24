@@ -49,6 +49,17 @@ fn c_integer_literal(
     ty: usize,
     value: FoldInteger,
 ) -> Result<void, Problem> {
+    const pointer = match state.shape(ty) {
+        Shape.RawPointer => true,
+        Shape.Function(_, _) => true,
+        _ => false,
+    };
+    if pointer {
+        try w.put("(");
+        try c_type(w, input, tree, state, ty);
+        try w.put(")(uintptr_t)");
+        return c_u64(w, core.num.assert_exact(u64, value.magnitude));
+    }
     const integer = try c_integer(input, tree, state, ty);
     if integer.width > 64 {
         const bits = integer_bits(value) & bit_mask(core.num.assert_exact(u32, integer.width));

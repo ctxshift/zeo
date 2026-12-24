@@ -175,6 +175,9 @@ fn answer_header_query(
     heap: &HeapAllocator,
     output: &mut strings.StringBuilder,
 ) -> Result<bool, Problem> {
+    if try answer_header_constant_query(s, tree, st, kind, byte, heap, output) {
+        return Result.Ok(true);
+    }
     var matched_binding = vectors.len::<HeaderBinding>(&(*st).headers.functions);
     for idx in 0..vectors.len::<HeaderBinding>(&(*st).headers.functions) {
         const binding = *vectors.get::<HeaderBinding>(&(*st).headers.functions, idx);
@@ -255,6 +258,62 @@ fn answer_header_query(
         try write_hover(text, output);
     }
     return Result.Ok(true);
+}
+
+fn answer_header_constant_query(
+    s: Text, tree: &parser.Tree, st: &State, kind: EditorQueryKind, byte: usize,
+    heap: &HeapAllocator, output: &mut strings.StringBuilder,
+) -> Result<bool, Problem> {
+    if kind != EditorQueryKind.Definition && kind != EditorQueryKind.Hover {
+        return Result.Ok(false);
+    }
+    const headers = &(*st).headers;
+    for index in 0..vectors.len::<HeaderConstant>(&headers.constants) {
+        const item = *vectors.get::<HeaderConstant>(&headers.constants, index);
+        var matched = span_contains(tree.node(item.selection).span, byte);
+        if !matched {
+            for ref_index in 0..vectors.len::<EditorRef>(&(*st).editor_refs) {
+                const reference = *vectors.get::<EditorRef>(&(*st).editor_refs, ref_index);
+                if reference.target == item.selection && reference.kind == EditorRefKind.Constant &&
+                    span_contains(tree.node(reference.node - 1).span, byte) {
+                    matched = true;
+                    break;
+                }
+            }
+        }
+        if !matched { continue; }
+        if kind == EditorQueryKind.Definition {
+            const path = try header_text(headers, item.origin.file);
+            const name = header_tail(try header_text(headers, item.name));
+            try write_header_definition(heap, path, item.origin.line, item.origin.column, item.origin.offset, length(name), output);
+        } else {
+            var detail = try strings.heap(heap, 0).map_err(storage);
+            defer strings.release(move detail);
+            try write_header_constant_detail(s, tree, st, item, &mut detail);
+            try write_hover(try strings.view(&detail).map_err(package_text_storage), output);
+        }
+        return Result.Ok(true);
+    }
+    return Result.Ok(false);
+}
+
+fn write_header_constant_detail(
+    s: Text, tree: &parser.Tree, state: &State, item: HeaderConstant, output: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    try add(output, "const ");
+    try add(output, try header_constant_name(s, tree, &(*state).headers, item));
+    try add(output, ": ");
+    try render_type(s, tree, state, item.value.ty, TypeText.Diagnostic, output);
+    match item.value.data {
+        FoldData.Boolean(value) => try add(output, if value { " = true" } else { " = false" }),
+        FoldData.Integer(value) => {
+            try add(output, " = ");
+            try render_integer_value(value.magnitude, value.negative, output);
+        },
+        FoldData.Callback(_) => try add(output, " = 0"),
+        _ => {},
+    }
+    return Result.Ok();
 }
 
 fn write_header_definition(
@@ -1404,18 +1463,21 @@ fn maybe_complete_member(
     const root = tree.len() - 1;
     const recv_text = node_text(s, tree, receiver);
     // 1. Check foreign header alias.
-    if node_kind(s, tree, receiver) == parser.Kind.Name {
+    if node_kind(s, tree, receiver) == parser.Kind.Name && local_type(s, tree, receiver, &*state) == END {
         var added_header = false;
-        for idx in 0..vectors.len::<HeaderBinding>(&(*state).headers.functions) {
-            const binding = *vectors.get::<HeaderBinding>(&(*state).headers.functions, idx);
-            for hidx in 0..vectors.len::<HeaderImport>(&(*state).headers.imports) {
-                const imp = *vectors.get::<HeaderImport>(&(*state).headers.imports, hidx);
-                if same(node_text(s, tree, imp.alias), recv_text) &&
-                    binding.selection >= tree.node(imp.declaration).first && binding.selection < imp.declaration {
-                    try push_completion(state, CompletionEntryKind.HeaderFunc, idx, 0, END, END);
+        for hidx in 0..vectors.len::<HeaderImport>(&(*state).headers.imports) {
+            const imp = *vectors.get::<HeaderImport>(&(*state).headers.imports, hidx);
+            if !same_file(tree, imp.alias, node) || !same(node_text(s, tree, imp.alias), recv_text) { continue; }
+            for idx in imp.first..imp.end {
+                try push_completion(state, CompletionEntryKind.HeaderFunc, idx, 0, END, END);
+                added_header = true;
+            }
+            for idx in 0..vectors.len::<HeaderConstant>(&(*state).headers.constants) {
+                const item = *vectors.get::<HeaderConstant>(&(*state).headers.constants, idx);
+                if item.import_alias == imp.alias {
+                    try push_completion(state, CompletionEntryKind.HeaderConst, idx, 0, END, END);
                     added_header = true;
-                    break;
-                } else {}
+                }
             }
         }
         if added_header {
@@ -1705,6 +1767,12 @@ fn write_completion_results(
                 try add(&mut detail_buf, ") -> ");
                 try render_type(s, tree, st, binding.result, TypeText.Diagnostic, &mut detail_buf);
                 wire_kind = 3;
+            },
+            CompletionEntryKind.HeaderConst => {
+                const constant = *vectors.get::<HeaderConstant>(&(*st).headers.constants, item.node);
+                try add(&mut label_buf, try header_constant_name(s, tree, &(*st).headers, constant));
+                try write_header_constant_detail(s, tree, st, constant, &mut detail_buf);
+                wire_kind = 21;
             },
             CompletionEntryKind.MapErr => {
                 try add(&mut label_buf, "map_err");

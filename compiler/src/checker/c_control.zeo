@@ -1214,7 +1214,7 @@ fn c_tail_return(
                     Option.Some(saved) => saved,
                     Option.None => return Result.Ok(false),
                 };
-                try w.ids("if (zv@ == NULL) { zeo_runtime_panic(\"Zeo panic: null callback invocation\\n\", NULL, 0); }\n", fn_ptr, 0, 0, 0);
+                try c_callback_null_check(w, input, tree, state, node, fn_ptr);
                 return c_emit_tail_call(w, input, tree, state, Option.None(), fn_ptr, node.ty == VOID, count);
             }
         },

@@ -1176,7 +1176,11 @@ fn report_issue(
     index: usize,
 ) -> Result<void, Problem> {
     strings.clear(&mut *message);
-    try describe(input.text(), tree, state, issue, &mut *message);
+    if issue.kind == ProblemKind.HeaderLibrary {
+        try describe_header_library(heap, &mut *message);
+    } else {
+        try describe(input.text(), tree, state, issue, &mut *message);
+    }
     const detail = match strings.view(&*message) {
         Result.Ok(value) => if length(value) == 0 {
             issue.kind.message()
@@ -3541,6 +3545,16 @@ fn describe(
             try add(message, "could not read or parse foreign header ");
             add(message, fragment(s, issue.span.start, issue.span.end))
         },
+        ProblemKind.HeaderTarget => describe_header_target((*state).target, message),
+        ProblemKind.HeaderMissing => quoted(s, issue.span, "foreign selection '", "' was not found or is unsupported", message),
+        ProblemKind.HeaderFunctionMacro => describe_header_selection(s, issue, message),
+        ProblemKind.HeaderMacroContext => describe_header_selection(s, issue, message),
+        ProblemKind.HeaderMacroValue => describe_header_selection(s, issue, message),
+        ProblemKind.HeaderConstantValue => describe_header_selection(s, issue, message),
+        ProblemKind.HeaderPointerAddress => describe_header_selection(s, issue, message),
+        ProblemKind.HeaderCallbackType => describe_header_selection(s, issue, message),
+        ProblemKind.HeaderConstantString => describe_header_selection(s, issue, message),
+        ProblemKind.HeaderMacroUndefined => describe_header_selection(s, issue, message),
         ProblemKind.UnknownCall => {
             try add(message, "unknown function '");
             try add(message, fragment(s, issue.span.start, issue.span.end));

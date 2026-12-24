@@ -24,11 +24,15 @@ typedef void *Library;
 typedef void *Index;
 typedef void *Unit;
 typedef void *Diagnostic;
+typedef void *Evaluation;
+typedef struct { const char *filename; const char *contents; unsigned long length; } UnsavedFile;
 typedef struct { const void *data; unsigned flags; } String;
 typedef struct { unsigned kind; int xdata; const void *data[3]; } Cursor;
 typedef struct { unsigned kind; void *data[2]; } Type;
 typedef unsigned (*Visitor)(Cursor, Cursor, void *);
 typedef struct { const void *data[2]; unsigned offset; } SourceLocation;
+typedef struct { const void *data[2]; unsigned begin, end; } SourceRange;
+typedef struct { unsigned data[4]; void *ptr; } Token;
 typedef void (*InclusionVisitor)(void *, SourceLocation *, unsigned, void *);
 
 extern uint32_t zdev_source_identity(uint8_t *path, uintptr_t length, uint8_t *output);
@@ -36,7 +40,7 @@ extern uint32_t zdev_source_identity(uint8_t *path, uintptr_t length, uint8_t *o
 #define CLANG_FUNCTIONS(X) \
     X(Index, createIndex, (int, int)) \
     X(void, disposeIndex, (Index)) \
-    X(int, parseTranslationUnit2, (Index, const char *, const char *const *, int, void *, unsigned, unsigned, Unit *)) \
+    X(int, parseTranslationUnit2, (Index, const char *, const char *const *, int, UnsavedFile *, unsigned, unsigned, Unit *)) \
     X(void, disposeTranslationUnit, (Unit)) \
     X(unsigned, getNumDiagnostics, (Unit)) \
     X(Diagnostic, getDiagnostic, (Unit, unsigned)) \
@@ -47,6 +51,17 @@ extern uint32_t zdev_source_identity(uint8_t *path, uintptr_t length, uint8_t *o
     X(String, getFileName, (void *)) \
     X(unsigned, visitChildren, (Cursor, Visitor, void *)) \
     X(String, getCursorSpelling, (Cursor)) \
+    X(unsigned, Cursor_isMacroFunctionLike, (Cursor)) \
+    X(Evaluation, Cursor_Evaluate, (Cursor)) \
+    X(unsigned, EvalResult_getKind, (Evaluation)) \
+    X(unsigned, EvalResult_isUnsignedInt, (Evaluation)) \
+    X(long long, EvalResult_getAsLongLong, (Evaluation)) \
+    X(unsigned long long, EvalResult_getAsUnsigned, (Evaluation)) \
+    X(double, EvalResult_getAsDouble, (Evaluation)) \
+    X(const char *, EvalResult_getAsStr, (Evaluation)) \
+    X(void, EvalResult_dispose, (Evaluation)) \
+    X(long long, getEnumConstantDeclValue, (Cursor)) \
+    X(unsigned long long, getEnumConstantDeclUnsignedValue, (Cursor)) \
     X(Cursor, getCursorSemanticParent, (Cursor)) \
     X(Cursor, getCanonicalCursor, (Cursor)) \
     X(unsigned, equalCursors, (Cursor, Cursor)) \
@@ -54,6 +69,7 @@ extern uint32_t zdev_source_identity(uint8_t *path, uintptr_t length, uint8_t *o
     X(unsigned, getCursorAvailability, (Cursor)) \
     X(Type, getCursorType, (Cursor)) \
     X(Type, getCanonicalType, (Type)) \
+    X(unsigned, isConstQualifiedType, (Type)) \
     X(Type, getResultType, (Type)) \
     X(int, getNumArgTypes, (Type)) \
     X(Type, getArgType, (Type, unsigned)) \
@@ -72,6 +88,11 @@ extern uint32_t zdev_source_identity(uint8_t *path, uintptr_t length, uint8_t *o
     X(Cursor, getCursorDefinition, (Cursor)) \
     X(Cursor, Cursor_getArgument, (Cursor, unsigned)) \
     X(SourceLocation, getCursorLocation, (Cursor)) \
+    X(SourceRange, getCursorExtent, (Cursor)) \
+    X(void, tokenize, (Unit, SourceRange, Token **, unsigned *)) \
+    X(void, disposeTokens, (Unit, Token *, unsigned)) \
+    X(unsigned, getTokenKind, (Token)) \
+    X(String, getTokenSpelling, (Unit, Token)) \
     X(void, getSpellingLocation, (SourceLocation, void **, unsigned *, unsigned *, unsigned *)) \
     X(int, Cursor_isNull, (Cursor)) \
     X(Cursor, getNullCursor, (void)) \
@@ -89,14 +110,21 @@ typedef struct {
 #undef DECLARE
 } Api;
 
-enum Status { OK = 1, LIBRARY, HEADER, MISSING, AMBIGUOUS, TYPE, THROWING, ALLOCATION, UNAVAILABLE };
-enum Abi { ABI_VOID = 1, ABI_BOOL, ABI_I8, ABI_I16, ABI_I32, ABI_I64, ABI_U8, ABI_U16, ABI_U32, ABI_U64, ABI_F32, ABI_F64, ABI_POINTER, ABI_ISIZE, ABI_USIZE, ABI_CALLBACK };
+enum Status {
+    OK = 1, LIBRARY, HEADER, MISSING, AMBIGUOUS, TYPE, THROWING, ALLOCATION, UNAVAILABLE,
+    FUNCTION_MACRO, MACRO_CONTEXT, CONSTANT_VALUE, POINTER_ADDRESS, CALLBACK_TYPE, CONSTANT_STRING, MACRO_UNDEFINED
+};
+enum Abi { ABI_VOID = 1, ABI_BOOL, ABI_I8, ABI_I16, ABI_I32, ABI_I64, ABI_U8, ABI_U16, ABI_U32, ABI_U64, ABI_F32, ABI_F64, ABI_POINTER, ABI_ISIZE, ABI_USIZE, ABI_CALLBACK, ABI_TEXT };
 /* Public CXCursorKind, CXTypeKind and CXCursor_ExceptionSpecificationKind values. */
 enum {
-    DECL_UNEXPOSED = 1, DECL_FUNCTION = 8, DECL_TYPEDEF = 20, DECL_NAMESPACE = 22, DECL_LINKAGE = 23,
+    DECL_UNEXPOSED = 1, DECL_STRUCT = 2, DECL_CLASS = 4, DECL_ENUM = 5, DECL_ENUM_CONSTANT = 7,
+    DECL_FUNCTION = 8, DECL_VARIABLE = 9, DECL_TYPEDEF = 20, DECL_NAMESPACE = 22, DECL_LINKAGE = 23,
     DECL_NAMESPACE_ALIAS = 33, DECL_USING_DIRECTIVE = 34, DECL_USING_DECL = 35, DECL_TYPE_ALIAS = 36,
     REF_TYPE = 43, REF_BASE_SPEC = 44, REF_NAMESPACE = 46, REF_OVERLOADED_DECL = 49,
-    DECL_UNIT = 350,
+    EXPR_UNEXPOSED = 100, EXPR_PAREN = 111,
+    DECL_UNIT = 350, MACRO_DEFINITION = 501, MACRO_EXPANSION = 502, DETAILED_PREPROCESSING = 1,
+    TOKEN_IDENTIFIER = 2,
+    EVAL_INT = 1, EVAL_FLOAT = 2, EVAL_STRING = 4,
     ERROR_DIAGNOSTIC = 3, AVAILABILITY_UNAVAILABLE = 2, EXTERNAL_LINKAGE = 4, CALL_C = 1, CALL_WIN64 = 10,
     BREAK = 0, NEXT = 1, CHILDREN = 2,
     EXCEPTION_EMPTY = 1, EXCEPTION_NOEXCEPT = 4, EXCEPTION_NOTHROW = 9,
@@ -113,8 +141,15 @@ typedef struct {
     Api api;
     Index index;
     Unit unit;
+    Unit probe;
     char *path;
+    char *constant_string;
+    char *directories;
+    const char **args;
+    int argc;
+    char standard[16];
     Type selected;
+    Type constant_type;
     Cursor declaration;
     int cpp;
 } Header;
@@ -228,10 +263,14 @@ static int load_api(Header *header) {
 
 void zdev_foreign_close(uint8_t *opaque) {
     Header *header = (Header *)opaque;
+    if (header->probe) header->api.disposeTranslationUnit(header->probe);
     if (header->unit) header->api.disposeTranslationUnit(header->unit);
     if (header->index) header->api.disposeIndex(header->index);
     if (header->library) CLOSE(header->library);
     free(header->path);
+    free(header->constant_string);
+    free(header->args);
+    free(header->directories);
     free(header);
 }
 
@@ -275,43 +314,41 @@ static int parse_header(Header *header, const uint8_t *origin, size_t origin_len
                         const uint8_t *name, size_t name_len, const uint8_t *includes, size_t includes_len,
                         const uint8_t *standard, size_t standard_len) {
     if (!relative_header(name, name_len)) return HEADER;
-    char standard_arg[16];
-    if (!standard_len || standard_len >= sizeof standard_arg) return HEADER;
-    memcpy(standard_arg, standard, standard_len);
-    standard_arg[standard_len] = 0;
+    if (!standard_len || standard_len >= sizeof header->standard) return HEADER;
+    memcpy(header->standard, standard, standard_len);
+    header->standard[standard_len] = 0;
     size_t image_dir = 0;
     for (size_t i = 0; i < origin_len; ++i)
         if (path_separator(origin[i])) image_dir = i + 1;
     header->path = resolve_header(origin, image_dir, name, name_len);
 
-    /* Each include directory supplies a separate -I argument. No shell parses them. */
+    /* Options are newline-terminated records tagged I (include) or D (define). */
     size_t count = 0;
     for (size_t i = 0; i < includes_len; ++i)
         if (includes[i] == '\n') ++count;
     if (count > (INT32_MAX - 3) / 2 || includes_len == SIZE_MAX) return ALLOCATION;
-    char *directories = malloc(includes_len + 1);
-    const char **args = calloc(3 + count * 2, sizeof *args);
-    if (!directories || !args) {
-        free(directories);
-        free(args);
-        return ALLOCATION;
-    }
+    char *directories = header->directories = malloc(includes_len + 1);
+    const char **args = header->args = calloc(3 + count * 2, sizeof *args);
+    if (!directories || !args) return ALLOCATION;
     if (includes_len) memcpy(directories, includes, includes_len);
     args[0] = "-x";
     args[1] = header->cpp ? "c++" : "c";
-    args[2] = standard_arg;
+    args[2] = header->standard;
     int argc = 3;
     size_t start = 0;
     for (size_t i = 0; i < includes_len; ++i) {
         if (directories[i] != '\n') continue;
         directories[i] = 0;
-        if (!header->path)
+        if (i == start || (directories[start] != 'I' && directories[start] != 'D')) return HEADER;
+        int include = directories[start++] == 'I';
+        if (include && !header->path)
             header->path = resolve_header((uint8_t *)directories + start, i - start, name, name_len);
-        args[argc++] = "-I";
+        args[argc++] = include ? "-I" : "-D";
         args[argc++] = directories + start;
         start = i + 1;
     }
 
+    header->argc = argc;
     int status = HEADER;
     if (header->path) {
         status = LIBRARY;
@@ -322,9 +359,18 @@ static int parse_header(Header *header, const uint8_t *origin, size_t origin_len
                 args, argc, NULL, 0, 0, &header->unit)) status = OK;
         }
     }
-    free(directories);
-    free(args);
     return status;
+}
+
+static int has_errors(const Api *api, Unit unit) {
+    unsigned diagnostics = api->getNumDiagnostics(unit);
+    for (unsigned i = 0; i < diagnostics; ++i) {
+        Diagnostic diagnostic = api->getDiagnostic(unit, i);
+        unsigned severity = api->getDiagnosticSeverity(diagnostic);
+        api->disposeDiagnostic(diagnostic);
+        if (severity >= ERROR_DIAGNOSTIC) return 1;
+    }
+    return 0;
 }
 
 uint8_t *zdev_foreign_open(uint8_t *source, uintptr_t source_len, uint8_t *name, uintptr_t name_len,
@@ -337,13 +383,7 @@ uint8_t *zdev_foreign_open(uint8_t *source, uintptr_t source_len, uint8_t *name,
     *status = (uint8_t)parse_header(header, source, source_len, name, name_len, includes, includes_len, standard, standard_len);
     if (*status != OK) goto fail;
     *status = HEADER;
-    unsigned diagnostics = header->api.getNumDiagnostics(header->unit);
-    for (unsigned i = 0; i < diagnostics; ++i) {
-        Diagnostic diagnostic = header->api.getDiagnostic(header->unit, i);
-        unsigned severity = header->api.getDiagnosticSeverity(diagnostic);
-        header->api.disposeDiagnostic(diagnostic);
-        if (severity >= ERROR_DIAGNOSTIC) goto fail;
-    }
+    if (has_errors(&header->api, header->unit)) goto fail;
     *status = OK;
     return (uint8_t *)header;
 fail:
@@ -535,7 +575,11 @@ static int parameter_matches(const char *actual, Spelling expected) {
 
 static int qualified_equal(const Api *api, Cursor cursor, const uint8_t *text, size_t length) {
     if (cursor.kind == DECL_UNIT) return length == 0;
-    if (cursor.kind != DECL_FUNCTION && cursor.kind != DECL_NAMESPACE) return 0;
+    if (cursor.kind == DECL_ENUM && api->Cursor_isAnonymous(cursor))
+        return qualified_equal(api, api->getCursorSemanticParent(cursor), text, length);
+    if (cursor.kind != DECL_FUNCTION && cursor.kind != DECL_NAMESPACE && cursor.kind != DECL_ENUM_CONSTANT
+        && cursor.kind != DECL_ENUM && cursor.kind != DECL_VARIABLE && cursor.kind != DECL_STRUCT
+        && cursor.kind != DECL_CLASS) return 0;
     size_t start = length;
     while (start && text[start - 1] != ':') --start;
     String spelling = api->getCursorSpelling(cursor);
@@ -1256,6 +1300,490 @@ static uint32_t abi_type(const Header *header, Type original, Cursor origin) {
     return 0;
 }
 
+static unsigned find_constant(Cursor cursor, Cursor parent, void *opaque) {
+    (void)parent;
+    Lookup *lookup = opaque;
+    const Api *api = &lookup->header->api;
+    switch (cursor.kind) {
+    case DECL_ENUM:
+    case DECL_NAMESPACE:
+    case DECL_STRUCT:
+    case DECL_CLASS:
+    case DECL_LINKAGE:
+    case DECL_UNEXPOSED:
+        return CHILDREN;
+    case DECL_VARIABLE:
+        if (!lookup->header->cpp) return NEXT;
+        break;
+    case DECL_ENUM_CONSTANT:
+        break;
+    default:
+        return NEXT;
+    }
+    int matches = match_function_name(lookup, cursor);
+    if (!matches && !lookup->header->cpp && cursor.kind == DECL_ENUM_CONSTANT)
+        matches = cursor_name_eq(api, cursor, (const char *)lookup->name, lookup->name_len);
+    if (!matches) return NEXT;
+    Cursor canonical = api->getCanonicalCursor(cursor);
+    if (lookup->status == OK && !api->equalCursors(canonical, lookup->cursor)) {
+        lookup->status = AMBIGUOUS;
+        return BREAK;
+    }
+    lookup->cursor = canonical;
+    lookup->status = OK;
+    return NEXT;
+}
+
+typedef struct {
+    const Api *api;
+    const char *path;
+    const char *name;
+    Cursor definition;
+    Cursor value;
+    Cursor address;
+    Cursor normal;
+    Cursor shifted;
+    Cursor wide;
+    Cursor size;
+} MacroProbe;
+
+static unsigned find_macro_probe(Cursor cursor, Cursor parent, void *opaque) {
+    (void)parent;
+    MacroProbe *probe = opaque;
+    if (cursor.kind != MACRO_EXPANSION && cursor.kind != DECL_VARIABLE) return NEXT;
+    const Api *api = probe->api;
+    void *file = NULL;
+    unsigned line = 0;
+    api->getSpellingLocation(api->getCursorLocation(cursor), &file, &line, NULL, NULL);
+    if (!file) return NEXT;
+    String filename = api->getFileName(file);
+    const char *path = api->getCString(filename);
+    int own = path && !strcmp(path, probe->path);
+    api->disposeString(filename);
+    if (!own) return NEXT;
+    if (cursor.kind == MACRO_EXPANSION) {
+        if (line == 2 && cursor_name_is(api, cursor, probe->name))
+            probe->definition = api->getCursorReferenced(cursor);
+    } else if (cursor_name_is(api, cursor, "__zeo_foreign_probe_value")) {
+        probe->value = cursor;
+    } else if (cursor_name_is(api, cursor, "__zeo_foreign_probe_address")) {
+        probe->address = cursor;
+    } else if (cursor_name_is(api, cursor, "__zeo_foreign_probe_normal")) {
+        probe->normal = cursor;
+    } else if (cursor_name_is(api, cursor, "__zeo_foreign_probe_shifted")) {
+        probe->shifted = cursor;
+    } else if (cursor_name_is(api, cursor, "__zeo_foreign_probe_wide")) {
+        probe->wide = cursor;
+    } else if (cursor_name_is(api, cursor, "__zeo_foreign_probe_size")) {
+        probe->size = cursor;
+    }
+    return NEXT;
+}
+
+static const char *const context_macros[] = {
+    "__LINE__", "__FILE__", "__FILE_NAME__", "__COUNTER__", "__DATE__", "__TIME__",
+    "__TIMESTAMP__", "__BASE_FILE__", "__INCLUDE_LEVEL__"
+};
+
+static int expansion_builtin(const char *text, int wide_keywords) {
+    while (*text) {
+        if (*text == '"' || *text == '\'') {
+            int delimiter = *text++;
+            while (*text && *text != delimiter) {
+                if (*text == '\\' && text[1]) ++text;
+                ++text;
+            }
+            if (*text) ++text;
+            continue;
+        }
+        const char *start = text;
+        while (*text && word_byte(*text)) ++text;
+        Spelling word = {start, (size_t)(text - start)};
+        if (!word.length) {
+            ++text;
+            continue;
+        }
+        if (word_is(word, "__func__") || word_is(word, "__FUNCTION__") || word_is(word, "__PRETTY_FUNCTION__")
+            || word_is(word, "__FUNCSIG__") || word_is(word, "__FUNCDNAME__")
+            || (wide_keywords && (word_is(word, "L__FUNCTION__") || word_is(word, "L__FUNCSIG__")))) return 1;
+        if (word_is(word, "__builtin_LINE") || word_is(word, "__builtin_COLUMN") || word_is(word, "__builtin_FILE")
+            || word_is(word, "__builtin_FUNCTION") || word_is(word, "__builtin_FILE_NAME")
+            || word_is(word, "__builtin_FUNCSIG") || word_is(word, "__builtin_source_location")) {
+            while (isspace((unsigned char)*text)) ++text;
+            if (*text == '(') return 1;
+        }
+    }
+    return 0;
+}
+
+static int expansion_status(const MacroProbe *probe) {
+    const Api *api = probe->api;
+    Evaluation normal = api->Cursor_Evaluate(probe->normal);
+    Evaluation shifted = api->Cursor_Evaluate(probe->shifted);
+    Evaluation wide = api->Cursor_Evaluate(probe->wide);
+    const char *first = normal && api->EvalResult_getKind(normal) == EVAL_STRING ? api->EvalResult_getAsStr(normal) : NULL;
+    const char *second = shifted && api->EvalResult_getKind(shifted) == EVAL_STRING ? api->EvalResult_getAsStr(shifted) : NULL;
+    int wide_keywords = wide && api->EvalResult_getAsLongLong(wide) != 0;
+    int status = CONSTANT_VALUE;
+    if (first && second)
+        status = strcmp(first, second) || expansion_builtin(first, wide_keywords) ? MACRO_CONTEXT : OK;
+    if (normal) api->EvalResult_dispose(normal);
+    if (shifted) api->EvalResult_dispose(shifted);
+    if (wide) api->EvalResult_dispose(wide);
+    return status;
+}
+
+static unsigned collect_macro_definitions(Cursor cursor, Cursor parent, void *opaque) {
+    (void)parent;
+    CursorVec *definitions = opaque;
+    if (cursor.kind == MACRO_DEFINITION && !cursor_vec_push(definitions, cursor)) return BREAK;
+    return NEXT;
+}
+
+static int macro_pastes(const Api *api, Unit unit, Cursor definition) {
+    Token *tokens = NULL;
+    unsigned count = 0;
+    api->tokenize(unit, api->getCursorExtent(definition), &tokens, &count);
+    int pasted = 0;
+    for (unsigned i = 1; i < count && !pasted; ++i) {
+        String spelling = api->getTokenSpelling(unit, tokens[i]);
+        const char *text = api->getCString(spelling);
+        pasted = text && (!strcmp(text, "##") || !strcmp(text, "%:%:"));
+        api->disposeString(spelling);
+    }
+    if (tokens) api->disposeTokens(unit, tokens, count);
+    return pasted;
+}
+
+static int paste_dependencies(const Header *header, Cursor trigger, CursorVec *pastes) {
+    const Api *api = &header->api;
+    Unit unit = header->probe;
+    CursorVec definitions = {0}, pending = {0};
+    int success = cursor_vec_push(&pending, trigger);
+    if (success) success = !api->visitChildren(api->getTranslationUnitCursor(unit), collect_macro_definitions, &definitions);
+    for (size_t index = 0; success && index < pending.len; ++index) {
+        Cursor macro = pending.items[index];
+        if (macro_pastes(api, unit, macro)) {
+            String spelling = api->getCursorSpelling(macro);
+            const char *name = api->getCString(spelling);
+            int seen = !name;
+            for (size_t i = 0; i < pastes->len && !seen; ++i)
+                seen = cursor_name_is(api, pastes->items[i], name);
+            if (!seen) success = cursor_vec_push(pastes, macro);
+            api->disposeString(spelling);
+        }
+        if (!success) break;
+        Token *tokens = NULL;
+        unsigned count = 0;
+        api->tokenize(unit, api->getCursorExtent(macro), &tokens, &count);
+        for (unsigned i = 1; success && i < count; ++i) {
+            if (api->getTokenKind(tokens[i]) != TOKEN_IDENTIFIER) continue;
+            String spelling = api->getTokenSpelling(unit, tokens[i]);
+            const char *name = api->getCString(spelling);
+            if (name) {
+                for (size_t j = 0; success && j < definitions.len; ++j) {
+                    Cursor candidate = definitions.items[j];
+                    if (cursor_name_is(api, candidate, name) && !cursor_vec_contains(api, &pending, candidate))
+                        success = cursor_vec_push(&pending, candidate);
+                }
+            }
+            api->disposeString(spelling);
+        }
+        if (tokens) api->disposeTokens(unit, tokens, count);
+    }
+    free(definitions.items);
+    free(pending.items);
+    return success;
+}
+
+typedef struct {
+    const Api *api;
+    const char *path;
+    Cursor *definitions;
+    size_t count;
+} ActiveMacros;
+
+static unsigned capture_active_macro(Cursor cursor, Cursor parent, void *opaque) {
+    (void)parent;
+    if (cursor.kind != MACRO_EXPANSION) return NEXT;
+    ActiveMacros *active = opaque;
+    const Api *api = active->api;
+    void *file = NULL;
+    unsigned line = 0;
+    api->getSpellingLocation(api->getCursorLocation(cursor), &file, &line, NULL, NULL);
+    if (!file || line < 2 || (line & 1) || (size_t)(line / 2) > active->count) return NEXT;
+    String filename = api->getFileName(file);
+    const char *actual = api->getCString(filename);
+    if (actual && !strcmp(actual, active->path))
+        active->definitions[line / 2 - 1] = api->getCursorReferenced(cursor);
+    api->disposeString(filename);
+    return NEXT;
+}
+
+static int inspect_paste_context(Header *header, const MacroProbe *probe, const char *source, size_t shifted_start) {
+    const Api *api = probe->api;
+    CursorVec pastes = {0};
+    Unit lookup = NULL, altered = NULL;
+    char *buffer = NULL;
+    Cursor *active = NULL;
+    int status = ALLOCATION;
+    if (!paste_dependencies(header, probe->definition, &pastes)) goto done;
+    if (!pastes.len) {
+        status = OK;
+        goto done;
+    }
+    size_t capacity = strlen(source) + 1;
+    for (size_t i = 0; i < pastes.len; ++i) {
+        String spelling = api->getCursorSpelling(pastes.items[i]);
+        const char *name = api->getCString(spelling);
+        size_t length = name ? strlen(name) : 0;
+        api->disposeString(spelling);
+        if (length > 32768 || capacity > UINT32_MAX - 2 * length - 64) goto done;
+        capacity += 2 * length + 64;
+    }
+    buffer = malloc(capacity);
+    active = calloc(pastes.len, sizeof *active);
+    if (!buffer || !active) goto done;
+    const char *first_line = strchr(source, '\n');
+    size_t used = (size_t)(first_line - source) + 1;
+    memcpy(buffer, source, used);
+    for (size_t i = 0; i < pastes.len; ++i) {
+        active[i] = api->getNullCursor();
+        String spelling = api->getCursorSpelling(pastes.items[i]);
+        used += (size_t)snprintf(buffer + used, capacity - used, "#ifdef %s\n#endif\n", api->getCString(spelling));
+        api->disposeString(spelling);
+    }
+    UnsavedFile unsaved = {probe->path, buffer, (unsigned long)used};
+    status = CONSTANT_VALUE;
+    if (api->parseTranslationUnit2(header->index, probe->path, header->args, header->argc,
+            &unsaved, 1, DETAILED_PREPROCESSING, &lookup)) goto done;
+    ActiveMacros selected = {api, probe->path, active, pastes.len};
+    api->visitChildren(api->getTranslationUnitCursor(lookup), capture_active_macro, &selected);
+    memcpy(buffer, source, shifted_start);
+    used = shifted_start;
+    for (size_t i = 0; i < pastes.len; ++i) {
+        Cursor macro = active[i];
+        if (cursor_missing(api, macro) || !macro_pastes(api, lookup, macro)) continue;
+        String spelling = api->getCursorSpelling(macro);
+        const char *name = api->getCString(spelling);
+        used += (size_t)snprintf(buffer + used, capacity - used,
+            "#undef %s\n#define %s%s __zeo_foreign_probe_paste\n", name, name,
+            api->Cursor_isMacroFunctionLike(macro) ? "(...)" : "");
+        api->disposeString(spelling);
+    }
+    if (used == shifted_start) {
+        status = OK;
+        goto done;
+    }
+    size_t tail = strlen(source + shifted_start);
+    memcpy(buffer + used, source + shifted_start, tail + 1);
+    unsaved.length = (unsigned long)(used + tail);
+    if (api->parseTranslationUnit2(header->index, probe->path, header->args, header->argc,
+            &unsaved, 1, DETAILED_PREPROCESSING, &altered)) goto done;
+    MacroProbe changed = *probe;
+    changed.normal = changed.shifted = changed.wide = api->getNullCursor();
+    api->visitChildren(api->getTranslationUnitCursor(altered), find_macro_probe, &changed);
+    status = expansion_status(&changed);
+done:
+    if (altered) api->disposeTranslationUnit(altered);
+    if (lookup) api->disposeTranslationUnit(lookup);
+    free(buffer);
+    free(active);
+    free(pastes.items);
+    return status;
+}
+
+static int inspect_macro(Header *header, const char *name, MacroProbe *probe) {
+    static const char suffix[] = ".zeo-constant-probe";
+    size_t path_len = strlen(header->path), name_len = strlen(name);
+    if (name_len > 32768 || path_len > 32768 || strpbrk(header->path, "\"\r\n")) return TYPE;
+    char *path = malloc(path_len + sizeof suffix);
+    size_t capacity = 2048 + path_len + 5 * name_len;
+    char *source = malloc(capacity);
+    if (!path || !source) {
+        free(path);
+        free(source);
+        return ALLOCATION;
+    }
+    memcpy(path, header->path, path_len);
+    memcpy(path + path_len, suffix, sizeof suffix);
+    size_t used = (size_t)snprintf(source, capacity,
+        "#include \"%s\"\n#ifdef %s\n#endif\n"
+        "#define __zeo_foreign_probe_quote(...) #__VA_ARGS__\n"
+        "#define __zeo_foreign_probe_expand(...) __zeo_foreign_probe_quote(__VA_ARGS__)\n"
+        "static const int __zeo_foreign_probe_wide = !__is_identifier(L__FUNCTION__);\n"
+        "static const char *__zeo_foreign_probe_normal = __zeo_foreign_probe_expand(%s);\n"
+        "%s __zeo_foreign_probe_value = %s%s%s;\n",
+        header->path, name, name, header->cpp ? "static constexpr auto" : "static const __auto_type",
+        header->cpp ? "" : "(", name, header->cpp ? "" : ")");
+    if (header->cpp)
+        used += (size_t)snprintf(source + used, capacity - used,
+            "static constexpr auto __zeo_foreign_probe_size = sizeof(%s);\n", name);
+    else
+        used += (size_t)snprintf(source + used, capacity - used,
+            "static const __UINTPTR_TYPE__ __zeo_foreign_probe_address = (__UINTPTR_TYPE__)(%s);\n", name);
+    for (size_t i = 0; i < sizeof context_macros / sizeof *context_macros; ++i)
+        used += (size_t)snprintf(source + used, capacity - used,
+            "#undef %s\n#define %s __zeo_foreign_probe_context_%s\n",
+            context_macros[i], context_macros[i], context_macros[i]);
+    const size_t shifted_start = used;
+    used += (size_t)snprintf(source + used, capacity - used,
+        "static const char *__zeo_foreign_probe_shifted = __zeo_foreign_probe_expand(%s);\n", name);
+    UnsavedFile unsaved = {path, source, (unsigned long)used};
+    const Api *api = &header->api;
+    int status = CONSTANT_VALUE;
+    if (!api->parseTranslationUnit2(header->index, path, header->args, header->argc,
+            &unsaved, 1, DETAILED_PREPROCESSING, &header->probe)) {
+        probe->api = api;
+        probe->path = path;
+        probe->name = name;
+        probe->definition = api->getNullCursor();
+        probe->value = probe->address = probe->normal = probe->shifted = probe->wide = probe->size = probe->definition;
+        api->visitChildren(api->getTranslationUnitCursor(header->probe), find_macro_probe, probe);
+        if (cursor_missing(api, probe->definition)) status = MACRO_UNDEFINED;
+        else if (api->Cursor_isMacroFunctionLike(probe->definition)) status = FUNCTION_MACRO;
+        else if ((status = expansion_status(probe)) == OK) {
+            status = inspect_paste_context(header, probe, source, shifted_start);
+            if (status == OK && has_errors(api, header->probe)) status = CONSTANT_VALUE;
+        }
+    }
+    free(source);
+    free(path);
+    return status;
+}
+
+static int signed_abi(uint32_t abi) {
+    return (abi >= ABI_I8 && abi <= ABI_I64) || abi == ABI_ISIZE;
+}
+
+typedef struct { const Api *api; Evaluation result; } EvaluateChild;
+
+static unsigned evaluate_child(Cursor cursor, Cursor parent, void *opaque) {
+    (void)parent;
+    EvaluateChild *evaluation = opaque;
+    evaluation->result = evaluation->api->Cursor_Evaluate(cursor);
+    if (evaluation->result) return BREAK;
+    return cursor.kind == EXPR_UNEXPOSED || cursor.kind == EXPR_PAREN ? CHILDREN : NEXT;
+}
+
+static Evaluation evaluate_initializer(const Api *api, Cursor value) {
+    EvaluateChild evaluation = {api, api->Cursor_Evaluate(value)};
+    if (!evaluation.result) api->visitChildren(value, evaluate_child, &evaluation);
+    return evaluation.result;
+}
+
+uint32_t zdev_foreign_constant(uint8_t *opaque, uint8_t *text, uintptr_t length, uint32_t macro,
+                              uint32_t *code, uint64_t *bits, uint32_t *negative) {
+    Header *header = (Header *)opaque;
+    const Api *api = &header->api;
+    free(header->constant_string);
+    header->constant_string = NULL;
+    if (header->probe) {
+        api->disposeTranslationUnit(header->probe);
+        header->probe = NULL;
+    }
+    *negative = 0;
+    Cursor value;
+    Cursor address = api->getNullCursor();
+    Cursor size = api->getNullCursor();
+    if (macro) {
+        if (!length || length > 32768) return TYPE;
+        for (size_t i = 0; i < length; ++i)
+            if (!word_byte((char)text[i])) return TYPE;
+        char *name = malloc(length + 1);
+        if (!name) return ALLOCATION;
+        memcpy(name, text, length);
+        name[length] = 0;
+        MacroProbe probe = {0};
+        int status = inspect_macro(header, name, &probe);
+        free(name);
+        if (status != OK) return (uint32_t)status;
+        header->declaration = probe.definition;
+        value = probe.value;
+        address = probe.address;
+        size = probe.size;
+    } else {
+        Lookup lookup = {0};
+        lookup.header = header;
+        lookup.name = text;
+        lookup.name_len = length;
+        if (length >= 2 && text[0] == ':' && text[1] == ':') {
+            lookup.name += 2;
+            lookup.name_len -= 2;
+        }
+        lookup.status = MISSING;
+        api->visitChildren(api->getTranslationUnitCursor(header->unit), find_constant, &lookup);
+        if (lookup.status != OK) return lookup.status;
+        value = header->declaration = lookup.cursor;
+    }
+    if (cursor_missing(api, value)) return CONSTANT_VALUE;
+    Type type = api->getCursorType(value);
+    header->constant_type = type;
+    if (value.kind == DECL_ENUM_CONSTANT) {
+        *code = scalar_type(header, type, value);
+        if (!*code) return TYPE;
+        if (signed_abi(*code)) {
+            long long integer = api->getEnumConstantDeclValue(value);
+            *negative = integer < 0;
+            *bits = *negative ? UINT64_C(0) - (uint64_t)integer : (uint64_t)integer;
+        } else {
+            *bits = (uint64_t)api->getEnumConstantDeclUnsignedValue(value);
+        }
+        return OK;
+    }
+    if (!macro && !api->isConstQualifiedType(type)) return CONSTANT_VALUE;
+    *code = abi_type(header, type, value);
+    Type canonical = api->getCanonicalType(type);
+    if (!header->cpp && canonical.kind == CLANG_POINTER) {
+        Type pointee = api->getPointeeType(canonical);
+        if (*code != ABI_CALLBACK && (pointee.kind == CLANG_FUNCTION_PROTO || pointee.kind == CLANG_FUNCTION_NOPROTO))
+            return CALLBACK_TYPE;
+        value = address;
+    }
+    Evaluation eval = header->cpp ? evaluate_initializer(api, value) : api->Cursor_Evaluate(value);
+    if (!eval) return !header->cpp && canonical.kind == CLANG_POINTER ? POINTER_ADDRESS : CONSTANT_VALUE;
+    unsigned kind = api->EvalResult_getKind(eval);
+    int status = CONSTANT_VALUE;
+    if (kind == EVAL_INT && *code && *code != ABI_VOID && *code != ABI_F32 && *code != ABI_F64) {
+        if (macro && !header->cpp && canonical.kind != CLANG_POINTER) *code = ABI_I64;
+        uint64_t integer = api->EvalResult_isUnsignedInt(eval) ? (uint64_t)api->EvalResult_getAsUnsigned(eval)
+                                                            : (uint64_t)api->EvalResult_getAsLongLong(eval);
+        *negative = signed_abi(*code) && integer > INT64_MAX;
+        *bits = *negative ? UINT64_C(0) - integer : integer;
+        status = OK;
+    } else if (kind == EVAL_FLOAT && header->cpp) {
+        double number = api->EvalResult_getAsDouble(eval);
+        if (*code == ABI_F32) {
+            float narrowed = (float)number;
+            uint32_t binary;
+            memcpy(&binary, &narrowed, sizeof binary);
+            *bits = binary;
+            status = OK;
+        } else if (*code == ABI_F64) {
+            memcpy(bits, &number, sizeof *bits);
+            status = OK;
+        }
+    } else if (kind == EVAL_STRING && header->cpp && macro) {
+        const char *string = api->EvalResult_getAsStr(eval);
+        Evaluation extent = api->Cursor_Evaluate(size);
+        size_t count = string ? strlen(string) : 0;
+        status = CONSTANT_STRING;
+        if (string && extent && api->EvalResult_getKind(extent) == EVAL_INT &&
+            api->EvalResult_getAsUnsigned(extent) == count + 1) {
+            header->constant_string = malloc(count + 1);
+            if (header->constant_string) {
+                memcpy(header->constant_string, string, count + 1);
+                *code = ABI_TEXT;
+                *bits = (uint64_t)count;
+                status = OK;
+            } else status = ALLOCATION;
+        }
+        if (extent) api->EvalResult_dispose(extent);
+    }
+    api->EvalResult_dispose(eval);
+    return status;
+}
+
 uint32_t zdev_foreign_select(uint8_t *opaque, uint8_t *name, uintptr_t length,
                             uint8_t *signature, uintptr_t signature_len, uint32_t infer_name) {
     Header *header = (Header *)opaque;
@@ -1301,6 +1829,7 @@ uintptr_t zdev_foreign_arity(uint8_t *opaque) {
 }
 
 static Type selected_type(const Header *header, uintptr_t slot) {
+    if (slot == UINT32_MAX) return header->constant_type;
     return slot ? header->api.getArgType(header->selected, (unsigned)(slot - 1))
                 : header->api.getResultType(header->selected);
 }
@@ -1331,6 +1860,11 @@ static uintptr_t copy_output(const char *text, uint8_t *out, uintptr_t capacity)
     if (length > capacity) return 0;
     memcpy(out, text, length);
     return length;
+}
+
+uintptr_t zdev_foreign_constant_string(uint8_t *opaque, uint8_t *out, uintptr_t capacity) {
+    Header *header = (Header *)opaque;
+    return copy_output(header->constant_string, out, capacity);
 }
 
 static size_t qualified_name(const Api *api, Cursor cursor, uint8_t *out, size_t capacity) {

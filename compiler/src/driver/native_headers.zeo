@@ -84,6 +84,17 @@ fn native_has_header_units(heap: &HeapAllocator, stage: Text) -> Result<bool, Na
     });
 }
 
+fn publish_header_runtime(heap: &HeapAllocator, root: Text, fast_float: bool, stage: Text) -> Result<void, NativeError> {
+    var path = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move path);
+    try strings.append(&mut path, stage).map_err(native_alloc);
+    try strings.append(&mut path, "/zeo_program.h").map_err(native_alloc);
+    const header = try strings.view(&path).map_err(native_text);
+    // The runtime serves all generated translation units. The header alone
+    // cannot tell us which helpers the function bodies reference.
+    return publish_standalone_c(heap, root, fast_float, header, header, true);
+}
+
 fn native_header_units(
     heap: &HeapAllocator,
     build: NativeBuild,

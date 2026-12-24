@@ -1408,17 +1408,18 @@ fn native_output_inner(
                 try native_publish_directory(stage, output);
             },
             Option.None => {
+                var root_data = try strings.heap(heap, 0).map_err(native_alloc);
+                defer strings.release(move root_data);
+                const root = try native_runtime_root(heap, request.runtime, cwd, &mut root_data);
                 if try native_has_header_units(heap, stage) {
+                    try publish_header_runtime(heap, root, request.fast_float, stage);
                     try native_publish_directory(stage, output);
                     return Result.Ok(Exit.Success);
                 }
                 var generated_path = try strings.heap(heap, 0).map_err(native_alloc);
                 defer strings.release(move generated_path);
                 const generated = try native_join::<comptime 2>(&mut generated_path, [stage, "/program.c"]);
-                var root_data = try strings.heap(heap, 0).map_err(native_alloc);
-                defer strings.release(move root_data);
-                const root = try native_runtime_root(heap, request.runtime, cwd, &mut root_data);
-                try publish_standalone_c(heap, root, request.fast_float, generated, output);
+                try publish_standalone_c(heap, root, request.fast_float, generated, output, false);
             },
         }
         return Result.Ok(Exit.Success);
@@ -1860,7 +1861,7 @@ fn publish_standalone_directory(heap: &HeapAllocator, root: Text, fast_float: bo
             Option.Some(name) => {
                 if bytes.ends_with(core.text.bytes(name), b".c") {
                     const path = try native_join::<comptime 3>(&mut scratch, [stage, "/", name]);
-                    try publish_standalone_c(heap, root, fast_float, path, path);
+                    try publish_standalone_c(heap, root, fast_float, path, path, false);
                 } else {}
             },
             Option.None => break,
@@ -1871,7 +1872,7 @@ fn publish_standalone_directory(heap: &HeapAllocator, root: Text, fast_float: bo
 
 // The split build supplies include directories to the C compiler. A loose
 // translation unit must also work after it has been moved off this machine.
-fn publish_standalone_c(heap: &HeapAllocator, root: Text, fast_float: bool, generated: Text, output: Text) -> Result<void, NativeError> {
+fn publish_standalone_c(heap: &HeapAllocator, root: Text, fast_float: bool, generated: Text, output: Text, full_runtime: bool) -> Result<void, NativeError> {
     const data = try source.load(generated, heap).map_err(native_source_error);
     defer source.release(move data);
     const input = try source.view(&data, source.SourceId.new(generated)).map_err(native_source_error);
@@ -1887,11 +1888,11 @@ fn publish_standalone_c(heap: &HeapAllocator, root: Text, fast_float: bool, gene
         var target = try file.open(generated, file.Mode.Write).map_err(native_file_error);
         defer { _ = file.close(move target); }
         try file.write_all(&mut target, core.mem.subslice(raw, 0, offset)).map_err(native_file_error);
-        const needs_heap_text = native_text_contains(text, "zeo_text_copy_heap(") || native_text_contains(text, "zeo_text_copy_small(");
-        const needs_release = native_text_contains(text, "zeo_release(") || native_text_contains(text, "zeo_release_small(");
-        const needs_maps = native_text_contains(text, "zdev_map") || native_text_contains(text, "zeo_map");
-        const needs_vectors = native_text_contains(text, "zdev_vector");
-        const needs_buffer = native_text_contains(text, "zeo_resize(");
+        const needs_heap_text = full_runtime || native_text_contains(text, "zeo_text_copy_heap(") || native_text_contains(text, "zeo_text_copy_small(");
+        const needs_release = full_runtime || native_text_contains(text, "zeo_release(") || native_text_contains(text, "zeo_release_small(");
+        const needs_maps = full_runtime || native_text_contains(text, "zdev_map") || native_text_contains(text, "zeo_map");
+        const needs_vectors = full_runtime || native_text_contains(text, "zdev_vector");
+        const needs_buffer = full_runtime || native_text_contains(text, "zeo_resize(");
         const needs_heap = needs_heap_text || needs_release
             || native_text_contains(text, "zeo_heap_allocate(")
             || native_text_contains(text, "malloc(")
@@ -1899,8 +1900,8 @@ fn publish_standalone_c(heap: &HeapAllocator, root: Text, fast_float: bool, gene
             || native_text_contains(text, "realloc(")
             || native_text_contains(text, "free(")
             || needs_buffer || needs_vectors || needs_maps;
-        const needs_bounds = native_text_contains(text, "#define ZDEV_CHECKS 1") || native_text_contains(text, "zeo_bounds_failure(");
-        const needs_utf8 = native_text_contains(text, "zeo_text_valid(");
+        const needs_bounds = full_runtime || native_text_contains(text, "#define ZDEV_CHECKS 1") || native_text_contains(text, "zeo_bounds_failure(");
+        const needs_utf8 = full_runtime || native_text_contains(text, "zeo_text_valid(");
         try standalone_runtime(heap, root, fast_float, needs_heap_text, needs_release, needs_heap, needs_maps, needs_vectors, needs_buffer, needs_bounds, needs_utf8, &mut target);
         const end = offset + native_length(marker);
         try standalone_inline_optional(heap, root, core.mem.subslice(raw, end, native_length(text) - end), &mut target);

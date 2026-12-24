@@ -2236,7 +2236,7 @@ fn flow_call(
         },
         Option.None => {},
     }
-    if target == head && (same(path, "intrinsic.ffi.callback") || same(path, "intrinsic.ffi.callback_null")) {
+    if target == head && (is_callback_head(s, tree, head) || is_callback_null_head(s, tree, head)) {
         return Result.Ok(flow_value(version));
     }
     const intrinsic = match resolved.flow {

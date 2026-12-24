@@ -19,7 +19,7 @@ fn callback_scalar(
         Shape.Float(_) => Result.Ok(true),
         Shape.Integer(_, bits) => Result.Ok(bits == 8 || bits == 16 || bits == 32 || bits == 64),
         Shape.Nominal(owner, args) => {
-            if node_kind(s, tree, owner) != parser.Kind.Struct {
+            if node_kind(s, tree, owner) != parser.Kind.Struct || map_struct_resource(s, tree, owner) {
                 return Result.Ok(false);
             }
             match try checked_representation(s, tree, owner) {
@@ -52,14 +52,14 @@ fn callback_annotation(
         _ => return Result.Err(at_node(s, tree, node, ProblemKind.CBoundaryType)),
     };
     if returns != VOID && !try callback_scalar(s, tree, returns, 0, state) {
-        return Result.Err(at_node(s, tree, node, ProblemKind.CBoundaryType));
+        return Result.Err(at_node(s, tree, node, ProblemKind.CallbackType));
     }
     var parameters = END;
     while reversed != END {
         match state.shape(reversed) {
             Shape.Pair(ty, next) => {
                 if !try callback_scalar(s, tree, ty, 0, state) {
-                    return Result.Err(at_node(s, tree, node, ProblemKind.CBoundaryType));
+                    return Result.Err(at_node(s, tree, node, ProblemKind.CallbackType));
                 }
                 parameters = try state.intern(Shape.Pair(ty, parameters));
                 reversed = next;
@@ -78,7 +78,7 @@ fn callback_call(
     head: usize,
     state: &mut State,
 ) -> Result<usize, Problem> {
-    if !has_import(s, tree, head, "intrinsic") {
+    if !has_import(s, tree, head, callback_module(s, tree, head)) {
         return Result.Err(at_node(s, tree, head, ProblemKind.UnknownCall));
     }
     const argument = next_child(s, tree, node, written);
@@ -121,16 +121,19 @@ fn callback_null(
     head: usize,
     state: &mut State,
 ) -> Result<usize, Problem> {
-    if !has_import(s, tree, head, "intrinsic") {
+    if !has_import(s, tree, head, callback_module(s, tree, head)) {
         return Result.Err(at_node(s, tree, head, ProblemKind.UnknownCall));
     }
     const argument = next_child(s, tree, node, written);
-    if child_count(s, tree, node, argument) != 1 || node_kind(s, tree, argument) != parser.Kind.Specialize {
-        return Result.Err(at_node(s, tree, head, ProblemKind.CBoundaryType));
+    if child_count(s, tree, node, argument) != 1 {
+        return Result.Err(at_node(s, tree, head, ProblemKind.CallbackNullArity));
+    }
+    if node_kind(s, tree, argument) != parser.Kind.Specialize {
+        return Result.Err(at_node(s, tree, argument, ProblemKind.CallbackNullType));
     }
     const family = first_child(s, tree, argument);
     if !same(node_text(s, tree, family), "Callback") {
-        return Result.Err(at_node(s, tree, argument, ProblemKind.CBoundaryType));
+        return Result.Err(at_node(s, tree, argument, ProblemKind.CallbackNullType));
     }
     const parameters = child_kind(s, tree, argument, parser.Kind.GenericArguments);
     const types = try type_list(s, tree, cx.owner, parameters, state);

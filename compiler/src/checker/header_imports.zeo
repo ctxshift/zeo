@@ -6,6 +6,8 @@ use parser;
 use resolver;
 use source;
 use std;
+use std.file;
+use std.process;
 
 extern C fn zdev_foreign_open(
     origin: RawPointer,
@@ -13,8 +15,8 @@ extern C fn zdev_foreign_open(
     path: RawPointer,
     path_len: usize,
     language_code: u32,
-    includes: RawPointer,
-    includes_len: usize,
+    options: RawPointer,
+    options_len: usize,
     standard: RawPointer,
     standard_len: usize,
     status: RawPointer,
@@ -42,6 +44,18 @@ extern C fn zdev_foreign_select(
     signature_len: usize,
     infer_name: u32,
 ) -> u32;
+
+extern C fn zdev_foreign_constant(
+    header: RawPointer,
+    name: RawPointer,
+    name_len: usize,
+    macro_selection: u32,
+    code: RawPointer,
+    bits: RawPointer,
+    negative: RawPointer,
+) -> u32;
+
+extern C fn zdev_foreign_constant_string(header: RawPointer, data: RawPointer, capacity: usize) -> usize;
 
 extern C fn zdev_foreign_name(header: RawPointer, data: RawPointer, capacity: usize) -> usize;
 
@@ -83,6 +97,8 @@ const HEADER_OK: u32 = 1;
 
 const HEADER_CALLBACK: u32 = 16;
 
+const HEADER_TEXT: u32 = 17;
+
 const HEADER_PATH_CAPACITY: usize = 32768;
 
 derive(Eq) enum HeaderLanguage { C, Cpp }
@@ -122,10 +138,27 @@ struct HeaderType {
     param_name: HeaderText,
 }
 
+struct HeaderConstant {
+    import_alias: usize,
+    selection: usize,
+    alias: usize,
+    name: HeaderText,
+    origin: HeaderOrigin,
+    value: FoldValue,
+}
+
+struct HeaderOrigin {
+    file: HeaderText,
+    line: u32,
+    column: u32,
+    offset: u32,
+}
+
 resource struct HeaderBindings {
     imports: vectors.Vec<HeaderImport>,
     functions: vectors.Vec<HeaderBinding>,
     types: vectors.Vec<HeaderType>,
+    constants: vectors.Vec<HeaderConstant>,
     protected_files: vectors.Vec<resolver.FileIdentity>,
     text: strings.StringBuilder,
 }
@@ -150,6 +183,8 @@ fn new_header_bindings(heap: &HeapAllocator) -> Result<HeaderBindings, Problem> 
     errdefer vectors.release::<HeaderBinding>(move functions);
     const types = try vectors.heap::<HeaderType>(heap, 0).map_err(storage);
     errdefer vectors.release::<HeaderType>(move types);
+    const constants = try vectors.heap::<HeaderConstant>(heap, 0).map_err(storage);
+    errdefer vectors.release::<HeaderConstant>(move constants);
     const protected_files = try vectors.heap::<resolver.FileIdentity>(heap, 0).map_err(storage);
     errdefer vectors.release::<resolver.FileIdentity>(move protected_files);
     const text = try strings.heap(heap, 0).map_err(storage);
@@ -157,6 +192,7 @@ fn new_header_bindings(heap: &HeapAllocator) -> Result<HeaderBindings, Problem> 
         imports: move imports,
         functions: move functions,
         types: move types,
+        constants: move constants,
         protected_files: move protected_files,
         text: move text,
     });
@@ -166,6 +202,7 @@ fn release_header_bindings(bindings: HeaderBindings) -> void {
     vectors.release::<HeaderImport>(move bindings.imports);
     vectors.release::<HeaderBinding>(move bindings.functions);
     vectors.release::<HeaderType>(move bindings.types);
+    vectors.release::<HeaderConstant>(move bindings.constants);
     vectors.release::<resolver.FileIdentity>(move bindings.protected_files);
     strings.release(move bindings.text);
 }
@@ -193,9 +230,92 @@ fn header_problem(s: Text, tree: &parser.Tree, site: usize, status: u32) -> Prob
         6 => ProblemKind.HeaderType,
         7 => ProblemKind.HeaderThrowing,
         9 => ProblemKind.HeaderUnavailable,
+        10 => ProblemKind.HeaderFunctionMacro,
+        11 => ProblemKind.HeaderMacroContext,
+        12 => ProblemKind.HeaderConstantValue,
+        13 => ProblemKind.HeaderPointerAddress,
+        14 => ProblemKind.HeaderCallbackType,
+        15 => ProblemKind.HeaderConstantString,
+        16 => ProblemKind.HeaderMacroUndefined,
         _ => ProblemKind.Storage,
     };
     return at_node(s, tree, site, kind);
+}
+
+fn header_origin(header: &ParsedHeader, scratch: &mut Buffer, headers: &mut HeaderBindings) -> Result<HeaderOrigin, Problem> {
+    var line: u32 = 0;
+    var column: u32 = 0;
+    var offset: u32 = 0;
+    const size: usize;
+    {
+        const out = core.mem.slice_mut(&mut *scratch);
+        // SAFETY: The selected declaration is live and the outputs are bounded.
+        unsafe {
+            size = zdev_foreign_decl_file((*header).handle, core.mem.raw_slice_mut(&out), core.mem.len(out));
+            _ = zdev_foreign_decl_location((*header).handle, core.mem.raw_ref_mut(&mut line), core.mem.raw_ref_mut(&mut column), core.mem.raw_ref_mut(&mut offset));
+        }
+    }
+    const file = if size != 0 {
+        try store_header_text(headers, try header_buffer(&*scratch, size))
+    } else {
+        HeaderText { start: 0, end: 0 }
+    };
+    return Result.Ok(HeaderOrigin { file, line, column, offset });
+}
+
+fn describe_header_library(heap: &HeapAllocator, out: &mut strings.StringBuilder) -> Result<void, Problem> {
+    try add(out, ProblemKind.HeaderLibrary.message());
+    var buffer = try core.mem.allocate_heap(heap, HEADER_PATH_CAPACITY, 0).map_err(storage);
+    defer core.mem.release(move buffer);
+    match process.environment("LIBCLANG_PATH", &mut buffer) {
+        Result.Ok(setting) => match setting {
+            Option.Some(path) => {
+                if length(path) != 0 {
+                    try add(out, ". LIBCLANG_PATH='");
+                    try add(out, path);
+                    match file.metadata(path) {
+                        Result.Err(error) => {
+                            // std.file reports libuv's negative native codes.
+                            if error.native_code == -2 || (core.comptime.is_windows() && error.native_code == -4058) {
+                                try add(out, "' does not exist");
+                            } else {
+                                try add(out, "' could not be read");
+                            }
+                        },
+                        Result.Ok(_) => try add(out, "' does not identify a loadable libclang"),
+                    }
+                    try add(out, ". Unset it to use libclang discovery, or set it to the installed library or its directory");
+                } else {}
+            },
+            Option.None => {},
+        },
+        Result.Err(_) => {},
+    }
+    return Result.Ok();
+}
+
+fn describe_header_target(target: Target, out: &mut strings.StringBuilder) -> Result<void, Problem> {
+    try add(out, ProblemKind.HeaderTarget.message());
+    try add(out, " ");
+    try add(out, match target.architecture {
+        Architecture.X64 => "x86_64",
+        Architecture.Arm64 => "aarch64",
+        Architecture.Arm64Ec => "arm64ec",
+        Architecture.OtherNative => "native",
+        Architecture.Wasm => "wasm32",
+    });
+    return add(out, match target.platform {
+        Platform.Windows => "-windows",
+        Platform.Linux => "-linux",
+        Platform.Macos => "-macos",
+        Platform.Wasi => "-wasi",
+        Platform.Freestanding => "-freestanding",
+    });
+}
+
+fn describe_header_selection(s: Text, issue: Problem, out: &mut strings.StringBuilder) -> Result<void, Problem> {
+    try add(out, issue.kind.message());
+    return quoted(s, issue.span, " at selection '", "'", out);
 }
 
 fn parse_header(
@@ -295,7 +415,8 @@ fn header_include_paths(
     defer resolver.release_native_inputs(move native);
     for index in 0..native.count() {
         const kind = native.kind(index);
-        if kind == resolver.NativeKind.Include || (language == HeaderLanguage.Cpp && kind == resolver.NativeKind.CppInclude) {
+        const include = kind == resolver.NativeKind.Include || (language == HeaderLanguage.Cpp && kind == resolver.NativeKind.CppInclude);
+        if include || (language == HeaderLanguage.C && kind == resolver.NativeKind.Define) {
             const path = native.path(index);
             const bytes = core.text.bytes(path);
             for offset in 0..core.mem.len(bytes) {
@@ -303,6 +424,7 @@ fn header_include_paths(
                     return Result.Err(at_node(input.text(), tree, site, ProblemKind.HeaderRead));
                 }
             }
+            try add(paths, if include { "I" } else { "D" });
             try add(paths, path);
             try add(paths, "\n");
         }
@@ -320,13 +442,13 @@ fn collect_header(
     state: &mut State,
 ) -> Result<void, Problem> {
     const s = input.text();
+    const alias = first_child(s, tree, declaration);
+    const literal = next_child(s, tree, declaration, alias);
     const target = (*state).target;
     const host = host_target();
     if target.platform != host.platform || target.architecture != host.architecture || target.bits != host.bits {
-        return Result.Err(at_node(s, tree, declaration, ProblemKind.HeaderTarget));
+        return Result.Err(at_node(s, tree, literal, ProblemKind.HeaderTarget));
     }
-    const alias = first_child(s, tree, declaration);
-    const literal = next_child(s, tree, declaration, alias);
     const source_file = try located_span(input, tree, tree.node(literal).span, SourceLocation.Physical).map_err(test_span_error);
     const origin = source.location(source_file).id.path();
     var buffer = try core.mem.allocate_heap(heap, HEADER_PATH_CAPACITY, 0).map_err(storage);
@@ -378,7 +500,7 @@ fn collect_header(
         try infer_header_functions(s, tree, alias, first, &header, &mut buffer, state);
     }
     while selection != declaration {
-        try collect_header_function(s, tree, heap, selection, first, &header, &mut buffer, state);
+        try collect_header_function(s, tree, heap, selection, alias, first, &header, &mut buffer, state);
         selection = next_child(s, tree, declaration, selection);
     }
     try push::<HeaderImport>(
@@ -510,13 +632,17 @@ fn collect_header_function(
     tree: &parser.Tree,
     heap: &HeapAllocator,
     selection: usize,
+    import_alias: usize,
     first: usize,
     header: &ParsedHeader,
     scratch: &mut Buffer,
     state: &mut State,
 ) -> Result<void, Problem> {
     const name = first_child(s, tree, selection);
-    if node_kind(s, tree, name) != parser.Kind.Name || tree.node(name).span.start != tree.node(selection).span.start {
+    const prefix = fragment(s, tree.node(selection).span.start, tree.node(name).span.start);
+    var scan = lexer.Scanner.new(prefix);
+    const is_macro = same(c_token(prefix, &mut scan), "macro");
+    if node_kind(s, tree, name) != parser.Kind.Name || (!is_macro && length(prefix) != 0) {
         return Result.Err(at_node(s, tree, selection, ProblemKind.HeaderType));
     }
     var symbol = try strings.heap(heap, 0).map_err(storage);
@@ -543,21 +669,23 @@ fn collect_header_function(
     if try header_has_function(s, tree, &(*state).headers, first, binding_name) {
         return Result.Err(at_node(s, tree, name, ProblemKind.HeaderAlias));
     }
-    try bind_header_function(
-        s,
-        tree,
-        HeaderSelection {
-            node: selection,
-            alias,
-            name: qualified,
-            signature: matched,
-            lookup: HeaderLookup.Exact,
+    match try find_header_constant(s, tree, &(*state).headers, import_alias, binding_name) {
+        Option.Some(_) => return Result.Err(at_node(s, tree, name, ProblemKind.HeaderAlias)),
+        Option.None => {},
+    }
+    const selected = HeaderSelection { node: selection, alias, name: qualified, signature: matched, lookup: HeaderLookup.Exact };
+    if is_macro {
+        return bind_header_constant(s, tree, selected, import_alias, true, header, scratch, state);
+    }
+    return match bind_header_function(s, tree, selected, header, scratch, state) {
+        Result.Ok => Result.Ok(),
+        Result.Err(issue) => {
+            if issue.kind == ProblemKind.HeaderMissing && length(matched) == 0 {
+                return bind_header_constant(s, tree, selected, import_alias, false, header, scratch, state);
+            } else {}
+            Result.Err(issue)
         },
-        header,
-        scratch,
-        state,
-    );
-    return Result.Ok();
+    };
 }
 
 enum HeaderLookup { Exact, Unqualified }
@@ -584,6 +712,143 @@ fn header_has_function(
         }
     }
     return Result.Ok(false);
+}
+
+fn header_constant_name<'a>(s: Text<'a>, tree: &parser.Tree, headers: &'a HeaderBindings, item: HeaderConstant) -> Result<Text<'a>, Problem> {
+    if item.alias != item.selection {
+        return Result.Ok(node_text(s, tree, item.alias));
+    }
+    return Result.Ok(header_tail(try header_text(headers, item.name)));
+}
+
+fn find_header_constant(s: Text, tree: &parser.Tree, headers: &HeaderBindings, import_alias: usize, name: Text) -> Result<Option<HeaderConstant>, Problem> {
+    for index in 0..vectors.len::<HeaderConstant>(&headers.constants) {
+        const item = *vectors.get::<HeaderConstant>(&headers.constants, index);
+        if item.import_alias == import_alias && same(name, try header_constant_name(s, tree, headers, item)) {
+            return Result.Ok(Option.Some(item));
+        }
+    }
+    return Result.Ok(Option.None());
+}
+
+fn header_constant_member(s: Text, tree: &parser.Tree, node: usize, state: &State) -> Result<Option<HeaderConstant>, Problem> {
+    const receiver = first_child(s, tree, node);
+    if node_kind(s, tree, receiver) != parser.Kind.Name || local_type(s, tree, receiver, state) != END {
+        return Result.Ok(Option.None());
+    }
+    const module = node_text(s, tree, receiver);
+    const headers = &(*state).headers;
+    for index in 0..vectors.len::<HeaderImport>(&headers.imports) {
+        const item = *vectors.get::<HeaderImport>(&headers.imports, index);
+        if same_file(tree, item.declaration, node) && same(module, node_text(s, tree, item.alias)) {
+            return find_header_constant(s, tree, headers, item.alias, node_text(s, tree, node - 1));
+        }
+    }
+    return Result.Ok(Option.None());
+}
+
+fn require_header_constant_context(s: Text, tree: &parser.Tree, node: usize, item: &HeaderConstant, state: &State) -> Result<void, Problem> {
+    if !header_nonzero_callback(item, state) { return Result.Ok(); }
+    for parent in node + 1..tree.len() {
+        const entry = tree.node(parent);
+        if entry.first > node { continue; }
+        if entry.kind == parser.Kind.Unsafe { return Result.Ok(); }
+        if entry.kind == parser.Kind.Function || entry.kind == parser.Kind.Closure { break; }
+    }
+    return Result.Err(at_node(s, tree, node, ProblemKind.HeaderCallbackUnsafe));
+}
+
+fn header_nonzero_callback(item: &HeaderConstant, state: &State) -> bool {
+    return match state.shape(item.value.ty) {
+        Shape.Function(_, _) => match item.value.data {
+            FoldData.Integer(value) => value.magnitude != 0,
+            _ => false,
+        },
+        _ => false,
+    };
+}
+
+fn record_header_constant_reference(node: usize, item: HeaderConstant, state: &mut State) -> Result<void, Problem> {
+    if !(*state).inspect_editor {
+        return Result.Ok();
+    }
+    return push::<EditorRef>(&mut (*state).editor_refs, EditorRef {
+        node, target: item.selection, owner: item.import_alias, kind: EditorRefKind.Constant, ty: item.value.ty,
+    });
+}
+
+fn lower_header_string(span: lexer.Span, range: HeaderText, state: &mut State) -> Result<CheckedOperation, Problem> {
+    const byte_type = try state.intern(Shape.Integer(false, 8));
+    var literal = checked_empty();
+    for index in 0..range.end - range.start {
+        const byte = core.text.bytes(try header_text(&(*state).headers, range))[index];
+        const integer = folded_integer(core.num.assert_exact(u128, byte), false);
+        const item = try checked_add(state, CheckedOperation.Integer(integer), byte_type, span, Option.None());
+        literal = checked_append(state, literal, item);
+    }
+    return Result.Ok(CheckedOperation.Bytes(literal));
+}
+
+fn bind_header_constant(
+    s: Text, tree: &parser.Tree, selection: HeaderSelection, import_alias: usize, is_macro: bool,
+    header: &ParsedHeader, scratch: &mut Buffer, state: &mut State,
+) -> Result<void, Problem> {
+    const name = core.text.bytes(selection.name);
+    var code: u32 = 0;
+    var bits: u64 = 0;
+    var negative: u32 = 0;
+    const status: u32;
+    // SAFETY: The adapter reads the live name and writes the typed scalar outputs.
+    unsafe {
+        status = zdev_foreign_constant(
+            (*header).handle, core.mem.raw_slice(name), core.mem.len(name), if is_macro { 1 } else { 0 },
+            core.mem.raw_ref_mut(&mut code), core.mem.raw_ref_mut(&mut bits), core.mem.raw_ref_mut(&mut negative),
+        );
+    }
+    if status != HEADER_OK {
+        var issue = header_problem(s, tree, selection.node, status);
+        if is_macro && issue.kind == ProblemKind.HeaderConstantValue {
+            issue.kind = ProblemKind.HeaderMacroValue;
+        }
+        return Result.Err(issue);
+    }
+    const ty = if code == HEADER_CALLBACK {
+        try header_callback_type(header, NO_NODE, state)
+    } else if code == HEADER_TEXT {
+        try state.intern(Shape.Text)
+    } else {
+        try header_scalar_type(code, state)
+    };
+    const data = match state.shape(ty) {
+        Shape.Bool => FoldData.Boolean(bits != 0),
+        Shape.Float(_) => FoldData.FloatBits(bits),
+        Shape.Text => {
+            const size: usize;
+            {
+                const out = core.mem.slice_mut(&mut *scratch);
+                // SAFETY: The adapter copies only within the live output slice.
+                unsafe {
+                    size = zdev_foreign_constant_string((*header).handle, core.mem.raw_slice_mut(&out), core.mem.len(out));
+                }
+            }
+            if core.num.assert_exact(u64, size) != bits {
+                return Result.Err(at_node(s, tree, selection.node, ProblemKind.HeaderConstantString));
+            } else {}
+            const text = match header_buffer(&*scratch, size) {
+                Result.Ok(value) => value,
+                Result.Err(_) => return Result.Err(at_node(s, tree, selection.node, ProblemKind.HeaderConstantString)),
+            };
+            FoldData.HeaderText(try store_header_text(&mut (*state).headers, text))
+        },
+        Shape.Function(_, _) if bits == 0 => FoldData.Callback(NO_NODE),
+        _ => FoldData.Integer(folded_integer(core.num.assert_exact(u128, bits), negative != 0)),
+    };
+    const symbol = try store_header_text(&mut (*state).headers, selection.name);
+    const origin = try header_origin(header, scratch, &mut (*state).headers);
+    return push::<HeaderConstant>(&mut (*state).headers.constants, HeaderConstant {
+        import_alias, selection: selection.node, alias: selection.alias,
+        name: symbol, origin, value: FoldValue { ty, data },
+    });
 }
 
 fn infer_header_functions(
@@ -670,28 +935,7 @@ fn bind_header_function(
         return Result.Err(at_node(s, tree, selection.node, ProblemKind.HeaderType));
     }
     const saved_symbol = try store_header_text(&mut (*state).headers, try header_buffer(&*scratch, name_size));
-    const decl_file_size: usize;
-    var decl_line: u32 = 0;
-    var decl_col: u32 = 0;
-    var decl_offset: u32 = 0;
-    {
-        const out = core.mem.slice_mut(&mut *scratch);
-        // SAFETY: The selected declaration is live and the outputs are bounded.
-        unsafe {
-            decl_file_size = zdev_foreign_decl_file((*header).handle, core.mem.raw_slice_mut(&out), core.mem.len(out));
-            _ = zdev_foreign_decl_location(
-                (*header).handle,
-                core.mem.raw_ref_mut(&mut decl_line),
-                core.mem.raw_ref_mut(&mut decl_col),
-                core.mem.raw_ref_mut(&mut decl_offset),
-            );
-        }
-    }
-    const saved_decl_file = if decl_file_size != 0 {
-        try store_header_text(&mut (*state).headers, try header_buffer(&*scratch, decl_file_size))
-    } else {
-        HeaderText { start: 0, end: 0 }
-    };
+    const origin = try header_origin(header, scratch, &mut (*state).headers);
     const count: usize;
     // SAFETY: Selection succeeded and the header remains live.
     unsafe {
@@ -713,10 +957,10 @@ fn bind_header_function(
             selection: selection.node,
             alias: selection.alias,
             symbol: saved_symbol,
-            decl_file: saved_decl_file,
-            decl_line,
-            decl_col,
-            decl_offset,
+            decl_file: origin.file,
+            decl_line: origin.line,
+            decl_col: origin.column,
+            decl_offset: origin.offset,
             first: first_type,
             end: first_type + count + 1,
             result: return_type,
@@ -892,7 +1136,7 @@ fn apply_header_call(
     }
     for slot in binding.first + 1..binding.end {
         const formal = (*vectors.get::<HeaderType>(&(*state).headers.types, slot)).ty;
-        const actual_type = try expression(s, tree, cx, arg, formal, state);
+        const actual_type = try infer(s, tree, cx, arg, formal, state);
         match require_expression_type(s, tree, arg, &*state, actual_type, formal) {
             Result.Ok(_) => {},
             Result.Err(issue) => {

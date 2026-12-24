@@ -979,6 +979,7 @@ fn lower_folded_constant(
             Shape.Float(width) => Result.Ok(CheckedOperation.Float(encode_float(node_text(s, tree, literal), width))),
             _ => lower_quoted_literal(s, tree, node, node_text(s, tree, literal), state),
         },
+        FoldData.HeaderText(range) => lower_header_string(tree.node(node).span, range, state),
         FoldData.FloatBits(bits) => Result.Ok(CheckedOperation.FloatBits(bits)),
         FoldData.Callback(fn_decl) => Result.Ok(CheckedOperation.Raw(
             if fn_decl == NO_NODE { RawOperation.CallbackNull } else { RawOperation.Callback(fn_decl) },
@@ -1051,6 +1052,7 @@ fn fold_value_is_zero(state: &State, value: FoldValue) -> bool {
         FoldData.Array(start, count) => fold_value_array_is_zero(state, start, count),
         FoldData.Optional(present, elem_idx) => !present || fold_value_is_zero(state, *vectors.get::<FoldValue>(&(*state).comptime_elements, elem_idx)),
         FoldData.Literal(_) => false,
+        FoldData.HeaderText(_) => false,
     };
 }
 

@@ -654,7 +654,7 @@ fn validate_generic_rewrites(
     } else if kind == parser.Kind.TuplePattern || kind == parser.Kind.RecordPattern {
         try validate_pattern_bindings(s, tree, owner, node);
     } else if kind == parser.Kind.Call {
-        if is_layout_call(s, tree, node) {
+        if call_has_type_operand(s, tree, node) {
             return Result.Ok();
         } else {}
         match rewrite_call(s, tree, owner, node, state) {

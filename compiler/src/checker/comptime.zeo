@@ -217,6 +217,16 @@ fn fold_inner(
             }
         },
         parser.Kind.Member => {
+            match try header_constant_member(s, tree, node, &*state) {
+                Option.Some(item) => {
+                    try require_header_constant_context(s, tree, node, &item, &*state);
+                    if expected != END && expected != item.value.ty {
+                        return Result.Err(at_node(s, tree, node, ProblemKind.ConstantMismatch));
+                    } else {}
+                    return Result.Ok(item.value);
+                },
+                Option.None => {},
+            }
             match tree.bound(node) {
                 Option.Some(declaration) => {
                     if node_kind(s, tree, declaration) == parser.Kind.Constant {

@@ -93,6 +93,14 @@ fn member(
     if try maybe_complete_member(s, tree, cx, node, receiver, node - 1, state) {
         return Result.Ok(NEVER);
     } else {}
+    match try header_constant_member(s, tree, node, &*state) {
+        Option.Some(item) => {
+            try require_header_constant_context(s, tree, node, &item, &*state);
+            try record_header_constant_reference(node, item, state);
+            return Result.Ok(item.value.ty);
+        },
+        Option.None => {},
+    }
     const root = tree.len() - 1;
     const written = node_text(s, tree, node);
     const dot = path_dot(written);

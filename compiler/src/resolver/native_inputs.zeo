@@ -6,7 +6,7 @@ use std.file;
 
 pub derive(Eq) enum NativeKind { Source, Include, CppInclude, Library, Define }
 
-derive(Eq) enum NativeInputMode { Host, Zig }
+derive(Eq) enum NativeInputMode { Host, Header, Zig }
 enum NativeTableKind { PackageSources, COptions, TargetAssets, CppOptions }
 
 struct NativeTable<'a> {
@@ -134,6 +134,7 @@ fn native_manifest(
     const platform = profile.c_os();
     const target = profile.c_target();
     const native_assets = profile.assets();
+    const accepts_c_defines = mode == NativeInputMode.Zig || mode == NativeInputMode.Header;
     var declares_assets = false;
     var has_target_assets = false;
     for index in 0..vectors.len::<Field>(&fields) {
@@ -146,7 +147,7 @@ fn native_manifest(
             if same(section, native_assets) { has_target_assets = true; }
         }
         if same(section, "cpp") || core.bytes.starts_with(core.text.bytes(section), b"cpp.") {
-            const supported = mode == NativeInputMode.Host && same(section, "cpp") && (same(key, "sources") || same(key, "include-dirs") || same(key, "language-standard"));
+            const supported = mode != NativeInputMode.Zig && same(section, "cpp") && (same(key, "sources") || same(key, "include-dirs") || same(key, "language-standard"));
             if !supported { return Result.Err(Error.NativeConfiguration); }
         }
         if same(key, "language-standard") && core.bytes.starts_with(core.text.bytes(section), b"c.") {
@@ -154,9 +155,9 @@ fn native_manifest(
         }
         if same(section, "c") || same(section, platform) || same(section, target) {
             const common = same(key, "sources") || same(key, "include-dirs") || same(key, "link-inputs");
-            const zig_config = mode == NativeInputMode.Zig &&
-                (same(key, "defines") || same(section, "c") && same(key, "language-standard"));
-            if !common && !zig_config { return Result.Err(Error.NativeConfiguration); }
+            const extended_config = (accepts_c_defines && same(key, "defines")) ||
+                (mode == NativeInputMode.Zig && same(section, "c") && same(key, "language-standard"));
+            if !common && !extended_config { return Result.Err(Error.NativeConfiguration); }
         }
     }
     if declares_assets && !has_target_assets { return Result.Err(Error.NativeAssets); }
@@ -199,7 +200,7 @@ fn native_manifest(
             try native_array_with_standard(directory, at(input, field.value), kind, owner, standard, &mut *result, heap);
         }
     }
-    if mode == NativeInputMode.Zig {
+    if accepts_c_defines {
         var definitions = try strings.heap(heap, 0).map_err(storage);
         defer strings.release(move definitions);
         try native_defines(field_value(input, &fields, "c", 0, "defines"), owner, &mut *result, &mut definitions);

@@ -61,6 +61,15 @@ fn c_expression(
     match node.operation {
         CheckedOperation.Integer(value) => {
             const result = try c_temp(w, input, tree, state, node.ty);
+            match state.shape(node.ty) {
+                Shape.Function(_, _) => {
+                    try w.ids(";\nzeo_callback_from_address(&zv@, (uintptr_t)", result, 0, 0, 0);
+                    try c_u64(w, core.num.assert_exact(u64, value.magnitude));
+                    try w.put(");\n");
+                    return Result.Ok(CExpression.Value(result));
+                },
+                _ => {},
+            }
             try w.put(" = ");
             try c_integer_literal(w, input, tree, state, node.ty, value);
             try w.put(";\n");
@@ -954,6 +963,7 @@ fn c_indirect_call(
         Option.Some(saved) => saved,
         Option.None => return Result.Ok(CExpression.Diverges),
     };
+    try c_callback_null_check(w, input, tree, state, node, fn_ptr);
     const result = if node.ty == NEVER {
         CExpression.Diverges
     } else if node.ty == VOID {

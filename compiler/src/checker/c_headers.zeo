@@ -4,6 +4,21 @@ use core.vector as vectors;
 use parser;
 use resolver;
 
+fn c_callback_null_check(w: &mut CWriter, input: CheckInput, tree: &parser.Tree, state: &State, node: CheckedNode, pointer: usize) -> Result<void, Problem> {
+    try w.ids("if (zv@ == NULL) { zeo_runtime_panic(\"Zeo panic: null callback invocation\\n\", ", pointer, 0, 0, 0);
+    try c_site(w, input, tree, state, node);
+    return w.put("); }\n");
+}
+
+fn c_header_uses_callback_address(state: &State) -> bool {
+    const headers = &(*state).headers;
+    for index in 0..vectors.len::<HeaderConstant>(&headers.constants) {
+        const item = *vectors.get::<HeaderConstant>(&headers.constants, index);
+        if header_nonzero_callback(&item, state) { return true; }
+    }
+    return false;
+}
+
 fn c_header_units(
     w: &mut CWriter,
     path: &mut CWriter,

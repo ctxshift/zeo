@@ -185,11 +185,10 @@ fn call(
             return Result.Ok(NEVER);
         } else {}
         if arguments == END {
-            const name = node_text(s, tree, head);
-            if same(name, "intrinsic.ffi.callback") { return callback_call(s, tree, node, written, head, state); }
-            if same(name, "intrinsic.ffi.callback_null") { return callback_null(s, tree, cx, node, written, head, state); }
-        }
-        if arguments == END {
+            if local_type(s, tree, place_root(s, tree, head), &*state) == END {
+                if is_callback_null_head(s, tree, head) { return callback_null(s, tree, cx, node, written, head, state); }
+                if is_callback_head(s, tree, head) { return callback_call(s, tree, node, written, head, state); }
+            }
             const foreign = try header_call(s, tree, cx, node, written, head, state);
             if foreign != END { return Result.Ok(foreign); }
         }
@@ -1306,7 +1305,7 @@ fn ownership_call(s: Text, tree: &parser.Tree, head: usize, state: &State) -> bo
     };
     const receiver = first_child(s, tree, head);
     if receiver == base { return same(family, "intrinsic.ownership"); }
-    return (same(family, "intrinsic") || same(family, "std"))
+    return intrinsic_family(family)
         && node_kind(s, tree, receiver) == parser.Kind.Member
         && first_child(s, tree, receiver) == base && same(node_text(s, tree, receiver - 1), "ownership");
 }

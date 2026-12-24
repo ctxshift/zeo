@@ -904,7 +904,7 @@ impl Program {
         if length(get(&(*self).pool, package.name)) == 0 {
             return Result.Ok(move result);
         }
-        try native_manifest(heap, get(&(*self).pool, package.directory), module.package, host_native_platform(), NativeInputMode.Host, &mut result);
+        try native_manifest(heap, get(&(*self).pool, package.directory), module.package, host_native_platform(), NativeInputMode.Header, &mut result);
         return Result.Ok(move result);
     }
 
