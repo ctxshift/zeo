@@ -141,7 +141,10 @@ fn posix_unit(
     try command.arg(try native_join:: <comptime 3>(&mut scratch, ["-I", build.runtime, "/compiler/src/native"])).map_err(native_process_error);
     try command.arg(try native_join:: <comptime 3>(&mut scratch, ["-I", build.runtime, "/src/codegen/runtime"])).map_err(native_process_error);
     match build.inputs {
-        Option.Some(assets) => try posix_includes(assets, &mut command, &mut scratch, cpp_unit, owner),
+        Option.Some(assets) => {
+            try posix_includes(assets, &mut command, &mut scratch, cpp_unit, owner);
+            try native_defines_flags(assets, &mut command, &mut scratch, owner, cpp_unit, true);
+        },
         Option.None => {},
     }
     const object = try native_index(&mut scratch, "object-", index, ".o");

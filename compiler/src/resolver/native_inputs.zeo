@@ -4,7 +4,7 @@ use core.vector as vectors;
 use source;
 use std.file;
 
-pub derive(Eq) enum NativeKind { Source, Include, CppInclude, Library, Define }
+pub derive(Eq) enum NativeKind { Source, Include, CppInclude, Library, Define, CppDefine }
 
 derive(Eq) enum NativeInputMode { Host, Header, Zig }
 enum NativeTableKind { PackageSources, COptions, TargetAssets, CppOptions }
@@ -81,6 +81,10 @@ impl NativeInputs {
 
     pub fn owner(self: &Self, index: usize) -> usize {
         return (*vectors.get::<NativeInput>(&(*self).inputs, index)).owner;
+    }
+
+    pub fn defines_for(self: &Self, index: usize, cpp_unit: bool) -> bool {
+        return self.kind(index) == (if cpp_unit { NativeKind.CppDefine } else { NativeKind.Define });
     }
 
     pub fn c_standard(self: &Self, index: usize) -> NativeCStandard {
@@ -167,7 +171,7 @@ fn native_manifest(
             if same(section, native_assets) { has_target_assets = true; }
         }
         if same(section, "cpp") || core.bytes.starts_with(core.text.bytes(section), b"cpp.") {
-            const supported = mode != NativeInputMode.Zig && same(section, "cpp") && (same(key, "sources") || same(key, "include-dirs") || same(key, "language-standard"));
+            const supported = mode != NativeInputMode.Zig && same(section, "cpp") && (same(key, "sources") || same(key, "include-dirs") || same(key, "language-standard") || same(key, "defines"));
             if !supported { return Result.Err(Error.NativeConfiguration); }
         }
         if same(key, "language-standard") && core.bytes.starts_with(core.text.bytes(section), b"c.") {
@@ -221,9 +225,10 @@ fn native_manifest(
     if accepts_c_defines {
         var definitions = try strings.heap(heap, 0).map_err(storage);
         defer strings.release(move definitions);
-        try native_defines(field_value(input, &fields, "c", 0, "defines"), owner, &mut *result, &mut definitions);
-        try native_defines(field_value(input, &fields, platform, 0, "defines"), owner, &mut *result, &mut definitions);
-        try native_defines(field_value(input, &fields, target, 0, "defines"), owner, &mut *result, &mut definitions);
+        try native_defines(field_value(input, &fields, "c", 0, "defines"), NativeKind.Define, owner, &mut *result, &mut definitions);
+        try native_defines(field_value(input, &fields, platform, 0, "defines"), NativeKind.Define, owner, &mut *result, &mut definitions);
+        try native_defines(field_value(input, &fields, target, 0, "defines"), NativeKind.Define, owner, &mut *result, &mut definitions);
+        try native_defines(field_value(input, &fields, "cpp", 0, "defines"), NativeKind.CppDefine, owner, &mut *result, &mut definitions);
     }
     return Result.Ok();
 }
@@ -352,7 +357,7 @@ fn native_link_order(
     return Result.Ok();
 }
 
-fn native_defines(value: Text, owner: usize, result: &mut NativeInputs, scratch: &mut strings.StringBuilder) -> Result<void, Error> {
+fn native_defines(value: Text, kind: NativeKind, owner: usize, result: &mut NativeInputs, scratch: &mut strings.StringBuilder) -> Result<void, Error> {
     if length(value) == 0 { return Result.Ok(); }
     var cursor = Toml { input: value, offset: 0 };
     try cursor.require(b'{');
@@ -376,7 +381,7 @@ fn native_defines(value: Text, owner: usize, result: &mut NativeInputs, scratch:
         const nlen = length(name);
         for existing_idx in 0..vectors.len::<NativeInput>(&(*result).inputs) {
             const existing = *vectors.get::<NativeInput>(&(*result).inputs, existing_idx);
-            if existing.kind == NativeKind.Define && existing.owner == owner {
+            if existing.kind == kind && existing.owner == owner {
                 const prev = get(&(*result).pool, existing.path);
                 const pbytes = core.text.bytes(prev);
                 if core.mem.len(pbytes) > nlen && pbytes[nlen] == b'=' && same(fragment(prev, 0, nlen), name) {
@@ -389,7 +394,7 @@ fn native_defines(value: Text, owner: usize, result: &mut NativeInputs, scratch:
             }
         }
         if !replaced {
-            try append::<NativeInput>(&mut (*result).inputs, NativeInput { path, relative: path, kind: NativeKind.Define, owner, standard: NativeCStandard.C11 });
+            try append::<NativeInput>(&mut (*result).inputs, NativeInput { path, relative: path, kind, owner, standard: NativeCStandard.C11 });
         }
         cursor.spaces();
         if !cursor.eat(b',') {

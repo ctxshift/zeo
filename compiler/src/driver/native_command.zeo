@@ -1630,7 +1630,7 @@ fn native_output_inner(
         }
     } else { comptime if core.comptime.is_windows() {
         const force_recompile = use_manifest_cache && mstatus.lookup == ManifestLookup.GeneratedCorrupt;
-        try native_link(heap, request, format, stage, runtime, inputs, &units, output, cache, image, import_path, check_reused, force_recompile, timings);
+        try native_link(heap, request, format, stage, runtime, program, inputs, &units, output, cache, image, import_path, check_reused, force_recompile, timings);
         if use_manifest_cache {
             _ = native_prune_cache(heap, cache, "", timings);
         }

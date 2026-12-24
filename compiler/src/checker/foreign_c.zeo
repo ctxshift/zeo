@@ -1,6 +1,47 @@
 use core;
 use lexer;
 use parser;
+use source;
+
+pub fn c_link_symbol_site<'a>(input: source.View<'a>, heap: &HeapAllocator, symbol: Text) -> Option<source.Span<'a>> {
+    const s = input.text();
+    const tree = match parser.parse(s, heap) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return Option.None(),
+    };
+    defer parser.release(move tree);
+    const root = tree.len() - 1;
+    var declaration = first_child(s, &tree, root);
+    while declaration != root {
+        const kind = node_kind(s, &tree, declaration);
+        if kind == parser.Kind.Function && c_import(s, &tree, declaration) {
+            const name = name_node(s, &tree, declaration);
+            if same(node_text(s, &tree, name), symbol) {
+                return c_link_name_span(input, tree.node(name).span);
+            }
+        } else if kind == parser.Kind.CImport {
+            const alias = first_child(s, &tree, declaration);
+            const header = next_child(s, &tree, declaration, alias);
+            var selection = next_child(s, &tree, declaration, header);
+            while selection != declaration {
+                const name = first_child(s, &tree, selection);
+                if same(node_text(s, &tree, name), symbol) {
+                    return c_link_name_span(input, tree.node(name).span);
+                }
+                selection = next_child(s, &tree, declaration, selection);
+            }
+        }
+        declaration = next_child(s, &tree, root, declaration);
+    }
+    return Option.None();
+}
+
+fn c_link_name_span<'a>(input: source.View<'a>, span: lexer.Span) -> Option<source.Span<'a>> {
+    return match source.span(input, span.start, span.end) {
+        Result.Ok(value) => Option.Some(value),
+        Result.Err(_) => Option.None(),
+    };
+}
 
 fn c_import(s: Text, tree: &parser.Tree, function: usize) -> bool {
     return foreign_function(s, tree, function) && child_kind(s, tree, function, parser.Kind.Block) == function;

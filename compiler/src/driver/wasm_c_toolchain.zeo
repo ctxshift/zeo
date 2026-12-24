@@ -231,6 +231,7 @@ fn wasm_inputs(
             resolver.NativeKind.Include => {},
             resolver.NativeKind.CppInclude => return Result.Err(NativeError.OutputTarget(OutputTargetError.LinkInputs)),
             resolver.NativeKind.Define => return Result.Err(NativeError.OutputTarget(OutputTargetError.LinkInputs)),
+            resolver.NativeKind.CppDefine => return Result.Err(NativeError.OutputTarget(OutputTargetError.LinkInputs)),
             resolver.NativeKind.Library => return Result.Err(NativeError.OutputTarget(OutputTargetError.LinkInputs)),
         }
     }

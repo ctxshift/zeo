@@ -1,3 +1,4 @@
+use checker;
 use core;
 use core.buffer as buffers;
 use core.fmt as formatting;
@@ -5,6 +6,7 @@ use core.string_builder as strings;
 use core.vector as vectors;
 use diagnostic;
 use resolver;
+use source;
 use std.console;
 use std.console_native;
 use std.file;
@@ -447,13 +449,16 @@ fn native_include_validated(heap: &HeapAllocator, environment: &mut Buffer) -> b
     return true;
 }
 
-fn native_link_verbose_wait(
-    heap: &HeapAllocator, command: &process.Command, captured: &mut buffers.ByteBuffer,
+fn native_link_wait(
+    command: &process.Command, captured: &mut buffers.ByteBuffer, stderr: bool,
 ) -> Result<i32, NativeError> {
-    var child = try command.spawn(process.ChildStdio {
+    const stdio = if stderr {
+        process.ChildStdio { stdin: process.Stdio.Null, stdout: process.Stdio.Inherit, stderr: process.Stdio.Piped }
+    } else { process.ChildStdio {
         stdin: process.Stdio.Null, stdout: process.Stdio.Piped, stderr: process.Stdio.Inherit,
-    }).map_err(native_process_error);
-    const output = child.take_stdout();
+    }};
+    var child = try command.spawn(stdio).map_err(native_process_error);
+    const output = if stderr { child.take_stderr() } else { child.take_stdout() };
     var pipe = match move output {
         Option.Some(value) => move value,
         Option.None => {
@@ -494,11 +499,133 @@ fn native_link_verbose_wait(
         },
         Option.None => {},
     }
-    const status = try native_child_status(move child);
-    if status != 0 {
-        _ = native_tool_stderr(buffers.view(&*captured));
-    } else {}
-    return Result.Ok(status);
+    return native_child_status(move child);
+}
+
+fn native_undefined_symbol<'a>(line: Text<'a>) -> Text<'a> {
+    const bytes = core.text.bytes(line);
+    for offset in 0..core.mem.len(bytes) {
+        const suffix = native_part(line, offset, core.mem.len(bytes));
+        const remaining = core.text.bytes(suffix);
+        const marker = if core.bytes.starts_with(remaining, b"LNK2019: unresolved external symbol ") {
+            "LNK2019: unresolved external symbol "
+        } else if core.bytes.starts_with(remaining, b"LNK2001: unresolved external symbol ") {
+            "LNK2001: unresolved external symbol "
+        } else if core.bytes.starts_with(remaining, b"undefined symbol: ") {
+            "undefined symbol: "
+        } else {
+            continue;
+        };
+        var start = offset + native_length(marker);
+        if core.bytes.starts_with(core.mem.subslice(bytes, start, core.mem.len(bytes) - start), b"__imp_") {
+            start += 6;
+        }
+        var end = start;
+        while end < core.mem.len(bytes) {
+            const ch = bytes[end];
+            if ch == b' ' || ch == b'\t' || ch == b'\r' { break; }
+            end += 1;
+        }
+        return native_part(line, start, end);
+    }
+    return "";
+}
+
+fn native_link_symbol_site(
+    heap: &HeapAllocator, path: Text, program: Option<&resolver.Program>, symbol: Text,
+    message: Text, format: diagnostic.Format,
+) -> bool {
+    const package = match program {
+        Option.Some(value) => value,
+        Option.None => return native_loose_link_site(heap, path, symbol, message, format),
+    };
+    for index in 0..package.source_count() {
+        if !package.file_editable(index) { continue; }
+        const file = package.source_file(index);
+        const physical = match file.physical_path {
+            Option.Some(value) => value,
+            Option.None => continue,
+        };
+        const input = source.from_text(source.SourceId.new(physical), file.text);
+        if native_report_link_site(heap, input, symbol, message, format) { return true; }
+    }
+    return false;
+}
+
+fn native_loose_link_site(
+    heap: &HeapAllocator, path: Text, symbol: Text, message: Text, format: diagnostic.Format,
+) -> bool {
+    const raw = match source.load(path, heap) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return false,
+    };
+    defer source.release(move raw);
+    const input = match source.view(&raw, source.SourceId.new(path)) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return false,
+    };
+    return native_report_link_site(heap, input, symbol, message, format);
+}
+
+fn native_report_link_site(
+    heap: &HeapAllocator, input: source.View, symbol: Text, message: Text, format: diagnostic.Format,
+) -> bool {
+    const site = match checker.c_link_symbol_site(input, heap, symbol) {
+        Option.Some(value) => value,
+        Option.None => return false,
+    };
+    diagnostic.report(heap, diagnostic.at_span(site, "E0205", message), format);
+    return true;
+}
+
+fn native_link_failure(
+    heap: &HeapAllocator, path: Text, program: Option<&resolver.Program>, format: diagnostic.Format, captured: Slice,
+) -> Result<NativeError, NativeError> {
+    const output = match core.text.validate(captured) {
+        Result.Ok(value) => value,
+        Result.Err(_) => {
+            try native_tool_stderr(captured);
+            return Result.Ok(NativeError.Link);
+        },
+    };
+    var environment = try native_buffer(heap);
+    defer core.mem.release(move environment);
+    const verbose = match process.environment("ZEO_NATIVE_LINK_VERBOSE", &mut environment) {
+        Result.Ok(option) => match option {
+            Option.Some(value) => equals(value, "1"),
+            Option.None => false,
+        },
+        Result.Err(_) => false,
+    };
+    var message = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move message);
+    var found_site = false;
+    var unresolved: usize = 0;
+    var start: usize = 0;
+    while start < native_length(output) {
+        const suffix = native_part(output, start, native_length(output));
+        const end = start + argument_separator(suffix, b'\n');
+        const line = native_part(output, start, end);
+        start = end + 1;
+        const symbol = native_undefined_symbol(line);
+        if equals(symbol, "") { continue; }
+        if !found_site {
+            const description = try native_join::<comptime 3>(&mut message, ["unresolved C symbol '", symbol, "'"]);
+            found_site = native_link_symbol_site(heap, path, program, symbol, description, format);
+        }
+        if !verbose && unresolved < 8 { _ = console.eprintln(line); }
+        unresolved += 1;
+    }
+    if verbose || unresolved == 0 {
+        try native_tool_stderr(captured);
+    } else {
+        _ = console.eprintln("Set ZEO_NATIVE_LINK_VERBOSE=1 for the full linker output.");
+    }
+    if found_site {
+        _ = console.eprintln("note: zeo check does not link; include the C implementation in native-sources or link inputs");
+        return Result.Ok(NativeError.Reported);
+    }
+    return Result.Ok(NativeError.Link);
 }
 
 
@@ -1495,7 +1622,7 @@ fn native_write_link_meta(
 
 fn native_link(
     heap: &HeapAllocator, request: BuildRequest, format: diagnostic.Format, stage: Text, runtime: Text,
-    inputs: Option<&resolver.NativeInputs>, units: &NativeUnitList, output: Text, cache: Text, image: Text, import_path: Text,
+    program: Option<&resolver.Program>, inputs: Option<&resolver.NativeInputs>, units: &NativeUnitList, output: Text, cache: Text, image: Text, import_path: Text,
     check_reused: bool, force_recompile: bool, timings: &mut NativeTimings,
 ) -> Result<void, NativeError> {
     // A Windows environment value can occupy up to 32,767 UTF-16 units.
@@ -1858,11 +1985,12 @@ fn native_link(
         try inc_link.arg("delayimp.lib").map_err(native_process_error);
         try inc_link.arg("/DELAYLOAD:ws2_32.dll").map_err(native_process_error);
         try inc_link.arg("/IGNORE:4199").map_err(native_process_error);
-        const inc_status = try native_tool_wait(&inc_link, NativeToolOutput.Diagnostics);
+        const inc_status = try native_link_wait(&inc_link, &mut verbose_raw, false);
         if inc_status != 0 {
             native_remove_dir_recursive(heap, slot_dir);
-            return Result.Err(NativeError.Link);
+            return Result.Err(try native_link_failure(heap, request.path, program, format, buffers.view(&verbose_raw)));
         }
+        try native_tool_stderr(buffers.view(&verbose_raw));
         (*timings).incremental_links = 1;
         if want_pdb && native_exists(slot_pdb_local) {
             var pdb_tmp_buf = try strings.heap(heap, 0).map_err(native_alloc);
@@ -1905,15 +2033,16 @@ fn native_link(
             try link.arg("/DELAYLOAD:ws2_32.dll").map_err(native_process_error);
             try link.arg("/IGNORE:4199").map_err(native_process_error);
         } else {}
-        const link_status = if !archive && request.cache && !use_lld {
+        if !archive && request.cache && !use_lld {
             try link.arg("/VERBOSE:LIB").map_err(native_process_error);
-            try native_link_verbose_wait(heap, &link, &mut verbose_raw)
-        } else {
-            try native_tool_wait(&link, NativeToolOutput.Diagnostics)
-        };
+        }
+        const link_status = try native_link_wait(&link, &mut verbose_raw, use_lld);
         if link_status != 0 {
-            return Result.Err(NativeError.Link);
+            return Result.Err(try native_link_failure(heap, request.path, program, format, buffers.view(&verbose_raw)));
         } else {}
+        if archive || !request.cache || use_lld {
+            try native_tool_stderr(buffers.view(&verbose_raw));
+        }
         if use_lld {
             (*timings).fast_linker_links = 1;
             if want_pdb && request.cache && native_exists(stage_pdb) {
@@ -2600,7 +2729,7 @@ fn native_append_padded_4(out: &mut strings.StringBuilder, value: usize) -> Resu
 
 fn native_defines_flags(
     assets: &resolver.NativeInputs, command: &mut process.Command, scratch: &mut strings.StringBuilder,
-    owner: Option<usize>, gnu_clang: bool,
+    owner: Option<usize>, cpp_unit: bool, gnu_clang: bool,
 ) -> Result<void, NativeError> {
     const pkg = match owner {
         Option.Some(v) => v,
@@ -2608,7 +2737,7 @@ fn native_defines_flags(
     };
     const flag = if gnu_clang { "-D" } else { "/D" };
     for index in 0..assets.count() {
-        if assets.kind(index) == resolver.NativeKind.Define && assets.owner(index) == pkg {
+        if assets.defines_for(index, cpp_unit) && assets.owner(index) == pkg {
             try command.arg(try native_join::<comptime 2>(&mut *scratch, [flag, assets.path(index)])).map_err(native_process_error);
         }
     }
@@ -2616,11 +2745,11 @@ fn native_defines_flags(
 }
 
 fn native_defines_digest(
-    assets: &resolver.NativeInputs, owner: usize, buf: &mut strings.StringBuilder, out: &mut strings.StringBuilder,
+    assets: &resolver.NativeInputs, owner: usize, cpp_unit: bool, buf: &mut strings.StringBuilder, out: &mut strings.StringBuilder,
 ) -> Result<void, NativeError> {
     strings.clear(buf);
     for index in 0..assets.count() {
-        if assets.kind(index) == resolver.NativeKind.Define && assets.owner(index) == owner {
+        if assets.defines_for(index, cpp_unit) && assets.owner(index) == owner {
             try strings.append(buf, assets.path(index)).map_err(native_alloc);
             try strings.append(buf, "\n").map_err(native_alloc);
         }
@@ -2741,7 +2870,7 @@ fn native_source_unit(
     defer strings.release(move def_buf);
     var def_sha_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move def_sha_buf);
-    try native_defines_digest(assets, owner, &mut def_buf, &mut def_sha_buf);
+    try native_defines_digest(assets, owner, cpp_unit, &mut def_buf, &mut def_sha_buf);
     var inc_sha_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move inc_sha_buf);
     try native_include_dirs_digest(heap, assets, owner, cpp_unit, &mut inc_sha_buf);
@@ -2938,7 +3067,7 @@ fn native_preprocess_ext(
         match build.inputs {
             Option.Some(assets) => {
                 try native_includes(assets, &mut command, &mut scratch, cpp_unit, owner, true);
-                try native_defines_flags(assets, &mut command, &mut scratch, owner, true);
+                try native_defines_flags(assets, &mut command, &mut scratch, owner, cpp_unit, true);
             },
             Option.None => {},
         }
@@ -2954,7 +3083,7 @@ fn native_preprocess_ext(
         match build.inputs {
             Option.Some(assets) => {
                 try native_includes(assets, &mut command, &mut scratch, cpp_unit, owner, false);
-                try native_defines_flags(assets, &mut command, &mut scratch, owner, false);
+                try native_defines_flags(assets, &mut command, &mut scratch, owner, cpp_unit, false);
             },
             Option.None => {},
         }

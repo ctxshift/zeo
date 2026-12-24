@@ -290,7 +290,10 @@ fn header_problem(s: Text, tree: &parser.Tree, site: usize, status: u32) -> Prob
         16 => ProblemKind.HeaderMacroUndefined,
         _ => ProblemKind.Storage,
     };
-    return at_node(s, tree, site, kind);
+    const anchor = if kind == ProblemKind.HeaderMissing && node_kind(s, tree, site) == parser.Kind.ForeignSelection {
+        first_child(s, tree, site)
+    } else { site };
+    return at_node(s, tree, anchor, kind);
 }
 
 fn header_origin(header: &ParsedHeader, scratch: &mut Buffer, headers: &mut HeaderBindings) -> Result<HeaderOrigin, Problem> {
@@ -467,7 +470,7 @@ fn header_include_paths(
     for index in 0..native.count() {
         const kind = native.kind(index);
         const include = kind == resolver.NativeKind.Include || (language == HeaderLanguage.Cpp && kind == resolver.NativeKind.CppInclude);
-        if include || (language == HeaderLanguage.C && kind == resolver.NativeKind.Define) {
+        if include || native.defines_for(index, language == HeaderLanguage.Cpp) {
             const path = native.path(index);
             const bytes = core.text.bytes(path);
             for offset in 0..core.mem.len(bytes) {
