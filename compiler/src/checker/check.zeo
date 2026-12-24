@@ -979,6 +979,9 @@ fn check_package_instance(
     defer restore::<Row>(&mut (*state).rows, rows);
     const jobs = vectors.len::<Row>(&(*state).evaluation_jobs);
     defer restore::<Row>(&mut (*state).evaluation_jobs, jobs);
+    const prev_owner = (*state).current_owner;
+    (*state).current_owner = function;
+    defer { (*state).current_owner = prev_owner; }
     try bind_arguments(s, tree, function, arguments, state);
     const result = function_with(s, tree, function, FunctionPhase.Complete, state);
     if (*state).record_evidence || (*state).inspect_graph {
@@ -1746,6 +1749,9 @@ fn function_with(
     phase: FunctionPhase,
     state: &mut State,
 ) -> Result<void, Problem> {
+    const prev_owner = (*state).current_owner;
+    (*state).current_owner = node;
+    defer { (*state).current_owner = prev_owner; }
     const foreign = foreign_function(s, tree, node);
     if foreign {
         if tree.file_count() == 0 && (*state).target.platform == Platform.Wasi {
@@ -2178,6 +2184,7 @@ fn derive_eq_field(
         Shape.LeaseMut => Result.Ok(true),
         Shape.Variable(_) => Result.Ok(true),
         Shape.TaskOutput(_) => Result.Ok(true),
+        Shape.AssociatedType(_, _) => Result.Ok(true),
         Shape.UnresolvedType(_, _, _) => Result.Ok(true),
         Shape.Reference(_, _) => Result.Ok(true),
         Shape.Function(_, _) => Result.Ok(true),
@@ -2203,6 +2210,7 @@ fn derive_payload_owns(
     return match state.shape(ty) {
         Shape.Variable(parameter) => Result.Ok(!eq_parameter_copies(s, tree, derived, parameter)),
         Shape.TaskOutput(_) => Result.Ok(true),
+        Shape.AssociatedType(_, _) => Result.Ok(true),
         Shape.Nominal(owner, arguments) => {
             const key = Obligation.DeriveOwnership(ty);
             if try obligation_active(&*state, key, s, tree, owner) {
@@ -2514,6 +2522,31 @@ fn package_methods(
         }
         method = next_child(s, tree, implementation, method);
     }
+    const contract = implementation_contract(s, tree, implementation);
+    if contract != tree.len() - 1 {
+        const self_ty = try self_type(s, tree, implementation, state);
+        const default_args = try state.intern(Shape.Pair(self_ty, END));
+        var req = first_child(s, tree, contract);
+        while req != contract {
+            if node_kind(s, tree, req) == parser.Kind.Function && implementation_method(s, tree, implementation, req) == req {
+                const rows = vectors.len::<Row>(&(*state).rows);
+                const jobs = vectors.len::<Row>(&(*state).evaluation_jobs);
+                const checked = check_package_instance(s, tree, req, default_args, state);
+                match checked {
+                    Result.Ok => {},
+                    Result.Err(issue) => {
+                        restore::<Row>(&mut (*state).rows, rows);
+                        restore::<Row>(&mut (*state).evaluation_jobs, jobs);
+                        match first {
+                            Option.None => { first = Option.Some(issue); },
+                            Option.Some(_) => {},
+                        }
+                    },
+                }
+            }
+            req = next_child(s, tree, contract, req);
+        }
+    }
     return match first {
         Option.Some(issue) => Result.Err(issue),
         Option.None => Result.Ok(),
@@ -2785,6 +2818,15 @@ fn render_type(
             try add(buffer, node_text(s, tree, name_node(s, tree, param)));
             add(buffer, ".Output")
         },
+        Shape.AssociatedType(owner, req) => {
+            if node_kind(s, tree, owner) == parser.Kind.Interface {
+                try add(buffer, "Self");
+            } else {
+                try add(buffer, node_text(s, tree, name_node(s, tree, owner)));
+            }
+            try add(buffer, ".");
+            add(buffer, node_text(s, tree, name_node(s, tree, req)))
+        },
         Shape.Nominal(declaration, args) => {
             if form != TypeText.Inventory {
                 match (*state).program {
@@ -3037,6 +3079,13 @@ fn describe(
             issue.subject,
             "interface '",
             "' must have one visible declaration",
+            message,
+        ),
+        ProblemKind.MissingAssociatedType => quoted(
+            s,
+            issue.subject,
+            "missing associated type '",
+            "'",
             message,
         ),
         ProblemKind.InterfaceBound => quoted(s, issue.subject, "type does not implement required interface '", "'", message),

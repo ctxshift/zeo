@@ -518,6 +518,7 @@ pub resource struct Tree<'a> {
 // A package tree uses one node index space and one byte index space. Its
 // constituent files retain their original order and individual provenance.
 pub struct FileRegion {
+    pub package: usize,
     pub module: usize,
     pub first_node: usize,
     pub after_node: usize,
@@ -627,6 +628,7 @@ impl Tree {
     pub fn append_file(
         self: &mut Self,
         file: &Tree,
+        package: usize,
         module: usize,
         byte_start: usize,
         selected: Selection,
@@ -674,6 +676,7 @@ impl Tree {
             },
         }
         const region = FileRegion {
+            package,
             module,
             first_node: base,
             after_node: self.len(),

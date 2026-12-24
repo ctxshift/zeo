@@ -226,6 +226,13 @@ fn fold_inner(
                 Option.None => {
                 },
             }
+            if node_kind(s, tree, first) == parser.Kind.Name && (*state).current_owner != NO_NODE {
+                const assoc = try fold_associated_constant(s, tree, first, node, expected, state);
+                match assoc {
+                    Option.Some(value) => return Result.Ok(value),
+                    Option.None => {},
+                };
+            } else {}
             if (*state).executing && mode == FoldMode.Scalar && same(node_text(s, tree, node), "Option.None") {
                 match state.shape(expected) {
                     Shape.Optional(_) => return Result.Ok(FoldValue { ty: expected, data: FoldData.Optional(false, 0) }),
@@ -278,6 +285,26 @@ fn fold_inner(
         },
     }
     return Result.Err(at_anchor(s, tree, node, ProblemKind.NotConstant));
+}
+
+fn fold_associated_constant(
+    s: Text,
+    tree: &parser.Tree,
+    first: usize,
+    node: usize,
+    expected: usize,
+    state: &mut State,
+) -> Result<Option<FoldValue>, Problem> {
+    const resolved = try resolve_associated_constant(s, tree, (*state).current_owner, node_text(s, tree, first), node_text(s, tree, node - 1), node, state);
+    return match resolved {
+        AssociatedConst.Concrete(_, value) => {
+            if expected != END && expected != value.ty {
+                return Result.Err(at_node(s, tree, node, ProblemKind.ConstantMismatch));
+            }
+            Result.Ok(Option.Some(value))
+        },
+        _ => Result.Ok(Option.None()),
+    };
 }
 
 fn fold_array_literal(

@@ -701,7 +701,15 @@ fn flow_partial_item(
         parser.Kind.Closure => flow_prefix_operands(s, tree, node, FlowUse.Value, cx, version, flow, state),
         parser.Kind.Await => flow_prefix_operands(s, tree, node, FlowUse.Value, cx, version, flow, state),
         parser.Kind.Repeat => flow_prefix_operands(s, tree, node, FlowUse.Value, cx, version, flow, state),
-        parser.Kind.Binary => flow_prefix_operands(s, tree, node, FlowUse.Read, cx, version, flow, state),
+        parser.Kind.Binary => flow_prefix_operands(
+            s, tree, node,
+            if flow_call_row(node, RowKind.Call, &*state).target != NO_NODE {
+                FlowUse.Value
+            } else {
+                FlowUse.Read
+            },
+            cx, version, flow, state,
+        ),
         parser.Kind.Local => {
             const first = first_child(s, tree, node);
             const written = annotation(s, tree, node);
@@ -3341,7 +3349,12 @@ fn flow_binary(
     const first = first_child(s, tree, node);
     const operator = next_child(s, tree, node, first);
     const op = node_text(s, tree, operator);
-    const left = try flow_expression(s, tree, first, FlowUse.Read, cx, version, flow, state);
+    const operand_use = if flow_call_row(node, RowKind.Call, &*state).target != NO_NODE {
+        FlowUse.Value
+    } else {
+        FlowUse.Read
+    };
+    const left = try flow_expression(s, tree, first, operand_use, cx, version, flow, state);
     if left.stop != FlowStop.None {
         return Result.Ok(left);
     }
@@ -3350,7 +3363,7 @@ fn flow_binary(
     if left.loan != 0 {
         try push_flow_number(&mut (*flow).temporary, left.loan);
     }
-    const right = try flow_expression(s, tree, node - 1, FlowUse.Read, cx, left.version, flow, state);
+    const right = try flow_expression(s, tree, node - 1, operand_use, cx, left.version, flow, state);
     if same(op, "&&") || same(op, "||") {
         return flow_join(
             s,

@@ -350,6 +350,17 @@ pub derive(Eq) enum ProblemKind {
     MissingMethod,
     MethodSignature,
     Overlap,
+    ImplementationCoherence,
+    MissingAssociatedType,
+    UnknownAssociatedType,
+    AssociatedTypeValue,
+    AmbiguousAssociatedType,
+    MissingAssociatedConstant,
+    UnknownAssociatedConstant,
+    AssociatedConstantKind,
+    AssociatedConstantType,
+    AssociatedConstantLiteral,
+    AmbiguousAdd,
     GenericMethod,
     InterfaceMethodDeclaration,
     AddSignature,
@@ -605,6 +616,17 @@ impl ProblemKind {
             ProblemKind.ExpectedLeaseMut => "E0302",
             ProblemKind.VectorMutableReceiver => "E0302",
             ProblemKind.FlowBorrowedAssign => "E0302",
+            ProblemKind.ImplementationCoherence => "E0302",
+            ProblemKind.MissingAssociatedType => "E0302",
+            ProblemKind.UnknownAssociatedType => "E0302",
+            ProblemKind.AssociatedTypeValue => "E0302",
+            ProblemKind.AmbiguousAssociatedType => "E0302",
+            ProblemKind.MissingAssociatedConstant => "E0302",
+            ProblemKind.UnknownAssociatedConstant => "E0302",
+            ProblemKind.AssociatedConstantKind => "E0302",
+            ProblemKind.AssociatedConstantType => "E0302",
+            ProblemKind.AssociatedConstantLiteral => "E0302",
+            ProblemKind.AmbiguousAdd => "E0302",
             ProblemKind.VectorClearResource => "E0302",
             ProblemKind.OwnerRegionArity => "E0302",
             ProblemKind.OwnerStorageType => "E0302",
@@ -940,6 +962,17 @@ impl ProblemKind {
             ProblemKind.MissingMethod => "implementation is missing an interface method",
             ProblemKind.MethodSignature => "implementation signature does not match its interface",
             ProblemKind.Overlap => "overlapping interface implementation",
+            ProblemKind.ImplementationCoherence => "implementation package must own the interface or the type; use a local wrapper",
+            ProblemKind.MissingAssociatedType => "missing associated type",
+            ProblemKind.UnknownAssociatedType => "unknown associated type",
+            ProblemKind.AssociatedTypeValue => "associated types currently require values without embedded borrows or pending Results",
+            ProblemKind.AmbiguousAssociatedType => "ambiguous associated type requires qualification",
+            ProblemKind.MissingAssociatedConstant => "missing associated constant",
+            ProblemKind.UnknownAssociatedConstant => "unknown associated constant",
+            ProblemKind.AssociatedConstantKind => "associated constants currently require bool or integer types",
+            ProblemKind.AssociatedConstantType => "associated constant type does not match interface",
+            ProblemKind.AssociatedConstantLiteral => "comptime argument must be a literal matching its parameter type",
+            ProblemKind.AmbiguousAdd => "ambiguous Add interface; call the qualified interface method",
             ProblemKind.GenericMethod => "generic methods inside impl blocks are not supported yet",
             ProblemKind.InterfaceMethodDeclaration => "interface requires unique non-generic method signatures in this slice",
             ProblemKind.AddSignature => "Add requires add(left: Self, right: Self) -> Self without conversions",
@@ -1574,6 +1607,7 @@ derive(Eq) enum Shape {
     MemoryOwner(MemoryOwner),
     Variable(usize),
     TaskOutput(usize),
+    AssociatedType(usize, usize),
     UnresolvedType(usize, usize, ProblemKind),
     Nominal(usize, usize),
     Optional(usize),
@@ -2469,6 +2503,8 @@ resource struct State<'a> {
     locals: vectors.Vec<Binding>,
     substitutions: vectors.Vec<Substitution>,
     rows: vectors.Vec<Row>,
+    dispatch_bindings: vectors.Vec<Row>,
+    current_owner: usize,
 }
 
 fn storage(_: AllocError) -> Problem {
@@ -2530,6 +2566,8 @@ fn state<'a>(
     errdefer vectors.release::<Row>(move flow_facts);
     var rows = try vectors.heap::<Row>(heap, 0).map_err(storage);
     errdefer vectors.release::<Row>(move rows);
+    var dispatch_bindings = try vectors.heap::<Row>(heap, 0).map_err(storage);
+    errdefer vectors.release::<Row>(move dispatch_bindings);
     var evidence = try vectors.heap::<Row>(heap, 0).map_err(storage);
     errdefer vectors.release::<Row>(move evidence);
     var async_checks = try vectors.heap::<Row>(heap, 0).map_err(storage);
@@ -2589,6 +2627,8 @@ fn state<'a>(
         locals: move locals,
         substitutions: move substitutions,
         rows: move rows,
+        dispatch_bindings: move dispatch_bindings,
+        current_owner: NO_NODE,
     });
 }
 
@@ -2610,6 +2650,38 @@ fn release(state: State) -> void {
     vectors.release::<Binding>(move state.locals);
     vectors.release::<Substitution>(move state.substitutions);
     vectors.release::<Row>(move state.rows);
+    vectors.release::<Row>(move state.dispatch_bindings);
+}
+
+fn record_dispatch(state: &mut State, node: usize, contract: usize, param: usize) -> Result<void, Problem> {
+    var i = vectors.len::<Row>(&(*state).dispatch_bindings);
+    while i > 0 {
+        i -= 1;
+        const row = *vectors.get::<Row>(&(*state).dispatch_bindings, i);
+        if row.node == node {
+            return Result.Ok();
+        }
+    }
+    return push::<Row>(&mut (*state).dispatch_bindings, Row {
+        kind: RowKind.Call,
+        node,
+        target: contract,
+        ty: param,
+        fold: Option.None(),
+        flow: Option.None(),
+    });
+}
+
+fn find_dispatch(state: &State, node: usize) -> Option<Row> {
+    var i = vectors.len::<Row>(&(*state).dispatch_bindings);
+    while i > 0 {
+        i -= 1;
+        const row = *vectors.get::<Row>(&(*state).dispatch_bindings, i);
+        if row.node == node {
+            return Option.Some(row);
+        }
+    }
+    return Option.None();
 }
 
 impl State {
@@ -2774,6 +2846,26 @@ fn same_module(tree: &parser.Tree, left: usize, right: usize) -> bool {
             Option.None => false,
         },
         Option.None => false,
+    };
+}
+
+fn same_package(tree: &parser.Tree, left: usize, right: usize) -> bool {
+    if tree.file_count() == 0 {
+        return true;
+    }
+    return match tree.file_of_node(left) {
+        Option.Some(file) => match tree.file_of_node(right) {
+            Option.Some(other) => tree.file_region(file).package == tree.file_region(other).package,
+            Option.None => false,
+        },
+        Option.None => false,
+    };
+}
+
+fn package_owns_type(tree: &parser.Tree, site: usize, ty: usize, state: &State) -> bool {
+    return match state.shape(ty) {
+        Shape.Nominal(owner, _) => same_package(tree, site, owner),
+        _ => false,
     };
 }
 

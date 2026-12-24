@@ -732,6 +732,63 @@ fn record_slice_view(
     return Result.Ok(view);
 }
 
+fn same_comptime_atom(s: Text, tree: &parser.Tree, left: usize, right: usize) -> bool {
+    const a = ungroup(s, tree, left);
+    const b = ungroup(s, tree, right);
+    const ak = node_kind(s, tree, a);
+    const bk = node_kind(s, tree, b);
+    if ak == parser.Kind.Name && bk == parser.Kind.Name {
+        return same(node_text(s, tree, a), node_text(s, tree, b));
+    }
+    if ak == parser.Kind.Member && bk == parser.Kind.Member {
+        return same(node_text(s, tree, a), node_text(s, tree, b));
+    }
+    return false;
+}
+
+fn folds_to_zero(s: Text, tree: &parser.Tree, expr: usize, state: &mut State) -> bool {
+    return match fold_expression(s, tree, expr, END, FoldMode.Scalar, state) {
+        Result.Ok(value) => match value.data {
+            FoldData.Integer(num) => num.magnitude == 0,
+            _ => false,
+        },
+        Result.Err(_) => false,
+    };
+}
+
+fn abstract_invalid_capacity(s: Text, tree: &parser.Tree, node: usize, state: &mut State) -> bool {
+    const bare = ungroup(s, tree, node);
+    if node_kind(s, tree, bare) != parser.Kind.Binary {
+        return false;
+    }
+    const lhs = first_child(s, tree, bare);
+    const operator = next_child(s, tree, bare, lhs);
+    const rhs = next_child(s, tree, bare, operator);
+    const op = node_text(s, tree, operator);
+    if (same(op, "/") || same(op, "%")) && folds_to_zero(s, tree, rhs, state) {
+        return true;
+    }
+    return abstract_invalid_capacity(s, tree, lhs, state) || abstract_invalid_capacity(s, tree, rhs, state);
+}
+
+fn abstract_zero_capacity(s: Text, tree: &parser.Tree, node: usize, state: &mut State) -> bool {
+    const bare = ungroup(s, tree, node);
+    if node_kind(s, tree, bare) != parser.Kind.Binary {
+        return false;
+    }
+    const lhs = first_child(s, tree, bare);
+    const operator = next_child(s, tree, bare, lhs);
+    const rhs = next_child(s, tree, bare, operator);
+    const op = node_text(s, tree, operator);
+    if same(op, "-") && same_comptime_atom(s, tree, lhs, rhs) {
+        return true;
+    }
+    if same(op, "*") && (folds_to_zero(s, tree, lhs, state) || folds_to_zero(s, tree, rhs, state)) {
+        return true;
+    }
+    return false;
+}
+
 fn small_c_string_call(
     s: Text,
     tree: &parser.Tree,
@@ -775,6 +832,12 @@ fn small_c_string_call(
         if expr_kind == ComptimeExprKind.Runtime {
             return Result.Err(at_node(s, tree, first, ProblemKind.SmallCStringArgNotConst));
         } else if expr_kind == ComptimeExprKind.Abstract {
+            if abstract_invalid_capacity(s, tree, first, state) {
+                return Result.Err(at_node(s, tree, first, ProblemKind.SmallCStringArgNotConst));
+            }
+            if abstract_zero_capacity(s, tree, first, state) {
+                return Result.Err(at_node(s, tree, first, ProblemKind.SmallCStringZero));
+            }
             capacity = 1;
         } else {
             match fold_expression(s, tree, first, word, FoldMode.Scalar, state) {

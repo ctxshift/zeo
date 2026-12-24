@@ -925,6 +925,96 @@ fn hint_result(ty: Result<usize, Problem>) -> usize {
     };
 }
 
+fn check_bare_noncopy(s: Text, tree: &parser.Tree, operand: usize, state: &State) -> Result<void, Problem> {
+    const bare = ungroup(s, tree, operand);
+    if node_kind(s, tree, bare) == parser.Kind.Name {
+        match binding_at(s, tree, bare, state, 0) {
+            Option.Some(binding) => {
+                if requires_transfer(s, tree, state, binding.ty) {
+                    return Result.Err(related(
+                        at_node(s, tree, bare, ProblemKind.NonCopy),
+                        tree,
+                        binding.name,
+                        RelatedLabel.Binding,
+                    ));
+                }
+            },
+            Option.None => {},
+        }
+    }
+    return Result.Ok();
+}
+
+fn try_add_bound(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    operator: usize,
+    first: usize,
+    second: usize,
+    ty: usize,
+    rhs: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const root = tree.len() - 1;
+    match state.shape(ty) {
+        Shape.Variable(param) => {
+            if has_bound(s, tree, param, "Add") {
+                var bound = first_child(s, tree, param);
+                while bound != param {
+                    if node_kind(s, tree, bound) == parser.Kind.Bound && same(node_text(s, tree, bound), "Add") {
+                        const contract = interface_declaration(s, tree, bound);
+                        if contract != root {
+                            try record_dispatch(state, node, contract, param);
+                        }
+                        break;
+                    }
+                    bound = next_child(s, tree, param, bound);
+                }
+                try check_bare_noncopy(s, tree, first, &*state);
+                try check_bare_noncopy(s, tree, second, &*state);
+                try require_expression_type(s, tree, second, &*state, rhs, ty);
+                return Result.Ok(ty);
+            }
+            return Result.Ok(END);
+        },
+        _ => {},
+    }
+    const bound_dispatch = find_dispatch(&*state, node);
+    const primitive = is_integer(&*state, ty) || is_float(&*state, ty) || ty == BOOL || ty == NEVER;
+    const contract = match bound_dispatch {
+        Option.Some(row) => row.target,
+        Option.None => if primitive {
+            root
+        } else {
+            top_named(s, tree, operator, parser.Kind.Interface, "Add")
+        },
+    };
+    if contract == root {
+        return Result.Ok(END);
+    }
+    const add_fn = try concrete_method(s, tree, ty, contract, "add", operator, MethodForm.Qualified, state);
+    if add_fn == root {
+        return Result.Ok(END);
+    }
+    try check_bare_noncopy(s, tree, first, &*state);
+    try check_bare_noncopy(s, tree, second, &*state);
+    try require_expression_type(s, tree, second, &*state, rhs, ty);
+    const mark = vectors.len::<Substitution>(&(*state).substitutions);
+    defer restore::<Substitution>(&mut (*state).substitutions, mark);
+    try push::<Substitution>(&mut (*state).substitutions, Substitution { parameter: contract, ty });
+    const inst_args = try default_method_instantiation(s, tree, add_fn, state);
+    try state.row(RowKind.Call, node, add_fn, ty);
+    const tail = try state.intern(Shape.Pair(ty, END));
+    const params = try state.intern(Shape.Pair(ty, tail));
+    const sig = try state.intern(Shape.Function(params, ty));
+    try state.row(RowKind.Signature, node, add_fn, sig);
+    if ((*state).record_evidence || (*state).lower) && inst_args != END {
+        try state.row(RowKind.Instantiation, node, add_fn, inst_args);
+    }
+    return Result.Ok(ty);
+}
+
 fn binary(
     s: Text,
     tree: &parser.Tree,
@@ -967,6 +1057,17 @@ fn binary(
     };
     const ty = try infer_with(s, tree, cx, first, hint, mode, state);
     const value = ungroup(s, tree, first);
+    const rhs = try infer_with(s, tree, cx, second, if shift {
+        END
+    } else {
+        ty
+    }, mode, state);
+    if same(op, "+") {
+        const dispatched = try try_add_bound(s, tree, node, operator, first, second, ty, rhs, state);
+        if dispatched != END {
+            return Result.Ok(dispatched);
+        }
+    }
     if node_kind(s, tree, value) == parser.Kind.Name {
         match binding_at(s, tree, value, &*state, 0) {
             Option.Some(binding) => {
@@ -983,11 +1084,6 @@ fn binary(
             },
         }
     }
-    const rhs = try infer_with(s, tree, cx, second, if shift {
-        END
-    } else {
-        ty
-    }, mode, state);
     if !shift && is_float(&*state, ty) && (same(op, "+") || same(op, "-") || same(op, "*") || same(op, "/")) {
         try require_expression_type(s, tree, second, &*state, rhs, ty);
         return Result.Ok(ty);
@@ -1372,6 +1468,12 @@ fn comptime_expr_kind(s: Text, tree: &parser.Tree, cx: Context, node: usize, sta
         if top_named(s, tree, bare, parser.Kind.Constant, name) != tree.len() - 1 {
             return ComptimeExprKind.Concrete;
         } else {}
+        return ComptimeExprKind.Runtime;
+    } else if kind == parser.Kind.Member {
+        const first = first_child(s, tree, bare);
+        if node_kind(s, tree, first) == parser.Kind.Name && local_type(s, tree, first, state) == END {
+            return associated_constant_kind(s, tree, cx.owner, node_text(s, tree, first), node_text(s, tree, bare - 1), state);
+        }
         return ComptimeExprKind.Runtime;
     } else if kind == parser.Kind.If && tree.node(bare).compile_time {
         const cond_node = first_child(s, tree, bare);
@@ -2276,6 +2378,7 @@ fn indexed_type_hint(base: usize, state: &mut State) -> usize {
         Shape.MemoryOwner(_) => END,
         Shape.Variable(_) => END,
         Shape.TaskOutput(_) => END,
+        Shape.AssociatedType(_, _) => END,
         Shape.UnresolvedType(_, _, _) => END,
         Shape.Nominal(_, _) => END,
         Shape.Optional(_) => END,
@@ -2416,6 +2519,7 @@ fn has_comparison_method(
     return match state.shape(ty) {
         Shape.Variable(parameter) => Result.Ok(has_bound(s, tree, parameter, name)),
         Shape.TaskOutput(_) => Result.Ok(false),
+        Shape.AssociatedType(_, _) => Result.Ok(false),
         Shape.Nominal(owner, _) => {
             if contract != root {
                 implements(s, tree, ty, contract, state)
@@ -2530,6 +2634,7 @@ fn require_builtin_comparison(
         Shape.LeaseMut => missing,
         Shape.Variable(_) => missing,
         Shape.TaskOutput(_) => missing,
+        Shape.AssociatedType(_, _) => missing,
         Shape.UnresolvedType(_, _, _) => missing,
         Shape.Nominal(_, _) => missing,
         Shape.Optional(_) => missing,

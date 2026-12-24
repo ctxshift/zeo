@@ -774,16 +774,41 @@ fn function_call(
         result
     };
     try state.row(RowKind.Call, node, function, call_result);
-    if (*state).record_evidence && arguments != END {
-        try state.row(RowKind.Instantiation, node, function, arguments);
+    const inst_args = if arguments != END {
+        arguments
+    } else {
+        try default_method_instantiation(s, tree, function, state)
+    };
+    if ((*state).record_evidence || (*state).lower) && inst_args != END {
+        try state.row(RowKind.Instantiation, node, function, inst_args);
     }
-    if (*state).proof && (*state).proof_owner != NO_NODE && specialization != END {
-        try push_flow_entry(&mut (*state).evidence, FlowEntry.Evidence(
-            PackageEvidence.Call((*state).proof_owner, END, RowKind.Instantiation, node, function, specialization)));
+    if (*state).proof && (*state).proof_owner != NO_NODE {
+        const edge_args = if specialization != END { specialization } else { inst_args };
+        if edge_args != END {
+            try push_flow_entry(&mut (*state).evidence, FlowEntry.Evidence(
+                PackageEvidence.Call((*state).proof_owner, END, RowKind.Instantiation, node, function, edge_args)));
+        }
     }
     const signature = try state.intern(Shape.Function(parameter_types, call_result));
     try state.row(RowKind.Signature, node, function, signature);
     return Result.Ok(call_result);
+}
+
+fn default_method_instantiation(
+    s: Text,
+    tree: &parser.Tree,
+    function: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const container = method_container(s, tree, function);
+    if container == function || node_kind(s, tree, container) != parser.Kind.Interface {
+        return Result.Ok(END);
+    }
+    const self_ty = lookup_substitution(&*state, container);
+    if self_ty == END || abstract_method_type(&*state, self_ty) {
+        return Result.Ok(END);
+    }
+    return state.intern(Shape.Pair(self_ty, END));
 }
 
 fn function_generic_arity(s: Text, tree: &parser.Tree, callee: usize, issue: Problem) -> Problem {
@@ -927,6 +952,7 @@ fn contains_variable(state: &State, ty: usize, params: usize) -> bool {
     return match state.shape(ty) {
         Shape.Variable(id) => id < params,
         Shape.TaskOutput(id) => id < params,
+        Shape.AssociatedType(id, _) => id < params,
         Shape.Pair(item, rest) => contains_variable(state, item, params) || contains_variable(state, rest, params),
         Shape.Nominal(_, args) => contains_variable(state, args, params),
         Shape.Reference(_, target) => contains_variable(state, target, params),
@@ -1021,6 +1047,8 @@ fn bind_inferred(
             }
         },
         Shape.TaskOutput(_) => {
+        },
+        Shape.AssociatedType(_, _) => {
         },
         Shape.Reference(_, target) => match shape {
             Shape.Reference(_, inner) => try bind_inferred(s, tree, site, owner, target, inner, state),

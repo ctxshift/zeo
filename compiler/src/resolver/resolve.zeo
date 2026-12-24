@@ -49,6 +49,7 @@ pub resource struct Program<'a> {
 }
 
 pub struct SourceFile<'a> {
+    pub package: usize,
     pub package_id: Text<'a>,
     pub module: usize,
     pub module_name: Text<'a>,
@@ -138,6 +139,7 @@ impl Program {
         const module = *vectors.get::<Module>(&(*self).modules.modules, file.module);
         const package = *vectors.get::<Package>(&(*self).graph.entries, module.package);
         return SourceFile {
+            package: module.package,
             package_id: get(&(*self).pool, package.id),
             module: file.module,
             module_name: get(&(*self).pool, module.name),

@@ -262,6 +262,7 @@ fn require_storable_elements(
             Shape.LeaseMut => break,
             Shape.Variable(_) => break,
             Shape.TaskOutput(_) => break,
+            Shape.AssociatedType(_, _) => break,
             Shape.UnresolvedType(_, _, _) => break,
             Shape.Nominal(_, _) => break,
             Shape.Optional(_) => break,
@@ -292,6 +293,11 @@ fn resolve_type_with(
     resolution: Resolution,
     state: &mut State,
 ) -> Result<usize, Problem> {
+    const prev_owner = (*state).current_owner;
+    if owner != NO_NODE {
+        (*state).current_owner = owner;
+    }
+    defer { (*state).current_owner = prev_owner; }
     const check = begin_slice_check(state);
     defer end_slice_check(state, check);
     const resolved: Result<usize,
@@ -980,6 +986,26 @@ fn small_c_string_type_capacity(
             Option.None => {},
         }
         const root = tree.len() - 1;
+        const dot = path_dot(name);
+        if dot < length(name) {
+            const base_name = fragment(name, 0, dot);
+            const item_name = fragment(name, dot + 1, length(name));
+            match try resolve_associated_constant(s, tree, owner, base_name, item_name, node, state) {
+                AssociatedConst.Abstract(ty) => {
+                    if ty != word {
+                        return Result.Err(at_node(s, tree, node, ProblemKind.SmallCStringCapacityType));
+                    }
+                    return Result.Ok(1);
+                },
+                AssociatedConst.Concrete(ty, value) => {
+                    if ty != word {
+                        return Result.Err(at_node(s, tree, node, ProblemKind.SmallCStringCapacityType));
+                    }
+                    return small_c_string_size(s, tree, node, value);
+                },
+                AssociatedConst.None => {},
+            }
+        }
         const declaration = top_named(s, tree, node, parser.Kind.Constant, name);
         if declaration != root {
             const value = try fold_constant(s, tree, declaration, state);
@@ -1257,6 +1283,8 @@ fn builtin_type(
                 },
                 Shape.TaskOutput(_) => {
                 },
+                Shape.AssociatedType(_, _) => {
+                },
                 Shape.UnresolvedType(_, _, _) => {
                 },
                 Shape.Nominal(_, _) => {
@@ -1344,6 +1372,8 @@ fn builtin_type(
         Shape.Variable(_) => {
         },
         Shape.TaskOutput(_) => {
+        },
+        Shape.AssociatedType(_, _) => {
         },
         Shape.UnresolvedType(_, _, _) => {
         },
@@ -1448,30 +1478,73 @@ fn resolve_named_type(
     if bits != 0 {
         return state.intern(Shape.Integer(core.text.bytes(name)[0] == b'i', bits));
     }
+    const root = tree.len() - 1;
     const generics = child_kind(s, tree, owner, parser.Kind.Generics);
     const dot = path_dot(name);
-    if dot < length(name) && same(fragment(name, dot + 1, length(name)), "Output") {
+    if dot < length(name) {
         const prefix = fragment(name, 0, dot);
-        var assoc_param = first_child(s, tree, generics);
-        while generics != owner && assoc_param != generics {
-            if node_kind(s, tree, assoc_param) == parser.Kind.TypeParameter
-                && same(prefix, node_text(s, tree, name_node(s, tree, assoc_param)))
-                && has_bound(s, tree, assoc_param, "AsyncTask") {
-                var count = vectors.len::<Substitution>(&(*state).substitutions);
-                while count > 0 {
-                    count = count - 1;
-                    const entry = *vectors.get::<Substitution>(&(*state).substitutions, count);
-                    if entry.parameter == assoc_param {
-                        return match state.shape(entry.ty) {
+        const suffix = fragment(name, dot + 1, length(name));
+        if same(prefix, "Self") {
+            const container = enclosing_container(s, tree, owner);
+            const ckind = node_kind(s, tree, container);
+            if ckind == parser.Kind.Implementation {
+                const contract = implementation_contract(s, tree, container);
+                if contract != root && named_child(s, tree, contract, parser.Kind.AssociatedType, suffix) != contract {
+                    return resolve_impl_associated_type(s, tree, contract, container, suffix, resolution, state);
+                }
+            } else if ckind == parser.Kind.Interface {
+                const req = named_child(s, tree, container, parser.Kind.AssociatedType, suffix);
+                if req != container {
+                    const s_ty = try self_type(s, tree, container, state);
+                    match state.shape(s_ty) {
+                        Shape.Variable(id) => return state.intern(Shape.AssociatedType(id, req)),
+                        _ => {
+                            const impl_node = try find_implementation(s, tree, container, s_ty, state);
+                            if impl_node != root {
+                                return resolve_impl_associated_type(s, tree, container, impl_node, suffix, resolution, state);
+                            }
+                        },
+                    }
+                }
+            }
+        }
+        if generics != owner {
+            const assoc_param = named_child(s, tree, generics, parser.Kind.TypeParameter, prefix);
+            if assoc_param != generics {
+                if same(suffix, "Output") && has_bound(s, tree, assoc_param, "AsyncTask") {
+                    const subst = lookup_substitution(&*state, assoc_param);
+                    if subst != END {
+                        return match state.shape(subst) {
                             Shape.Task(tk, _, _, _, res) if tk == TaskKind.Value => Result.Ok(res),
                             Shape.Variable(p) if has_bound(s, tree, p, "AsyncTask") => state.intern(Shape.TaskOutput(p)),
                             _ => Result.Err(at_node(s, tree, node, ProblemKind.AsyncTaskBound)),
                         };
                     }
+                    return state.intern(Shape.TaskOutput(assoc_param));
                 }
-                return state.intern(Shape.TaskOutput(assoc_param));
+                const sdot = path_dot(suffix);
+                const qualifier = if sdot < length(suffix) { fragment(suffix, 0, sdot) } else { "" };
+                const item_name = if sdot < length(suffix) { fragment(suffix, sdot + 1, length(suffix)) } else { suffix };
+                const found = try resolve_param_associated_item(
+                    s, tree, assoc_param, qualifier, item_name, parser.Kind.AssociatedType, node, ProblemKind.AmbiguousAssociatedType,
+                );
+                if found.1 != root {
+                    const subst = lookup_substitution(&*state, assoc_param);
+                    if subst == END {
+                        return state.intern(Shape.AssociatedType(assoc_param, found.1));
+                    }
+                    return match state.shape(subst) {
+                        Shape.Variable(other) => state.intern(Shape.AssociatedType(other, found.1)),
+                        _ => {
+                            const impl_node = try find_implementation(s, tree, found.0, subst, state);
+                            if impl_node != root {
+                                return resolve_impl_associated_type(s, tree, found.0, impl_node, item_name, resolution, state);
+                            }
+                            return Result.Err(at_node(s, tree, node, ProblemKind.UnknownType));
+                        },
+                    };
+                }
             }
-            assoc_param = next_child(s, tree, generics, assoc_param);
         }
     }
     var param = first_child(s, tree, generics);
@@ -1700,6 +1773,11 @@ fn type_items(
     resolution: Resolution,
     state: &mut State,
 ) -> Result<usize, Problem> {
+    const prev_owner = (*state).current_owner;
+    if owner != NO_NODE {
+        (*state).current_owner = owner;
+    }
+    defer { (*state).current_owner = prev_owner; }
     const check = begin_slice_check(state);
     defer end_slice_check(state, check);
     var reversed = END;
@@ -1760,6 +1838,7 @@ fn reverse_type_list(
             Shape.LeaseMut => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.Variable(_) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.TaskOutput(_) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
+            Shape.AssociatedType(_, _) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.UnresolvedType(_, _, _) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.Nominal(_, _) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.Optional(_) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
@@ -1910,6 +1989,36 @@ fn verify_type_arity_count(
     return Result.Ok();
 }
 
+fn resolve_impl_associated_type(
+    s: Text,
+    tree: &parser.Tree,
+    contract: usize,
+    implementation: usize,
+    item_name: Text,
+    resolution: Resolution,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const impl_item = named_child(s, tree, implementation, parser.Kind.AssociatedType, item_name);
+    if impl_item != implementation {
+        const ty_node = next_child(s, tree, impl_item, name_node(s, tree, impl_item));
+        if ty_node != impl_item {
+            const self_ty = try resolve_type_shape(s, tree, implementation, implementation_type(s, tree, implementation), state);
+            const mark = vectors.len::<Substitution>(&(*state).substitutions);
+            defer restore::<Substitution>(&mut (*state).substitutions, mark);
+            try push::<Substitution>(&mut (*state).substitutions, Substitution { parameter: implementation, ty: self_ty });
+            return resolve_type_with(s, tree, implementation, ty_node, resolution, state);
+        }
+    }
+    const req = named_child(s, tree, contract, parser.Kind.AssociatedType, item_name);
+    if req != contract {
+        const def_node = next_child(s, tree, req, name_node(s, tree, req));
+        if def_node != req {
+            return resolve_type_with(s, tree, contract, def_node, resolution, state);
+        }
+    }
+    return Result.Err(at_node(s, tree, implementation, ProblemKind.MissingAssociatedType));
+}
+
 fn bind_arguments(
     s: Text,
     tree: &parser.Tree,
@@ -1917,6 +2026,15 @@ fn bind_arguments(
     arguments: usize,
     state: &mut State,
 ) -> Result<void, Problem> {
+    const container = method_container(s, tree, owner);
+    if arguments != END && container != owner && node_kind(s, tree, container) == parser.Kind.Interface {
+        match state.shape(arguments) {
+            Shape.Pair(self_ty, _) => {
+                try push::<Substitution>(&mut (*state).substitutions, Substitution { parameter: container, ty: self_ty });
+            },
+            _ => {},
+        }
+    }
     const generic = child_kind(s, tree, owner, parser.Kind.Generics);
     var rest = arguments;
     var param = first_child(s, tree, generic);
@@ -1979,6 +2097,8 @@ fn bind_arguments(
                 Shape.Variable(_) => {
                 },
                 Shape.TaskOutput(_) => {
+                },
+                Shape.AssociatedType(_, _) => {
                 },
                 Shape.UnresolvedType(_, _, _) => {
                 },
@@ -2090,6 +2210,7 @@ fn integer_limit(state: &State, ty: usize, negative: bool) -> Option<u128> {
         Shape.LeaseMut => return Option.None(),
         Shape.Variable(_) => return Option.None(),
         Shape.TaskOutput(_) => return Option.None(),
+        Shape.AssociatedType(_, _) => return Option.None(),
         Shape.UnresolvedType(_, _, _) => return Option.None(),
         Shape.Nominal(_, _) => return Option.None(),
         Shape.Optional(_) => return Option.None(),
@@ -2148,6 +2269,7 @@ fn is_integer(state: &State, ty: usize) -> bool {
         Shape.LeaseMut => false,
         Shape.Variable(_) => false,
         Shape.TaskOutput(_) => false,
+        Shape.AssociatedType(_, _) => false,
         Shape.UnresolvedType(_, _, _) => false,
         Shape.Nominal(_, _) => false,
         Shape.Optional(_) => false,
@@ -2281,6 +2403,7 @@ fn type_count(state: &State, list: usize) -> usize {
             Shape.LeaseMut => break,
             Shape.Variable(_) => break,
             Shape.TaskOutput(_) => break,
+            Shape.AssociatedType(_, _) => break,
             Shape.UnresolvedType(_, _, _) => break,
             Shape.Nominal(_, _) => break,
             Shape.Optional(_) => break,

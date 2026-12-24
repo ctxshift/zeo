@@ -257,7 +257,7 @@ fn check_package_closure(
                     if kind == RowKind.Instantiation {
                         try closure_push(target, ty, &mut pending);
                     } else if kind == RowKind.Call || kind == RowKind.MapError {
-                        if !has_type_parameters(s, tree, target) {
+                        if !has_type_parameters(s, tree, target) && node_kind(s, tree, method_container(s, tree, target)) != parser.Kind.Interface {
                             try closure_push(target, END, &mut pending);
                         } else if !try has_instance_edge(&*state, owner, arguments, site, target) {
                             return Result.Ok(Option.Some(at_node(s, tree, site, ProblemKind.Unsupported)));

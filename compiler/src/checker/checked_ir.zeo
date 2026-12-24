@@ -806,6 +806,27 @@ fn lower_expression(
         },
         parser.Kind.Binary => {
             const op = next_child(s, tree, node, first);
+            match checked_row(&*state, cx.rows, node, RowKind.Call) {
+                Option.Some(call) => {
+                    const args = match checked_row(&*state, cx.rows, node, RowKind.Instantiation) {
+                        Option.Some(row) => row.ty,
+                        Option.None => END,
+                    };
+                    const lhs = try lower_expression(s, tree, first, cx, state);
+                    const rhs = try lower_expression(s, tree, node - 1, cx, state);
+                    var operands = checked_empty();
+                    operands = checked_append(state, operands, lhs);
+                    operands = checked_append(state, operands, rhs);
+                    return checked_add(
+                        state,
+                        CheckedOperation.Call(call.target, args, operands),
+                        fact.ty,
+                        tree.node(node).span,
+                        Option.Some(tree.node(op).span.start),
+                    );
+                },
+                Option.None => {},
+            }
             const operator = try checked_operator(s, tree, op, node_text(s, tree, op), OperatorForm.Binary);
             const left = flow_info(&*state, cx.facts, ungroup(s, tree, first), FlowFactKind.Typed).ty;
             if left != BOOL && left != NEVER && !is_integer(&*state, left) && !is_float(&*state, left) {

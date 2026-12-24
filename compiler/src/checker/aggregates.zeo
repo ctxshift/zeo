@@ -223,6 +223,13 @@ fn member(
         } else {}
         return Result.Ok(ty);
     }
+    if node_kind(s, tree, receiver) == parser.Kind.Name && local_type(s, tree, receiver, &*state) == END {
+        match try resolve_associated_constant(s, tree, cx.owner, node_text(s, tree, receiver), name, node, state) {
+            AssociatedConst.Abstract(ty) => return Result.Ok(ty),
+            AssociatedConst.Concrete(ty, _) => return Result.Ok(ty),
+            AssociatedConst.None => {},
+        }
+    }
     try reject_bare_intrinsic(s, tree, node, &*state);
     const value = try expression(s, tree, cx, receiver, END, state);
     return project_member(s, tree, node, value, state);
@@ -303,6 +310,9 @@ fn project_member(
             Shape.Integer(_, _) => return Result.Err(projection_problem(s, tree, node, ProblemKind.FieldAccess)),
             Shape.Word(_) => return Result.Err(projection_problem(s, tree, node, ProblemKind.FieldAccess)),
             Shape.Float(_) => return Result.Err(projection_problem(s, tree, node, ProblemKind.FieldAccess)),
+            Shape.Variable(_) => return Result.Err(projection_problem(s, tree, node, ProblemKind.FieldAccess)),
+            Shape.AssociatedType(_, _) => return Result.Err(projection_problem(s, tree, node, ProblemKind.FieldAccess)),
+            Shape.TaskOutput(_) => return Result.Err(projection_problem(s, tree, node, ProblemKind.FieldAccess)),
             _ => return Result.Err(at_node(s, tree, node, ProblemKind.Unsupported)),
         };
         offset = offset + dot;

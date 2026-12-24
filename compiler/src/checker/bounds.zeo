@@ -23,7 +23,7 @@ fn validate_bounds(s: Text, tree: &parser.Tree, owner: usize) -> Result<void, Pr
                 const contract = try resolve_interface(s, tree, bound);
                 if contract != tree.len() - 1 && earlier_bound(s, tree, param, bound) {
                     if child_kind(s, tree, contract, parser.Kind.AssociatedType) != contract {
-                        return Result.Err(at_node(s, tree, bound, ProblemKind.Unsupported));
+                        return Result.Err(at_node(s, tree, bound, ProblemKind.AmbiguousAssociatedType));
                     }
                     if child_kind(s, tree, contract, parser.Kind.AssociatedConstant) != contract {
                         return Result.Err(at_node(s, tree, bound, ProblemKind.AmbiguousBoundConstant));
@@ -129,6 +129,7 @@ fn requires_transfer(s: Text, tree: &parser.Tree, state: &State, ty: usize) -> b
         Shape.Reference(mutable, _) => mutable,
         Shape.Variable(parameter) => node_kind(s, tree, parameter) == parser.Kind.TypeParameter && !has_bound(s, tree, parameter, "Copy"),
         Shape.TaskOutput(_) => true,
+        Shape.AssociatedType(_, _) => true,
         Shape.End => false,
         Shape.Void => false,
         Shape.Never => false,
@@ -278,6 +279,7 @@ fn builtin_eq_type(
         Shape.End => Result.Ok(true),
         Shape.Variable(parameter) => Result.Ok(has_bound(s, tree, parameter, "Eq")),
         Shape.TaskOutput(_) => Result.Ok(false),
+        Shape.AssociatedType(_, _) => Result.Ok(false),
         Shape.Nominal(owner, arguments) => {
             if derives(s, tree, owner, "Eq") && try builtin_eq_type(s, tree, arguments, site, depth + 1, state) && (!enum_payload(s, tree, owner) || try copyable(s, tree, arguments, 0, state)) {
                 return Result.Ok(true);
@@ -527,6 +529,7 @@ fn eq_receiver_type(state: &State, signature: usize) -> usize {
         Shape.LeaseMut => END,
         Shape.Variable(_) => END,
         Shape.TaskOutput(_) => END,
+        Shape.AssociatedType(_, _) => END,
         Shape.UnresolvedType(_, _, _) => END,
         Shape.Nominal(_, _) => END,
         Shape.Optional(_) => END,
@@ -691,6 +694,7 @@ fn eq_frame(state: &State, frame: usize) -> Option<EqFrame> {
         Shape.LeaseMut => Option.None(),
         Shape.Variable(_) => Option.None(),
         Shape.TaskOutput(_) => Option.None(),
+        Shape.AssociatedType(_, _) => Option.None(),
         Shape.UnresolvedType(_, _, _) => Option.None(),
         Shape.Nominal(_, _) => Option.None(),
         Shape.Optional(_) => Option.None(),
@@ -810,6 +814,8 @@ fn derived_eq_demand(
         },
         Shape.TaskOutput(_) => {
         },
+        Shape.AssociatedType(_, _) => {
+        },
         Shape.UnresolvedType(_, _, _) => {
         },
         Shape.Optional(_) => {
@@ -883,6 +889,10 @@ fn eq_element_demand(state: &State, field: usize, ty: usize, source: EqElementSo
             EqElementSource.Concrete => false,
         },
         Shape.TaskOutput(_) => match source {
+            EqElementSource.Derive => true,
+            EqElementSource.Concrete => false,
+        },
+        Shape.AssociatedType(_, _) => match source {
             EqElementSource.Derive => true,
             EqElementSource.Concrete => false,
         },
@@ -997,6 +1007,7 @@ fn eq_application_demand(
             Shape.LeaseMut => Result.Ok(false),
             Shape.Variable(_) => Result.Ok(false),
             Shape.TaskOutput(_) => Result.Ok(false),
+        Shape.AssociatedType(_, _) => Result.Ok(false),
             Shape.UnresolvedType(_, _, _) => Result.Ok(false),
             Shape.Nominal(_, _) => Result.Ok(false),
             Shape.Optional(_) => Result.Ok(false),
@@ -1140,6 +1151,7 @@ fn copyable_with(
         Shape.LeaseMut => Result.Ok(false),
         Shape.Variable(parameter) => Result.Ok(eq_parameter_copies(s, tree, derived, parameter)),
         Shape.TaskOutput(_) => Result.Ok(false),
+        Shape.AssociatedType(_, _) => Result.Ok(false),
         Shape.Array(element, count) => if count == 0 {
             Result.Ok(true)
         } else {
@@ -1256,6 +1268,7 @@ fn implements(
             return Result.Ok(false);
         },
         Shape.TaskOutput(_) => return Result.Ok(false),
+        Shape.AssociatedType(_, _) => return Result.Ok(false),
         Shape.End => {
         },
         Shape.Void => {
@@ -1384,6 +1397,7 @@ fn generic_candidate(state: &State, shape: usize, actual: usize) -> bool {
     return match state.shape(shape) {
         Shape.Variable(_) => true,
         Shape.TaskOutput(_) => true,
+        Shape.AssociatedType(_, _) => true,
         Shape.Nominal(owner, args) => match target {
             Shape.Nominal(declaration, values) => owner == declaration && generic_candidate(state, args, values),
             Shape.End => false,
@@ -1412,6 +1426,7 @@ fn generic_candidate(state: &State, shape: usize, actual: usize) -> bool {
             Shape.LeaseMut => false,
             Shape.Variable(_) => false,
             Shape.TaskOutput(_) => false,
+            Shape.AssociatedType(_, _) => false,
             Shape.UnresolvedType(_, _, _) => false,
             Shape.Optional(_) => false,
             Shape.Result(_, _) => false,
@@ -1458,6 +1473,7 @@ fn generic_candidate(state: &State, shape: usize, actual: usize) -> bool {
             Shape.LeaseMut => false,
             Shape.Variable(_) => false,
             Shape.TaskOutput(_) => false,
+            Shape.AssociatedType(_, _) => false,
             Shape.UnresolvedType(_, _, _) => false,
             Shape.Nominal(_, _) => false,
             Shape.Optional(_) => false,
@@ -1504,6 +1520,7 @@ fn generic_candidate(state: &State, shape: usize, actual: usize) -> bool {
             Shape.LeaseMut => false,
             Shape.Variable(_) => false,
             Shape.TaskOutput(_) => false,
+            Shape.AssociatedType(_, _) => false,
             Shape.UnresolvedType(_, _, _) => false,
             Shape.Nominal(_, _) => false,
             Shape.Optional(_) => false,
@@ -1550,6 +1567,7 @@ fn generic_candidate(state: &State, shape: usize, actual: usize) -> bool {
             Shape.LeaseMut => false,
             Shape.Variable(_) => false,
             Shape.TaskOutput(_) => false,
+            Shape.AssociatedType(_, _) => false,
             Shape.UnresolvedType(_, _, _) => false,
             Shape.Nominal(_, _) => false,
             Shape.Optional(_) => false,
@@ -1596,6 +1614,7 @@ fn generic_candidate(state: &State, shape: usize, actual: usize) -> bool {
             Shape.LeaseMut => false,
             Shape.Variable(_) => false,
             Shape.TaskOutput(_) => false,
+            Shape.AssociatedType(_, _) => false,
             Shape.UnresolvedType(_, _, _) => false,
             Shape.Nominal(_, _) => false,
             Shape.Result(_, _) => false,
@@ -1642,6 +1661,7 @@ fn generic_candidate(state: &State, shape: usize, actual: usize) -> bool {
             Shape.LeaseMut => false,
             Shape.Variable(_) => false,
             Shape.TaskOutput(_) => false,
+            Shape.AssociatedType(_, _) => false,
             Shape.UnresolvedType(_, _, _) => false,
             Shape.Nominal(_, _) => false,
             Shape.Optional(_) => false,
@@ -1688,6 +1708,7 @@ fn generic_candidate(state: &State, shape: usize, actual: usize) -> bool {
             Shape.LeaseMut => false,
             Shape.Variable(_) => false,
             Shape.TaskOutput(_) => false,
+            Shape.AssociatedType(_, _) => false,
             Shape.UnresolvedType(_, _, _) => false,
             Shape.Nominal(_, _) => false,
             Shape.Optional(_) => false,
@@ -1794,6 +1815,7 @@ fn obligation_active(
             Shape.LeaseMut => break,
             Shape.Variable(_) => break,
             Shape.TaskOutput(_) => break,
+            Shape.AssociatedType(_, _) => break,
             Shape.UnresolvedType(_, _, _) => break,
             Shape.Nominal(_, _) => break,
             Shape.Optional(_) => break,
@@ -1884,6 +1906,7 @@ fn pending_result(
         Shape.LeaseMut => Result.Ok(false),
         Shape.Variable(_) => Result.Ok(false),
         Shape.TaskOutput(_) => Result.Ok(false),
+        Shape.AssociatedType(_, _) => Result.Ok(false),
         Shape.UnresolvedType(_, _, _) => Result.Ok(false),
         Shape.Reference(_, _) => Result.Ok(false),
         Shape.Function(_, _) => Result.Ok(false),
@@ -2000,6 +2023,7 @@ fn validate_nominal_arguments(
                 Shape.LeaseMut => break,
                 Shape.Variable(_) => break,
             Shape.TaskOutput(_) => break,
+            Shape.AssociatedType(_, _) => break,
                 Shape.UnresolvedType(_, _, _) => break,
                 Shape.Nominal(_, _) => break,
                 Shape.Optional(_) => break,

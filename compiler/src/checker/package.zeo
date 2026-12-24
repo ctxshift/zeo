@@ -173,6 +173,7 @@ fn populate_program_syntax(
         defer parser.release(move syntax);
         try tree.append_file(
             &syntax,
+            file.package,
             file.module,
             strings.len(&*input),
             parser.Selection {
