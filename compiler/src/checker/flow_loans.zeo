@@ -980,6 +980,68 @@ fn flow_pending_leaf_count(
     };
 }
 
+fn flow_owner_leaf_count(
+    s: Text,
+    tree: &parser.Tree,
+    ty: usize,
+    depth: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    if depth > MAX_LAYOUT_DEPTH {
+        return Result.Ok(2);
+    } else {}
+    return match state.shape(ty) {
+        Shape.Optional(inner) => flow_owner_leaf_count(s, tree, inner, depth + 1, state),
+        Shape.Result(ok, err) => {
+            const left = try flow_owner_leaf_count(s, tree, ok, depth + 1, state);
+            const right = try flow_owner_leaf_count(s, tree, err, depth + 1, state);
+            Result.Ok(if left + right > 2 { 2 } else { left + right })
+        },
+        Shape.Array(elem, size) => {
+            if size == 0 {
+                return Result.Ok(0);
+            } else {}
+            const inner = try flow_owner_leaf_count(s, tree, elem, depth + 1, state);
+            if inner == 0 {
+                return Result.Ok(0);
+            } else if size > 1 || inner > 1 {
+                return Result.Ok(2);
+            } else {
+                return Result.Ok(1);
+            }
+        },
+        Shape.Tuple(items) => {
+            var rest = items;
+            var total: usize = 0;
+            while rest != END && total < 2 {
+                match state.shape(rest) {
+                    Shape.Pair(field, next) => {
+                        total += try flow_owner_leaf_count(s, tree, field, depth + 1, state);
+                        rest = next;
+                    },
+                    _ => return Result.Ok(2),
+                }
+            }
+            Result.Ok(if total > 2 { 2 } else { total })
+        },
+        Shape.Nominal(owner, args) => {
+            if node_kind(s, tree, owner) != parser.Kind.Struct {
+                return Result.Ok(if try derive_payload_owns(s, tree, tree.len() - 1, ty, state) { 1 } else { 0 });
+            } else {}
+            const fields = child_kind(s, tree, owner, parser.Kind.Fields);
+            var field = first_child(s, tree, fields);
+            var total: usize = 0;
+            while field != fields && total < 2 {
+                const field_ty = try field_type_with(s, tree, owner, args, field, Resolution.Shape, state);
+                total += try flow_owner_leaf_count(s, tree, field_ty, depth + 1, state);
+                field = next_child(s, tree, fields, field);
+            }
+            Result.Ok(if total > 2 { 2 } else { total })
+        },
+        _ => Result.Ok(if try derive_payload_owns(s, tree, tree.len() - 1, ty, state) { 1 } else { 0 }),
+    };
+}
+
 fn flow_check_resource_partial_move(
     s: Text,
     tree: &parser.Tree,
@@ -1518,7 +1580,7 @@ fn flow_place(
         if place != root {
             try flow_check_resource_partial_move(s, tree, place, root, site, (*flow).floor, &*state);
             const selector = node_text(s, tree, place - 1);
-            if mask == 0 || node_kind(s, tree, place) != parser.Kind.Member || ungroup(s, tree, first_child(s, tree, place)) != root || path_dot(selector) != length(selector) {
+            if !nested_field || node_kind(s, tree, place) != parser.Kind.Member || path_dot(selector) != length(selector) {
                 return Result.Err(flow_token(s, tree, site, ProblemKind.Unsupported));
             }
         }
@@ -1538,12 +1600,19 @@ fn flow_place(
             updated.owner = false;
             updated.live_fields = 0;
         } else {
+            var top = place;
+            while top != root && ungroup(s, tree, first_child(s, tree, top)) != root {
+                top = ungroup(s, tree, first_child(s, tree, top));
+            }
+            const top_field_ty = flow_info(&*state, (*flow).floor, top, FlowFactKind.Typed).ty;
             updated.moved_fields = updated.moved_fields | mask;
-            updated.live_fields = updated.live_fields & ~mask;
-            const field = flow_member_index(s, tree, info.ty, node_text(s, tree, path.field), &*state);
-            updated.loan = try flow_remove_slot(flow, cell.loan, field);
-            if cell.live_fields != 0 {
-                updated.owner = updated.live_fields != 0;
+            if direct_field || try flow_owner_leaf_count(s, tree, top_field_ty, 0, state) <= 1 {
+                updated.live_fields = updated.live_fields & ~mask;
+                const field = flow_member_index(s, tree, info.ty, node_text(s, tree, path.field), &*state);
+                updated.loan = try flow_remove_slot(flow, cell.loan, field);
+                if cell.live_fields != 0 {
+                    updated.owner = updated.live_fields != 0;
+                }
             }
         }
     }

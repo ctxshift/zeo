@@ -1180,7 +1180,7 @@ fn copyable_with(
         Shape.RawPointer => Result.Ok(true),
         Shape.RawPtr(_) => Result.Ok(true),
         Shape.MemoryOwner(kind) => match kind {
-            MemoryOwner.OwnerStorage(inner) => copyable_with(s, tree, inner, depth + 1, derived, state),
+            MemoryOwner.OwnerStorage(_) => Result.Ok(true),
             _ => Result.Ok(false),
         },
         Shape.UnresolvedType(_, _, _) => Result.Ok(true),

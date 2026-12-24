@@ -662,26 +662,12 @@ fn validate_layout(
                         try validate_hash_map(s, tree, site, key, value, state);
                     }
                 },
-                MemoryOwner.VectorStorage(element) => {
-                    try layout_with(
-                        s,
-                        tree,
-                        element,
-                        layout_argument(s, tree, at, 0),
-                        path,
-                        depth + 1,
-                        mode,
-                        state,
-                    );
-                    if mode != LayoutMode.Bounds {
-                        const site = if node_kind(s, tree, at) == parser.Kind.TypeApplied {
-                            first_child(s, tree, at)
-                        } else {
-                            at
-                        };
-                        try validate_owner_element(s, tree, site, element, state);
-                    }
-                },
+                MemoryOwner.VectorStorage(element) => try layout_owner_element(s, tree, element, at, path, depth, mode, state),
+                MemoryOwner.OwnerStorage(element) => try layout_owner_element(s, tree, element, at, path, depth, mode, state),
+                MemoryOwner.OwnerArena(element) => try layout_owner_element(s, tree, element, at, path, depth, mode, state),
+                MemoryOwner.OwnerRegion(element) => try layout_owner_element(s, tree, element, at, path, depth, mode, state),
+                MemoryOwner.VacantSlot(element) => try layout_owner_element(s, tree, element, at, path, depth, mode, state),
+                MemoryOwner.RegionOwner(element) => try layout_owner_element(s, tree, element, at, path, depth, mode, state),
                 _ => {
                 },
             }
@@ -761,6 +747,37 @@ fn validate_layout(
         },
         _ => {
         },
+    }
+    return Result.Ok();
+}
+
+fn layout_owner_element(
+    s: Text,
+    tree: &parser.Tree,
+    element: usize,
+    at: usize,
+    path: usize,
+    depth: usize,
+    mode: LayoutMode,
+    state: &mut State,
+) -> Result<void, Problem> {
+    try layout_with(
+        s,
+        tree,
+        element,
+        layout_argument(s, tree, at, 0),
+        path,
+        depth + 1,
+        mode,
+        state,
+    );
+    if mode != LayoutMode.Bounds {
+        const site = if node_kind(s, tree, at) == parser.Kind.TypeApplied {
+            first_child(s, tree, at)
+        } else {
+            at
+        };
+        try validate_owner_element(s, tree, site, element, state);
     }
     return Result.Ok();
 }

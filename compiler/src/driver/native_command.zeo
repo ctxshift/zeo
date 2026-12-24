@@ -1283,7 +1283,9 @@ fn publish_standalone_c(heap: &HeapAllocator, root: Text, fast_float: bool, gene
             || native_text_contains(text, "zdev_map")
             || native_text_contains(text, "zeo_map");
         const needs_maps = native_text_contains(text, "zdev_map") || native_text_contains(text, "zeo_map");
-        try standalone_runtime(heap, root, fast_float, needs_heap_text, needs_release, needs_heap, needs_maps, &mut target);
+        const needs_vectors = native_text_contains(text, "zdev_vector");
+        const needs_buffer = native_text_contains(text, "zeo_resize(");
+        try standalone_runtime(heap, root, fast_float, needs_heap_text, needs_release, needs_heap, needs_maps, needs_vectors, needs_buffer, &mut target);
         const end = offset + native_length(marker);
         try standalone_inline_optional(heap, root, core.mem.subslice(raw, end, native_length(text) - end), &mut target);
         try file.flush(&mut target).map_err(native_file_error);
@@ -1309,7 +1311,8 @@ fn native_text_contains(haystack: Text, needle: Text) -> bool {
 
 fn standalone_runtime(
     heap: &HeapAllocator, root: Text, fast_float: bool,
-    needs_heap_text: bool, needs_release: bool, needs_heap: bool, needs_maps: bool, target: &mut file.File,
+    needs_heap_text: bool, needs_release: bool, needs_heap: bool, needs_maps: bool,
+    needs_vectors: bool, needs_buffer: bool, target: &mut file.File,
 ) -> Result<void, NativeError> {
     var path = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move path);
@@ -1341,9 +1344,11 @@ fn standalone_runtime(
                 || (!needs_heap_text && equals(name, "text_heap.c"))
                 || (!needs_release && equals(name, "release.c"))
                 || (!needs_heap && equals(name, "heap.c"))
-                || (!needs_maps && (equals(name, "map.c") || equals(name, "zdev_map.h")));
+                || (!needs_maps && (equals(name, "map.c") || equals(name, "zdev_map.h")))
+                || (!needs_vectors && equals(name, "zdev_vector.h"))
+                || (!needs_buffer && equals(name, "buffer.c"));
             if !skip {
-                const part = if equals(name, "zdev_map.h") {
+                const part = if equals(name, "zdev_map.h") || equals(name, "zdev_vector.h") {
                     try native_join::<comptime 3>(&mut scratch, [root, "/compiler/src/native/", name])
                 } else {
                     try native_join::<comptime 3>(&mut scratch, [root, "/src/codegen/runtime/", name])

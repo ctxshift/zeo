@@ -1172,6 +1172,12 @@ fn flow_assignment(
                 } else {}
             } else {}
         } else {}
+        const target_root = place_root(s, tree, place);
+        const target_root_ty = flow_info(&*state, (*flow).floor, target_root, FlowFactKind.Typed).ty;
+        const borrowed_target = node_kind(s, tree, target_root) == parser.Kind.Dereference || flow_reference(&*state, target_root_ty);
+        if borrowed_target && (try derive_payload_owns(s, tree, tree.len() - 1, info.ty, state) || try flow_property(s, tree, info.ty, FlowProperty.Pending, 0, state) || try flow_property(s, tree, info.ty, FlowProperty.Borrow, 0, state)) {
+            return Result.Err(flow_token(s, tree, place, ProblemKind.FlowBorrowedAssign));
+        }
         if try derive_payload_owns(s, tree, tree.len() - 1, info.ty, state) {
             return Result.Err(flow_token(s, tree, place, ProblemKind.Unsupported));
         }
@@ -2378,6 +2384,34 @@ fn flow_call(
             });
         },
         _ => {},
+    }
+    match resolved.flow {
+        Option.Some(entry) => match entry {
+            FlowEntry.CheckedVector(op, _) => {
+                if op == VectorOperation.OwnerReserve {
+                    const slot = try flow_region_slot(s, tree, node, loan, flow);
+                    return Result.Ok(FlowValue {
+                        version: current.version,
+                        loan: try flow_variant_loan(flow, FLOW_SUCCESS, slot),
+                        stop: FlowStop.None,
+                    });
+                } else if op == VectorOperation.OwnerBorrow {
+                    return Result.Ok(FlowValue {
+                        version: current.version,
+                        loan: try flow_opaque_loan(flow, loan),
+                        stop: FlowStop.None,
+                    });
+                } else if op == VectorOperation.OwnerTake || op == VectorOperation.OwnerCancel {
+                    return Result.Ok(FlowValue {
+                        version: current.version,
+                        loan: 0,
+                        stop: FlowStop.None,
+                    });
+                } else {}
+            },
+            _ => {},
+        },
+        Option.None => {},
     }
     if map_lookup {
         // Preserve an exclusive receiver loan through key evaluation, then return a shared reference.

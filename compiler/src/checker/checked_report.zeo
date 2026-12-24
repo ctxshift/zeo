@@ -792,6 +792,12 @@ fn write_checked_operation(
                     VectorOperation.RegionStorage => "RegionStorage",
                     VectorOperation.Fixed => "Fixed",
                     VectorOperation.CopyToRaw => "CopyToRaw",
+                    VectorOperation.OwnerArena => "OwnerArena",
+                    VectorOperation.OwnerReserve => "OwnerReserve",
+                    VectorOperation.OwnerPlace => "OwnerPlace",
+                    VectorOperation.OwnerBorrow => "OwnerBorrow",
+                    VectorOperation.OwnerTake => "OwnerTake",
+                    VectorOperation.OwnerCancel => "OwnerCancel",
                 },
             );
             try add(buffer, "\t");

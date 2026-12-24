@@ -71,6 +71,7 @@ typedef struct { uint32_t tag; union { unsigned char empty; } payload; } zdev_er
 typedef struct { uint8_t *data; uintptr_t capacity, length; bool heap; } zdev_vector;
 
 #include "zdev_map.h"
+#include "zdev_vector.h"
 
 static inline bool zeo_capacity_fits(uintptr_t capacity, uintptr_t offset, uintptr_t length) {
     return offset <= capacity && length <= capacity - offset;
@@ -168,38 +169,6 @@ static inline bool zdev_prefix(zeo_slice value, zeo_slice prefix) {
 static inline bool zdev_suffix(zeo_slice value, zeo_slice suffix) {
     return suffix.length == 0 || (suffix.length <= value.length &&
         zeo_compare_bytes(value.data + (value.length - suffix.length), suffix.data, suffix.length) == 0);
-}
-
-static inline bool zdev_vector_init(zdev_vector *out, uintptr_t capacity, size_t item_size) {
-    if (capacity > SIZE_MAX / item_size) return false;
-    uint8_t *data = calloc(capacity ? capacity : 1, item_size);
-    if (!data) return false;
-    *out = (zdev_vector){data, capacity, 0, true};
-    return true;
-}
-
-static inline bool zdev_vector_grow(zdev_vector *vector, uintptr_t capacity, size_t item_size) {
-    if (capacity <= vector->capacity) return true;
-    if (!vector->heap || capacity > SIZE_MAX / item_size) return false;
-    uint8_t *next = realloc(vector->data, capacity * item_size);
-    if (!next) return false;
-    vector->data = next;
-    vector->capacity = capacity;
-    return true;
-}
-
-static inline bool zdev_vector_push(zdev_vector *vector, const void *item, size_t item_size) {
-    if (vector->length == vector->capacity) return false;
-    memcpy(vector->data + vector->length * item_size, item, item_size);
-    ++vector->length;
-    return true;
-}
-
-static inline bool zdev_vector_pop(zdev_vector *vector, void *item, size_t item_size) {
-    if (vector->length == 0) return false;
-    --vector->length;
-    memcpy(item, vector->data + vector->length * item_size, item_size);
-    return true;
 }
 
 #endif

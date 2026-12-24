@@ -42,6 +42,18 @@ fn storage_call(
         VectorOperation.Fixed
     } else if same(path, "storage.copy_to_raw") {
         VectorOperation.CopyToRaw
+    } else if same(path, "arena.owners") {
+        VectorOperation.OwnerArena
+    } else if same(path, "region.reserve_owner") {
+        VectorOperation.OwnerReserve
+    } else if same(path, "region.place") {
+        VectorOperation.OwnerPlace
+    } else if same(path, "region.borrow") {
+        VectorOperation.OwnerBorrow
+    } else if same(path, "region.take") {
+        VectorOperation.OwnerTake
+    } else if same(path, "region.cancel") {
+        VectorOperation.OwnerCancel
     } else {
         return Result.Ok(END);
     };
@@ -60,12 +72,21 @@ fn storage_call(
     const actual = child_count(s, tree, node, first);
     if operation == VectorOperation.RegionStorage {
         if actual != 1 {
-            return Result.Err(at_node(s, tree, head, ProblemKind.Call));
+            return Result.Err(at_node(s, tree, head, ProblemKind.OwnerRegionArity));
         }
         const element = try resolve_type_arg(s, tree, cx.owner, first, state);
+        try validate_owner_element(s, tree, head, element, state);
         const ty = try state.intern(Shape.MemoryOwner(MemoryOwner.OwnerStorage(element)));
         try typed_builtin_call(node, head, ty, FlowEntry.CheckedVector(VectorOperation.RegionStorage, element), state);
         return Result.Ok(ty);
+    }
+    if operation == VectorOperation.OwnerArena
+        || operation == VectorOperation.OwnerReserve
+        || operation == VectorOperation.OwnerPlace
+        || operation == VectorOperation.OwnerBorrow
+        || operation == VectorOperation.OwnerTake
+        || operation == VectorOperation.OwnerCancel {
+        return owner_region_call(s, tree, cx, node, head, first, second, actual, operation, state);
     }
     if operation == VectorOperation.Fixed {
         if actual != 1 {
@@ -150,6 +171,12 @@ fn storage_call(
         VectorOperation.Heap => return Result.Err(at_node(s, tree, head, ProblemKind.Call)),
         VectorOperation.RegionStorage => return Result.Err(at_node(s, tree, head, ProblemKind.Call)),
         VectorOperation.Fixed => return Result.Err(at_node(s, tree, head, ProblemKind.Call)),
+        VectorOperation.OwnerArena => return Result.Err(at_node(s, tree, head, ProblemKind.Call)),
+        VectorOperation.OwnerReserve => return Result.Err(at_node(s, tree, head, ProblemKind.Call)),
+        VectorOperation.OwnerPlace => return Result.Err(at_node(s, tree, head, ProblemKind.Call)),
+        VectorOperation.OwnerBorrow => return Result.Err(at_node(s, tree, head, ProblemKind.Call)),
+        VectorOperation.OwnerTake => return Result.Err(at_node(s, tree, head, ProblemKind.Call)),
+        VectorOperation.OwnerCancel => return Result.Err(at_node(s, tree, head, ProblemKind.Call)),
         VectorOperation.CopyToRaw => {
             if requires_transfer(s, tree, &*state, item) || try derive_payload_owns(s, tree, tree.len() - 1, item, state) || try flow_property(s, tree, item, FlowProperty.Borrow, 0, state) || try flow_property(s, tree, item, FlowProperty.Pending, 0, state) {
                 return Result.Err(at_node(s, tree, head, ProblemKind.CopyBound));
@@ -182,6 +209,112 @@ fn storage_call(
     const params = try state.intern(Shape.Pair(vector, tail));
     const signature = try state.intern(Shape.Function(params, ty));
     try typed_builtin_call(node, head, ty, FlowEntry.CheckedVector(operation, item), state);
+    try state.row(RowKind.Signature, node, head, signature);
+    return Result.Ok(ty);
+}
+
+fn owner_region_call(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    head: usize,
+    first: usize,
+    second: usize,
+    actual: usize,
+    operation: VectorOperation,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const expected_arity: usize = if operation == VectorOperation.OwnerPlace { 2 } else { 1 };
+    if actual != expected_arity {
+        return Result.Err(at_node(s, tree, head, ProblemKind.OwnerRegionArity));
+    }
+    const first_ty = try expression(s, tree, cx, first, END, state);
+    if operation == VectorOperation.OwnerArena {
+        const array = match state.shape(first_ty) {
+            Shape.Reference(exclusive, target) if exclusive => target,
+            _ => return Result.Err(at_node(s, tree, head, ProblemKind.OwnerArenaSource)),
+        };
+        const element = match state.shape(array) {
+            Shape.Array(slot, _) => match state.shape(slot) {
+                Shape.MemoryOwner(owner) => match owner {
+                    MemoryOwner.OwnerStorage(inner) => inner,
+                    _ => return Result.Err(at_node(s, tree, head, ProblemKind.OwnerArenaArray)),
+                },
+                _ => return Result.Err(at_node(s, tree, head, ProblemKind.OwnerArenaArray)),
+            },
+            _ => return Result.Err(at_node(s, tree, head, ProblemKind.OwnerArenaArray)),
+        };
+        const ty = try state.intern(Shape.MemoryOwner(MemoryOwner.OwnerArena(element)));
+        const params = try state.intern(Shape.Pair(first_ty, END));
+        const signature = try state.intern(Shape.Function(params, ty));
+        try typed_builtin_call(node, head, ty, FlowEntry.CheckedVector(operation, element), state);
+        try state.row(RowKind.Signature, node, head, signature);
+        return Result.Ok(ty);
+    }
+    const needs_ref = operation == VectorOperation.OwnerReserve || operation == VectorOperation.OwnerBorrow;
+    const capability = if needs_ref {
+        match state.shape(first_ty) {
+            Shape.Reference(exclusive, target) if !exclusive => target,
+            _ => return Result.Err(at_node(s, tree, head, ProblemKind.OwnerRegionRef)),
+        }
+    } else {
+        first_ty
+    };
+    const owner = match state.shape(capability) {
+        Shape.MemoryOwner(kind) => kind,
+        _ => return Result.Err(at_node(s, tree, head, ProblemKind.OwnerRegionCapability)),
+    };
+    var element = END;
+    var param_tail = END;
+    const ty = if operation == VectorOperation.OwnerReserve {
+        match owner {
+            MemoryOwner.OwnerRegion(elem) => {
+                element = elem;
+                const slot = try state.intern(Shape.MemoryOwner(MemoryOwner.VacantSlot(elem)));
+                const err = try state.intern(Shape.AllocError);
+                try state.intern(Shape.Result(slot, err))
+            },
+            _ => return Result.Err(at_node(s, tree, head, ProblemKind.OwnerRegionMismatch)),
+        }
+    } else if operation == VectorOperation.OwnerPlace {
+        match owner {
+            MemoryOwner.VacantSlot(elem) => {
+                element = elem;
+                try expression(s, tree, cx, second, elem, state);
+                param_tail = try state.intern(Shape.Pair(elem, END));
+                try state.intern(Shape.MemoryOwner(MemoryOwner.RegionOwner(elem)))
+            },
+            _ => return Result.Err(at_node(s, tree, head, ProblemKind.OwnerRegionMismatch)),
+        }
+    } else if operation == VectorOperation.OwnerBorrow {
+        match owner {
+            MemoryOwner.RegionOwner(elem) => {
+                element = elem;
+                try state.intern(Shape.Reference(false, elem))
+            },
+            _ => return Result.Err(at_node(s, tree, head, ProblemKind.OwnerRegionMismatch)),
+        }
+    } else if operation == VectorOperation.OwnerTake {
+        match owner {
+            MemoryOwner.RegionOwner(elem) => {
+                element = elem;
+                elem
+            },
+            _ => return Result.Err(at_node(s, tree, head, ProblemKind.OwnerRegionMismatch)),
+        }
+    } else {
+        match owner {
+            MemoryOwner.VacantSlot(elem) => {
+                element = elem;
+                VOID
+            },
+            _ => return Result.Err(at_node(s, tree, head, ProblemKind.OwnerRegionMismatch)),
+        }
+    };
+    const params = try state.intern(Shape.Pair(first_ty, param_tail));
+    const signature = try state.intern(Shape.Function(params, ty));
+    try typed_builtin_call(node, head, ty, FlowEntry.CheckedVector(operation, element), state);
     try state.row(RowKind.Signature, node, head, signature);
     return Result.Ok(ty);
 }

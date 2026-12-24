@@ -450,6 +450,9 @@ fn resolve_type_shape_with(
                 }
                 return Result.Err(at_node(s, tree, first_child(s, tree, node), ProblemKind.UnknownType));
             }
+            if unshadowed && is_owner_region_type_name(name) {
+                return owner_region_type(s, tree, owner, node, arguments, name, resolution, state);
+            } else {}
             if unshadowed && same(name, "SmallCString") {
                 return small_c_string_type(s, tree, owner, node, arguments, resolution, state);
             } else {}
@@ -1049,6 +1052,52 @@ fn small_c_string_size(
         },
         _ => Result.Err(at_node(s, tree, node, ProblemKind.SmallCStringCapacityType)),
     };
+}
+
+fn is_owner_region_type_name(name: Text) -> bool {
+    return same(name, "OwnerStorage")
+        || same(name, "OwnerArena")
+        || same(name, "OwnerRegion")
+        || same(name, "VacantSlot")
+        || same(name, "RegionOwner");
+}
+
+fn owner_region_type(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+    node: usize,
+    arguments: usize,
+    name: Text,
+    resolution: Resolution,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const first_arg = if same(name, "OwnerStorage") {
+        first_child(s, tree, arguments)
+    } else {
+        first_type_argument(s, tree, arguments)
+    };
+    const items = try type_items(s, tree, owner, arguments, first_arg, nested_resolution(resolution), state);
+    match state.shape(items) {
+        Shape.Pair(element, rest) if rest == END => {
+            if resolves_storage(resolution) {
+                try validate_owner_element(s, tree, first_child(s, tree, node), element, state);
+            } else {}
+            const kind = if same(name, "OwnerStorage") {
+                MemoryOwner.OwnerStorage(element)
+            } else if same(name, "OwnerArena") {
+                MemoryOwner.OwnerArena(element)
+            } else if same(name, "OwnerRegion") {
+                MemoryOwner.OwnerRegion(element)
+            } else if same(name, "VacantSlot") {
+                MemoryOwner.VacantSlot(element)
+            } else {
+                MemoryOwner.RegionOwner(element)
+            };
+            return state.intern(Shape.MemoryOwner(kind));
+        },
+        _ => return Result.Err(at_node(s, tree, first_child(s, tree, node), ProblemKind.UnknownType)),
+    }
 }
 
 fn capability_type(

@@ -108,8 +108,12 @@ fn c_type(
             MemoryOwner.MappedFile => w.put("zeo_mapped_file"),
             MemoryOwner.DynLib => w.put("zeo_dynlib"),
             MemoryOwner.ExecBuffer => w.put("zeo_exec_buffer"),
-            MemoryOwner.VectorStorage(_) => w.put("zdev_vector"),
+            MemoryOwner.VectorStorage(_) => w.ids("zt@", ty, 0, 0, 0),
             MemoryOwner.OwnerStorage(_) => w.ids("zt@", ty, 0, 0, 0),
+            MemoryOwner.OwnerArena(_) => w.ids("zt@", ty, 0, 0, 0),
+            MemoryOwner.OwnerRegion(_) => w.ids("zt@", ty, 0, 0, 0),
+            MemoryOwner.VacantSlot(_) => w.ids("zt@", ty, 0, 0, 0),
+            MemoryOwner.RegionOwner(_) => w.ids("zt@", ty, 0, 0, 0),
             MemoryOwner.HashMap(_, _) => w.put("zdev_map"),
         },
         Shape.Array(_, _) => {
@@ -220,7 +224,7 @@ fn c_layouts(
         }
     }
     for ty in 0..shapes {
-        if core.mem.slice(&emitted)[ty] == 1 {
+        if (core.mem.slice(&emitted)[ty] & 3) == 1 {
             try c_define_type(w, input, tree, state, ty, &mut emitted, &mut emitted_frames);
         }
     }
@@ -241,10 +245,11 @@ fn c_forward(
     ty: usize,
     emitted: &mut Buffer,
 ) -> Result<void, Problem> {
-    if core.mem.slice(&*emitted)[ty] != 0 {
+    if (core.mem.slice(&*emitted)[ty] & 3) != 0 {
         return Result.Ok();
     }
-    core.mem.slice_mut(&mut *emitted)[ty] = 1;
+    const prev_flag = core.mem.slice(&*emitted)[ty];
+    core.mem.slice_mut(&mut *emitted)[ty] = prev_flag | 1;
     match (*state).shape(ty) {
         Shape.Function(params, returns) => {
             try c_forward(w, input, tree, state, params, &mut *emitted);
@@ -291,7 +296,30 @@ fn c_forward(
         Shape.Reference(_, inner) => return c_forward(w, input, tree, state, inner, emitted),
         Shape.RawPtr(inner) => return c_forward(w, input, tree, state, inner, emitted),
         Shape.MemoryOwner(kind) => match kind {
-            MemoryOwner.OwnerStorage(inner) => return c_forward(w, input, tree, state, inner, emitted),
+            MemoryOwner.OwnerStorage(inner) => {
+                try c_forward_slot(w, input, tree, state, inner, emitted);
+                return w.ids("typedef zt_slot_@ zt@;\n", inner, ty, 0, 0);
+            },
+            MemoryOwner.OwnerArena(inner) => {
+                try c_forward_slot(w, input, tree, state, inner, emitted);
+                return w.ids("typedef struct zt@ zt@;\n", ty, ty, 0, 0);
+            },
+            MemoryOwner.OwnerRegion(inner) => {
+                try c_forward_slot(w, input, tree, state, inner, emitted);
+                return w.ids("typedef struct zt@ zt@;\n", ty, ty, 0, 0);
+            },
+            MemoryOwner.VacantSlot(inner) => {
+                try c_forward_slot(w, input, tree, state, inner, emitted);
+                return w.ids("typedef struct zt@ zt@;\n", ty, ty, 0, 0);
+            },
+            MemoryOwner.RegionOwner(inner) => {
+                try c_forward_slot(w, input, tree, state, inner, emitted);
+                return w.ids("typedef struct zt@ zt@;\n", ty, ty, 0, 0);
+            },
+            MemoryOwner.VectorStorage(inner) => {
+                try c_forward_slot(w, input, tree, state, inner, emitted);
+                return w.ids("typedef struct zt@ zt@;\n", ty, ty, 0, 0);
+            },
             MemoryOwner.SmallCString(_) => return w.ids("typedef struct zt@ zt@;\n", ty, ty, 0, 0),
             _ => return Result.Ok(),
         },
@@ -823,10 +851,11 @@ fn c_define_type(
     emitted: &mut Buffer,
     emitted_frames: &mut Buffer,
 ) -> Result<void, Problem> {
-    if core.mem.slice(&*emitted)[ty] != 1 {
+    if (core.mem.slice(&*emitted)[ty] & 3) != 1 {
         return Result.Ok();
     }
-    core.mem.slice_mut(&mut *emitted)[ty] = 2;
+    const prev_flag = core.mem.slice(&*emitted)[ty];
+    core.mem.slice_mut(&mut *emitted)[ty] = (prev_flag & 252) | 2;
     match (*state).shape(ty) {
         Shape.Function(params, returns) => {
             try c_define_type(w, input, tree, state, params, &mut *emitted, emitted_frames);
@@ -954,11 +983,26 @@ fn c_define_type(
             return w.ids(" *zeo_type_@;\n", ty, 0, 0, 0);
         },
         Shape.MemoryOwner(kind) => match kind {
-            MemoryOwner.OwnerStorage(inner) => {
-                try c_define_dependency(w, input, tree, state, inner, emitted, emitted_frames);
-                try w.put("typedef ");
-                try c_type(w, input, tree, state, inner);
-                return w.ids(" zt@;\n", ty, 0, 0, 0);
+            MemoryOwner.OwnerStorage(inner) => return c_define_slot(w, input, tree, state, inner, emitted, emitted_frames),
+            MemoryOwner.OwnerArena(inner) => {
+                try c_define_slot(w, input, tree, state, inner, emitted, emitted_frames);
+                return w.ids("struct zt@ { zt_slot_@ *data; uintptr_t capacity; };\n", ty, inner, 0, 0);
+            },
+            MemoryOwner.OwnerRegion(inner) => {
+                try c_define_slot(w, input, tree, state, inner, emitted, emitted_frames);
+                return w.ids("struct zt@ { zt_slot_@ *data; uintptr_t capacity; };\n", ty, inner, 0, 0);
+            },
+            MemoryOwner.VacantSlot(inner) => {
+                try c_define_slot(w, input, tree, state, inner, emitted, emitted_frames);
+                return w.ids("struct zt@ { zt_slot_@ *slot; };\n", ty, inner, 0, 0);
+            },
+            MemoryOwner.RegionOwner(inner) => {
+                try c_define_slot(w, input, tree, state, inner, emitted, emitted_frames);
+                return w.ids("struct zt@ { zt_slot_@ *slot; };\n", ty, inner, 0, 0);
+            },
+            MemoryOwner.VectorStorage(inner) => {
+                try c_define_slot(w, input, tree, state, inner, emitted, emitted_frames);
+                return w.ids("struct zt@ { zt_slot_@ *data; uintptr_t capacity; uintptr_t length; bool heap; };\n", ty, inner, 0, 0);
             },
             MemoryOwner.SmallCString(capacity) => {
                 return w.ids("struct zt@ { uint8_t *heap; uintptr_t length; uint8_t stack[@]; };\n", ty, capacity, 0, 0);
@@ -969,6 +1013,43 @@ fn c_define_type(
         Shape.Nominal(_, _) => return c_nominal_layout(w, input, tree, state, ty, emitted, emitted_frames),
         _ => return Result.Ok(),
     }
+}
+
+fn c_forward_slot(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    inner: usize,
+    emitted: &mut Buffer,
+) -> Result<void, Problem> {
+    try c_forward(w, input, tree, state, inner, &mut *emitted);
+    const flag = core.mem.slice(&*emitted)[inner];
+    if (flag & 8) == 0 {
+        core.mem.slice_mut(&mut *emitted)[inner] = flag | 8;
+        return w.ids("typedef struct zt_slot_@ zt_slot_@;\n", inner, inner, 0, 0);
+    }
+    return Result.Ok();
+}
+
+fn c_define_slot(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    inner: usize,
+    emitted: &mut Buffer,
+    emitted_frames: &mut Buffer,
+) -> Result<void, Problem> {
+    const flag = core.mem.slice(&*emitted)[inner];
+    if (flag & 4) != 0 {
+        return Result.Ok();
+    }
+    core.mem.slice_mut(&mut *emitted)[inner] = flag | 4;
+    try c_define_dependency(w, input, tree, state, inner, emitted, emitted_frames);
+    try w.ids("struct zt_slot_@ { bool used; union { unsigned char vacant; ", inner, 0, 0, 0);
+    try c_type(w, input, tree, state, inner);
+    return w.put(" value; } payload; };\n");
 }
 
 fn c_tuple_layout(

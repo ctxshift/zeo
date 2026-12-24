@@ -247,14 +247,39 @@ fn bootstrap_call(
         BootstrapIntrinsic.Heap => try state.intern(Shape.MemoryOwner(MemoryOwner.HeapAllocator)),
         BootstrapIntrinsic.ArenaInit => try array_allocator(s, tree, cx, node, head, first, MemoryOwner.Arena, state),
         BootstrapIntrinsic.ArenaBegin => {
-            const arena = try state.intern(Shape.MemoryOwner(MemoryOwner.Arena));
-            const reference = try state.intern(Shape.Reference(true, arena));
-            try expression(s, tree, cx, first, reference, state);
-            try state.intern(Shape.MemoryOwner(MemoryOwner.Region))
+            const first_ty = try expression(s, tree, cx, first, END, state);
+            const inner = match state.shape(first_ty) {
+                Shape.Reference(exclusive, target) if exclusive => target,
+                _ => return Result.Err(at_node(s, tree, head, ProblemKind.OwnerArenaBegin)),
+            };
+            const owner_elem = match state.shape(inner) {
+                Shape.MemoryOwner(kind) => match kind {
+                    MemoryOwner.OwnerArena(elem) => elem,
+                    _ => END,
+                },
+                _ => END,
+            };
+            if owner_elem != END {
+                try state.intern(Shape.MemoryOwner(MemoryOwner.OwnerRegion(owner_elem)))
+            } else {
+                const arena = try state.intern(Shape.MemoryOwner(MemoryOwner.Arena));
+                try require_expression_type(s, tree, first, &*state, inner, arena);
+                try state.intern(Shape.MemoryOwner(MemoryOwner.Region))
+            }
         },
         BootstrapIntrinsic.ArenaEnd => {
-            const arena = try state.intern(Shape.MemoryOwner(MemoryOwner.Arena));
-            try expression(s, tree, cx, first, arena, state);
+            const first_ty = try expression(s, tree, cx, first, END, state);
+            const valid = match state.shape(first_ty) {
+                Shape.MemoryOwner(kind) => match kind {
+                    MemoryOwner.Arena => true,
+                    MemoryOwner.OwnerArena(_) => true,
+                    _ => false,
+                },
+                _ => false,
+            };
+            if !valid {
+                return Result.Err(at_node(s, tree, head, ProblemKind.OwnerRegionEnd));
+            }
             VOID
         },
         BootstrapIntrinsic.RegionAllocate => {
@@ -269,14 +294,37 @@ fn bootstrap_call(
             try state.intern(Shape.Result(slice, error))
         },
         BootstrapIntrinsic.RegionReset => {
-            const region = try state.intern(Shape.MemoryOwner(MemoryOwner.Region));
-            const reference = try state.intern(Shape.Reference(true, region));
-            try expression(s, tree, cx, first, reference, state);
+            const first_ty = try expression(s, tree, cx, first, END, state);
+            const inner = match state.shape(first_ty) {
+                Shape.Reference(exclusive, target) if exclusive => target,
+                _ => return Result.Err(at_node(s, tree, head, ProblemKind.OwnerRegionReset)),
+            };
+            const is_owner_region = match state.shape(inner) {
+                Shape.MemoryOwner(kind) => match kind {
+                    MemoryOwner.OwnerRegion(_) => true,
+                    _ => false,
+                },
+                _ => false,
+            };
+            if !is_owner_region {
+                const region = try state.intern(Shape.MemoryOwner(MemoryOwner.Region));
+                try require_expression_type(s, tree, first, &*state, inner, region);
+            }
             VOID
         },
         BootstrapIntrinsic.RegionEnd => {
-            const region = try state.intern(Shape.MemoryOwner(MemoryOwner.Region));
-            try expression(s, tree, cx, first, region, state);
+            const first_ty = try expression(s, tree, cx, first, END, state);
+            const valid = match state.shape(first_ty) {
+                Shape.MemoryOwner(kind) => match kind {
+                    MemoryOwner.Region => true,
+                    MemoryOwner.OwnerRegion(_) => true,
+                    _ => false,
+                },
+                _ => false,
+            };
+            if !valid {
+                return Result.Err(at_node(s, tree, head, ProblemKind.OwnerRegionEnd));
+            }
             VOID
         },
         BootstrapIntrinsic.Fixed => try array_allocator(s, tree, cx, node, head, first, MemoryOwner.FixedAllocator, state),

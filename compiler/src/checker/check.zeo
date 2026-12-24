@@ -1843,12 +1843,12 @@ fn function_with(
                 return Result.Err(issue);
             },
         };
+        try check_flow(s, tree, node, body, returns, facts, END, state);
         if result == VOID && returns != VOID {
             var issue = at_node(s, tree, name_node(s, tree, node), ProblemKind.MissingReturn);
             issue.expected = returns;
             return Result.Err(issue);
         }
-        try check_flow(s, tree, node, body, returns, facts, END, state);
         if is_async_function(s, tree, node) {
             try record_async_fn(s, tree, node, returns, facts, state);
         }
@@ -2737,6 +2737,31 @@ fn render_type(
                     add(buffer, ">")
                 },
                 MemoryOwner.VectorStorage(element) => {
+                    try add(buffer, "<");
+                    try render_type(s, tree, state, element, form, buffer);
+                    add(buffer, ">")
+                },
+                MemoryOwner.OwnerStorage(element) => {
+                    try add(buffer, "<");
+                    try render_type(s, tree, state, element, form, buffer);
+                    add(buffer, ">")
+                },
+                MemoryOwner.OwnerArena(element) => {
+                    try add(buffer, "<");
+                    try render_type(s, tree, state, element, form, buffer);
+                    add(buffer, ">")
+                },
+                MemoryOwner.OwnerRegion(element) => {
+                    try add(buffer, "<");
+                    try render_type(s, tree, state, element, form, buffer);
+                    add(buffer, ">")
+                },
+                MemoryOwner.VacantSlot(element) => {
+                    try add(buffer, "<");
+                    try render_type(s, tree, state, element, form, buffer);
+                    add(buffer, ">")
+                },
+                MemoryOwner.RegionOwner(element) => {
                     try add(buffer, "<");
                     try render_type(s, tree, state, element, form, buffer);
                     add(buffer, ">")

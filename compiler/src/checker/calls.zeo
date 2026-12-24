@@ -939,6 +939,11 @@ fn contains_variable(state: &State, ty: usize, params: usize) -> bool {
         Shape.Array(element, _) => contains_variable(state, element, params),
         Shape.MemoryOwner(kind) => match kind {
             MemoryOwner.VectorStorage(element) => contains_variable(state, element, params),
+            MemoryOwner.OwnerStorage(element) => contains_variable(state, element, params),
+            MemoryOwner.OwnerArena(element) => contains_variable(state, element, params),
+            MemoryOwner.OwnerRegion(element) => contains_variable(state, element, params),
+            MemoryOwner.VacantSlot(element) => contains_variable(state, element, params),
+            MemoryOwner.RegionOwner(element) => contains_variable(state, element, params),
             _ => false,
         },
         _ => false,
@@ -967,6 +972,41 @@ fn bind_inferred(
             MemoryOwner.VectorStorage(element) => match shape {
                 Shape.MemoryOwner(actual_kind) => match actual_kind {
                     MemoryOwner.VectorStorage(actual_element) => try bind_inferred(s, tree, site, owner, element, actual_element, state),
+                    _ => return Result.Err(at_node(s, tree, site, ProblemKind.Mismatch)),
+                },
+                _ => return Result.Err(at_node(s, tree, site, ProblemKind.Mismatch)),
+            },
+            MemoryOwner.OwnerStorage(element) => match shape {
+                Shape.MemoryOwner(actual_kind) => match actual_kind {
+                    MemoryOwner.OwnerStorage(actual_element) => try bind_inferred(s, tree, site, owner, element, actual_element, state),
+                    _ => return Result.Err(at_node(s, tree, site, ProblemKind.Mismatch)),
+                },
+                _ => return Result.Err(at_node(s, tree, site, ProblemKind.Mismatch)),
+            },
+            MemoryOwner.OwnerArena(element) => match shape {
+                Shape.MemoryOwner(actual_kind) => match actual_kind {
+                    MemoryOwner.OwnerArena(actual_element) => try bind_inferred(s, tree, site, owner, element, actual_element, state),
+                    _ => return Result.Err(at_node(s, tree, site, ProblemKind.Mismatch)),
+                },
+                _ => return Result.Err(at_node(s, tree, site, ProblemKind.Mismatch)),
+            },
+            MemoryOwner.OwnerRegion(element) => match shape {
+                Shape.MemoryOwner(actual_kind) => match actual_kind {
+                    MemoryOwner.OwnerRegion(actual_element) => try bind_inferred(s, tree, site, owner, element, actual_element, state),
+                    _ => return Result.Err(at_node(s, tree, site, ProblemKind.Mismatch)),
+                },
+                _ => return Result.Err(at_node(s, tree, site, ProblemKind.Mismatch)),
+            },
+            MemoryOwner.VacantSlot(element) => match shape {
+                Shape.MemoryOwner(actual_kind) => match actual_kind {
+                    MemoryOwner.VacantSlot(actual_element) => try bind_inferred(s, tree, site, owner, element, actual_element, state),
+                    _ => return Result.Err(at_node(s, tree, site, ProblemKind.Mismatch)),
+                },
+                _ => return Result.Err(at_node(s, tree, site, ProblemKind.Mismatch)),
+            },
+            MemoryOwner.RegionOwner(element) => match shape {
+                Shape.MemoryOwner(actual_kind) => match actual_kind {
+                    MemoryOwner.RegionOwner(actual_element) => try bind_inferred(s, tree, site, owner, element, actual_element, state),
                     _ => return Result.Err(at_node(s, tree, site, ProblemKind.Mismatch)),
                 },
                 _ => return Result.Err(at_node(s, tree, site, ProblemKind.Mismatch)),

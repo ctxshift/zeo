@@ -259,8 +259,11 @@ fn flow_written_lifetime(
         } else {}
         child = next_child(s, tree, arguments, child);
     }
-    if common == WrittenLifetime.Absent && kind == parser.Kind.TypeApplied && same(node_text(s, tree, first), "SmallCString") {
-        return Result.Ok(WrittenLifetime.Elided);
+    if common == WrittenLifetime.Absent && kind == parser.Kind.TypeApplied {
+        const applied_name = node_text(s, tree, first);
+        if same(applied_name, "SmallCString") || same(applied_name, "OwnerArena") || same(applied_name, "OwnerRegion") || same(applied_name, "VacantSlot") || same(applied_name, "RegionOwner") {
+            return Result.Ok(WrittenLifetime.Elided);
+        } else {}
     } else {}
     return Result.Ok(common);
 }

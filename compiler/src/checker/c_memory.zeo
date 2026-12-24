@@ -87,13 +87,29 @@ fn c_intrinsic(
         BootstrapIntrinsic.MapCapacity => return c_hash_map(w, input, tree, state, node, op, args, a),
         BootstrapIntrinsic.MapEnd => return c_hash_map(w, input, tree, state, node, op, args, a),
         BootstrapIntrinsic.EndHeap => return Result.Ok(CExpression.Void),
-        BootstrapIntrinsic.ArenaEnd => return Result.Ok(CExpression.Void),
+        BootstrapIntrinsic.ArenaEnd => {
+            const first_arg = try c_node(input, tree, state, c_optional(args.first));
+            if c_is_owner_region(state, first_arg.ty) {
+                try w.ids("for (uintptr_t zeo_slot = 0; zeo_slot < zv@.capacity; ++zeo_slot) { zv@.data[zeo_slot].used = false; zv@.data[zeo_slot].payload.vacant = 0; }\n", a, a, a, 0);
+            }
+            return Result.Ok(CExpression.Void);
+        },
         BootstrapIntrinsic.RegionEnd => {
-            try w.ids("zv@.arena->offset = 0;\n", a, 0, 0, 0);
+            const first_arg = try c_node(input, tree, state, c_optional(args.first));
+            if c_is_owner_region(state, first_arg.ty) {
+                try w.ids("for (uintptr_t zeo_slot = 0; zeo_slot < zv@.capacity; ++zeo_slot) { zv@.data[zeo_slot].used = false; zv@.data[zeo_slot].payload.vacant = 0; }\n", a, a, a, 0);
+            } else {
+                try w.ids("zv@.arena->offset = 0;\n", a, 0, 0, 0);
+            }
             return Result.Ok(CExpression.Void);
         },
         BootstrapIntrinsic.RegionReset => {
-            try w.ids("zv@->arena->offset = 0;\n", a, 0, 0, 0);
+            const first_arg = try c_node(input, tree, state, c_optional(args.first));
+            if c_is_owner_region(state, first_arg.ty) {
+                try w.ids("for (uintptr_t zeo_slot = 0; zeo_slot < zv@->capacity; ++zeo_slot) { zv@->data[zeo_slot].used = false; zv@->data[zeo_slot].payload.vacant = 0; }\n", a, a, a, 0);
+            } else {
+                try w.ids("zv@->arena->offset = 0;\n", a, 0, 0, 0);
+            }
             return Result.Ok(CExpression.Void);
         },
         BootstrapIntrinsic.RegionAllocate => {
@@ -103,6 +119,12 @@ fn c_intrinsic(
             return Result.Ok(CExpression.Value(result));
         },
         BootstrapIntrinsic.ArenaBegin => {
+            const first_arg = try c_node(input, tree, state, c_optional(args.first));
+            if c_is_owner_region(state, first_arg.ty) {
+                const result = try c_temp(w, input, tree, state, node.ty);
+                try w.ids(" = {zv@->data, zv@->capacity};\n", a, a, 0, 0);
+                return Result.Ok(CExpression.Value(result));
+            }
             try w.ids("zv@->offset = 0;\n", a, 0, 0, 0);
             const result = try c_temp(w, input, tree, state, node.ty);
             try w.ids(" = {zv@};\n", a, 0, 0, 0);
@@ -683,6 +705,81 @@ fn c_raw(
     return Result.Ok(CExpression.Value(result));
 }
 
+fn c_is_owner_region(state: &State, ty: usize) -> bool {
+    const inner = match (*state).shape(ty) {
+        Shape.Reference(_, target) => target,
+        _ => ty,
+    };
+    return match (*state).shape(inner) {
+        Shape.MemoryOwner(kind) => match kind {
+            MemoryOwner.OwnerArena(_) => true,
+            MemoryOwner.OwnerRegion(_) => true,
+            _ => false,
+        },
+        _ => false,
+    };
+}
+
+fn c_owner_region(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    node: CheckedNode,
+    op: VectorOperation,
+    args: CheckedSequence,
+    a: usize,
+    b: usize,
+) -> Result<CExpression, Problem> {
+    if op == VectorOperation.OwnerArena {
+        const first_arg = try c_node(input, tree, state, c_optional(args.first));
+        const count: usize = match (*state).shape(first_arg.ty) {
+            Shape.Reference(_, arr) => match (*state).shape(arr) {
+                Shape.Array(_, n) => n,
+                _ => return Result.Err(checked_invariant()),
+            },
+            _ => return Result.Err(checked_invariant()),
+        };
+        const result = try c_temp(w, input, tree, state, node.ty);
+        if count == 0 {
+            try w.put(" = {NULL, 0};\n");
+        } else {
+            try w.ids(" = {zv@->items, @};\n", a, count, 0, 0);
+        }
+        return Result.Ok(CExpression.Value(result));
+    }
+    if op == VectorOperation.OwnerReserve {
+        const result = try c_zero(w, input, tree, state, node.ty);
+        try w.ids("zv@.tag = 1; zv@.payload.v1.f0.tag = 0;\n", result, result, 0, 0);
+        try w.ids("for (uintptr_t zeo_slot = 0; zeo_slot < zv@->capacity; ++zeo_slot) { ", a, 0, 0, 0);
+        try w.ids("if (!zv@->data[zeo_slot].used) { zv@->data[zeo_slot].used = true; ", a, a, 0, 0);
+        try w.ids("zv@.tag = 0; zv@.payload.v0.f0.slot = &zv@->data[zeo_slot]; break; } }\n", result, result, a, 0);
+        return Result.Ok(CExpression.Value(result));
+    }
+    if op == VectorOperation.OwnerPlace {
+        try w.ids("zv@.slot->payload.value = zv@;\n", a, b, 0, 0);
+        const result = try c_temp(w, input, tree, state, node.ty);
+        try w.ids(" = {zv@.slot};\n", a, 0, 0, 0);
+        return Result.Ok(CExpression.Value(result));
+    }
+    if op == VectorOperation.OwnerBorrow {
+        const result = try c_temp(w, input, tree, state, node.ty);
+        try w.ids(" = &zv@->slot->payload.value;\n", a, 0, 0, 0);
+        return Result.Ok(CExpression.Value(result));
+    }
+    if op == VectorOperation.OwnerTake {
+        const result = try c_temp(w, input, tree, state, node.ty);
+        try w.ids(" = zv@.slot->payload.value;\n", a, 0, 0, 0);
+        try w.ids("zv@.slot->used = false; zv@.slot->payload.vacant = 0;\n", a, a, 0, 0);
+        return Result.Ok(CExpression.Value(result));
+    }
+    if op == VectorOperation.OwnerCancel {
+        try w.ids("zv@.slot->used = false; zv@.slot->payload.vacant = 0;\n", a, a, 0, 0);
+        return Result.Ok(CExpression.Void);
+    }
+    return Result.Err(checked_invariant());
+}
+
 fn c_vector(
     w: &mut CWriter,
     input: CheckInput,
@@ -699,6 +796,14 @@ fn c_vector(
     };
     const a = operands.1;
     const b = a + 1;
+    if op == VectorOperation.OwnerArena
+        || op == VectorOperation.OwnerReserve
+        || op == VectorOperation.OwnerPlace
+        || op == VectorOperation.OwnerBorrow
+        || op == VectorOperation.OwnerTake
+        || op == VectorOperation.OwnerCancel {
+        return c_owner_region(w, input, tree, state, node, op, args, a, b);
+    }
     match op {
         VectorOperation.RegionStorage => {
             const result = try c_zero(w, input, tree, state, node.ty);
@@ -717,14 +822,12 @@ fn c_vector(
             if count == 0 {
                 try w.put(" = {NULL, 0, 0, false};\n");
             } else {
-                try w.ids(" = {(uint8_t *)(void *)zv@->items, @, 0, false};\n", a, count, 0, 0);
+                try w.ids(" = {zv@->items, @, 0, false};\n", a, count, 0, 0);
             }
             return Result.Ok(CExpression.Value(result));
         },
         VectorOperation.CopyToRaw => {
-            try w.ids("if (zv@->length) memcpy(zv@, zv@->data, zv@->length * sizeof(", a, b, a, a);
-            try c_type(w, input, tree, state, element);
-            try w.put("));\n");
+            try w.ids("for (uintptr_t zeo_i = 0; zeo_i < zv@->length; ++zeo_i) { zv@[zeo_i] = zv@->data[zeo_i].payload.value; }\n", a, b, a, 0);
             return Result.Ok(CExpression.Void);
         },
         VectorOperation.End => {
@@ -740,6 +843,7 @@ fn c_vector(
             return Result.Ok(CExpression.Void);
         },
         VectorOperation.Clear => {
+            try w.ids("for (uintptr_t zeo_i = 0; zeo_i < zv@->length; ++zeo_i) { zv@->data[zeo_i].used = false; zv@->data[zeo_i].payload.vacant = 0; }\n", a, a, a, 0);
             try w.ids("zv@->length = 0;\n", a, 0, 0, 0);
             return Result.Ok(CExpression.Void);
         },
@@ -760,29 +864,40 @@ fn c_vector(
     }
     const result = try c_zero(w, input, tree, state, node.ty);
     match op {
-        VectorOperation.Heap => try w.ids(
-            "zv@.tag = !zdev_vector_init(&zv@.payload.v0.f0, zv@, sizeof(",
-            result,
-            result,
-            b,
-            0,
-        ),
-        VectorOperation.Grow => try w.ids("zv@.tag = !zdev_vector_grow(zv@, zv@, sizeof(", result, a, b, 0),
-        VectorOperation.Push => try w.ids("if (!zdev_vector_push(zv@, &zv@, sizeof(", a, b, 0, 0),
-        VectorOperation.Pop => try w.ids(
-            "zv@.tag = zdev_vector_pop(zv@, &zv@.payload.v1.f0, sizeof(",
-            result,
-            a,
-            result,
-            0,
-        ),
+        VectorOperation.Heap => {
+            const data = w.fresh();
+            try w.ids("zt_slot_@ *zd@ = NULL;\n", element, data, 0, 0);
+            try w.ids("if (zv@ <= SIZE_MAX / sizeof(zt_slot_@)) ", b, element, 0, 0);
+            try w.ids("zd@ = calloc(zv@ == 0 ? 1 : zv@, sizeof(zt_slot_@));\n", data, b, b, element);
+            try w.ids("if (zd@ == NULL) { zv@.tag = 1; zv@.payload.v1.f0.tag = 0; } ", data, result, result, 0);
+            try w.ids("else { zv@.tag = 0; zv@.payload.v0.f0.data = zd@; ", result, result, data, 0);
+            try w.ids("zv@.payload.v0.f0.capacity = zv@; zv@.payload.v0.f0.length = 0; ", result, b, result, 0);
+            try w.ids("zv@.payload.v0.f0.heap = true; }\n", result, 0, 0, 0);
+        },
+        VectorOperation.Grow => {
+            const data = w.fresh();
+            try w.ids("zv@.tag = 0;\n", result, 0, 0, 0);
+            try w.ids("if (zv@ > zv@->capacity) { ", b, a, 0, 0);
+            try w.ids("if (!zv@->heap || zv@ > SIZE_MAX / sizeof(*zv@->data)) ", a, b, a, 0);
+            try w.ids("{ zv@.tag = 1; } else { ", result, 0, 0, 0);
+            try w.ids("void *zd@ = realloc(zv@->data, zv@ * sizeof(*zv@->data)); ", data, a, b, a);
+            try w.ids("if (zd@ == NULL) { zv@.tag = 1; } else { zv@->data = zd@; ", data, result, a, data);
+            try w.ids("for (uintptr_t zeo_i = zv@->capacity; zeo_i < zv@; ++zeo_i) { zv@->data[zeo_i].used = false; zv@->data[zeo_i].payload.vacant = 0; } ", a, b, a, a);
+            try w.ids("zv@->capacity = zv@; } } }\n", a, b, 0, 0);
+            try w.ids("if (zv@.tag == 1) zv@.payload.v1.f0.tag = 0;\n", result, result, 0, 0);
+        },
+        VectorOperation.Push => {
+            try w.ids("if (zv@->length == zv@->capacity) { zv@.tag = 1; ", a, a, result, 0);
+            try w.ids("zv@.payload.v1.f0 = zv@; } ", result, b, 0, 0);
+            try w.ids("else { zv@.tag = 0; zv@->data[zv@->length].payload.value = zv@; ", result, a, a, b);
+            try w.ids("zv@->data[zv@->length].used = true; ++zv@->length; }\n", a, a, a, 0);
+        },
+        VectorOperation.Pop => {
+            try w.ids("if (zv@->length == 0) { zv@.tag = 0; } else { --zv@->length; zv@.tag = 1; ", a, result, a, result);
+            try w.ids("zv@.payload.v1.f0 = zv@->data[zv@->length].payload.value; ", result, a, a, 0);
+            try w.ids("zv@->data[zv@->length].used = false; zv@->data[zv@->length].payload.vacant = 0; }\n", a, a, a, a);
+        },
         _ => return Result.Err(checked_invariant()),
-    }
-    try c_type(w, input, tree, state, element);
-    if op == VectorOperation.Push {
-        try w.ids("))) { zv@.tag = 1; zv@.payload.v1.f0 = zv@; }\n", result, result, b, 0);
-    } else {
-        try w.put("));\n");
     }
     return Result.Ok(CExpression.Value(result));
 }
@@ -807,11 +922,7 @@ fn c_vector_get(
     try c_site(w, input, tree, state, node);
     try w.put(");\n");
     const result = try c_temp(w, input, tree, state, node.ty);
-    try w.put(" = (");
-    try c_type(w, input, tree, state, node.ty);
-    try w.ids(")(void *)(zv@->data + zv@ * sizeof(", a, b, 0, 0);
-    try c_type(w, input, tree, state, element);
-    try w.put("));\n");
+    try w.ids(" = &zv@->data[zv@].payload.value;\n", a, b, 0, 0);
     return Result.Ok(result);
 }
 
