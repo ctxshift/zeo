@@ -366,8 +366,10 @@ fn lower_call(
         Option.Some(target) => target == call.target,
         Option.None => false,
     };
+    const string_helper = node_kind(s, tree, head) == parser.Kind.Member &&
+        core.bytes.starts_with(core.text.bytes(node_text(s, tree, name_node(s, tree, call.target))), core.text.bytes(CPP_STRING_FUNCTION_PREFIX));
     const method = method_container(s, tree, call.target) != call.target;
-    if !method && !direct && node_kind(s, tree, head) != parser.Kind.Name && node_kind(s, tree, head) != parser.Kind.Specialize {
+    if !method && !direct && !string_helper && node_kind(s, tree, head) != parser.Kind.Name && node_kind(s, tree, head) != parser.Kind.Specialize {
         return Result.Err(at_node(s, tree, node, ProblemKind.LoweringUnsupported));
     }
     const args = match checked_row(&*state, cx.rows, node, RowKind.Instantiation) {

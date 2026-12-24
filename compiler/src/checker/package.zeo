@@ -177,7 +177,7 @@ fn populate_program_syntax(
             tests: file.selects(parser.Kind.Test),
             laws: file.selects(parser.Kind.Law),
         };
-        if try cpp_exception_declarations(file.text, &syntax, &mut *input) {
+        if try cpp_exception_declarations(file.text, &syntax, index, &mut *input) {
             const text = try strings.view(&*input).map_err(package_text_storage);
             const expanded = try parser.parse(fragment(text, start, length(text)), heap).map_err(package_syntax_storage);
             defer parser.release(move expanded);

@@ -278,6 +278,15 @@ fn project_member(
                 element
             },
             Shape.Nominal(owner, args) => {
+                match cpp_class_for_type(&*state, base_type(&*state, ty)) {
+                    Option.Some(class) if class.owned && same(name, "raw") => {
+                        if class.native_id != 0 || !same_file(tree, node, class.declaration) || tree.node(node).span.start < tree.node(class.declaration).span.end {
+                            const issue = projection_problem(s, tree, node, ProblemKind.HiddenField);
+                            return Result.Err(related(issue, tree, cpp_class_name_node(s, tree, class.selection), RelatedLabel.PrivateField));
+                        }
+                    },
+                    _ => {},
+                }
                 match header_record_of(base_type(&*state, ty), &*state) {
                     Option.Some(record) => {
                         const field = match try header_record_field(record, name, &*state) {
@@ -543,6 +552,14 @@ fn record(
         ));
     }
     try validate_nominal(s, tree, owner, written, head, args, state);
+    const result = try state.intern(Shape.Nominal(owner, args));
+    match cpp_class_for_type(&*state, result) {
+        Option.Some(class) if class.owned => {
+            const issue = at_node(s, tree, head, ProblemKind.HiddenField);
+            return Result.Err(related(issue, tree, cpp_class_name_node(s, tree, class.selection), RelatedLabel.PrivateField));
+        },
+        _ => {},
+    }
     var initializer = next_child(s, tree, node, written);
     while initializer != node {
         const name = name_node(s, tree, initializer);
@@ -564,7 +581,6 @@ fn record(
     if child_count(s, tree, node, next_child(s, tree, node, written)) != child_count(s, tree, fields, first_child(s, tree, fields)) {
         return Result.Err(at_node(s, tree, head, ProblemKind.MissingFields));
     }
-    const result = try state.intern(Shape.Nominal(owner, args));
     try state.row(RowKind.Call, node, target, result);
     return Result.Ok(result);
 }

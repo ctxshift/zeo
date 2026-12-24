@@ -90,6 +90,33 @@ pub fn inspect_editor_single(
     inputs: ComptimeInputs,
     output: &mut strings.StringBuilder,
 ) -> Result<bool, Problem> {
+    if tree.problem_count() == 0 {
+        var expanded = match strings.heap(heap, 0) {
+            Result.Ok(value) => move value,
+            Result.Err(issue) => { release_inputs(move inputs); return Result.Err(storage(issue)); },
+        };
+        defer strings.release(move expanded);
+        const support = match cpp_loose_exception_source(input.text(), tree, &mut expanded) {
+            Result.Ok(value) => value,
+            Result.Err(issue) => { release_inputs(move inputs); return Result.Err(issue); },
+        };
+        if support {
+            const text = match strings.view(&expanded) {
+                Result.Ok(value) => value,
+                Result.Err(issue) => { release_inputs(move inputs); return Result.Err(package_text_storage(issue)); },
+            };
+            const syntax = match parser.parse(text, heap) {
+                Result.Ok(value) => move value,
+                Result.Err(issue) => { release_inputs(move inputs); return Result.Err(package_syntax_storage(issue)); },
+            };
+            defer parser.release(move syntax);
+            const view = source.from_text(source.SourceId.new(input.path()), text);
+            return inspect_checked(
+                CheckInput { view, program: Option.None(), output: Option.None(), analysis: true, selected_tests: Option.None() },
+                &syntax, heap, target, limits, move inputs, query, query.byte, output,
+            );
+        }
+    }
     return inspect_checked(
         CheckInput { view: input, program: Option.None(), output: Option.None(), analysis: true, selected_tests: Option.None() },
         tree, heap, target, limits, move inputs, query, query.byte, output,
@@ -184,7 +211,9 @@ fn answer_header_query(
     if try answer_header_record_query(s, tree, st, kind, byte, heap, output) {
         return Result.Ok(true);
     }
+    if try answer_cpp_class_query(s, tree, st, kind, byte, heap, output) { return Result.Ok(true); }
     var matched_binding = vectors.len::<HeaderBinding>(&(*st).headers.functions);
+    var written_name: Text = "";
     for idx in 0..vectors.len::<HeaderBinding>(&(*st).headers.functions) {
         const binding = *vectors.get::<HeaderBinding>(&(*st).headers.functions, idx);
         if span_contains(tree.node(binding.selection).span, byte) {
@@ -218,13 +247,14 @@ fn answer_header_query(
                     if matched_binding == vectors.len::<HeaderBinding>(&(*st).headers.functions) || width < best_width {
                         matched_binding = idx;
                         best_width = width;
+                        written_name = if node_kind(s, tree, head) == parser.Kind.Member { node_text(s, tree, head - 1) } else { node_text(s, tree, head) };
                     } else {}
                 } else {}
             }
         }
     } else {}
     if matched_binding == vectors.len::<HeaderBinding>(&(*st).headers.functions) {
-        return Result.Ok(false);
+        return answer_cpp_string_call_query(s, tree, st, kind, byte, heap, output);
     } else {}
     const binding = *vectors.get::<HeaderBinding>(&(*st).headers.functions, matched_binding);
     if kind == EditorQueryKind.Definition {
@@ -239,7 +269,7 @@ fn answer_header_query(
     } else {}
     var sig = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move sig);
-    try write_header_function_detail(s, tree, st, binding, &mut sig);
+    try write_header_function_detail_as(s, tree, st, binding, written_name, &mut sig);
     const text = try strings.view(&sig).map_err(package_text_storage);
     if kind == EditorQueryKind.Signature {
         try add(output, text);
@@ -247,6 +277,66 @@ fn answer_header_query(
         try write_hover(text, output);
     }
     return Result.Ok(true);
+}
+
+fn answer_cpp_string_call_query(s: Text, tree: &parser.Tree, st: &State, kind: EditorQueryKind, byte: usize, heap: &HeapAllocator,
+    output: &mut strings.StringBuilder) -> Result<bool, Problem> {
+    if kind != EditorQueryKind.Definition && kind != EditorQueryKind.Hover { return Result.Ok(false); }
+    for index in 0..vectors.len::<Row>(&(*st).rows) {
+        const row = *vectors.get::<Row>(&(*st).rows, index);
+        if row.kind != RowKind.Call || node_kind(s, tree, row.node) != parser.Kind.Call { continue; }
+        const head = ungroup(s, tree, first_child(s, tree, row.node));
+        if node_kind(s, tree, head) != parser.Kind.Member || !span_contains(tree.node(head - 1).span, byte) { continue; }
+        const signature = match checked_row(st, 0, row.node, RowKind.Signature) {
+            Option.Some(item) => item.ty,
+            Option.None => continue,
+        };
+        const receiver = match (*st).shape(signature) {
+            Shape.Function(parameters, _) => match (*st).shape(parameters) { Shape.Pair(item, _) => item, _ => continue },
+            _ => continue,
+        };
+        const owner = match cpp_class_for_type(st, base_type(st, receiver)) {
+            Option.Some(class) if class.native_id == 0 => class,
+            _ => continue,
+        };
+        const name = node_text(s, tree, head - 1);
+        const detail = if same(name, "len") || same(name, "CppString_len") { "fn len(value: &CppString) -> usize" }
+            else if same(name, "bytes") || same(name, "CppString_bytes") { "fn bytes(value: &CppString) -> Slice" }
+            else { continue; };
+        if kind == EditorQueryKind.Definition {
+            const origin = owner.origin;
+            try write_header_definition(heap, try header_text(&(*st).headers, origin.file), origin.line, origin.column, origin.offset, 1, output);
+        } else { try write_hover(detail, output); }
+        return Result.Ok(true);
+    }
+    return Result.Ok(false);
+}
+
+fn answer_cpp_class_query(s: Text, tree: &parser.Tree, st: &State, kind: EditorQueryKind, byte: usize, heap: &HeapAllocator,
+    output: &mut strings.StringBuilder) -> Result<bool, Problem> {
+    if kind != EditorQueryKind.Hover && kind != EditorQueryKind.Definition { return Result.Ok(false); }
+    const headers = &(*st).headers;
+    for index in 0..vectors.len::<CppClass>(&headers.classes) {
+        const owner = *vectors.get::<CppClass>(&headers.classes, index);
+        if owner.native_id == 0 { continue; }
+        const original = first_child(s, tree, owner.selection);
+        const alias = cpp_class_name_node(s, tree, owner.selection);
+        if !span_contains(tree.node(original).span, byte) && !span_contains(tree.node(alias).span, byte) { continue; }
+        const name = try header_text(headers, owner.name);
+        if kind == EditorQueryKind.Definition {
+            const path = try header_text(headers, owner.origin.file);
+            const symbol = try header_text(headers, owner.symbol);
+            try write_header_definition(heap, path, owner.origin.line, owner.origin.column, owner.origin.offset, length(header_tail(symbol)), output);
+        } else {
+            var detail = try strings.heap(heap, 0).map_err(storage);
+            defer strings.release(move detail);
+            try add(&mut detail, "struct ");
+            try add(&mut detail, name);
+            try write_hover(try strings.view(&detail).map_err(package_text_storage), output);
+        }
+        return Result.Ok(true);
+    }
+    return Result.Ok(false);
 }
 
 fn answer_header_catch_query(
@@ -278,7 +368,14 @@ fn answer_header_catch_query(
 }
 
 fn write_header_function_detail(s: Text, tree: &parser.Tree, st: &State, binding: HeaderBinding, sig: &mut strings.StringBuilder) -> Result<void, Problem> {
-    const bname = try header_binding_name(s, tree, &(*st).headers, binding);
+    return write_header_function_detail_as(s, tree, st, binding, "", sig);
+}
+
+fn write_header_function_detail_as(s: Text, tree: &parser.Tree, st: &State, binding: HeaderBinding, written_name: Text, sig: &mut strings.StringBuilder) -> Result<void, Problem> {
+    const bname = if length(written_name) != 0 { written_name } else { match binding.member {
+        Option.Some(member) => try header_text(&(*st).headers, member.name),
+        Option.None => try header_binding_name(s, tree, &(*st).headers, binding),
+    } };
     try add(sig, "fn ");
     try add(sig, bname);
     try add(sig, "(");
@@ -301,6 +398,29 @@ fn write_header_function_detail(s: Text, tree: &parser.Tree, st: &State, binding
 fn render_header_editor_type(s: Text, tree: &parser.Tree, state: &State, ty: usize, output: &mut strings.StringBuilder) -> Result<void, Problem> {
     const callback = match state.shape(ty) {
         Shape.Function(parameters, result) => (parameters, result),
+        Shape.Reference(mutable, inner) => {
+            try add(output, if mutable { "&mut " } else { "&" });
+            return render_header_editor_type(s, tree, state, inner, output);
+        },
+        Shape.Result(value, failure) => {
+            try add(output, "Result<");
+            try render_header_editor_type(s, tree, state, value, output);
+            try add(output, ", ");
+            try render_header_editor_type(s, tree, state, failure, output);
+            return add(output, ">");
+        },
+        Shape.Nominal(owner, _) => {
+            match cpp_class_for_type(state, ty) {
+                Option.Some(class) => return add(output, try header_text(&(*state).headers, class.name)),
+                Option.None => {},
+            }
+            const name = node_text(s, tree, name_node(s, tree, owner));
+            if core.bytes.starts_with(core.text.bytes(name), core.text.bytes(CPP_ERROR_PREFIX)) { return add(output, "CppError"); }
+            if core.bytes.starts_with(core.text.bytes(name), core.text.bytes(CPP_CLASS_PREFIX)) && core.bytes.ends_with(core.text.bytes(name), b"_CppStringView") {
+                return add(output, "CppStringView");
+            }
+            return render_type(s, tree, state, ty, TypeText.Diagnostic, output);
+        },
         _ => return render_type(s, tree, state, ty, TypeText.Diagnostic, output),
     };
     try add(output, "Callback<");
@@ -1302,6 +1422,33 @@ pub fn inspect_editor_completion_single(
     inputs: ComptimeInputs,
     output: &mut strings.StringBuilder,
 ) -> Result<bool, Problem> {
+    if tree.problem_count() == 0 {
+        var expanded = match strings.heap(heap, 0) {
+            Result.Ok(value) => move value,
+            Result.Err(issue) => { release_inputs(move inputs); return Result.Err(storage(issue)); },
+        };
+        defer strings.release(move expanded);
+        const support = match cpp_loose_exception_source(input.text(), tree, &mut expanded) {
+            Result.Ok(value) => value,
+            Result.Err(issue) => { release_inputs(move inputs); return Result.Err(issue); },
+        };
+        if support {
+            const text = match strings.view(&expanded) {
+                Result.Ok(value) => value,
+                Result.Err(issue) => { release_inputs(move inputs); return Result.Err(package_text_storage(issue)); },
+            };
+            const syntax = match parser.parse(text, heap) {
+                Result.Ok(value) => move value,
+                Result.Err(issue) => { release_inputs(move inputs); return Result.Err(package_syntax_storage(issue)); },
+            };
+            defer parser.release(move syntax);
+            const view = source.from_text(source.SourceId.new(input.path()), text);
+            return inspect_completion_checked(
+                CheckInput { view, program: Option.None(), output: Option.None(), analysis: true, selected_tests: Option.None() },
+                &syntax, heap, target, limits, move inputs, byte, prefix, range_json, output,
+            );
+        }
+    }
     return inspect_completion_checked(
         CheckInput { view: input, program: Option.None(), output: Option.None(), analysis: true, selected_tests: Option.None() },
         tree, heap, target, limits, move inputs, byte, prefix, range_json, output,
@@ -1726,6 +1873,11 @@ fn maybe_complete_member(
             if !same_file(tree, imp.alias, node) || !same(node_text(s, tree, imp.alias), recv_text) { continue; }
             for idx in imp.first..imp.end {
                 try push_completion(state, CompletionEntryKind.HeaderFunc, idx, 0, END, END);
+                const binding = *vectors.get::<HeaderBinding>(&(*state).headers.functions, idx);
+                match binding.member {
+                    Option.Some(_) => try push_completion(state, CompletionEntryKind.HeaderFunc, idx, 1, END, END),
+                    Option.None => {},
+                }
                 added_header = true;
             }
             for idx in 0..vectors.len::<HeaderConstant>(&(*state).headers.constants) {
@@ -2003,9 +2155,17 @@ fn write_completion_results(
             },
             CompletionEntryKind.HeaderFunc => {
                 const binding = *vectors.get::<HeaderBinding>(&(*st).headers.functions, item.node);
-                const bname = try header_binding_name(s, tree, &(*st).headers, binding);
+                const short = if item.owner == 1 { match binding.member {
+                    Option.Some(member) => match member.operation {
+                        CppOperation.Constructor => try header_text(&(*st).headers, member.owner.name),
+                        CppOperation.Release => "destroy",
+                        _ => try header_text(&(*st).headers, member.name),
+                    },
+                    Option.None => "",
+                } } else { "" };
+                const bname = if length(short) != 0 { short } else { try header_binding_name(s, tree, &(*st).headers, binding) };
                 try add(&mut label_buf, bname);
-                try write_header_function_detail(s, tree, st, binding, &mut detail_buf);
+                try write_header_function_detail_as(s, tree, st, binding, bname, &mut detail_buf);
                 wire_kind = 3;
             },
             CompletionEntryKind.HeaderConst => {

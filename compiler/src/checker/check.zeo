@@ -3115,6 +3115,10 @@ fn render_type(
         Option.Some(record) => return add(buffer, try header_text(&(*state).headers, record.name)),
         Option.None => {},
     }
+    match cpp_class_for_type(state, ty) {
+        Option.Some(owner) if form == TypeText.Diagnostic => return add(buffer, try header_text(&(*state).headers, owner.name)),
+        _ => {},
+    }
     return match state.shape(ty) {
         Shape.Void => add(buffer, "void"),
         Shape.Never => add(buffer, "never"),

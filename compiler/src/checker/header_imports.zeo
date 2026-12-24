@@ -80,6 +80,13 @@ extern C fn zdev_foreign_param_name(
 
 extern C fn zdev_foreign_arity(header: RawPointer) -> usize;
 extern C fn zdev_foreign_uses_defaults(header: RawPointer) -> u32;
+extern C fn zdev_foreign_cpp_class(header: RawPointer, name: RawPointer, size: usize, owned: u32, infer_name: u32, id: RawPointer) -> u32;
+extern C fn zdev_foreign_cpp_member(header: RawPointer, id: usize, name: RawPointer, size: usize, signature: RawPointer, signature_len: usize, require_const: u32) -> u32;
+extern C fn zdev_foreign_cpp_setter(header: RawPointer) -> u32;
+extern C fn zdev_foreign_cpp_flags(header: RawPointer) -> u32;
+extern C fn zdev_foreign_cpp_validate_owner(header: RawPointer, name: RawPointer, length: usize, default_constructor: u32) -> u32;
+extern C fn zdev_foreign_slot_class(header: RawPointer, slot: usize) -> usize;
+extern C fn zdev_foreign_reference_is_const(header: RawPointer, slot: usize) -> u32;
 extern C fn zdev_foreign_may_throw(header: RawPointer) -> u32;
 
 extern C fn zdev_foreign_type(header: RawPointer, slot: usize) -> u32;
@@ -118,6 +125,10 @@ const HEADER_OK: u32 = 1;
 const HEADER_CALLBACK: u32 = 16;
 
 const HEADER_TEXT: u32 = 17;
+const HEADER_CPP_HANDLE: u32 = 20;
+const HEADER_CPP_VIEW: u32 = 21;
+const HEADER_CPP_STRING: u32 = 22;
+const HEADER_CPP_STRING_ARG: u32 = 23;
 
 const HEADER_RECORD: u32 = 18;
 const HEADER_ARRAY: u32 = 19;
@@ -167,6 +178,7 @@ struct HeaderBinding {
     parameters: usize,
     throws: bool,
     uses_defaults: bool,
+    member: Option<CppMember>,
 }
 
 struct HeaderType {
@@ -174,6 +186,10 @@ struct HeaderType {
     spelling: HeaderText,
     param_name: HeaderText,
     reference: bool,
+    handle: bool,
+    string_view: bool,
+    owned_string: bool,
+    string_argument: bool,
 }
 
 struct HeaderConstant {
@@ -220,6 +236,7 @@ resource struct HeaderBindings {
     types: vectors.Vec<HeaderType>,
     constants: vectors.Vec<HeaderConstant>,
     catches: vectors.Vec<HeaderCatch>,
+    classes: vectors.Vec<CppClass>,
     records: vectors.Vec<HeaderRecord>,
     fields: vectors.Vec<HeaderField>,
     protected_files: vectors.Vec<resolver.FileIdentity>,
@@ -251,6 +268,8 @@ fn new_header_bindings(heap: &HeapAllocator) -> Result<HeaderBindings, Problem> 
     errdefer vectors.release::<HeaderConstant>(move constants);
     const catches = try vectors.heap::<HeaderCatch>(heap, 0).map_err(storage);
     errdefer vectors.release::<HeaderCatch>(move catches);
+    const classes = try vectors.heap::<CppClass>(heap, 0).map_err(storage);
+    errdefer vectors.release::<CppClass>(move classes);
     const records = try vectors.heap::<HeaderRecord>(heap, 0).map_err(storage);
     errdefer vectors.release::<HeaderRecord>(move records);
     const fields = try vectors.heap::<HeaderField>(heap, 0).map_err(storage);
@@ -264,6 +283,7 @@ fn new_header_bindings(heap: &HeapAllocator) -> Result<HeaderBindings, Problem> 
         types: move types,
         constants: move constants,
         catches: move catches,
+        classes: move classes,
         records: move records,
         fields: move fields,
         protected_files: move protected_files,
@@ -277,6 +297,7 @@ fn release_header_bindings(bindings: HeaderBindings) -> void {
     vectors.release::<HeaderType>(move bindings.types);
     vectors.release::<HeaderConstant>(move bindings.constants);
     vectors.release::<HeaderCatch>(move bindings.catches);
+    vectors.release::<CppClass>(move bindings.classes);
     vectors.release::<HeaderRecord>(move bindings.records);
     vectors.release::<HeaderField>(move bindings.fields);
     vectors.release::<resolver.FileIdentity>(move bindings.protected_files);
@@ -584,17 +605,34 @@ fn collect_header(
     const record_start = vectors.len::<HeaderRecord>(&(*state).headers.records);
     if language == HeaderLanguage.Cpp {
         try validate_cpp_catches(s, tree, heap, declaration, literal, &header, &mut buffer, state);
+        try register_cpp_classes(s, tree, heap, declaration, alias, literal, &header, &mut buffer, state);
     }
     try collect_header_records(s, tree, declaration, alias, literal, declaration, &header, &mut buffer, state);
     var selection = next_child(s, tree, declaration, literal);
-    if selection == declaration && language == HeaderLanguage.Cpp {
+    if language == HeaderLanguage.Cpp && cpp_infers_selections(s, tree, declaration, literal) {
+        for index in 0..vectors.len::<CppClass>(&(*state).headers.classes) {
+            const owner = *vectors.get::<CppClass>(&(*state).headers.classes, index);
+            if owner.import_alias == alias && owner.implicit {
+                try collect_cpp_bare_members(s, tree, heap, owner, first, record_start, &header, &mut buffer, state);
+            }
+        }
         try infer_header_functions(s, tree, alias, first, record_start, &header, &mut buffer, state);
     }
     while selection != declaration {
         if !c_value_selection(s, tree, selection) && !cpp_policy_selection(s, tree, selection, language) {
-            try collect_header_function(s, tree, heap, selection, alias, first, record_start, &header, &mut buffer, state);
+            if language != HeaderLanguage.Cpp || !try collect_cpp_class(s, tree, heap, selection, alias, first, record_start, &header, &mut buffer, state) {
+                try collect_header_function(s, tree, heap, selection, alias, first, record_start, &header, &mut buffer, state);
+            }
         }
         selection = next_child(s, tree, declaration, selection);
+    }
+    if language == HeaderLanguage.Cpp {
+        for index in 0..vectors.len::<CppClass>(&(*state).headers.classes) {
+            const owner = *vectors.get::<CppClass>(&(*state).headers.classes, index);
+            if owner.import_alias == alias && owner.native_id == 0 {
+                try save_cpp_release(s, tree, heap, owner, state);
+            }
+        }
     }
     const end = vectors.len::<HeaderBinding>(&(*state).headers.functions);
     const adapter = if language == HeaderLanguage.Cpp {
@@ -672,6 +710,14 @@ fn cpp_adapter_leader(
 }
 
 fn same_cpp_header_function(headers: &HeaderBindings, left: HeaderBinding, right: HeaderBinding) -> Result<bool, Problem> {
+    const same_member = match left.member {
+        Option.Some(lhs) => match right.member {
+            Option.Some(rhs) => lhs.owner.ty == rhs.owner.ty && lhs.operation == rhs.operation && lhs.constant == rhs.constant && lhs.lvalue == rhs.lvalue,
+            Option.None => false,
+        },
+        Option.None => match right.member { Option.None => true, Option.Some(_) => false },
+    };
+    if !same_member { return Result.Ok(false); }
     if left.end - left.first != right.end - right.first ||
         left.uses_defaults != right.uses_defaults ||
         !same(try header_text(headers, left.symbol), try header_text(headers, right.symbol)) {
@@ -1049,18 +1095,27 @@ fn header_buffer<'a>(buffer: &'a Buffer, size: usize) -> Result<Text<'a>, Proble
 
 fn compact_header_text(text: Text, out: &mut strings.StringBuilder) -> Result<void, Problem> {
     var scan = lexer.Scanner.new(text);
+    var word_before = false;
     while true {
         match scan.next() {
             lexer.Item.Token(token) => {
                 if token.kind == lexer.Kind.Eof {
                     break;
                 }
-                try add(out, fragment(text, token.span.start, token.span.end));
+                const spelling = fragment(text, token.span.start, token.span.end);
+                const bytes = core.text.bytes(spelling);
+                if word_before && header_word_byte(bytes[0]) { try add(out, " "); }
+                try add(out, spelling);
+                word_before = header_word_byte(bytes[core.mem.len(bytes) - 1]);
             },
             lexer.Item.Error(_) => return Result.Err(storage(AllocError.OutOfMemory)),
         }
     }
     return Result.Ok();
+}
+
+fn header_word_byte(byte: u8) -> bool {
+    return byte >= b'a' && byte <= b'z' || byte >= b'A' && byte <= b'Z' || byte >= b'0' && byte <= b'9' || byte == b'_' || byte >= 128;
 }
 
 fn header_signature_text(text: Text, out: &mut strings.StringBuilder) -> Result<void, Problem> {
@@ -1332,7 +1387,7 @@ fn infer_header_functions(
             continue;
         }
         const name = node_text(s, tree, head - 1);
-        if try header_has_function(s, tree, &(*state).headers, first, name) {
+        if try header_has_function(s, tree, &(*state).headers, first, name) || try has_inferred_cpp_member(&(*state).headers, first, name) || same(name, "destroy") {
             continue;
         }
         try bind_header_function(
@@ -1400,6 +1455,11 @@ fn bind_header_function(
     }
     const saved_symbol = try store_header_text(&mut (*state).headers, try header_buffer(&*scratch, name_size));
     const origin = try header_origin(header, scratch, &mut (*state).headers);
+    return save_header_function(s, tree, selection, record_start, header, scratch, state, saved_symbol, origin, Option.None());
+}
+
+fn save_header_function(s: Text, tree: &parser.Tree, selection: HeaderSelection, record_start: usize, header: &ParsedHeader,
+    scratch: &mut Buffer, state: &mut State, saved_symbol: HeaderText, origin: HeaderOrigin, member: Option<CppMember>) -> Result<void, Problem> {
     const count: usize;
     const throws: bool;
     const uses_defaults: bool;
@@ -1410,8 +1470,31 @@ fn bind_header_function(
         uses_defaults = zdev_foreign_uses_defaults((*header).handle) != 0;
     }
     const first_type = vectors.len::<HeaderType>(&(*state).headers.types);
-    for slot in 0..count + 1 {
-        try save_header_type(header, slot, record_start, scratch, state);
+    var first_slot: usize = 0;
+    var receiver: usize = 0;
+    match member {
+        Option.Some(item) => {
+            if item.operation == CppOperation.Constructor {
+                try push_header_slot(state, item.owner.ty, "", "");
+                first_slot = 1;
+            } else if item.operation == CppOperation.Set {
+                try push_header_slot(state, VOID, "void", "");
+                first_slot = 1;
+            } else {}
+            if item.operation == CppOperation.Method || item.operation == CppOperation.Get || item.operation == CppOperation.Set {
+                if first_slot == 0 {
+                    try save_header_type(s, tree, header, 0, record_start, selection.import_alias, scratch, state);
+                    first_slot = 1;
+                }
+                const self = try state.intern(Shape.Reference(!item.constant && item.operation != CppOperation.Get, item.owner.ty));
+                try push_header_slot(state, self, "", "self");
+                receiver = 1;
+            }
+        },
+        Option.None => {},
+    }
+    for slot in first_slot..count + 1 {
+        try save_header_type(s, tree, header, slot, record_start, selection.import_alias, scratch, state);
     }
     const native_result = (*vectors.get::<HeaderType>(&(*state).headers.types, first_type)).ty;
     const return_type = if throws {
@@ -1424,8 +1507,8 @@ fn bind_header_function(
         try state.intern(Shape.Result(native_result, error))
     } else { native_result };
     var parameters = END;
-    for offset in 0..count {
-        const param = *vectors.get::<HeaderType>(&(*state).headers.types, first_type + count - offset);
+    for offset in 0..count + receiver {
+        const param = *vectors.get::<HeaderType>(&(*state).headers.types, first_type + count + receiver - offset);
         parameters = try state.intern(Shape.Pair(param.ty, parameters));
     }
     try push::<HeaderBinding>(
@@ -1440,20 +1523,24 @@ fn bind_header_function(
             decl_col: origin.column,
             decl_offset: origin.offset,
             first: first_type,
-            end: first_type + count + 1,
+            end: first_type + count + receiver + 1,
             result: return_type,
             parameters,
             throws,
             uses_defaults,
+            member,
         },
     );
     return Result.Ok();
 }
 
 fn save_header_type(
+    s: Text,
+    tree: &parser.Tree,
     header: &ParsedHeader,
     slot: usize,
     record_start: usize,
+    import_alias: usize,
     scratch: &mut Buffer,
     state: &mut State,
 ) -> Result<void, Problem> {
@@ -1469,9 +1556,31 @@ fn save_header_type(
             reference = zdev_foreign_is_reference((*header).handle, slot) != 0;
         }
     }
-    const ty = if code == HEADER_CALLBACK {
+    if count == 0 { return Result.Err(checked_invariant()); }
+    const spelling = try store_header_text(&mut (*state).headers, try header_buffer(&*scratch, count));
+    const is_handle = code == HEADER_CPP_HANDLE;
+    const is_view = code == HEADER_CPP_VIEW;
+    const owned_string = code == HEADER_CPP_STRING;
+    const string_argument = code == HEADER_CPP_STRING_ARG;
+    const ty = if is_view || owned_string {
+        const type_name = if is_view { "CppStringView" } else { "CppString" };
+        const declaration = cpp_class_aggregate(s, tree, import_alias, node_text(s, tree, import_alias), type_name);
+        if declaration == tree.len() - 1 { return Result.Err(checked_invariant()); }
+        const ty = try state.intern(Shape.Nominal(declaration, END));
+        if owned_string { try register_cpp_string(header, scratch, state, import_alias, declaration, ty); }
+        ty
+    } else if is_handle {
+        const id: usize;
+        const constant: bool;
+        unsafe {
+            id = zdev_foreign_slot_class((*header).handle, slot);
+            constant = zdev_foreign_reference_is_const((*header).handle, slot) != 0;
+        }
+        const owner = try cpp_class_for_slot(&*state, import_alias, id);
+        if slot != 0 && reference { try state.intern(Shape.Reference(!constant, owner.ty)) } else { owner.ty }
+    } else if code == HEADER_CALLBACK {
         try header_callback_type(header, slot, state)
-    } else if code == HEADER_TEXT {
+    } else if code == HEADER_TEXT || string_argument {
         try state.intern(Shape.Text)
     } else if code == HEADER_RECORD {
         const id: usize;
@@ -1483,10 +1592,6 @@ fn save_header_type(
     } else {
         try header_scalar_type(code, state)
     };
-    if count == 0 {
-        return Result.Err(checked_invariant());
-    }
-    const spelling = try store_header_text(&mut (*state).headers, try header_buffer(&*scratch, count));
     var param_name = HeaderText { start: 0, end: 0 };
     if slot != 0 {
         const pname_size: usize;
@@ -1501,7 +1606,7 @@ fn save_header_type(
             param_name = try store_header_text(&mut (*state).headers, try header_buffer(&*scratch, pname_size));
         } else {}
     } else {}
-    return push::<HeaderType>(&mut (*state).headers.types, HeaderType { ty, spelling, param_name, reference });
+    return push::<HeaderType>(&mut (*state).headers.types, HeaderType { ty, spelling, param_name, reference, handle: is_handle, string_view: is_view, owned_string, string_argument });
 }
 
 fn header_callback_type(
@@ -1577,6 +1682,10 @@ fn header_binding_name<'a>(
     headers: &'a HeaderBindings,
     binding: HeaderBinding,
 ) -> Result<Text<'a>, Problem> {
+    match binding.member {
+        Option.Some(item) => return header_text(headers, item.export_name),
+        Option.None => {},
+    }
     if binding.alias != binding.selection {
         return Result.Ok(node_text(s, tree, binding.alias));
     }
@@ -1593,22 +1702,79 @@ fn header_call(
     state: &mut State,
 ) -> Result<usize, Problem> {
     const receiver = first_child(s, tree, head);
-    if node_kind(s, tree, receiver) != parser.Kind.Name || local_type(s, tree, receiver, &*state) != END {
+    const qualified = node_kind(s, tree, receiver) == parser.Kind.Member;
+    const module = if qualified { first_child(s, tree, receiver) } else { receiver };
+    if node_kind(s, tree, module) != parser.Kind.Name || local_type(s, tree, module, &*state) != END {
         return Result.Ok(END);
     }
-    const alias = node_text(s, tree, receiver);
+    const alias = node_text(s, tree, module);
     const name = node_text(s, tree, head - 1);
     for index in 0..vectors.len::<HeaderImport>(&(*state).headers.imports) {
         const item = *vectors.get::<HeaderImport>(&(*state).headers.imports, index);
         if !same_file(tree, item.declaration, node) || !same(alias, node_text(s, tree, item.alias)) {
             continue;
         }
-        for function in item.first..item.end {
-            const binding = *vectors.get::<HeaderBinding>(&(*state).headers.functions, function);
-            if same(name, try header_binding_name(s, tree, &(*state).headers, binding)) {
-                return apply_header_call(s, tree, cx, node, written, head, binding, state);
+        const destroy_ty = if !qualified && item.language == HeaderLanguage.Cpp && same(name, "destroy") {
+            const arg = next_child(s, tree, node, written);
+            if child_count(s, tree, node, arg) == 1 { try infer(s, tree, cx, arg, END, state) } else { END }
+        } else { END };
+        if !qualified && item.language == HeaderLanguage.Cpp {
+            const string_helper = cpp_string_helper(s, tree, &*state, item.alias, name);
+            if string_helper != tree.len() - 1 {
+                return function_call(s, tree, cx, node, written, string_helper, END, END, END, state);
             }
         }
+        var short = item.end;
+        var ambiguous = false;
+        for function in item.first..item.end {
+            const binding = *vectors.get::<HeaderBinding>(&(*state).headers.functions, function);
+            if !qualified && same(name, try header_binding_name(s, tree, &(*state).headers, binding)) {
+                return apply_header_call(s, tree, cx, node, written, head, binding, state);
+            }
+            match binding.member {
+                Option.Some(member) => {
+                    const owner_name = try header_text(&(*state).headers, member.owner.name);
+                    const method_name = try header_text(&(*state).headers, member.name);
+                    if qualified && same(owner_name, node_text(s, tree, receiver - 1)) && same(name, method_name) {
+                        return apply_header_call(s, tree, cx, node, written, head, binding, state);
+                    }
+                    if destroy_ty == member.owner.ty && member.operation == CppOperation.Release {
+                        return apply_header_call(s, tree, cx, node, written, head, binding, state);
+                    }
+                    const unqualified = member.operation == CppOperation.Constructor && same(name, owner_name)
+                        || member.operation != CppOperation.Constructor && member.operation != CppOperation.Release && same(name, method_name);
+                    if !qualified && unqualified {
+                        if short != item.end { ambiguous = true; }
+                        short = function;
+                    }
+                },
+                Option.None => {},
+            }
+        }
+        if !ambiguous && short != item.end {
+            const binding = *vectors.get::<HeaderBinding>(&(*state).headers.functions, short);
+            return apply_header_call(s, tree, cx, node, written, head, binding, state);
+        }
+        if ambiguous {
+            const arg = next_child(s, tree, node, written);
+            if arg != node {
+                const actual = try infer(s, tree, cx, arg, END, state);
+                const owner_ty = base_type(&*state, actual);
+                for function in item.first..item.end {
+                    const binding = *vectors.get::<HeaderBinding>(&(*state).headers.functions, function);
+                    match binding.member {
+                        Option.Some(member) if member.owner.ty == owner_ty => {
+                            if member.operation != CppOperation.Constructor && member.operation != CppOperation.Release &&
+                                same(name, try header_text(&(*state).headers, member.name)) {
+                                return apply_header_call(s, tree, cx, node, written, head, binding, state);
+                            }
+                        },
+                        _ => {},
+                    }
+                }
+            }
+        }
+        if qualified { return Result.Ok(END); }
         return Result.Err(at_node(s, tree, head, ProblemKind.HeaderMissing));
     }
     return Result.Ok(END);

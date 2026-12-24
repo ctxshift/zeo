@@ -4,6 +4,8 @@ use parser;
 
 const CPP_ERROR_PREFIX: Text = "zeo_cpp_error_";
 const CPP_MESSAGE_PREFIX: Text = "zeo_cpp_message_";
+const CPP_CLASS_PREFIX: Text = "zeo_cpp_class_";
+const CPP_STRING_FUNCTION_PREFIX: Text = "zeo_cpp_string_";
 
 fn cpp_loose_exception_source(s: Text, tree: &parser.Tree, out: &mut strings.StringBuilder) -> Result<bool, Problem> {
     const root = tree.len() - 1;
@@ -11,7 +13,7 @@ fn cpp_loose_exception_source(s: Text, tree: &parser.Tree, out: &mut strings.Str
     while declaration != root {
         if node_kind(s, tree, declaration) == parser.Kind.CppImport {
             try add(out, s);
-            return cpp_exception_declarations(s, tree, out);
+            return cpp_exception_declarations(s, tree, 0, out);
         }
         declaration = next_child(s, tree, root, declaration);
     }
@@ -29,18 +31,191 @@ fn cpp_capture_message(s: Text, tree: &parser.Tree, declaration: usize) -> bool 
     return false;
 }
 
-fn cpp_exception_declarations(s: Text, tree: &parser.Tree, out: &mut strings.StringBuilder) -> Result<bool, Problem> {
+fn cpp_exception_declarations(s: Text, tree: &parser.Tree, file_index: usize, out: &mut strings.StringBuilder) -> Result<bool, Problem> {
     const root = tree.len() - 1;
     var declaration = first_child(s, tree, root);
     var generated = false;
     while declaration != root {
         if node_kind(s, tree, declaration) == parser.Kind.CppImport {
             try cpp_exception_declaration(s, tree, declaration, out);
+            try cpp_class_declarations(s, tree, declaration, file_index, out);
             generated = true;
         }
         declaration = next_child(s, tree, root, declaration);
     }
+    if generated {
+        try add(out, "\nuse intrinsic as zeo_cpp_intrinsic;\nextern C fn zdev_cpp_string_size_");
+        try number(out, file_index);
+        try add(out, "(value: RawPointer) -> usize;\nextern C fn zdev_cpp_string_data_");
+        try number(out, file_index);
+        try add(out, "(value: RawPointer) -> RawPointer;\n");
+    }
     return Result.Ok(generated);
+}
+
+fn cpp_class_members(s: Text, tree: &parser.Tree, selection: usize) -> usize {
+    var node = first_child(s, tree, selection);
+    while node != selection {
+        if node_kind(s, tree, node) == parser.Kind.ForeignSelection { return node; }
+        node = next_child(s, tree, selection, node);
+    }
+    return selection;
+}
+
+fn cpp_possible_class(s: Text, tree: &parser.Tree, selection: usize) -> bool {
+    const name = first_child(s, tree, selection);
+    return name != selection && node_kind(s, tree, name) == parser.Kind.Name
+        && tree.node(name).span.start == tree.node(selection).span.start
+        && child_kind(s, tree, selection, parser.Kind.ForeignSignature) == selection;
+}
+
+fn cpp_class_name_node(s: Text, tree: &parser.Tree, selection: usize) -> usize {
+    const original = first_child(s, tree, selection);
+    const alias = next_child(s, tree, selection, original);
+    if alias != selection && node_kind(s, tree, alias) == parser.Kind.Name { return alias; }
+    return original;
+}
+
+fn cpp_class_owned(s: Text, tree: &parser.Tree, selection: usize) -> bool {
+    var member = cpp_class_members(s, tree, selection);
+    if member == selection { return true; }
+    while member != selection {
+        if same(node_text(s, tree, first_child(s, tree, member)), "new") { return true; }
+        member = next_child(s, tree, selection, member);
+    }
+    return false;
+}
+
+fn cpp_class_declarations(s: Text, tree: &parser.Tree, declaration: usize, file_index: usize, output: &mut strings.StringBuilder) -> Result<void, Problem> {
+    const alias = first_child(s, tree, declaration);
+    const module = node_text(s, tree, alias);
+    try add(output, "\nprivate struct ");
+    try add(output, CPP_CLASS_PREFIX);
+    try add(output, module);
+    try add(output, "_CppStringView { pub data: RawPointer, pub len: usize }\n");
+    try cpp_string_declarations(module, file_index, output);
+    const literal = next_child(s, tree, declaration, alias);
+    var selection = next_child(s, tree, declaration, literal);
+    if cpp_infers_selections(s, tree, declaration, literal) {
+        for node in 0..tree.len() - 1 {
+            const head = cpp_implicit_class_site(s, tree, alias, node);
+            if head == NO_NODE || !cpp_first_implicit_class_site(s, tree, alias, node, head) { continue; }
+            try append_cpp_class(module, node_text(s, tree, head - 1), true, output);
+        }
+    }
+    while selection != declaration {
+        if cpp_possible_class(s, tree, selection) {
+            const name = header_tail(node_text(s, tree, cpp_class_name_node(s, tree, selection)));
+            if !cpp_prior_class_name(s, tree, declaration, literal, selection, name) {
+                try append_cpp_class(module, name, cpp_class_owned(s, tree, selection), output);
+            }
+        }
+        selection = next_child(s, tree, declaration, selection);
+    }
+    return Result.Ok();
+}
+
+fn cpp_infers_selections(s: Text, tree: &parser.Tree, declaration: usize, literal: usize) -> bool {
+    var node = next_child(s, tree, declaration, literal);
+    while node != declaration {
+        if !cpp_policy_selection(s, tree, node, HeaderLanguage.Cpp) { return false; }
+        node = next_child(s, tree, declaration, node);
+    }
+    return true;
+}
+
+fn append_cpp_class(module: Text, name: Text, owned: bool, output: &mut strings.StringBuilder) -> Result<void, Problem> {
+    try add(output, if owned { "\nprivate resource struct " } else { "\nprivate struct " });
+    try add(output, CPP_CLASS_PREFIX);
+    try add(output, module);
+    try add(output, "_");
+    try add(output, name);
+    return add(output, if owned { " { raw: RawPointer }\n" } else { " { pub raw: RawPointer }\n" });
+}
+
+fn cpp_implicit_class_site(s: Text, tree: &parser.Tree, alias: usize, node: usize) -> usize {
+    if !same_file(tree, alias, node) || node_kind(s, tree, node) != parser.Kind.Call { return NO_NODE; }
+    const head = first_child(s, tree, node);
+    if node_kind(s, tree, head) != parser.Kind.Member { return NO_NODE; }
+    const receiver = first_child(s, tree, head);
+    if node_kind(s, tree, receiver) == parser.Kind.Name && same(node_text(s, tree, alias), node_text(s, tree, receiver)) {
+        const name = node_text(s, tree, head - 1);
+        if !same(name, "CppString") && !same(name, "CppStringView") { return head; }
+    }
+    return NO_NODE;
+}
+
+fn cpp_first_implicit_class_site(s: Text, tree: &parser.Tree, alias: usize, node: usize, head: usize) -> bool {
+    const name = node_text(s, tree, head - 1);
+    for prior in 0..node {
+        const candidate = cpp_implicit_class_site(s, tree, alias, prior);
+        if candidate != NO_NODE && same(name, node_text(s, tree, candidate - 1)) { return false; }
+    }
+    return true;
+}
+
+fn cpp_string_type(module: Text, output: &mut strings.StringBuilder) -> Result<void, Problem> {
+    try add(output, CPP_CLASS_PREFIX);
+    try add(output, module);
+    return add(output, "_CppString");
+}
+
+fn cpp_string_function_name(module: Text, suffix: Text, output: &mut strings.StringBuilder) -> Result<void, Problem> {
+    try add(output, CPP_STRING_FUNCTION_PREFIX);
+    try add(output, module);
+    return add(output, suffix);
+}
+
+fn cpp_string_declarations(module: Text, file_index: usize, output: &mut strings.StringBuilder) -> Result<void, Problem> {
+    try add(output, "\nprivate resource struct ");
+    try cpp_string_type(module, output);
+    try add(output, " { raw: RawPointer }\nprivate fn ");
+    try cpp_string_function_name(module, "_len", output);
+    try add(output, "(value: &");
+    try cpp_string_type(module, output);
+    try add(output, ") -> usize { unsafe { return zdev_cpp_string_size_");
+    try number(output, file_index);
+    try add(output, "((*value).raw); } }\nprivate fn ");
+    try cpp_string_function_name(module, "_bytes", output);
+    try add(output, "<'a>(value: &'a ");
+    try cpp_string_type(module, output);
+    try add(output, ") -> Slice<'a> { unsafe { const raw = (*value).raw; return zeo_cpp_intrinsic.mem.slice_from_raw(zeo_cpp_intrinsic.mem.lease(value), zdev_cpp_string_data_");
+    try number(output, file_index);
+    try add(output, "(raw), zdev_cpp_string_size_");
+    try number(output, file_index);
+    try add(output, "(raw)); } }\nimpl ");
+    try cpp_string_type(module, output);
+    try add(output, " { pub fn len(self: &Self) -> usize { return ");
+    try cpp_string_function_name(module, "_len", output);
+    try add(output, "(self); } pub fn bytes<'a>(self: &'a Self) -> Slice<'a> { return ");
+    try cpp_string_function_name(module, "_bytes", output);
+    return add(output, "(self); } }\n");
+}
+
+fn cpp_prior_class_name(s: Text, tree: &parser.Tree, declaration: usize, literal: usize, selection: usize, name: Text) -> bool {
+    var prior = next_child(s, tree, declaration, literal);
+    while prior != selection {
+        if cpp_possible_class(s, tree, prior) && same(header_tail(node_text(s, tree, cpp_class_name_node(s, tree, prior))), name) { return true; }
+        prior = next_child(s, tree, declaration, prior);
+    }
+    return false;
+}
+
+fn cpp_class_aggregate(s: Text, tree: &parser.Tree, site: usize, module: Text, name: Text) -> usize {
+    const root = tree.len() - 1;
+    var declaration = first_child(s, tree, root);
+    while declaration != root {
+        if node_kind(s, tree, declaration) == parser.Kind.Struct && same_file(tree, site, declaration) {
+            const text = node_text(s, tree, name_node(s, tree, declaration));
+            const prefix = length(CPP_CLASS_PREFIX);
+            const offset = prefix + length(module);
+            if length(text) == offset + 1 + length(name) && core.bytes.starts_with(core.text.bytes(text), core.text.bytes(CPP_CLASS_PREFIX))
+                && same(fragment(text, prefix, offset), module) && same(fragment(text, offset, offset + 1), "_")
+                && same(fragment(text, offset + 1, length(text)), name) { return declaration; }
+        }
+        declaration = next_child(s, tree, root, declaration);
+    }
+    return root;
 }
 
 fn cpp_exception_declaration(s: Text, tree: &parser.Tree, declaration: usize, out: &mut strings.StringBuilder) -> Result<void, Problem> {
