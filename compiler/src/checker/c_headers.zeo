@@ -29,8 +29,11 @@ fn c_header_units(
     directory: Text,
 ) -> Result<void, Problem> {
     const headers = &(*state).headers;
-    for index in 0..vectors.len::<HeaderImport>(&headers.imports) {
+    const count = vectors.len::<HeaderImport>(&headers.imports);
+    var unit: usize = 0;
+    for index in 0..count {
         const item = *vectors.get::<HeaderImport>(&headers.imports, index);
+        if header_adapter_leader(item, index) != index { continue; }
         match item.owner {
             Option.Some(owner) => try w.ids("// zeo package owner @\n", owner, 0, 0, 0),
             Option.None => {
@@ -43,23 +46,28 @@ fn c_header_units(
         try w.put(try header_text(headers, item.path));
         try w.put("\"\n");
         if item.cpp_c_adapter { try w.put("}\n"); }
-        if item.record_start == item.record_end {
+        if item.language == HeaderLanguage.C && item.record_start == item.record_end {
             try c_header_callback_types(w, input, tree, state, item);
         } else {
-            try c_header_record_types(w, input, tree, state, heap, item);
+            try c_header_group_types(w, input, tree, state, heap, index);
         }
-        for function in item.first..item.end {
-            const binding = *vectors.get::<HeaderBinding>(&headers.functions, function);
-            try c_header_function(w, input, tree, state, binding, item.language, item.cpp_c_adapter);
+        for member_index in index..count {
+            const member = *vectors.get::<HeaderImport>(&headers.imports, member_index);
+            if header_adapter_leader(member, member_index) != index { continue; }
+            for function in member.first..member.end {
+                const binding = *vectors.get::<HeaderBinding>(&headers.functions, function);
+                try c_header_function(w, input, tree, state, binding, member.language, member.cpp_c_adapter);
+            }
         }
         try c_unit_path(
             path,
             directory,
             "zeo_header_",
             header_extension(item),
-            Option.Some(index),
+            Option.Some(unit),
         );
         try c_save(w, try strings.view(&(*path).text).map_err(package_text_storage));
+        unit += 1;
     }
     return Result.Ok();
 }
@@ -94,16 +102,19 @@ fn validate_header_outputs(
     if output.tests {
         try check_header_output(path, output.directory, ".test-plan", "", Option.None(), headers);
     }
+    var unit: usize = 0;
     for index in 0..vectors.len::<HeaderImport>(&headers.imports) {
         const item = *vectors.get::<HeaderImport>(&headers.imports, index);
+        if header_adapter_leader(item, index) != index { continue; }
         try check_header_output(
             path,
             output.directory,
             "zeo_header_",
             header_extension(item),
-            Option.Some(index),
+            Option.Some(unit),
             headers,
         );
+        unit += 1;
     }
     return Result.Ok();
 }
@@ -165,19 +176,24 @@ fn c_header_callback_types(
     return Result.Ok();
 }
 
-fn c_header_record_types(w: &mut CWriter, input: CheckInput, tree: &parser.Tree, state: &State, heap: &HeapAllocator, item: HeaderImport) -> Result<void, Problem> {
+fn c_header_group_types(w: &mut CWriter, input: CheckInput, tree: &parser.Tree, state: &State, heap: &HeapAllocator, leader: usize) -> Result<void, Problem> {
     try w.put("#include <string.h>\n");
     const count = vectors.len::<Shape>(&(*state).shapes);
     var types = try core.mem.allocate_heap(heap, count, 0).map_err(storage);
     defer core.mem.release(move types);
     var frames = try core.mem.allocate_heap(heap, 1, 0).map_err(storage);
     defer core.mem.release(move frames);
-    for function in item.first..item.end {
-        const binding = *vectors.get::<HeaderBinding>(&(*state).headers.functions, function);
-        for slot in binding.first..binding.end {
-            const ty = (*vectors.get::<HeaderType>(&(*state).headers.types, slot)).ty;
-            try c_forward(w, input, tree, state, ty, &mut types);
-            try c_define_type(w, input, tree, state, ty, &mut types, &mut frames);
+    const headers = &(*state).headers;
+    for index in leader..vectors.len::<HeaderImport>(&headers.imports) {
+        const item = *vectors.get::<HeaderImport>(&headers.imports, index);
+        if header_adapter_leader(item, index) != leader { continue; }
+        for function in item.first..item.end {
+            const binding = *vectors.get::<HeaderBinding>(&headers.functions, function);
+            for slot in binding.first..binding.end {
+                const ty = (*vectors.get::<HeaderType>(&headers.types, slot)).ty;
+                try c_forward(w, input, tree, state, ty, &mut types);
+                try c_define_type(w, input, tree, state, ty, &mut types, &mut frames);
+            }
         }
     }
     return Result.Ok();

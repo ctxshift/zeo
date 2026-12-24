@@ -114,7 +114,13 @@ fn native_header_units(
             Option.None => break,
         };
         const owner = try native_header_owner(heap, build.stage, unit, &mut path);
+        const compiled = (*link_state).compiled;
+        const reused = (*link_state).reused;
         try native_unit(heap, build, unit, first + index, owner, &mut *link, pass, link_state);
+        if pass == NativePass.Compile && native_cpp_unit(unit) {
+            (*link_state).cpp_adapter_objects_compiled += (*link_state).compiled - compiled;
+            (*link_state).cpp_adapter_objects_reused += (*link_state).reused - reused;
+        }
         index += 1;
     }
     return Result.Ok(first + index);

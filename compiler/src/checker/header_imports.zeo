@@ -139,6 +139,14 @@ struct HeaderImport {
     end: usize,
     record_start: usize,
     record_end: usize,
+    adapter: Option<HeaderCppAdapter>,
+}
+
+struct HeaderCppAdapter {
+    identity: resolver.FileIdentity,
+    options: HeaderText,
+    standard: resolver.NativeCppStandard,
+    leader: usize,
 }
 
 struct HeaderBinding {
@@ -571,6 +579,16 @@ fn collect_header(
         }
         selection = next_child(s, tree, declaration, selection);
     }
+    const end = vectors.len::<HeaderBinding>(&(*state).headers.functions);
+    const adapter = if language == HeaderLanguage.Cpp {
+        const identity = match resolver.source_identity(try header_text(&(*state).headers, stored_path)) {
+            Result.Ok(value) => value,
+            Result.Err(_) => return Result.Err(at_node(s, tree, literal, ProblemKind.HeaderRead)),
+        };
+        const leader = try cpp_adapter_leader(s, tree, &(*state).headers, identity, includes, config.cpp_standard, first, end);
+        const options = try store_header_text(&mut (*state).headers, includes);
+        Option.Some(HeaderCppAdapter { identity, options, standard: config.cpp_standard, leader })
+    } else { Option.None() };
     try push::<HeaderImport>(
         &mut (*state).headers.imports,
         HeaderImport {
@@ -581,12 +599,63 @@ fn collect_header(
             cpp_c_adapter,
             owner: config.owner,
             first,
-            end: vectors.len::<HeaderBinding>(&(*state).headers.functions),
+            end,
             record_start,
             record_end: vectors.len::<HeaderRecord>(&(*state).headers.records),
+            adapter,
         },
     );
     return Result.Ok();
+}
+
+fn cpp_adapter_leader(
+    s: Text, tree: &parser.Tree, headers: &HeaderBindings, identity: resolver.FileIdentity,
+    options: Text, standard: resolver.NativeCppStandard, first: usize, end: usize,
+) -> Result<usize, Problem> {
+    const count = vectors.len::<HeaderImport>(&headers.imports);
+    var leader = count;
+    for index in 0..count {
+        const prior = *vectors.get::<HeaderImport>(&headers.imports, index);
+        const adapter = match prior.adapter {
+            Option.Some(value) => value,
+            Option.None => continue,
+        };
+        if adapter.identity != identity { continue; }
+        if same(adapter.standard.clang_flag(), standard.clang_flag()) && same(try header_text(headers, adapter.options), options) {
+            leader = adapter.leader;
+            continue;
+        }
+        for binding in first..end {
+            const current = *vectors.get::<HeaderBinding>(&headers.functions, binding);
+            for other in prior.first..prior.end {
+                const previous = *vectors.get::<HeaderBinding>(&headers.functions, other);
+                if try same_cpp_header_function(headers, current, previous) {
+                    return Result.Err(at_node(s, tree, current.selection, ProblemKind.HeaderCppSettings));
+                }
+            }
+        }
+    }
+    return Result.Ok(leader);
+}
+
+fn same_cpp_header_function(headers: &HeaderBindings, left: HeaderBinding, right: HeaderBinding) -> Result<bool, Problem> {
+    if left.end - left.first != right.end - right.first ||
+        !same(try header_text(headers, left.symbol), try header_text(headers, right.symbol)) {
+        return Result.Ok(false);
+    }
+    for slot in 0..left.end - left.first {
+        const lhs = (*vectors.get::<HeaderType>(&headers.types, left.first + slot)).spelling;
+        const rhs = (*vectors.get::<HeaderType>(&headers.types, right.first + slot)).spelling;
+        if !same(try header_text(headers, lhs), try header_text(headers, rhs)) { return Result.Ok(false); }
+    }
+    return Result.Ok(true);
+}
+
+fn header_adapter_leader(item: HeaderImport, import_index: usize) -> usize {
+    return match item.adapter {
+        Option.Some(adapter) => adapter.leader,
+        Option.None => import_index,
+    };
 }
 
 fn c_value_selection(s: Text, tree: &parser.Tree, node: usize) -> bool {

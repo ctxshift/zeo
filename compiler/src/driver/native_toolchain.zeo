@@ -371,6 +371,10 @@ struct NativeLinkState {
     compiled: usize,
     native_source_objects_compiled: usize,
     native_source_objects_reused: usize,
+    cpp_adapter_objects_compiled: usize,
+    cpp_adapter_objects_reused: usize,
+    cpp_source_objects_compiled: usize,
+    cpp_source_objects_reused: usize,
     object_integrity_ns: u64,
     has_object_integrity: bool,
     native_dependency_validation_ns: u64,
@@ -412,6 +416,10 @@ fn native_new_link_state(heap: &HeapAllocator) -> Result<NativeLinkState, Native
         reused: 0, compiled: 0,
         native_source_objects_compiled: 0,
         native_source_objects_reused: 0,
+        cpp_adapter_objects_compiled: 0,
+        cpp_adapter_objects_reused: 0,
+        cpp_source_objects_compiled: 0,
+        cpp_source_objects_reused: 0,
         object_integrity_ns: 0, has_object_integrity: false,
         native_dependency_validation_ns: 0, has_native_dependency_validation: false,
         generated_c_probe_ns: 0, has_generated_c_probe: false,
@@ -1850,6 +1858,10 @@ fn native_link(
     (*timings).objects_reused = link_state.reused;
     (*timings).native_source_objects_compiled = link_state.native_source_objects_compiled;
     (*timings).native_source_objects_reused = link_state.native_source_objects_reused;
+    (*timings).cpp_adapter_objects_compiled = link_state.cpp_adapter_objects_compiled;
+    (*timings).cpp_adapter_objects_reused = link_state.cpp_adapter_objects_reused;
+    (*timings).cpp_source_objects_compiled = link_state.cpp_source_objects_compiled;
+    (*timings).cpp_source_objects_reused = link_state.cpp_source_objects_reused;
     (*timings).object_integrity_ns += link_state.object_integrity_ns;
     if link_state.has_object_integrity { (*timings).has_object_integrity = true; }
     (*timings).native_dependency_validation_ns += link_state.native_dependency_validation_ns;
@@ -2899,10 +2911,11 @@ fn native_source_unit(
     defer strings.release(move cache_obj_buf);
     var cache_meta_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move cache_meta_buf);
+    const bucket = if cpp_unit { "/cpp-source-objects/" } else { "/native-objects/" };
+    const cache_obj = try native_join::<comptime 4>(&mut cache_obj_buf, [build.cache.directory, bucket, slot_key, ".obj"]);
+    const cache_meta = try native_join::<comptime 4>(&mut cache_meta_buf, [build.cache.directory, bucket, slot_key, ".meta"]);
     var hit = false;
     if build.request.cache && !build.reuse_disabled && !build.force_recompile {
-        const cache_obj = try native_join::<comptime 4>(&mut cache_obj_buf, [build.cache.directory, "/native-objects/", slot_key, ".obj"]);
-        const cache_meta = try native_join::<comptime 4>(&mut cache_meta_buf, [build.cache.directory, "/native-objects/", slot_key, ".meta"]);
         if native_exists(cache_obj) && native_exists(cache_meta) {
             var mraw = try buffers.heap(heap, 0).map_err(native_alloc);
             defer buffers.release(move mraw);
@@ -2926,7 +2939,8 @@ fn native_source_unit(
                             Result.Ok(actual) => {
                                 if equals(try native_digest_text(&actual), stored_obj) {
                                     try native_copy_file(heap, cache_obj, absolute);
-                                    hit = true;
+                                    const copied = try native_digest(absolute, &mut bytes);
+                                    hit = equals(try native_digest_text(&copied), stored_obj);
                                 } else {}
                             },
                             Result.Err(_) => {},
@@ -2939,8 +2953,10 @@ fn native_source_unit(
     }
     if hit {
         (*link_state).native_source_objects_reused += 1;
+        if cpp_unit { (*link_state).cpp_source_objects_reused += 1; }
     } else {
         (*link_state).native_source_objects_compiled += 1;
+        if cpp_unit { (*link_state).cpp_source_objects_compiled += 1; }
         var compile = try process.Command.new(build.compiler).map_err(native_process_error);
         defer process.Command.close(move compile);
         try native_command_flags_ext(&mut compile, build, cpp_unit, cpp_std, c_std);
@@ -2961,8 +2977,6 @@ fn native_source_unit(
             return Result.Err(NativeError.Compile);
         }
         if build.request.cache && !build.reuse_disabled && !build.force_recompile {
-            const cache_obj = try native_join::<comptime 4>(&mut cache_obj_buf, [build.cache.directory, "/native-objects/", slot_key, ".obj"]);
-            const cache_meta = try native_join::<comptime 4>(&mut cache_meta_buf, [build.cache.directory, "/native-objects/", slot_key, ".meta"]);
             var tmp_buf = try strings.heap(heap, 0).map_err(native_alloc);
             defer strings.release(move tmp_buf);
             const stage_base = native_basename(build.stage);

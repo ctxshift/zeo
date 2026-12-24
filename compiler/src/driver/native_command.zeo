@@ -72,6 +72,10 @@ struct NativeTimings {
     objects_reused: usize,
     native_source_objects_compiled: usize,
     native_source_objects_reused: usize,
+    cpp_adapter_objects_compiled: usize,
+    cpp_adapter_objects_reused: usize,
+    cpp_source_objects_compiled: usize,
+    cpp_source_objects_reused: usize,
     fast_linker_links: usize,
     incremental_links: usize,
     thinlto_links: usize,
@@ -141,6 +145,10 @@ fn new_native_timings() -> NativeTimings {
         objects_reused: 0,
         native_source_objects_compiled: 0,
         native_source_objects_reused: 0,
+        cpp_adapter_objects_compiled: 0,
+        cpp_adapter_objects_reused: 0,
+        cpp_source_objects_compiled: 0,
+        cpp_source_objects_reused: 0,
         fast_linker_links: 0,
         incremental_links: 0,
         thinlto_links: 0,
@@ -379,6 +387,22 @@ fn native_emit_timings(heap: &HeapAllocator, t: &NativeTimings, success: bool) -
     if (*t).native_source_objects_reused > 0 {
         _ = strings.append(&mut out, ",\"native_source_objects_reused\":");
         _ = strings.append_usize(&mut out, (*t).native_source_objects_reused);
+    }
+    if (*t).cpp_adapter_objects_compiled > 0 {
+        _ = strings.append(&mut out, ",\"cpp_adapter_objects_compiled\":");
+        _ = strings.append_usize(&mut out, (*t).cpp_adapter_objects_compiled);
+    }
+    if (*t).cpp_adapter_objects_reused > 0 {
+        _ = strings.append(&mut out, ",\"cpp_adapter_objects_reused\":");
+        _ = strings.append_usize(&mut out, (*t).cpp_adapter_objects_reused);
+    }
+    if (*t).cpp_source_objects_compiled > 0 {
+        _ = strings.append(&mut out, ",\"cpp_source_objects_compiled\":");
+        _ = strings.append_usize(&mut out, (*t).cpp_source_objects_compiled);
+    }
+    if (*t).cpp_source_objects_reused > 0 {
+        _ = strings.append(&mut out, ",\"cpp_source_objects_reused\":");
+        _ = strings.append_usize(&mut out, (*t).cpp_source_objects_reused);
     }
     if (*t).fast_linker_links > 0 {
         _ = strings.append(&mut out, ",\"fast_linker_links\":");
