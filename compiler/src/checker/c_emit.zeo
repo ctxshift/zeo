@@ -458,7 +458,15 @@ fn emit_checked_c(
 ) -> Result<void, Problem> {
     const floating = (*state).checked.floating;
     const wasm = output.wasm != WasmOutput.None;
-    const is_public_units = output.layout == CLayout.PublicUnits && vectors.len::<HeaderImport>(&(*state).headers.imports) == 0;
+    var has_header_functions = false;
+    for hi in 0..vectors.len::<HeaderImport>(&(*state).headers.imports) {
+        const hitem = *vectors.get::<HeaderImport>(&(*state).headers.imports, hi);
+        if hitem.first != hitem.end {
+            has_header_functions = true;
+            break;
+        }
+    }
+    const is_public_units = output.layout == CLayout.PublicUnits && !has_header_functions;
     var w = try new_c_writer(heap, is_public_units, output.fast_float, floating && !output.fast_float, output.checks);
     defer strings.release(move w.text);
     defer strings.release(move w.line_prefix);
@@ -748,7 +756,7 @@ fn emit_checked_c(
     if !wasm && output.native_target { try c_native_target_guard(&mut w, (*state).target); }
     const count = (*state).checked.function_count();
     var entry = c_optional((*state).checked.entry);
-    const split = output.layout != CLayout.SingleFile || vectors.len::<HeaderImport>(&(*state).headers.imports) != 0;
+    const split = output.layout != CLayout.SingleFile || has_header_functions;
     try validate_header_outputs(&mut path, output, &(*state).headers, split, count);
     if is_public_units {
         var prelude_buf = try strings.heap(heap, 0).map_err(storage);
@@ -850,6 +858,9 @@ fn emit_checked_c(
         if strings.len(&spec_w.text) != 0 {
             try c_save_unit(&mut spec_w, &mut path, output.directory, ".spec-units", Option.None());
         }
+        if vectors.len::<HeaderImport>(&(*state).headers.imports) != 0 {
+            try c_save_header_imports_meta(input, tree, state, heap, &mut path, output.directory);
+        }
         return Result.Ok();
     } else {}
     try c_layouts(&mut w, input, tree, state, heap);
@@ -886,7 +897,7 @@ fn emit_checked_c(
         try c_save_unit(&mut w, &mut path, output.directory, "zeo_program.h", Option.None());
         try w.put("#include \"zeo_program.h\"\n");
     }
-    if !wasm {
+    if !wasm && output.artifact != CArtifact.StaticLibrary && (output.artifact == CArtifact.Executable || output.tests || uses_host_os) {
         try w.put("int zeo_process_argc;\nchar **zeo_process_argv;\n");
     }
     try c_statics(&mut w, input, tree, state, true);
@@ -1013,7 +1024,146 @@ fn emit_checked_c(
         try c_save_unit(&mut w, &mut path, output.directory, "program.c", Option.None());
     }
     try c_header_units(&mut w, &mut path, input, tree, state, output.directory);
+    if output.layout != CLayout.SingleFile && vectors.len::<HeaderImport>(&(*state).headers.imports) != 0 {
+        try c_save_header_imports_meta(input, tree, state, heap, &mut path, output.directory);
+    }
     return Result.Ok();
+}
+
+fn c_save_header_imports_meta(
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    heap: &HeapAllocator,
+    path: &mut CWriter,
+    directory: Text,
+) -> Result<void, Problem> {
+    const headers = &(*state).headers;
+    var meta = try new_c_writer(heap, false, false, false, false);
+    defer strings.release(move meta.text);
+    defer strings.release(move meta.line_prefix);
+    defer strings.release(move meta.sym_scratch);
+    defer vectors.release::<usize>(move meta.inlined_callees);
+    defer vectors.release::<usize>(move meta.inlined_helper_protos);
+    var key_buf = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move key_buf);
+    var content_buf = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move content_buf);
+    for hi in 0..vectors.len::<HeaderImport>(&headers.imports) {
+        const item = *vectors.get::<HeaderImport>(&headers.imports, hi);
+        const file_idx = match tree.file_of_node(item.declaration) {
+            Option.Some(idx) => idx,
+            Option.None => 0,
+        };
+        var pkg_id = "";
+        var mod_name = "";
+        var file_name = "";
+        match input.program {
+            Option.Some(pkg) => {
+                const src = pkg.source_file(file_idx);
+                pkg_id = src.package_id;
+                mod_name = src.module_name;
+                file_name = src.name;
+            },
+            Option.None => {},
+        }
+        strings.clear(&mut key_buf);
+        try add(&mut key_buf, pkg_id);
+        try add(&mut key_buf, ":");
+        try add(&mut key_buf, mod_name);
+        try add(&mut key_buf, "/");
+        try add(&mut key_buf, file_name);
+        try add(&mut key_buf, ":");
+        try add(&mut key_buf, node_text(input.text(), tree, item.alias));
+        try add(&mut key_buf, ":");
+        try strings.append_usize(&mut key_buf, hi).map_err(format_error);
+        const key_sum = resolver.native_text_digest(try strings.view(&key_buf).map_err(package_text_storage));
+        const key_hex16 = match core.text.validate(core.mem.subslice(core.mem.slice_from_array(&key_sum), 0, 16)) {
+            Result.Ok(v) => v,
+            Result.Err(_) => return Result.Err(checked_invariant()),
+        };
+        strings.clear(&mut content_buf);
+        for ci in 0..vectors.len::<HeaderConstant>(&headers.constants) {
+            const citem = *vectors.get::<HeaderConstant>(&headers.constants, ci);
+            if citem.import_alias != item.alias { continue; }
+            try add(&mut content_buf, "c:");
+            try add(&mut content_buf, try header_text(headers, citem.name));
+            try add(&mut content_buf, ":");
+            try strings.append_usize(&mut content_buf, citem.value.ty).map_err(format_error);
+            try add(&mut content_buf, ":");
+            match citem.value.data {
+                FoldData.Integer(iv) => {
+                    try add(&mut content_buf, if iv.negative { "-" } else { "+" });
+                    try strings.append_u64(&mut content_buf, core.num.truncate(u64, iv.magnitude >> 64)).map_err(format_error);
+                    try add(&mut content_buf, ":");
+                    try strings.append_u64(&mut content_buf, core.num.truncate(u64, iv.magnitude)).map_err(format_error);
+                },
+                FoldData.Boolean(bv) => try add(&mut content_buf, if bv { "true" } else { "false" }),
+                FoldData.Literal(node) => try add(&mut content_buf, node_text(input.text(), tree, node)),
+                FoldData.HeaderText(ht) => try add(&mut content_buf, try header_text(headers, ht)),
+                FoldData.FloatBits(bits) => try strings.append_u64(&mut content_buf, bits).map_err(format_error),
+                FoldData.Callback(sel) => try strings.append_usize(&mut content_buf, sel).map_err(format_error),
+                FoldData.Array(a, b) => {
+                    try strings.append_usize(&mut content_buf, a).map_err(format_error);
+                    try add(&mut content_buf, ":");
+                    try strings.append_usize(&mut content_buf, b).map_err(format_error);
+                },
+                FoldData.Optional(ok, v) => {
+                    try add(&mut content_buf, if ok { "1:" } else { "0:" });
+                    try strings.append_usize(&mut content_buf, v).map_err(format_error);
+                },
+            }
+            try add(&mut content_buf, "\n");
+        }
+        for fi in item.first..item.end {
+            const binding = *vectors.get::<HeaderBinding>(&headers.functions, fi);
+            try add(&mut content_buf, "f:");
+            try add(&mut content_buf, try header_text(headers, binding.symbol));
+            for ti in binding.first..binding.end {
+                const tinfo = *vectors.get::<HeaderType>(&headers.types, ti);
+                try add(&mut content_buf, "|");
+                try add(&mut content_buf, try header_text(headers, tinfo.spelling));
+            }
+            try add(&mut content_buf, "\n");
+        }
+        const content_sum = resolver.native_text_digest(try strings.view(&content_buf).map_err(package_text_storage));
+        const content_sha = match core.text.validate(core.mem.slice_from_array(&content_sum)) {
+            Result.Ok(v) => v,
+            Result.Err(_) => return Result.Err(checked_invariant()),
+        };
+        try meta.put("import\t");
+        try meta.put(pkg_id);
+        try meta.put("\t");
+        try meta.put(key_hex16);
+        try meta.put("\t");
+        try meta.put(content_sha);
+        try meta.put("\n");
+        const header_path = try header_text(headers, item.path);
+        if length(header_path) != 0 {
+            try meta.put("dep\t");
+            try meta.put(header_path);
+            try meta.put("\n");
+        }
+    }
+    for ci in 0..vectors.len::<HeaderConstant>(&headers.constants) {
+        const citem = *vectors.get::<HeaderConstant>(&headers.constants, ci);
+        const orig = try header_text(headers, citem.origin.file);
+        if length(orig) != 0 {
+            try meta.put("dep\t");
+            try meta.put(orig);
+            try meta.put("\n");
+        }
+    }
+    for fi in 0..vectors.len::<HeaderBinding>(&headers.functions) {
+        const binding = *vectors.get::<HeaderBinding>(&headers.functions, fi);
+        const dfile = try header_text(headers, binding.decl_file);
+        if length(dfile) != 0 {
+            try meta.put("dep\t");
+            try meta.put(dfile);
+            try meta.put("\n");
+        }
+    }
+    return c_save_unit(&mut meta, path, directory, ".header-imports", Option.None());
 }
 
 fn c_is_specialization_unit(s: Text, tree: &parser.Tree, item: CheckedFunction) -> bool {
@@ -1359,7 +1509,7 @@ fn c_emit_public_unit(
     }
     (*w).current_inlined_fn = NO_NODE;
     if !spec_mode && file_idx == entry_file {
-        if !wasm {
+        if !wasm && output.artifact != CArtifact.StaticLibrary && (output.artifact == CArtifact.Executable || output.tests || uses_host_os) {
             try (*w).put_raw("#line 1 \"<zeo-generated>\"\nint zeo_process_argc = 0; char **zeo_process_argv = 0;\n");
         } else {}
         try c_statics(w, input, tree, state, true);

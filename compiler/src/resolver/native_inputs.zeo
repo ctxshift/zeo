@@ -47,10 +47,18 @@ impl NativeCStandard {
             NativeCStandard.C17 => "-std=c17",
         };
     }
+
+    pub fn msvc_flag(self: Self) -> Text<'static> {
+        return match self {
+            NativeCStandard.C17 => "/std:c17",
+            _ => "/std:c11",
+        };
+    }
 }
 
 struct NativeInput {
     path: TextId,
+    relative: TextId,
     kind: NativeKind,
     owner: usize,
     standard: NativeCStandard,
@@ -94,6 +102,10 @@ impl NativeInputs {
     pub fn path<'a>(self: &'a Self, index: usize) -> Text<'a> {
         return get(&(*self).pool, (*vectors.get::<NativeInput>(&(*self).inputs, index)).path);
     }
+
+    pub fn relative_path<'a>(self: &'a Self, index: usize) -> Text<'a> {
+        return get(&(*self).pool, (*vectors.get::<NativeInput>(&(*self).inputs, index)).relative);
+    }
 }
 
 pub fn release_native_inputs(inputs: NativeInputs) -> void {
@@ -115,7 +127,15 @@ fn record_native_input(
     result: &mut NativeInputs, path: Text, kind: NativeKind, owner: usize, standard: NativeCStandard,
 ) -> Result<void, Error> {
     const stored = try put(&mut (*result).pool, path);
-    return append::<NativeInput>(&mut (*result).inputs, NativeInput { path: stored, kind, owner, standard });
+    return append::<NativeInput>(&mut (*result).inputs, NativeInput { path: stored, relative: stored, kind, owner, standard });
+}
+
+fn strip_dot_prefix<'a>(path: Text<'a>) -> Text<'a> {
+    var current = path;
+    while length(current) >= 2 && core.bytes.starts_with(core.text.bytes(current), b"./") {
+        current = fragment(current, 2, length(current) - 2);
+    }
+    return current;
 }
 
 fn native_manifest(
@@ -134,7 +154,7 @@ fn native_manifest(
     const platform = profile.c_os();
     const target = profile.c_target();
     const native_assets = profile.assets();
-    const accepts_c_defines = mode == NativeInputMode.Zig || mode == NativeInputMode.Header;
+    const accepts_c_defines = true;
     var declares_assets = false;
     var has_target_assets = false;
     for index in 0..vectors.len::<Field>(&fields) {
@@ -156,7 +176,7 @@ fn native_manifest(
         if same(section, "c") || same(section, platform) || same(section, target) {
             const common = same(key, "sources") || same(key, "include-dirs") || same(key, "link-inputs");
             const extended_config = (accepts_c_defines && same(key, "defines")) ||
-                (mode == NativeInputMode.Zig && same(section, "c") && same(key, "language-standard"));
+                (same(section, "c") && same(key, "language-standard"));
             if !common && !extended_config { return Result.Err(Error.NativeConfiguration); }
         }
     }
@@ -177,9 +197,7 @@ fn native_manifest(
         try append::<PackageCppStandard>(&mut (*result).cpp_standards, PackageCppStandard { owner, standard });
     }
     var standard = NativeCStandard.C11;
-    if mode == NativeInputMode.Zig {
-        standard = try native_standard(field_value(input, &fields, "c", 0, "language-standard"), standard);
-    }
+    standard = try native_standard(field_value(input, &fields, "c", 0, "language-standard"), standard);
     const tables = [
         NativeTable { section: "", kind: NativeTableKind.PackageSources },
         NativeTable { section: "c", kind: NativeTableKind.COptions },
@@ -259,11 +277,14 @@ fn native_array_with_standard(
     var cursor = Toml { input: value, offset: 0 };
     var scratch = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move scratch);
+    var portable = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move portable);
     try cursor.require(b'[');
     cursor.lines();
     while !cursor.eat(b']') {
         const id = try cursor.value(0);
-        const entry = try string_value(at(value, id));
+        const raw_entry = try string_value(at(value, id));
+        const entry = strip_dot_prefix(try portable_path(raw_entry, &mut portable));
         if !relative_source_root(entry) {
             return Result.Err(Error.NativeConfiguration);
         }
@@ -273,7 +294,8 @@ fn native_array_with_standard(
             if metadata.kind != file.EntryKind.File { return Result.Err(Error.NativeAssets); }
         }
         const path = try put(&mut (*result).pool, absolute);
-        try append::<NativeInput>(&mut (*result).inputs, NativeInput { path, kind, owner, standard });
+        const relative = try put(&mut (*result).pool, entry);
+        try append::<NativeInput>(&mut (*result).inputs, NativeInput { path, relative, kind, owner, standard });
         cursor.lines();
         if !cursor.eat(b',') {
             try cursor.require(b']');
@@ -350,7 +372,25 @@ fn native_defines(value: Text, owner: usize, result: &mut NativeInputs, scratch:
         const definition = if same(raw, "''") || same(raw, "\"\"") { "" } else { try string_value(raw) };
         const flag = try build_text::<comptime 3>(&mut *scratch, [name, "=", definition]);
         const path = try put(&mut (*result).pool, flag);
-        try append::<NativeInput>(&mut (*result).inputs, NativeInput { path, kind: NativeKind.Define, owner, standard: NativeCStandard.C11 });
+        var replaced = false;
+        const nlen = length(name);
+        for existing_idx in 0..vectors.len::<NativeInput>(&(*result).inputs) {
+            const existing = *vectors.get::<NativeInput>(&(*result).inputs, existing_idx);
+            if existing.kind == NativeKind.Define && existing.owner == owner {
+                const prev = get(&(*result).pool, existing.path);
+                const pbytes = core.text.bytes(prev);
+                if core.mem.len(pbytes) > nlen && pbytes[nlen] == b'=' && same(fragment(prev, 0, nlen), name) {
+                    const slot = vectors.get_mut::<NativeInput>(&mut (*result).inputs, existing_idx);
+                    (*slot).path = path;
+                    (*slot).relative = path;
+                    replaced = true;
+                    break;
+                }
+            }
+        }
+        if !replaced {
+            try append::<NativeInput>(&mut (*result).inputs, NativeInput { path, relative: path, kind: NativeKind.Define, owner, standard: NativeCStandard.C11 });
+        }
         cursor.spaces();
         if !cursor.eat(b',') {
             try cursor.require(b'}');
@@ -400,7 +440,7 @@ fn validate_native_sources(
         cursor.lines();
         while !cursor.eat(b']') {
             const id = try cursor.value(0);
-            const path = try portable_path(try string_value(at(value, id)), &mut portable);
+            const path = strip_dot_prefix(try portable_path(try string_value(at(value, id)), &mut portable));
             const absolute = try build_text::<comptime 3>(&mut scratch, [directory, "/", path]);
             if source.is_regular_entry(absolute) {
                 const file_id = try source_identity(absolute);

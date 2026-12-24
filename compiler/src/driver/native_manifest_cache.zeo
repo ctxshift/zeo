@@ -1007,9 +1007,99 @@ fn manifest_save_failure(
     return manifest_write_atomic(heap, mpath, stage_base, try strings.view(&mdoc).map_err(native_text));
 }
 
+fn manifest_process_header_imports(
+    heap: &HeapAllocator, cwd: Text, cache: Text, stage: Text, stage_base: Text,
+    format: diagnostic.Format, explain: bool, body: &mut strings.StringBuilder, io_buf: &mut Buffer,
+) -> Result<void, NativeError> {
+    var meta_path_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move meta_path_buf);
+    const meta_path = try native_join::<comptime 2>(&mut meta_path_buf, [stage, "/.header-imports"]);
+    if !native_exists(meta_path) {
+        return Result.Ok();
+    }
+    var raw = try buffers.heap(heap, 0).map_err(native_alloc);
+    defer buffers.release(move raw);
+    try native_read_text_file(heap, meta_path, &mut raw);
+    const text = match core.text.validate(buffers.view(&raw)) {
+        Result.Ok(v) => v,
+        Result.Err(_) => return Result.Ok(),
+    };
+    var seen_deps = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move seen_deps);
+    var canon_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move canon_buf);
+    var marker_key_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move marker_key_buf);
+    var marker_path_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move marker_path_buf);
+    const data = core.text.bytes(text);
+    const n = core.mem.len(data);
+    var start: usize = 0;
+    while start < n {
+        var end = start;
+        while end < n && data[end] != b'\n' { end += 1; }
+        const line = native_trim_ascii(native_part(text, start, end));
+        start = end + 1;
+        if native_length(line) == 0 { continue; }
+        const tag = manifest_col(line, 0);
+        if equals(tag, "dep") {
+            const dep_path = manifest_col(line, 1);
+            if native_length(dep_path) == 0 { continue; }
+            try manifest_canon_path(heap, cwd, dep_path, &mut canon_buf);
+            const canon = try strings.view(&canon_buf).map_err(native_text);
+            if native_exists(canon) && !native_seen_line(try strings.view(&seen_deps).map_err(native_text), canon) {
+                try strings.append(&mut seen_deps, canon).map_err(native_alloc);
+                try strings.append(&mut seen_deps, "\n").map_err(native_alloc);
+                try manifest_append_file_entry(heap, cwd, body, canon, io_buf);
+            }
+        } else if equals(tag, "import") {
+            const pkg_id = manifest_col(line, 1);
+            const hex16 = manifest_col(line, 2);
+            const content_sha = manifest_col(line, 3);
+            if native_length(hex16) == 0 || native_length(content_sha) != 64 { continue; }
+            strings.clear(&mut marker_key_buf);
+            try strings.append(&mut marker_key_buf, pkg_id).map_err(native_alloc);
+            try strings.append(&mut marker_key_buf, ":").map_err(native_alloc);
+            try strings.append(&mut marker_key_buf, hex16).map_err(native_alloc);
+            const marker_sum = resolver.native_text_digest(try strings.view(&marker_key_buf).map_err(native_text));
+            const marker_hex = try native_digest_text(&marker_sum);
+            const marker_path = try native_join::<comptime 4>(&mut marker_path_buf, [cache, "/c-import-observed/", marker_hex, ".sha256"]);
+            var changed = true;
+            if native_exists(marker_path) {
+                var mraw = try buffers.heap(heap, 0).map_err(native_alloc);
+                defer buffers.release(move mraw);
+                match native_read_text_file(heap, marker_path, &mut mraw) {
+                    Result.Ok => {
+                        match core.text.validate(buffers.view(&mraw)) {
+                            Result.Ok(prev) => {
+                                if equals(native_trim_ascii(prev), content_sha) {
+                                    changed = false;
+                                }
+                            },
+                            Result.Err(_) => {},
+                        }
+                    },
+                    Result.Err(_) => {},
+                }
+            }
+            if changed {
+                try manifest_write_atomic(heap, marker_path, stage_base, content_sha);
+                if explain {
+                    native_explain_print(format, "source ");
+                    native_explain_print(format, pkg_id);
+                    native_explain_print(format, ":c_");
+                    native_explain_print(format, hex16);
+                    native_explain_println(format, "/generated.zeo: contents changed");
+                }
+            }
+        }
+    }
+    return Result.Ok();
+}
+
 fn manifest_save_success(
     heap: &HeapAllocator, cwd: Text, cache: Text, manifest_key: Text, codegen_key: Text, exe_digest: Text,
-    request: BuildRequest, program: Option<&resolver.Program>, stage: Text, units: &NativeUnitList,
+    request: BuildRequest, format: diagnostic.Format, program: Option<&resolver.Program>, stage: Text, units: &NativeUnitList,
     timings: &mut NativeTimings,
 ) -> Result<void, NativeError> {
     try native_create_cache_dirs(heap, cache);
@@ -1029,6 +1119,7 @@ fn manifest_save_success(
         Option.Some(pkg) => try manifest_append_program_entries(heap, cwd, pkg, request.path, &mut body, &mut scratch, &mut dir_sum, &mut io_buf),
         Option.None => try manifest_append_file_entry(heap, cwd, &mut body, request.path, &mut io_buf),
     }
+    try manifest_process_header_imports(heap, cwd, cache, stage, stage_base, format, request.explain, &mut body, &mut io_buf);
     var transfer_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move transfer_buf);
     try manifest_transfer_digest(heap, cwd, request.path, program, &mut transfer_buf);

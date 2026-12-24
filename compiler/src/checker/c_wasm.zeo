@@ -51,7 +51,7 @@ fn validate_library_exports(
     state: &State,
     output: WasmOutput,
 ) -> Result<void, Problem> {
-    if (output == WasmOutput.None && !emission_library(input)) || output == WasmOutput.Command {
+    if (output == WasmOutput.None && !emission_library(input)) || output == WasmOutput.Command || output == WasmOutput.NativeImports {
         return Result.Ok();
     }
     if output == WasmOutput.None && (*state).target.platform == Platform.Wasi {

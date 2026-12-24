@@ -66,6 +66,11 @@ struct NativeTimings {
     static_dependency_validations: usize,
     objects_compiled: usize,
     objects_reused: usize,
+    native_source_objects_compiled: usize,
+    native_source_objects_reused: usize,
+    fast_linker_links: usize,
+    incremental_links: usize,
+    thinlto_links: usize,
     link_reused: bool,
     has_link_counts: bool,
 }
@@ -126,6 +131,11 @@ fn new_native_timings() -> NativeTimings {
         static_dependency_validations: 0,
         objects_compiled: 0,
         objects_reused: 0,
+        native_source_objects_compiled: 0,
+        native_source_objects_reused: 0,
+        fast_linker_links: 0,
+        incremental_links: 0,
+        thinlto_links: 0,
         link_reused: false,
         has_link_counts: false,
     };
@@ -338,6 +348,26 @@ fn native_emit_timings(heap: &HeapAllocator, t: &NativeTimings, success: bool) -
         _ = strings.append(&mut out, ",\"static_dependency_validations\":");
         _ = strings.append_usize(&mut out, (*t).static_dependency_validations);
     }
+    if (*t).native_source_objects_compiled > 0 {
+        _ = strings.append(&mut out, ",\"native_source_objects_compiled\":");
+        _ = strings.append_usize(&mut out, (*t).native_source_objects_compiled);
+    }
+    if (*t).native_source_objects_reused > 0 {
+        _ = strings.append(&mut out, ",\"native_source_objects_reused\":");
+        _ = strings.append_usize(&mut out, (*t).native_source_objects_reused);
+    }
+    if (*t).fast_linker_links > 0 {
+        _ = strings.append(&mut out, ",\"fast_linker_links\":");
+        _ = strings.append_usize(&mut out, (*t).fast_linker_links);
+    }
+    if (*t).incremental_links > 0 {
+        _ = strings.append(&mut out, ",\"incremental_links\":");
+        _ = strings.append_usize(&mut out, (*t).incremental_links);
+    }
+    if (*t).thinlto_links > 0 {
+        _ = strings.append(&mut out, ",\"thinlto_links\":");
+        _ = strings.append_usize(&mut out, (*t).thinlto_links);
+    }
     if (*t).has_link_counts {
         if (*t).objects_compiled > 0 {
             _ = strings.append(&mut out, ",\"objects_compiled\":");
@@ -480,10 +510,17 @@ struct BuildRequest<'a> {
     runtime: Text<'a>,
     lock: resolver.LockPolicy,
     profile: BuildProfile,
+    debug_info: bool,
     checks: bool,
     checks_set: bool,
     fast_float: bool,
     float_set: bool,
+    linker: resolver.VerificationLinker,
+    linker_set: bool,
+    lto: resolver.VerificationLto,
+    lto_set: bool,
+    incremental_link: bool,
+    incremental_link_set: bool,
     cache: bool,
     explain: bool,
     timings: bool,
@@ -602,6 +639,12 @@ fn native_arguments(heap: &HeapAllocator, arguments: Arguments, format: diagnost
     var checks_set = false;
     var fast_float = false;
     var float_set = false;
+    var linker = resolver.VerificationLinker.Auto;
+    var linker_set = false;
+    var lto = resolver.VerificationLto.Off;
+    var lto_set = false;
+    var incremental_link = false;
+    var incremental_link_set = false;
     var cache = true;
     var explain = false;
     var wants_timings = false;
@@ -629,6 +672,12 @@ fn native_arguments(heap: &HeapAllocator, arguments: Arguments, format: diagnost
         }
         if equals(flag, "--locked") {
             lock = resolver.LockPolicy.Required;
+            index += 1;
+            continue;
+        }
+        if equals(flag, "--incremental-link") {
+            incremental_link = true;
+            incremental_link_set = true;
             index += 1;
             continue;
         }
@@ -761,9 +810,30 @@ fn native_arguments(heap: &HeapAllocator, arguments: Arguments, format: diagnost
             float_set = true;
         } else if equals(flag, "--linker") {
             const value = try arguments.read(index + 1, &mut value_data).map_err(native_argument_error);
-            if !equals(value, "system") && !equals(value, "auto") {
+            if equals(value, "auto") {
+                linker = resolver.VerificationLinker.Auto;
+            } else if equals(value, "system") {
+                linker = resolver.VerificationLinker.System;
+            } else if equals(value, "lld") {
+                linker = resolver.VerificationLinker.Lld;
+            } else if equals(value, "mold") {
+                linker = resolver.VerificationLinker.Mold;
+            } else {
                 return Result.Err(NativeError.Option);
             }
+            linker_set = true;
+        } else if equals(flag, "--lto") {
+            const value = try arguments.read(index + 1, &mut value_data).map_err(native_argument_error);
+            if equals(value, "off") {
+                lto = resolver.VerificationLto.Off;
+            } else if equals(value, "thin") {
+                lto = resolver.VerificationLto.Thin;
+            } else if equals(value, "auto") {
+                lto = resolver.VerificationLto.Auto;
+            } else {
+                return Result.Err(NativeError.Option);
+            }
+            lto_set = true;
         } else {
             return Result.Err(NativeError.Option);
         }
@@ -806,7 +876,12 @@ fn native_arguments(heap: &HeapAllocator, arguments: Arguments, format: diagnost
         test_name: try optional_argument(arguments, test_name_arg, &mut test_name_data).map_err(native_argument_error),
         test_module: "", filter_test_module: false,
         cross, kind, arguments, link_inputs, selection, wasi_grants, limits, has_comptime_inputs,
-        lock, profile, checks, checks_set, fast_float, float_set, cache, explain, timings: wants_timings, list_tests, explicit_manifest, run_arg: arguments.original(run_arg), argc: arguments.original(argc), mode,
+        lock, profile, debug_info: profile != BuildProfile.Shipping,
+        checks, checks_set, fast_float, float_set,
+        linker, linker_set,
+        lto: if lto_set { lto } else if profile == BuildProfile.Shipping { resolver.VerificationLto.Auto } else { resolver.VerificationLto.Off },
+        lto_set, incremental_link, incremental_link_set,
+        cache, explain, timings: wants_timings, list_tests, explicit_manifest, run_arg: arguments.original(run_arg), argc: arguments.original(argc), mode,
     };
     if (mode == BuildMode.Run || mode == BuildMode.Serve) && bytes.ends_with(core.text.bytes(path), b".wasm") {
         if !equals(request.target, "") || !equals(request.packages, "") || !equals(request.cache_directory, "") ||
@@ -851,7 +926,7 @@ fn native_build(heap: &HeapAllocator, parsed: BuildRequest, format: diagnostic.F
         if request.mode == BuildMode.Test && request.list_tests && !program.has_named_tests() && !request.explicit_manifest && equals(request.target, "") {
             return native_list_manifest_tests(heap, request.path, false, request.target, request.test_filter, format);
         } else {}
-        if !request.checks_set || !request.float_set {
+        {
             const manifest_buf = try source.load(request.path, heap).map_err(native_source_error);
             defer source.release(move manifest_buf);
             const manifest_view = try source.view(&manifest_buf, source.SourceId.new(request.path)).map_err(native_source_error);
@@ -861,13 +936,23 @@ fn native_build(heap: &HeapAllocator, parsed: BuildRequest, format: diagnostic.F
                 BuildProfile.Shipping => resolver.VerificationProfileKind.Shipping,
             };
             const manifest_profile = try resolver.verification_profile(heap, manifest_view.text(), profile_kind).map_err(resolver_message);
+            request.debug_info = manifest_profile.debug_info;
             if !request.checks_set {
                 request.checks = manifest_profile.runtime_checks;
             } else {}
             if !request.float_set {
                 request.fast_float = manifest_profile.float_mode == resolver.VerificationFloatMode.Fast;
             } else {}
-        } else {}
+            if !request.linker_set {
+                request.linker = manifest_profile.linker;
+            } else {}
+            if !request.lto_set {
+                request.lto = manifest_profile.lto;
+            } else {}
+            if !request.incremental_link_set {
+                request.incremental_link = manifest_profile.incremental_link;
+            } else {}
+        }
         if request.mode != BuildMode.Test {
             match program.build_output() {
                 Option.Some(target) => try apply_manifest_output(&mut request, target),
@@ -1402,13 +1487,17 @@ fn native_output_inner(
         }
         try manifest_populate_units(heap, program, request.path, stage, &mut units);
         if use_manifest_cache {
-            _ = manifest_save_success(heap, cwd, cache, manifest_key, codegen_key, exe_digest, request, program, stage, &units, timings);
+            _ = manifest_save_success(heap, cwd, cache, manifest_key, codegen_key, exe_digest, request, format, program, stage, &units, timings);
         }
     }
     if request.mode == BuildMode.EmitC {
         if !use_manifest_cache {
             try cross_generated(heap, stage, cache);
         }
+        var meta_clean = try strings.heap(heap, 0).map_err(native_alloc);
+        defer strings.release(move meta_clean);
+        const header_meta = try native_join::<comptime 2>(&mut meta_clean, [stage, "/.header-imports"]);
+        _ = file.remove_file(header_meta);
         match program {
             Option.Some(_) => {
                 if (manifest_path(request.path) || native_is_directory(request.path)) && !try native_has_header_units(heap, stage) {

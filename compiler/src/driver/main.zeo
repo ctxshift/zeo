@@ -139,7 +139,7 @@ fn argument_takes_value(option: Text) -> bool {
     return wasi_runtime_option(option) || wasi_setup_option(option) || wasi_serve_option(option) || equals(option, "--world") || package_value_option(option) || checker_value_option(option) ||
         equals(option, "-o") || equals(option, "--runtime-root") || equals(option, "--cache-dir") ||
         equals(option, "--filter") || equals(option, "--jobs") || equals(option, "--test-name") || equals(option, "--profile") ||
-        equals(option, "--float-mode") || equals(option, "--linker") ||
+        equals(option, "--float-mode") || equals(option, "--linker") || equals(option, "--lto") ||
         equals(option, "--kind") || equals(option, "--link-input") || equals(option, "--backend") ||
         equals(option, "--laws") || equals(option, "--proofs") || equals(option, "--lean") ||
         equals(option, "--output") || equals(option, "--c-input") || equals(option, "--backend-input");
