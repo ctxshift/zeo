@@ -2615,7 +2615,7 @@ fn resolve_bootstrap_op(
         BootstrapIntrinsic.CellGet
     } else if same(family, "intrinsic") && same(path, "cell.set") {
         BootstrapIntrinsic.CellSet
-    } else if same(family, "intrinsic") && (
+    } else if (same(family, "intrinsic") || same(family, "core")) && (
         same(path, "atomic.bool") || same(path, "atomic.i32") || same(path, "atomic.u32")
         || same(path, "atomic.usize") || same(path, "atomic.i64") || same(path, "atomic.u64")
         || same(path, "atomic.load") || same(path, "atomic.store")

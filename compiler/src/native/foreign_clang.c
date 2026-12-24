@@ -42,6 +42,7 @@ extern uint32_t zdev_source_identity(uint8_t *path, uintptr_t length, uint8_t *o
     X(Index, createIndex, (int, int)) \
     X(void, disposeIndex, (Index)) \
     X(int, parseTranslationUnit2, (Index, const char *, const char *const *, int, UnsavedFile *, unsigned, unsigned, Unit *)) \
+    X(int, reparseTranslationUnit, (Unit, unsigned, UnsavedFile *, unsigned)) \
     X(void, disposeTranslationUnit, (Unit)) \
     X(unsigned, getNumDiagnostics, (Unit)) \
     X(Diagnostic, getDiagnostic, (Unit, unsigned)) \
@@ -156,7 +157,7 @@ enum {
     ERROR_DIAGNOSTIC = 3, AVAILABILITY_UNAVAILABLE = 2, EXTERNAL_LINKAGE = 4, CALL_C = 1, CALL_WIN64 = 10,
     BREAK = 0, NEXT = 1, CHILDREN = 2, ACCESS_PUBLIC = 1,
     EXCEPTION_EMPTY = 1, EXCEPTION_NOEXCEPT = 4, EXCEPTION_NOTHROW = 9,
-    CLANG_VOID = 2, CLANG_BOOL = 3, CLANG_CHAR_U = 4, CLANG_UCHAR = 5,
+    CLANG_UNEXPOSED = 1, CLANG_VOID = 2, CLANG_BOOL = 3, CLANG_CHAR_U = 4, CLANG_UCHAR = 5,
     CLANG_CHAR32 = 7, CLANG_USHORT = 8, CLANG_UINT = 9, CLANG_ULONG = 10, CLANG_ULONG_LONG = 11,
     CLANG_CHAR_S = 13, CLANG_SCHAR = 14, CLANG_WCHAR = 15, CLANG_SHORT = 16, CLANG_INT = 17,
     CLANG_LONG = 18, CLANG_LONG_LONG = 19, CLANG_FLOAT = 21, CLANG_DOUBLE = 22, CLANG_POINTER = 101,
@@ -187,6 +188,8 @@ typedef struct {
     Index index;
     Unit unit;
     Unit probe;
+    Unit validation;
+    Unit catch_validation;
     char *path;
     char *constant_string;
     char *specialization_name;
@@ -339,6 +342,8 @@ void zdev_foreign_close(uint8_t *opaque) {
     for (size_t i = 0; i < header->catch_count; ++i) free(header->catch_types[i]);
     free(header->catch_types);
     if (header->completion_unit) header->api.disposeTranslationUnit(header->completion_unit);
+    if (header->catch_validation) header->api.disposeTranslationUnit(header->catch_validation);
+    if (header->validation) header->api.disposeTranslationUnit(header->validation);
     if (header->probe) header->api.disposeTranslationUnit(header->probe);
     if (header->unit) header->api.disposeTranslationUnit(header->unit);
     if (header->index) header->api.disposeIndex(header->index);
@@ -788,12 +793,18 @@ static unsigned find_default_expression(Cursor cursor, Cursor parent, void *opaq
 }
 
 static int supports_cpp_arity(const Api *api, Cursor function, int arity, int count) {
+    if (arity == count) return 1;
     Cursor definition = api->getCursorDefinition(function);
+    Cursor pattern = api->getSpecializedCursorTemplate(function);
     for (int i = arity; i < count; ++i) {
         Cursor parameter = api->Cursor_getArgument(function, (unsigned)i);
         if (api->visitChildren(parameter, find_default_expression, (void *)api)) continue;
         if (!api->Cursor_isNull(definition) && !api->equalCursors(definition, function)) {
             parameter = api->Cursor_getArgument(definition, (unsigned)i);
+            if (api->visitChildren(parameter, find_default_expression, (void *)api)) continue;
+        }
+        if (!api->Cursor_isNull(pattern)) {
+            parameter = api->Cursor_getArgument(pattern, (unsigned)i);
             if (api->visitChildren(parameter, find_default_expression, (void *)api)) continue;
         }
         return 0;
@@ -1576,8 +1587,16 @@ static unsigned find_record_declaration(Cursor cursor, Cursor parent, void *opaq
     int matches = lookup->header->cpp && !lookup->infer_name
         ? qualified_equal(api, cursor, lookup->name, lookup->length)
         : cursor_name_eq(api, cursor, (const char *)lookup->name, lookup->length);
-    if (!matches) return lookup->class_import && (cursor.kind == DECL_CLASS || cursor.kind == DECL_STRUCT)
-        ? CHILDREN : NEXT;
+    if (!matches) {
+        if (lookup->class_import && !lookup->infer_name && (cursor.kind == DECL_TYPEDEF || cursor.kind == DECL_TYPE_ALIAS)) {
+            size_t tail = lookup->length;
+            while (tail && lookup->name[tail - 1] != ':') --tail;
+            if (tail >= 2 && qualified_equal(api, cursor, lookup->name, tail - 2)
+                && api->getCanonicalType(api->getCursorType(cursor)).kind == CLANG_RECORD)
+                lookup->incomplete = 1;
+        }
+        return lookup->class_import && (cursor.kind == DECL_CLASS || cursor.kind == DECL_STRUCT) ? CHILDREN : NEXT;
+    }
     Type type = api->getCursorType(cursor);
     Type canonical = api->getCanonicalType(type);
     if (canonical.kind != CLANG_RECORD) return NEXT;
@@ -2466,9 +2485,23 @@ typedef struct {
     Cursor function;
 } SpecializationLookup;
 
-static Unit parse_cpp_probe(const Header *header, const char *body) {
-    static const char suffix[] = ".zeo-cpp-probe.cpp";
+static Unit parse_cpp_source(const Header *header, UnsavedFile *file, Unit *reusable) {
+    enum { PRECOMPILED_PREAMBLE = 4, CREATE_PREAMBLE_ON_FIRST_PARSE = 256 };
     const Api *api = &header->api;
+    if (reusable && *reusable) {
+        if (!api->reparseTranslationUnit(*reusable, 1, file, 0)) return *reusable;
+        api->disposeTranslationUnit(*reusable);
+        *reusable = NULL;
+    }
+    Unit unit = NULL;
+    const unsigned flags = reusable ? PRECOMPILED_PREAMBLE | CREATE_PREAMBLE_ON_FIRST_PARSE : 0;
+    if (api->parseTranslationUnit2(header->index, file->filename, header->args, header->argc, file, 1, flags, &unit)) return NULL;
+    if (reusable) *reusable = unit;
+    return unit;
+}
+
+static Unit parse_cpp_probe(const Header *header, const char *body, Unit *reusable) {
+    static const char suffix[] = ".zeo-cpp-probe.cpp";
     size_t length = strlen(header->path);
     if (strpbrk(header->path, "\"\r\n")) return NULL;
     char *path = malloc(length + sizeof suffix);
@@ -2480,7 +2513,7 @@ static Unit parse_cpp_probe(const Header *header, const char *body) {
         memcpy(path + length, suffix, sizeof suffix);
         int used = snprintf(source, capacity, "#include \"%s\"\n%s", header->path, body);
         UnsavedFile file = {path, source, (unsigned long)used};
-        api->parseTranslationUnit2(header->index, path, header->args, header->argc, &file, 1, 0, &unit);
+        unit = parse_cpp_source(header, &file, reusable);
     }
     free(path);
     free(source);
@@ -2532,10 +2565,9 @@ uint32_t zdev_foreign_cpp_validate_owner(uint8_t *opaque, uintptr_t id, uint8_t 
     else
         snprintf(body, capacity, "#include <type_traits>\nstatic_assert(::std::is_nothrow_destructible_v<%s%.*s>);\n",
                  qualifier, (int)length, name);
-    Unit unit = parse_cpp_probe(header, body);
+    Unit unit = parse_cpp_probe(header, body, &header->validation);
     free(body);
     int ok = unit && !has_errors(api, unit);
-    if (unit) api->disposeTranslationUnit(unit);
     if (ok) return OK;
     snprintf(header->record_error, sizeof header->record_error,
              "C++ class member '%.*s::%s' must be public and available%s", (int)length, name,
@@ -2576,7 +2608,7 @@ static Cursor parse_cpp_record_type(Header *header, const uint8_t *name, size_t 
     if (!body) return api->getNullCursor();
     snprintf(body, capacity, "using zdev_probe_signature = ::%.*s;\nstatic_assert(sizeof(zdev_probe_signature) > 0);\n",
              (int)length, name);
-    Unit unit = parse_cpp_probe(header, body);
+    Unit unit = parse_cpp_probe(header, body, NULL);
     free(body);
     if (!unit) return api->getNullCursor();
     if (!has_errors(api, unit)) {
@@ -2597,21 +2629,20 @@ static Cursor parse_cpp_record_type(Header *header, const uint8_t *name, size_t 
     return api->getNullCursor();
 }
 
-static Unit cpp_signature_probe(const Header *header, Lookup *lookup) {
+static void cpp_signature_probe(Header *header, Lookup *lookup) {
     const Api *api = &header->api;
     size_t capacity = lookup->signature_len + 40;
     char *body = malloc(capacity);
-    if (!body) return NULL;
+    if (!body) return;
     snprintf(body, capacity, "using zdev_probe_signature = void%.*s;\n",
              (int)lookup->signature_len, lookup->signature);
-    Unit unit = parse_cpp_probe(header, body);
+    Unit unit = parse_cpp_probe(header, body, &header->validation);
     free(body);
-    if (!unit || has_errors(api, unit)) return unit;
+    if (!unit || has_errors(api, unit)) return;
     SignatureProbe probe = {0};
     probe.api = api;
     api->visitChildren(api->getTranslationUnitCursor(unit), find_probe_signature, &probe);
     lookup->signature_type = probe.type;
-    return unit;
 }
 
 static unsigned find_instance_method(Cursor cursor, Cursor parent, void *opaque) {
@@ -2826,7 +2857,7 @@ static Unit probe_cpp_template_pointer(const Header *header, const CppClass *own
         api->disposeString(spelling);
     }
     snprintf(body + used, capacity - used, ">::exact(&::%s::%.*s); }\n", owner->name, (int)lookup->name_len, lookup->name);
-    Unit unit = parse_cpp_probe(header, body);
+    Unit unit = parse_cpp_probe(header, body, NULL);
     free(body);
     if (unit && has_errors(api, unit)) {
         api->disposeTranslationUnit(unit);
@@ -2860,7 +2891,9 @@ static Unit probe_cpp_explicit_member_pointer(const Header *header, const CppCla
     if (!cursor_missing(api, definition)) primary = definition;
     api->visitChildren(primary, find_template_result, &result);
     if (!result.result.kind) return NULL;
-    String result_spelling = api->getTypeSpelling(api->getCanonicalType(result.result));
+    Type canonical = api->getCanonicalType(result.result);
+    if (canonical.kind == CLANG_UNEXPOSED) return NULL;
+    String result_spelling = api->getTypeSpelling(canonical);
     const char *return_type = api->getCString(result_spelling);
     Unit unit = NULL;
     if (return_type) {
@@ -2882,7 +2915,7 @@ static Unit probe_cpp_explicit_member_pointer(const Header *header, const CppCla
                 }
                 snprintf(body + used, body_capacity - used, ")%s>(&::%s::%.*s); }\n", qualifier ? qualifier : "",
                          owner->name, (int)lookup->name_len, lookup->name);
-                unit = parse_cpp_probe(header, body);
+                unit = parse_cpp_probe(header, body, NULL);
                 if (unit && !has_errors(api, unit)) break;
                 if (unit) api->disposeTranslationUnit(unit);
                 unit = NULL;
@@ -2894,10 +2927,29 @@ static Unit probe_cpp_explicit_member_pointer(const Header *header, const CppCla
     return unit;
 }
 
-static void probe_cpp_member_template(Header *header, const CppClass *owner, MemberLookup *member) {
+static int select_cpp_member_probe(Header *header, MemberLookup *member, Unit unit, int exact_arity) {
     const Api *api = &header->api;
     Lookup *lookup = &member->selection;
-    int count = api->getNumArgTypes(lookup->signature_type);
+    const uint8_t *open = memchr(lookup->name, '<', lookup->name_len);
+    MemberProbe probe = {api, api->getNullCursor(), lookup->name, open ? (size_t)(open - lookup->name) : lookup->name_len};
+    if (!has_errors(api, unit)) api->visitChildren(api->getTranslationUnitCursor(unit), find_probe_member_body, &probe);
+    if (cursor_missing(api, probe.cursor)) return 0;
+    Type function = api->getCursorType(probe.cursor);
+    int arity = signature_arity(api, function, lookup);
+    int count = api->getNumArgTypes(function);
+    if (arity < 0 || (exact_arity && arity != count) || (member->require_const && !api->CXXMethod_isConst(probe.cursor))
+        || api->Type_getCXXRefQualifier(function) == 2 || !supports_cpp_arity(api, probe.cursor, arity, count)) return 0;
+    lookup->status = OK;
+    lookup->cursor = probe.cursor;
+    lookup->arity = arity;
+    if (header->probe) api->disposeTranslationUnit(header->probe);
+    header->probe = unit;
+    return 1;
+}
+
+static void probe_cpp_member_template(Header *header, const CppClass *owner, MemberLookup *member, int count) {
+    const Api *api = &header->api;
+    Lookup *lookup = &member->selection;
     if (count < 0) return;
     size_t capacity = strlen(owner->name) + lookup->name_len + 164;
     for (int i = 0; i < count; ++i) {
@@ -2917,30 +2969,20 @@ static void probe_cpp_member_template(Header *header, const CppClass *owner, Mem
         api->disposeString(spelling);
     }
     snprintf(body + used, capacity - used, ")); }\n");
-    const uint8_t *open = memchr(lookup->name, '<', lookup->name_len);
-    MemberProbe probe = {api, api->getNullCursor(), lookup->name, open ? (size_t)(open - lookup->name) : lookup->name_len};
-    for (int attempt = 0; attempt < 3; ++attempt) {
-        Unit unit = attempt == 0 ? probe_cpp_template_pointer(header, owner, member, count, capacity)
-            : attempt == 1 ? probe_cpp_explicit_member_pointer(header, owner, member, count, capacity)
-            : parse_cpp_probe(header, body);
-        if (!unit) continue;
-        probe.cursor = api->getNullCursor();
-        if (!has_errors(api, unit)) api->visitChildren(api->getTranslationUnitCursor(unit), find_probe_member_body, &probe);
-        if (!cursor_missing(api, probe.cursor)) {
-            Type function = api->getCursorType(probe.cursor);
-            int arity = signature_arity(api, function, lookup);
-            if (arity >= 0 && (!member->require_const || api->CXXMethod_isConst(probe.cursor))
-                && api->Type_getCXXRefQualifier(function) != 2
-                && supports_cpp_arity(api, probe.cursor, arity, api->getNumArgTypes(function))) {
-                lookup->status = OK;
-                lookup->cursor = probe.cursor;
-                lookup->arity = arity;
-                if (header->probe) api->disposeTranslationUnit(header->probe);
-                header->probe = unit;
-                break;
-            }
+    Unit call = count == 0 ? parse_cpp_probe(header, body, NULL) : NULL;
+    if (!call || !select_cpp_member_probe(header, member, call, 1)) {
+        Unit pointer = probe_cpp_template_pointer(header, owner, member, count, capacity);
+        if (pointer && !select_cpp_member_probe(header, member, pointer, 0)) {
+            api->disposeTranslationUnit(pointer);
+            pointer = NULL;
         }
-        api->disposeTranslationUnit(unit);
+        if (!pointer) {
+            pointer = probe_cpp_explicit_member_pointer(header, owner, member, count, capacity);
+            if (pointer && !select_cpp_member_probe(header, member, pointer, 0)) api->disposeTranslationUnit(pointer);
+        }
+        if (lookup->status != OK && count != 0) call = parse_cpp_probe(header, body, NULL);
+        if (call && (lookup->status == OK || !select_cpp_member_probe(header, member, call, 0)))
+            api->disposeTranslationUnit(call);
     }
     free(body);
 }
@@ -2967,7 +3009,7 @@ static int validate_cpp_constructor(Header *header, const CppClass *owner, Type 
     size_t used = snprintf(body, capacity, "template<class T> T zdev_probe_arg();\nvoid zdev_probe_new() { (void)new ::%s(", owner->name);
     used += cpp_probe_arguments(api, function, arity, body + used, capacity - used);
     snprintf(body + used, capacity - used, "); }\n");
-    Unit unit = parse_cpp_probe(header, body);
+    Unit unit = parse_cpp_probe(header, body, &header->validation);
     free(body);
     if (!unit) return 0;
     int ok = !has_errors(api, unit);
@@ -2984,7 +3026,6 @@ static int validate_cpp_constructor(Header *header, const CppClass *owner, Type 
             if (header->record_error[0]) break;
         }
     }
-    api->disposeTranslationUnit(unit);
     return ok;
 }
 
@@ -3048,7 +3089,7 @@ static void probe_cpp_constructor(Header *header, const CppClass *owner, Lookup 
     size_t used = snprintf(body, capacity, "template<class T> T zdev_probe_arg();\nvoid zdev_probe_new() { (void)new ::%s(", owner->name);
     used += cpp_probe_arguments(api, lookup->signature_type, count, body + used, capacity - used);
     snprintf(body + used, capacity - used, "); }\n");
-    Unit unit = parse_cpp_probe(header, body);
+    Unit unit = parse_cpp_probe(header, body, NULL);
     free(body);
     if (!unit) return;
     MemberProbe probe = { .api = api, .cursor = api->getNullCursor() };
@@ -3091,21 +3132,23 @@ uint32_t zdev_foreign_cpp_member(uint8_t *opaque, uintptr_t id, uint8_t *name, u
         return RECORD_SELECTION_REQUIRED;
     }
     visit_cpp_members(api, record, &member);
-    if (lookup->status == MISSING && signature_len) {
-        Unit signature_unit = cpp_signature_probe(header, lookup);
+    Spelling parameters = signature_len >= 2 ? trim((Spelling){(const char *)signature + 1, signature_len - 2}) : (Spelling){0};
+    const int template_member = !member.constructor && memchr(name, '<', length) != NULL;
+    if (lookup->status == MISSING && signature_len && template_member && (!parameters.length || word_is(parameters, "void"))) {
+        probe_cpp_member_template(header, &header->classes[id - 1], &member, 0);
+    } else if (lookup->status == MISSING && signature_len) {
+        cpp_signature_probe(header, lookup);
         if (lookup->signature_type.kind) {
             visit_cpp_members(api, record, &member);
             if (lookup->status == MISSING) {
                 if (member.constructor) probe_cpp_constructor(header, &header->classes[id - 1], lookup);
-                else if (memchr(name, '<', length)) probe_cpp_member_template(header, &header->classes[id - 1], &member);
+                else if (template_member) probe_cpp_member_template(header, &header->classes[id - 1], &member, api->getNumArgTypes(lookup->signature_type));
             }
         }
-        if (signature_unit) api->disposeTranslationUnit(signature_unit);
     }
     if (lookup->status == MISSING && member.static_constant) return CONSTANT_VALUE;
     if (member.constructor && lookup->status == MISSING && !member.declares_constructors &&
-        (!signature_len || word_is(trim((Spelling){(const char *)signature + 1, signature_len - 2}), "void") ||
-         !trim((Spelling){(const char *)signature + 1, signature_len - 2}).length)) {
+        (!parameters.length || word_is(parameters, "void"))) {
         header->declaration = record;
         header->cpp_operation = CPP_CONSTRUCTOR;
         header->selected = (Type){0};
@@ -3256,7 +3299,7 @@ static int validate_cpp_prefix(Header *header, const Lookup *lookup, Type type) 
         api->disposeString(spelling);
     }
     snprintf(body + used, capacity - used, ")); }\n");
-    Unit unit = parse_cpp_probe(header, body);
+    Unit unit = parse_cpp_probe(header, body, &header->validation);
     free(body);
     if (!unit) return 0;
     String usr = api->getCursorUSR(lookup->cursor);
@@ -3279,7 +3322,6 @@ static int validate_cpp_prefix(Header *header, const Lookup *lookup, Type type) 
         }
     }
     api->disposeString(usr);
-    api->disposeTranslationUnit(unit);
     return probe.found;
 }
 
@@ -3429,10 +3471,10 @@ uint32_t zdev_foreign_validate_catch(uint8_t *opaque, uint8_t *text, uintptr_t l
             strchr(header->catch_types[i], ':') ? "::" : "", header->catch_types[i]);
     memcpy(source + used, "}\n", 3);
     UnsavedFile unsaved = {path, source, (unsigned long)(used + 2)};
-    Unit unit = NULL;
+    Unit unit = parse_cpp_source(header, &unsaved, &header->catch_validation);
     uint32_t status = RECORD_INVALID;
     snprintf(header->record_error, sizeof header->record_error, "expected a C++ exception class");
-    if (!api->parseTranslationUnit2(header->index, path, header->args, header->argc, &unsaved, 1, 0, &unit)) {
+    if (unit) {
         status = OK;
         for (unsigned i = 0; i < api->getNumDiagnostics(unit); ++i) {
             Diagnostic diagnostic = api->getDiagnostic(unit, i);
@@ -3447,7 +3489,6 @@ uint32_t zdev_foreign_validate_catch(uint8_t *opaque, uint8_t *text, uintptr_t l
             if (status != OK) break;
         }
     }
-    if (unit) api->disposeTranslationUnit(unit);
     if (status == OK) {
         char **types = realloc(header->catch_types, (header->catch_count + 1) * sizeof(*types));
         if (types) {
@@ -3523,15 +3564,13 @@ uint32_t zdev_foreign_select(uint8_t *opaque, uint8_t *name, uintptr_t length,
     free(header->specialization_name);
     header->specialization_name = NULL;
     api->visitChildren(api->getTranslationUnitCursor(header->unit), find_function, &lookup);
-    Unit signature_unit = NULL;
     if (lookup.status == MISSING && header->cpp && signature_len) {
-        signature_unit = cpp_signature_probe(header, &lookup);
+        cpp_signature_probe(header, &lookup);
         if (lookup.signature_type.kind)
             api->visitChildren(api->getTranslationUnitCursor(header->unit), find_function, &lookup);
     }
     if (lookup.status == MISSING && header->cpp && memchr(lookup.name, '<', lookup.name_len))
         lookup.status = select_cpp_specialization(header, &lookup);
-    if (signature_unit) api->disposeTranslationUnit(signature_unit);
     if (header->cpp && signature_len && (lookup.status == MISSING || lookup.status == AMBIGUOUS)) {
         const char *message = lookup.status == AMBIGUOUS ? "ambiguous C++ overload"
             : !lookup.signature_type.kind ? "invalid C++ signature" : "no C++ overload matches";
