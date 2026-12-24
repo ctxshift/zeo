@@ -1404,15 +1404,16 @@ fn implements(
         (*state).active_obligations = parent;
     }
     const root = tree.len() - 1;
-    var deferred = false;
     var entry = first_child(s, tree, root);
     while entry != root {
         if node_kind(s, tree, entry) == parser.Kind.Implementation {
             const target = implementation_type(s, tree, entry);
             if implementation_contract(s, tree, entry) == contract {
                 const shape = try resolve_type_shape(s, tree, entry, target, state);
-                if has_type_parameters(s, tree, entry) {
-                    deferred = deferred || generic_candidate(&*state, shape, ty);
+                if impl_has_generics(s, tree, entry) {
+                    if try match_generic_impl(s, tree, entry, shape, ty, contract, state) {
+                        return Result.Ok(true);
+                    }
                 } else if shape == ty {
                     try resolve_type(s, tree, entry, target, state);
                     return Result.Ok(true);
@@ -1421,10 +1422,195 @@ fn implements(
         }
         entry = next_child(s, tree, root, entry);
     }
-    if deferred {
-        return Result.Err(at_node(s, tree, contract, ProblemKind.Unsupported));
-    }
     return Result.Ok(false);
+}
+
+fn impl_has_generics(s: Text, tree: &parser.Tree, entry: usize) -> bool {
+    return child_kind(s, tree, entry, parser.Kind.Generics) != entry;
+}
+
+fn lookup_sub_since(state: &State, mark: usize, param: usize) -> Option<usize> {
+    var i = vectors.len::<Substitution>(&(*state).substitutions);
+    while i > mark {
+        i -= 1;
+        const entry = *vectors.get::<Substitution>(&(*state).substitutions, i);
+        if entry.parameter == param {
+            return Option.Some(entry.ty);
+        }
+    }
+    return Option.None();
+}
+
+fn unify_impl_shape(
+    s: Text,
+    tree: &parser.Tree,
+    gens: usize,
+    pattern: usize,
+    actual: usize,
+    mark: usize,
+    state: &mut State,
+) -> Result<bool, Problem> {
+    if pattern == actual {
+        return Result.Ok(true);
+    }
+    const target = state.shape(actual);
+    return match state.shape(pattern) {
+        Shape.Variable(param) => {
+            if param >= tree.node(gens).first && param < gens {
+                match lookup_sub_since(&*state, mark, param) {
+                    Option.Some(existing) => Result.Ok(existing == actual),
+                    Option.None => {
+                        try push::<Substitution>(&mut (*state).substitutions, Substitution { parameter: param, ty: actual });
+                        Result.Ok(true)
+                    },
+                }
+            } else {
+                Result.Ok(pattern == actual)
+            }
+        },
+        Shape.Nominal(o1, a1) => match target {
+            Shape.Nominal(o2, a2) if o1 == o2 => unify_impl_shape(s, tree, gens, a1, a2, mark, state),
+            _ => Result.Ok(false),
+        },
+        Shape.Tuple(i1) => match target {
+            Shape.Tuple(i2) => unify_impl_shape(s, tree, gens, i1, i2, mark, state),
+            _ => Result.Ok(false),
+        },
+        Shape.Array(e1, n1) => match target {
+            Shape.Array(e2, n2) if n1 == n2 => unify_impl_shape(s, tree, gens, e1, e2, mark, state),
+            _ => Result.Ok(false),
+        },
+        Shape.Reference(m1, i1) => match target {
+            Shape.Reference(m2, i2) if m1 == m2 => unify_impl_shape(s, tree, gens, i1, i2, mark, state),
+            _ => Result.Ok(false),
+        },
+        Shape.Optional(i1) => match target {
+            Shape.Optional(i2) => unify_impl_shape(s, tree, gens, i1, i2, mark, state),
+            _ => Result.Ok(false),
+        },
+        Shape.Result(ok1, e1) => match target {
+            Shape.Result(ok2, e2) => {
+                if !try unify_impl_shape(s, tree, gens, ok1, ok2, mark, state) {
+                    return Result.Ok(false);
+                }
+                unify_impl_shape(s, tree, gens, e1, e2, mark, state)
+            },
+            _ => Result.Ok(false),
+        },
+        Shape.Pair(f1, r1) => match target {
+            Shape.Pair(f2, r2) => {
+                if !try unify_impl_shape(s, tree, gens, f1, f2, mark, state) {
+                    return Result.Ok(false);
+                }
+                unify_impl_shape(s, tree, gens, r1, r2, mark, state)
+            },
+            _ => Result.Ok(false),
+        },
+        Shape.RawPtr(i1) => match target {
+            Shape.RawPtr(i2) => unify_impl_shape(s, tree, gens, i1, i2, mark, state),
+            _ => Result.Ok(false),
+        },
+        _ => Result.Ok(false),
+    };
+}
+
+fn impl_param_bounds_ok(
+    s: Text,
+    tree: &parser.Tree,
+    param: usize,
+    ty: usize,
+    site: usize,
+    state: &mut State,
+) -> Result<bool, Problem> {
+    if ty == VOID || try pending_result(s, tree, ty, site, 0, state) {
+        return Result.Ok(false);
+    }
+    var bound = next_child(s, tree, param, name_node(s, tree, param));
+    while bound != param {
+        const bname = node_text(s, tree, bound);
+        if same(bname, "Copy") {
+            if !try copyable(s, tree, ty, 0, state) {
+                return Result.Ok(false);
+            }
+        } else if same(bname, "AsyncTask") {
+            const ok = match state.shape(ty) {
+                Shape.Task(tk, _, _, _, _) => tk == TaskKind.Value,
+                Shape.Variable(p) => has_bound(s, tree, p, "AsyncTask"),
+                _ => false,
+            };
+            if !ok {
+                return Result.Ok(false);
+            }
+        } else {
+            const contract = try resolve_interface(s, tree, bound);
+            const ok = if contract == tree.len() - 1 {
+                if same(bname, "Eq") {
+                    try builtin_eq_type(s, tree, ty, site, 0, state)
+                } else {
+                    match state.shape(ty) {
+                        Shape.Variable(p) => has_bound(s, tree, p, bname),
+                        _ => false,
+                    }
+                }
+            } else {
+                match state.shape(ty) {
+                    Shape.Variable(p) => has_bound(s, tree, p, bname) || try implements(s, tree, ty, contract, state),
+                    _ => try implements(s, tree, ty, contract, state),
+                }
+            };
+            if !ok {
+                return Result.Ok(false);
+            }
+        }
+        bound = next_child(s, tree, param, bound);
+    }
+    return Result.Ok(true);
+}
+
+fn match_generic_impl(
+    s: Text,
+    tree: &parser.Tree,
+    entry: usize,
+    shape: usize,
+    actual: usize,
+    site: usize,
+    state: &mut State,
+) -> Result<bool, Problem> {
+    const gens = child_kind(s, tree, entry, parser.Kind.Generics);
+    const mark = vectors.len::<Substitution>(&(*state).substitutions);
+    defer restore::<Substitution>(&mut (*state).substitutions, mark);
+    if !try unify_impl_shape(s, tree, gens, shape, actual, mark, state) {
+        return Result.Ok(false);
+    }
+    var param = first_child(s, tree, gens);
+    while param != gens {
+        if node_kind(s, tree, param) == parser.Kind.TypeParameter {
+            const bound_ty = match lookup_sub_since(&*state, mark, param) {
+                Option.Some(value) => value,
+                Option.None => return Result.Ok(false),
+            };
+            if !try impl_param_bounds_ok(s, tree, param, bound_ty, site, state) {
+                return Result.Ok(false);
+            }
+        }
+        param = next_child(s, tree, gens, param);
+    }
+    return Result.Ok(true);
+}
+
+fn bind_generic_impl_args(
+    s: Text,
+    tree: &parser.Tree,
+    entry: usize,
+    actual: usize,
+    state: &mut State,
+) -> Result<void, Problem> {
+    const gens = child_kind(s, tree, entry, parser.Kind.Generics);
+    const target = implementation_type(s, tree, entry);
+    const shape = try resolve_type_shape(s, tree, entry, target, state);
+    const mark = vectors.len::<Substitution>(&(*state).substitutions);
+    _ = try unify_impl_shape(s, tree, gens, shape, actual, mark, state);
+    return Result.Ok();
 }
 
 // Recognize the shapes that may depend on a deferred generic implementation.

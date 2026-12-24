@@ -1576,6 +1576,21 @@ fn resolve_named_type(
         }
         param = next_child(s, tree, generics, param);
     }
+    const impl_container = method_container(s, tree, owner);
+    if impl_container != owner && node_kind(s, tree, impl_container) == parser.Kind.Implementation {
+        const cgens = child_kind(s, tree, impl_container, parser.Kind.Generics);
+        var cparam = first_child(s, tree, cgens);
+        while cgens != impl_container && cparam != cgens {
+            if node_kind(s, tree, cparam) == parser.Kind.TypeParameter && same(name, node_text(s, tree, name_node(s, tree, cparam))) {
+                const bound = lookup_substitution(&*state, cparam);
+                if bound != END {
+                    return Result.Ok(bound);
+                }
+                return state.intern(Shape.Variable(cparam));
+            }
+            cparam = next_child(s, tree, cgens, cparam);
+        }
+    }
     const declaration = find_aggregate(s, tree, node, name);
     if declaration != tree.len() - 1 {
         if expanding_resolution(resolution) {
@@ -2055,6 +2070,34 @@ fn bind_arguments(
         match state.shape(arguments) {
             Shape.Pair(self_ty, _) => {
                 try push::<Substitution>(&mut (*state).substitutions, Substitution { parameter: container, ty: self_ty });
+            },
+            _ => {},
+        }
+    }
+    if arguments != END && container != owner && node_kind(s, tree, container) == parser.Kind.Implementation && impl_has_generics(s, tree, container) {
+        match state.shape(arguments) {
+            Shape.Pair(self_ty, impl_args) => {
+                try push::<Substitution>(&mut (*state).substitutions, Substitution { parameter: container, ty: self_ty });
+                const contract = implementation_contract(s, tree, container);
+                if contract != tree.len() - 1 {
+                    try push::<Substitution>(&mut (*state).substitutions, Substitution { parameter: contract, ty: self_ty });
+                }
+                const gens = child_kind(s, tree, container, parser.Kind.Generics);
+                var impl_rest = impl_args;
+                var gp = first_child(s, tree, gens);
+                while gp != gens {
+                    const gk = node_kind(s, tree, gp);
+                    if gk == parser.Kind.TypeParameter || gk == parser.Kind.ValueParameter {
+                        match state.shape(impl_rest) {
+                            Shape.Pair(ty, next) => {
+                                try push::<Substitution>(&mut (*state).substitutions, Substitution { parameter: gp, ty });
+                                impl_rest = next;
+                            },
+                            _ => {},
+                        }
+                    }
+                    gp = next_child(s, tree, gens, gp);
+                }
             },
             _ => {},
         }

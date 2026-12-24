@@ -2780,6 +2780,46 @@ fn package_methods(
 ) -> Result<void, Problem> {
     const s = input.text();
     try methods_header(s, tree, implementation, state);
+    if impl_has_generics(s, tree, implementation) {
+        const mark = vectors.len::<Substitution>(&(*state).substitutions);
+        const prev_lower = (*state).lower;
+        defer {
+            restore::<Substitution>(&mut (*state).substitutions, mark);
+            (*state).lower = prev_lower;
+        }
+        const target_ty = try resolve_type_shape(s, tree, implementation, implementation_type(s, tree, implementation), state);
+        try push::<Substitution>(&mut (*state).substitutions, Substitution { parameter: implementation, ty: target_ty });
+        const contract = implementation_contract(s, tree, implementation);
+        if contract != tree.len() - 1 {
+            try push::<Substitution>(&mut (*state).substitutions, Substitution { parameter: contract, ty: target_ty });
+        }
+        (*state).lower = false;
+        var gfirst: Option<Problem> = Option.None();
+        var gmethod = first_child(s, tree, implementation);
+        while gmethod != implementation {
+            const gkind = node_kind(s, tree, gmethod);
+            if gkind == parser.Kind.Function || gkind == parser.Kind.AssociatedConstant || gkind == parser.Kind.AssociatedType {
+                const grows = vectors.len::<Row>(&(*state).rows);
+                const gjobs = vectors.len::<Row>(&(*state).evaluation_jobs);
+                match method_member(s, tree, implementation, gmethod, FunctionPhase.Complete, state) {
+                    Result.Ok => {},
+                    Result.Err(issue) => {
+                        restore::<Row>(&mut (*state).rows, grows);
+                        restore::<Row>(&mut (*state).evaluation_jobs, gjobs);
+                        match gfirst {
+                            Option.None => { gfirst = Option.Some(issue); },
+                            Option.Some(_) => {},
+                        }
+                    },
+                }
+            }
+            gmethod = next_child(s, tree, implementation, gmethod);
+        }
+        return match gfirst {
+            Option.Some(issue) => Result.Err(issue),
+            Option.None => Result.Ok(),
+        };
+    }
     var first: Option<Problem> = Option.None();
     var method = first_child(s, tree, implementation);
     while method != implementation {

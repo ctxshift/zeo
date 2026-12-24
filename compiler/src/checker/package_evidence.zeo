@@ -257,13 +257,45 @@ fn check_package_closure(
                     if kind == RowKind.Instantiation {
                         try closure_push(target, ty, &mut pending);
                     } else if kind == RowKind.Call || kind == RowKind.MapError {
-                        if !has_type_parameters(s, tree, target) && node_kind(s, tree, method_container(s, tree, target)) != parser.Kind.Interface {
+                        const tcontainer = method_container(s, tree, target);
+                        if !has_type_parameters(s, tree, target) && node_kind(s, tree, tcontainer) != parser.Kind.Interface && !(node_kind(s, tree, tcontainer) == parser.Kind.Implementation && impl_has_generics(s, tree, tcontainer)) {
                             try closure_push(target, END, &mut pending);
                         } else if !try has_instance_edge(&*state, owner, arguments, site, target) {
                             return Result.Ok(Option.Some(at_node(s, tree, site, ProblemKind.Unsupported)));
                         } else {}
                     } else {}
                 },
+            }
+        }
+        if !checked && callable.ty != END {
+            const ccontainer = method_container(s, tree, callable.node);
+            if has_type_parameters(s, tree, callable.node) || node_kind(s, tree, ccontainer) == parser.Kind.Interface || (node_kind(s, tree, ccontainer) == parser.Kind.Implementation && impl_has_generics(s, tree, ccontainer)) {
+                const ev_before = vectors.len::<Row>(&(*state).evidence);
+                match check_package_instance(s, tree, callable.node, callable.ty, state) {
+                    Result.Ok => {
+                        checked = true;
+                        var ev_idx = ev_before;
+                        while ev_idx < vectors.len::<Row>(&(*state).evidence) {
+                            match try package_evidence(&*state, ev_idx) {
+                                PackageEvidence.Call(owner, arguments, kind, site, target, ty) => {
+                                    if owner == callable.node && arguments == callable.ty && target != NO_NODE && node_kind(s, tree, target) == parser.Kind.Function {
+                                        if kind == RowKind.Instantiation {
+                                            try closure_push(target, ty, &mut pending);
+                                        } else if kind == RowKind.Call || kind == RowKind.MapError {
+                                            const tcontainer = method_container(s, tree, target);
+                                            if !has_type_parameters(s, tree, target) && node_kind(s, tree, tcontainer) != parser.Kind.Interface && !(node_kind(s, tree, tcontainer) == parser.Kind.Implementation && impl_has_generics(s, tree, tcontainer)) {
+                                                try closure_push(target, END, &mut pending);
+                                            } else {}
+                                        } else {}
+                                    } else {}
+                                },
+                                PackageEvidence.Instance(_, _, _) => {},
+                            }
+                            ev_idx += 1;
+                        }
+                    },
+                    Result.Err(issue) => return Result.Ok(Option.Some(issue)),
+                }
             }
         }
         if !checked {

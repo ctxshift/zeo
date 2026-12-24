@@ -801,14 +801,40 @@ fn default_method_instantiation(
     state: &mut State,
 ) -> Result<usize, Problem> {
     const container = method_container(s, tree, function);
-    if container == function || node_kind(s, tree, container) != parser.Kind.Interface {
+    if container == function {
         return Result.Ok(END);
     }
-    const self_ty = lookup_substitution(&*state, container);
-    if self_ty == END || abstract_method_type(&*state, self_ty) {
-        return Result.Ok(END);
+    const ckind = node_kind(s, tree, container);
+    if ckind == parser.Kind.Interface {
+        const self_ty = lookup_substitution(&*state, container);
+        if self_ty == END || abstract_method_type(&*state, self_ty) {
+            return Result.Ok(END);
+        }
+        return state.intern(Shape.Pair(self_ty, END));
     }
-    return state.intern(Shape.Pair(self_ty, END));
+    if ckind == parser.Kind.Implementation && impl_has_generics(s, tree, container) {
+        const self_ty = lookup_substitution(&*state, container);
+        if self_ty == END || abstract_method_type(&*state, self_ty) {
+            return Result.Ok(END);
+        }
+        const gens = child_kind(s, tree, container, parser.Kind.Generics);
+        var impl_args = END;
+        var boundary = gens;
+        while boundary > tree.node(gens).first {
+            const p = boundary - 1;
+            const pk = node_kind(s, tree, p);
+            if pk == parser.Kind.TypeParameter || pk == parser.Kind.ValueParameter {
+                const arg_ty = lookup_substitution(&*state, p);
+                if arg_ty == END || abstract_method_type(&*state, arg_ty) {
+                    return Result.Ok(END);
+                }
+                impl_args = try state.intern(Shape.Pair(arg_ty, impl_args));
+            }
+            boundary = tree.node(p).first;
+        }
+        return state.intern(Shape.Pair(self_ty, impl_args));
+    }
+    return Result.Ok(END);
 }
 
 fn function_generic_arity(s: Text, tree: &parser.Tree, callee: usize, issue: Problem) -> Problem {

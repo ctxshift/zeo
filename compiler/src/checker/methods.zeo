@@ -63,6 +63,22 @@ fn methods_with(
     state: &mut State,
 ) -> Result<void, Problem> {
     try methods_header(s, tree, node, state);
+    const generic_impl = node_kind(s, tree, node) == parser.Kind.Implementation && impl_has_generics(s, tree, node);
+    const mark = vectors.len::<Substitution>(&(*state).substitutions);
+    const prev_lower = (*state).lower;
+    defer {
+        restore::<Substitution>(&mut (*state).substitutions, mark);
+        (*state).lower = prev_lower;
+    }
+    if generic_impl {
+        const target_ty = try resolve_type_shape(s, tree, node, implementation_type(s, tree, node), state);
+        try push::<Substitution>(&mut (*state).substitutions, Substitution { parameter: node, ty: target_ty });
+        const contract = implementation_contract(s, tree, node);
+        if contract != tree.len() - 1 {
+            try push::<Substitution>(&mut (*state).substitutions, Substitution { parameter: contract, ty: target_ty });
+        }
+        (*state).lower = false;
+    }
     var child = first_child(s, tree, node);
     while child != node {
         try method_member(s, tree, node, child, phase, state);
@@ -78,10 +94,52 @@ fn methods_header(
     state: &mut State,
 ) -> Result<void, Problem> {
     if node_kind(s, tree, node) == parser.Kind.Implementation {
-        if has_type_parameters(s, tree, node) {
+        if impl_has_generics(s, tree, node) {
             try validate_bounds(s, tree, node);
-            try validate_generic_rewrites(s, tree, node, node, state);
-            return Result.Err(at_node(s, tree, implementation_type(s, tree, node), ProblemKind.Unsupported));
+            const declared = annotation(s, tree, node);
+            const target = implementation_type(s, tree, node);
+            const target_ty = try resolve_type_shape(s, tree, node, target, state);
+            if declared == target {
+                try validate_inherent_owner(s, tree, target_ty, target, state);
+                try check_impl_duplicates(s, tree, node);
+                return Result.Ok();
+            }
+            const contract = try resolve_interface(s, tree, declared);
+            const root = tree.len() - 1;
+            if contract == root {
+                const name = node_text(s, tree, declared);
+                if same(name, "Eq") || same(name, "Ord") {
+                    if !package_owns_type(tree, node, target_ty, &*state) {
+                        return Result.Err(at_node(s, tree, declared, ProblemKind.ImplementationCoherence));
+                    }
+                }
+                return Result.Err(at_node(s, tree, declared, ProblemKind.Unsupported));
+            }
+            if tree.file_count() != 0 && !same_package(tree, node, contract) && !package_owns_type(tree, node, target_ty, &*state) {
+                return Result.Err(at_node(s, tree, declared, ProblemKind.ImplementationCoherence));
+            }
+            try check_impl_duplicates(s, tree, node);
+            var method = first_child(s, tree, node);
+            while method != node {
+                if node_kind(s, tree, method) == parser.Kind.Function {
+                    const name = name_node(s, tree, method);
+                    if named_child(s, tree, contract, parser.Kind.Function, node_text(s, tree, name)) == contract {
+                        return Result.Err(at_node(s, tree, name, ProblemKind.ExtraMethod));
+                    }
+                }
+                method = next_child(s, tree, node, method);
+            }
+            method = first_child(s, tree, contract);
+            while method != contract {
+                if node_kind(s, tree, method) == parser.Kind.Function {
+                    const body = implementation_method(s, tree, node, method);
+                    if body == node {
+                        return Result.Err(at_node(s, tree, declared, ProblemKind.MissingMethod));
+                    }
+                }
+                method = next_child(s, tree, contract, method);
+            }
+            return Result.Ok();
         }
         try validate_implementation(s, tree, node, state);
     }
@@ -250,10 +308,15 @@ fn find_implementation(
     const root = tree.len() - 1;
     var entry = first_child(s, tree, root);
     while entry != root {
-        if node_kind(s, tree, entry) == parser.Kind.Implementation && !has_type_parameters(s, tree, entry) {
+        if node_kind(s, tree, entry) == parser.Kind.Implementation {
             if implementation_contract(s, tree, entry) == contract {
                 const target = implementation_type(s, tree, entry);
-                if try resolve_type_shape(s, tree, entry, target, state) == ty {
+                const shape = try resolve_type_shape(s, tree, entry, target, state);
+                if impl_has_generics(s, tree, entry) {
+                    if try match_generic_impl(s, tree, entry, shape, ty, contract, state) {
+                        return Result.Ok(entry);
+                    }
+                } else if shape == ty {
                     return Result.Ok(entry);
                 }
             }
@@ -857,13 +920,23 @@ fn method_call(
     }
     const mark = vectors.len::<Substitution>(&(*state).substitutions);
     defer restore::<Substitution>(&mut (*state).substitutions, mark);
+    const container = method_container(s, tree, candidate);
     try push::<Substitution>(
         &mut (*state).substitutions,
         Substitution {
-            parameter: method_container(s, tree, candidate),
+            parameter: container,
             ty,
         },
     );
+    if node_kind(s, tree, container) == parser.Kind.Implementation {
+        const contract = implementation_contract(s, tree, container);
+        if contract != root {
+            try push::<Substitution>(&mut (*state).substitutions, Substitution { parameter: contract, ty });
+        }
+        if impl_has_generics(s, tree, container) {
+            try bind_generic_impl_args(s, tree, container, ty, state);
+        }
+    }
     if value != END {
         const params = child_kind(s, tree, candidate, parser.Kind.Parameters);
         const first = first_child(s, tree, params);
@@ -1274,8 +1347,14 @@ fn concrete_method(
                 });
                 if visible && (form != MethodForm.Receiver || (requirement != root && requirement != contract && has_receiver(s, tree, requirement))) {
                     const shape = try resolve_type_shape(s, tree, entry, target, state);
-                    if has_type_parameters(s, tree, entry) {
-                        deferred = deferred || generic_candidate(&*state, shape, ty);
+                    if impl_has_generics(s, tree, entry) {
+                        if try match_generic_impl(s, tree, entry, shape, ty, site, state) {
+                            if inherent {
+                                return Result.Ok(candidate);
+                            }
+                            ambiguous = ambiguous || found != root;
+                            found = candidate;
+                        }
                     } else if shape == ty {
                         try resolve_type(s, tree, entry, target, state);
                         if inherent {
@@ -1402,13 +1481,23 @@ fn associated_call(
 ) -> Result<usize, Problem> {
     const mark = vectors.len::<Substitution>(&(*state).substitutions);
     defer restore::<Substitution>(&mut (*state).substitutions, mark);
+    const container = method_container(s, tree, candidate);
     try push::<Substitution>(
         &mut (*state).substitutions,
         Substitution {
-            parameter: method_container(s, tree, candidate),
+            parameter: container,
             ty,
         },
     );
+    if node_kind(s, tree, container) == parser.Kind.Implementation {
+        const contract = implementation_contract(s, tree, container);
+        if contract != tree.len() - 1 {
+            try push::<Substitution>(&mut (*state).substitutions, Substitution { parameter: contract, ty });
+        }
+        if impl_has_generics(s, tree, container) {
+            try bind_generic_impl_args(s, tree, container, ty, state);
+        }
+    }
     return function_call(s, tree, cx, node, written, candidate, END, expected, END, state);
 }
 
@@ -1845,6 +1934,9 @@ fn validate_inherent_owner(
 ) -> Result<void, Problem> {
     match state.shape(ty) {
         Shape.Nominal(declaration, _) => {
+            if tree.file_count() != 0 && !same_package(tree, target, declaration) {
+                return Result.Err(at_node(s, tree, target, ProblemKind.InherentOwner));
+            }
             if child_kind(s, tree, declaration, parser.Kind.Generics) != declaration {
                 return Result.Ok();
             }
@@ -1873,6 +1965,9 @@ fn validate_inherent_owner(
                 match layout_with(s, tree, candidate, name, END, 0, LayoutMode.Expansion, state) {
                     Result.Ok => {
                         if candidate == ty {
+                            if tree.file_count() != 0 && !same_package(tree, target, entry) {
+                                return Result.Err(at_node(s, tree, target, ProblemKind.InherentOwner));
+                            }
                             return Result.Ok();
                         }
                     },
