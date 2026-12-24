@@ -226,7 +226,15 @@ fn array_length(
         }
     }
     const root = tree.len() - 1;
-    const declaration = top_named(s, tree, node, parser.Kind.Constant, name);
+    var declaration = top_named(s, tree, node, parser.Kind.Constant, name);
+    if declaration == root {
+        match tree.bound(node) {
+            Option.Some(bound) if node_kind(s, tree, bound) == parser.Kind.Constant => {
+                declaration = bound;
+            },
+            _ => {},
+        }
+    } else {}
     const local = binding_at(s, tree, node, &*state, 0);
     match local {
         Option.Some(binding) if flow_within(tree, binding.name, owner) && flow_within(tree, node, owner) => {
@@ -250,7 +258,7 @@ fn array_length(
             s,
             tree,
             node,
-            if has_external_types(s, tree) {
+            if (tree.file_count() == 0 && has_external_types(s, tree)) || has_foreign_imports(s, tree) {
                 ProblemKind.Unsupported
             } else {
                 ProblemKind.ArrayConstant

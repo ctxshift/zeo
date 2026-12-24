@@ -219,7 +219,7 @@ fn lower_member(
 ) -> Result<usize, Problem> {
     const receiver = first_child(s, tree, node);
     match tree.bound(node) {
-        Option.Some(binding) if node_kind(s, tree, binding) == parser.Kind.Static => {
+        Option.Some(binding) if node_kind(s, tree, binding) == parser.Kind.Static && same(node_text(s, tree, node - 1), node_text(s, tree, name_node(s, tree, binding))) => {
             return checked_add(state, CheckedOperation.Static(binding), ty, tree.node(node).span, Option.None());
         },
         _ => {},

@@ -269,6 +269,12 @@ fn call(
                 },
             ));
         }
+        if local_type(s, tree, base, &*state) == END && static_declaration(s, tree, base) == root && top_named(s, tree, base, parser.Kind.Constant, node_text(s, tree, base)) == root {
+            match imported_module(s, tree, head, node_text(s, tree, base)) {
+                Option.Some(_) => return Result.Err(at_node(s, tree, head, ProblemKind.UnknownCall)),
+                Option.None => {},
+            }
+        } else {}
         return method_call(s, tree, cx, node, written, head, expected, state);
     }
     if kind == parser.Kind.Call || kind == parser.Kind.Index {

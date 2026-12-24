@@ -4,12 +4,18 @@ use core.json;
 use core.string_builder as strings;
 use diagnostic;
 use resolver;
+use source;
+use std.console;
+use std.file;
 use std.process;
 
 fn wasi_inspect_command(heap: &HeapAllocator, arguments: Arguments, format: diagnostic.Format) -> Exit {
     return match wasi_inspect(heap, arguments) {
         Result.Ok => Exit.Success,
-        Result.Err(problem) => error(heap, problem.message(), format),
+        Result.Err(problem) => match problem {
+            WasiError.Reported => Exit.Failure,
+            _ => error(heap, problem.message(), format),
+        },
     };
 }
 
@@ -76,14 +82,14 @@ fn wasi_inspect(heap: &HeapAllocator, arguments: Arguments) -> Result<void, Wasi
         if !wasi_command_world(guest.world) && !wasi_http_world(guest.world) {
             var wit = try strings.heap(heap, 0).map_err(wasi_storage);
             defer strings.release(move wit);
-            const source = try wasi_local_wit(input, &mut wit).map_err(wasi_native);
-            try wasi_check_local_world(&selected, source, path, guest.world);
-            return wasi_inspect_artifact(heap, &selected, path, guest.world, true);
+            const source_dir = try wasi_local_wit(input, &mut wit).map_err(wasi_native);
+            try wasi_inspect_artifact(heap, &selected, path, guest.world, true, source_dir);
+            return wasi_check_local_world(&selected, source_dir, path, guest.world);
         }
-        return wasi_inspect_artifact(heap, &selected, path, guest.world, false);
+        return wasi_inspect_artifact(heap, &selected, path, guest.world, false, "");
     }
     if !equals(target, "") { return Result.Err(WasiError.InspectUsage); }
-    return wasi_inspect_artifact(heap, &selected, input, world, false);
+    return wasi_inspect_artifact(heap, &selected, input, world, false, "");
 }
 
 fn wasi_inspect_arg<'a>(arguments: Arguments, index: usize, buffer: &'a mut Buffer) -> Result<Text<'a>, WasiError> {
@@ -106,12 +112,260 @@ fn wasi_check_local_world(tools: &WasiSelection, wit: Text, path: Text, world: T
     return Result.Ok();
 }
 
-fn wasi_inspect_artifact(heap: &HeapAllocator, tools: &WasiSelection, path: Text, world: Text, local: bool) -> Result<void, WasiError> {
-    try wasi_check_component(heap, tools, path, if local { "" } else { world });
+fn wasi_root_has_entry(wit: Text, prefix: Text, expected: Text) -> bool {
+    const data = core.text.bytes(wit);
+    const elen = native_length(expected);
+    const colon = elen > 0 && core.text.bytes(expected)[elen - 1] == b':';
+    var depth: usize = 0;
+    var root = false;
+    var start: usize = 0;
+    for index in 0..core.mem.len(data) {
+        if data[index] != b'\n' { continue; }
+        const line = proof_trim(native_part(wit, start, index));
+        start = index + 1;
+        if !root {
+            if equals(line, "world root {") { root = true; depth = 1; }
+            continue;
+        }
+        if depth == 1 && bytes.starts_with(core.text.bytes(line), core.text.bytes(prefix)) {
+            const size = native_length(line);
+            const end = if bytes.ends_with(core.text.bytes(line), b";") { size - 1 } else { size };
+            const entry = native_part(line, native_length(prefix), end);
+            if equals(entry, expected) {
+                return true;
+            } else if colon && bytes.starts_with(core.text.bytes(entry), core.text.bytes(expected)) && native_length(entry) > elen && core.text.bytes(entry)[elen] == b' ' {
+                return true;
+            } else {}
+        }
+        if bytes.ends_with(core.text.bytes(line), b" {") {
+            depth += 1;
+        } else if equals(line, "}") {
+            depth -= 1;
+            if depth == 0 { return false; }
+        }
+    }
+    return false;
+}
+
+fn wasi_report_err(heap: &HeapAllocator, message: Text) -> WasiError {
+    var buf = match strings.heap(heap, 0) {
+        Result.Ok(v) => move v,
+        Result.Err(_) => return WasiError.World,
+    };
+    defer strings.release(move buf);
+    _ = strings.append(&mut buf, "error: ");
+    _ = strings.append(&mut buf, message);
+    match strings.view(&buf) {
+        Result.Ok(v) => { _ = console.eprintln(v); },
+        Result.Err(_) => {},
+    }
+    return WasiError.Reported;
+}
+
+fn wasi_check_local_exports_file(
+    heap: &HeapAllocator,
+    wit_file: Text,
+    world_name: Text,
+    full_world: Text,
+    actual_wit: Text,
+) -> Result<void, WasiError> {
+    const loaded = match source.load(wit_file, heap) {
+        Result.Ok(v) => move v,
+        Result.Err(_) => return Result.Ok(),
+    };
+    defer source.release(move loaded);
+    const view = match source.view(&loaded, source.SourceId.new(wit_file)) {
+        Result.Ok(v) => v,
+        Result.Err(_) => return Result.Ok(),
+    };
+    const text = view.text();
+    const tbytes = core.text.bytes(text);
+    const n = core.mem.len(tbytes);
+    var header_buf = try strings.heap(heap, 0).map_err(wasi_storage);
+    defer strings.release(move header_buf);
+    try wasi_output::<comptime 3>(&mut header_buf, ["world ", world_name, " {"]);
+    const header = try strings.view(&header_buf).map_err(wasi_receipt_error);
+    var in_world = false;
+    var depth: usize = 0;
+    var start: usize = 0;
+    var msg = try strings.heap(heap, 0).map_err(wasi_storage);
+    defer strings.release(move msg);
+    while start < n {
+        var end = start;
+        while end < n && tbytes[end] != b'\n' && tbytes[end] != b'}' {
+            if tbytes[end] == b'{' {
+                end += 1;
+                break;
+            } else {}
+            end += 1;
+        }
+        if end < n && tbytes[end] == b'}' && end == start {
+            end += 1;
+        } else {}
+        const seg = proof_trim(native_part(text, start, end));
+        start = if end < n && tbytes[end] == b'\n' { end + 1 } else { end };
+        if !in_world {
+            if bytes.starts_with(core.text.bytes(seg), core.text.bytes(header)) {
+                in_world = true;
+                depth = 1;
+            } else {}
+            continue;
+        } else {}
+        var scan: usize = 0;
+        const sbytes = core.text.bytes(seg);
+        const sn = core.mem.len(sbytes);
+        while scan < sn {
+            if depth == 1 && bytes.starts_with(core.mem.subslice(sbytes, scan, sn - scan), b"export ") {
+                const after = scan + 7;
+                var col = after;
+                while col < sn && sbytes[col] != b':' && sbytes[col] != b';' && sbytes[col] != b' ' {
+                    col += 1;
+                }
+                if col > after && col < sn && sbytes[col] == b':' {
+                    const expected = native_part(seg, after, col + 1);
+                    if !wasi_root_has_entry(actual_wit, "export ", expected) {
+                        strings.clear(&mut msg);
+                        try wasi_output::<comptime 5>(&mut msg, [
+                            "component is missing WIT export ", expected, " from ", full_world,
+                            "; rebuild with `zeo build` or correct [targets.*].world",
+                        ]);
+                        return Result.Err(wasi_report_err(heap, try strings.view(&msg).map_err(wasi_receipt_error)));
+                    } else {}
+                } else {}
+                scan = col + 1;
+                continue;
+            } else if sbytes[scan] == b'{' {
+                depth += 1;
+            } else if sbytes[scan] == b'}' {
+                depth -= 1;
+                if depth == 0 {
+                    return Result.Ok();
+                } else {}
+            } else {}
+            scan += 1;
+        }
+    }
+    return Result.Ok();
+}
+
+fn wasi_check_local_exports(
+    heap: &HeapAllocator,
+    local_wit: Text,
+    world_name: Text,
+    full_world: Text,
+    actual_wit: Text,
+) -> Result<void, WasiError> {
+    if !native_is_directory(local_wit) {
+        return wasi_check_local_exports_file(heap, local_wit, world_name, full_world, actual_wit);
+    } else {}
+    var dir = match file.open_directory(local_wit) {
+        Result.Ok(v) => move v,
+        Result.Err(_) => return Result.Ok(),
+    };
+    defer file.close_directory(move dir);
+    var entry_buf = try native_buffer(heap).map_err(wasi_native);
+    defer core.mem.release(move entry_buf);
+    var path_buf = try strings.heap(heap, 0).map_err(wasi_storage);
+    defer strings.release(move path_buf);
+    while true {
+        const entry = match file.next_entry(&mut dir, &mut entry_buf) {
+            Result.Ok(v) => v,
+            Result.Err(_) => break,
+        };
+        const name = match entry {
+            Option.Some(v) => v,
+            Option.None => break,
+        };
+        if bytes.ends_with(core.text.bytes(name), b".wit") {
+            strings.clear(&mut path_buf);
+            const full = try native_join::<comptime 3>(&mut path_buf, [local_wit, "/", name]).map_err(wasi_native);
+            try wasi_check_local_exports_file(heap, full, world_name, full_world, actual_wit);
+        } else {}
+    }
+    return Result.Ok();
+}
+
+fn wasi_validate_world(
+    heap: &HeapAllocator,
+    world: Text,
+    actual_wit: Text,
+    local: bool,
+    local_wit: Text,
+) -> Result<void, WasiError> {
+    const wb = core.text.bytes(world);
+    const wn = core.mem.len(wb);
+    var at = wn;
+    for i in 0..wn {
+        if wb[i] == b'@' {
+            at = i;
+            break;
+        } else {}
+    }
+    if at == wn {
+        return Result.Err(wasi_report_err(heap, "expected WIT world needs an exact @version"));
+    } else {}
+    const pkg_world = native_part(world, 0, at);
+    const version = native_part(world, at + 1, wn);
+    const vb = core.text.bytes(version);
+    const vn = core.mem.len(vb);
+    for i in 0..vn {
+        if !((vb[i] >= b'0' && vb[i] <= b'9') || vb[i] == b'.') {
+            var msg = try strings.heap(heap, 0).map_err(wasi_storage);
+            defer strings.release(move msg);
+            try wasi_output::<comptime 2>(&mut msg, [world, " uses a prerelease WIT version; select a final 0.3.0 or 0.3.1 world in [targets.*].world"]);
+            return Result.Err(wasi_report_err(heap, try strings.view(&msg).map_err(wasi_receipt_error)));
+        } else {}
+    }
+    const pb = core.text.bytes(pkg_world);
+    const pn = core.mem.len(pb);
+    var slash = pn;
+    for i in 0..pn {
+        if pb[i] == b'/' {
+            slash = i;
+            break;
+        } else {}
+    }
+    if slash == pn {
+        return Result.Err(wasi_report_err(heap, "expected WIT world needs namespace:package/world@version"));
+    } else {}
+    const pkg = native_part(pkg_world, 0, slash);
+    const wname = native_part(pkg_world, slash + 1, pn);
+    if equals(pkg, "wasi:cli") && equals(wname, "command") {
+        var exp_buf = try strings.heap(heap, 0).map_err(wasi_storage);
+        defer strings.release(move exp_buf);
+        try wasi_output::<comptime 2>(&mut exp_buf, ["wasi:cli/run@", version]);
+        const expected = try strings.view(&exp_buf).map_err(wasi_receipt_error);
+        if !wasi_root_has_entry(actual_wit, "export ", expected) {
+            var msg = try strings.heap(heap, 0).map_err(wasi_storage);
+            defer strings.release(move msg);
+            try wasi_output::<comptime 5>(&mut msg, [
+                "component does not export ", expected, "; rebuild with `zeo build` for [targets.*].world = \"", world, "\"",
+            ]);
+            return Result.Err(wasi_report_err(heap, try strings.view(&msg).map_err(wasi_receipt_error)));
+        } else {}
+        return Result.Ok();
+    } else if local {
+        return wasi_check_local_exports(heap, local_wit, wname, world, actual_wit);
+    } else {
+        var msg = try strings.heap(heap, 0).map_err(wasi_storage);
+        defer strings.release(move msg);
+        try wasi_output::<comptime 3>(&mut msg, [
+            "component output does not identify the custom world ", world,
+            "; inspect through its manifest to verify its WIT exports",
+        ]);
+        return Result.Err(wasi_report_err(heap, try strings.view(&msg).map_err(wasi_receipt_error)));
+    }
+}
+
+fn wasi_inspect_artifact(heap: &HeapAllocator, tools: &WasiSelection, path: Text, world: Text, local: bool, local_wit: Text) -> Result<void, WasiError> {
+    try wasi_check_component(heap, tools, path, "");
     var text = try core.mem.allocate_heap(heap, 1048576, 0).map_err(wasi_storage);
     defer core.mem.release(move text);
     const used = try wasi_capture::<comptime 3>((*tools).tools[WASI_VALIDATOR].path, ["component", "wit", path], &mut text);
     const wit = try wasi_response(&text, used);
+    if !equals(world, "") {
+        try wasi_validate_world(heap, world, wit, local, local_wit);
+    } else {}
     var digest = try strings.heap(heap, 0).map_err(wasi_storage);
     defer strings.release(move digest);
     match lean_file_hash(heap, path, &mut digest) {

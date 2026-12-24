@@ -56,6 +56,7 @@ derive(Eq) enum ReferenceKind {
     Record,
     Value,
     Schema,
+    LayoutArg,
 }
 
 struct Reference {
@@ -63,6 +64,8 @@ struct Reference {
     node: usize,
     path: TextId,
     written: TextId,
+    callee: TextId,
+    shadowed_value: bool,
     initializers: MemberRange,
     kind: ReferenceKind,
     start: source.Position,
@@ -558,6 +561,8 @@ fn collect_references(
 ) -> Result<void, Error> {
     var canonical = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move canonical);
+    var callee_buf = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move callee_buf);
     const view = source.from_text(source.SourceId.new(""), collect.input);
     for cursor in tree.node(index).first..index {
         const syntax = tree.node(cursor);
@@ -578,9 +583,22 @@ fn collect_references(
             continue;
         }
         const base = fragment(path, 0, dot);
-        if candidate.kind != ReferenceKind.SpecializedCall && shadowed(collect.input, tree, index, cursor, base, candidate.kind) {
+        var shadowed_value = false;
+        if candidate.kind == ReferenceKind.LayoutArg {
+            if shadowed(collect.input, tree, index, cursor, base, ReferenceKind.Type) {
+                continue;
+            } else {}
+            shadowed_value = shadowed(collect.input, tree, index, cursor, base, ReferenceKind.Value);
+        } else if candidate.kind != ReferenceKind.SpecializedCall && shadowed(collect.input, tree, index, cursor, base, candidate.kind) {
             continue;
-        }
+        } else {}
+        strings.clear(&mut callee_buf);
+        if candidate.kind == ReferenceKind.LayoutArg {
+            const call_callee = first_child(tree, parent);
+            const recv = first_child(tree, call_callee);
+            _ = try append_node_path(collect.input, tree, recv, &mut callee_buf);
+        } else {}
+        const callee_id = try put(pool, try strings.view(&callee_buf).map_err(text_error));
         const extent = match source.span(view, syntax.span.start, syntax.span.end) {
             Result.Ok(span) => source.location(span),
             Result.Err(_) => return Result.Err(Error.Syntax),
@@ -602,6 +620,8 @@ fn collect_references(
             node: cursor,
             path: id,
             written,
+            callee: callee_id,
+            shadowed_value,
             initializers,
             kind: candidate.kind,
             start: extent.start,
@@ -814,7 +834,7 @@ fn reference_head(input: Text, tree: &parser.Tree, index: usize, parent: usize, 
                         ReferenceKind.Value
                     }
                 } else if same(member_name, "size_of") || same(member_name, "align_of") {
-                    ReferenceKind.Type
+                    ReferenceKind.LayoutArg
                 } else {
                     ReferenceKind.Value
                 }

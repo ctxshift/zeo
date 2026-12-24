@@ -239,6 +239,9 @@ fn fold_inner(
                     _ => {},
                 }
             } else {}
+            if mode == FoldMode.Constant {
+                return Result.Err(at_anchor(s, tree, node, ProblemKind.UnknownConstant));
+            } else {}
         },
         parser.Kind.Array => {
             if (*state).executing && mode == FoldMode.Scalar {

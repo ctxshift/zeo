@@ -139,7 +139,7 @@ fn member(
             const kind = node_kind(s, tree, binding);
             if kind == parser.Kind.Enum {
                 owner = binding;
-            } else if kind == parser.Kind.Constant || kind == parser.Kind.Static {
+            } else if (kind == parser.Kind.Constant || kind == parser.Kind.Static) && same(name, node_text(s, tree, name_node(s, tree, binding))) {
                 const resolved = try resolve_type(s, tree, binding, annotation(s, tree, binding), state);
                 if (*state).inspect_editor {
                     try push::<EditorRef>(&mut (*state).editor_refs, EditorRef {

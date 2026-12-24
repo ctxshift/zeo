@@ -304,6 +304,35 @@ fn resolve_layout_type_arg(
     return Result.Ok(ty);
 }
 
+fn is_nominal_shadow(s: Text, tree: &parser.Tree, base: usize, state: &mut State) -> bool {
+    const local = local_type(s, tree, base, &*state);
+    if local != END {
+        return match state.shape(base_type(&*state, local)) {
+            Shape.Nominal(_, _) => true,
+            _ => false,
+        };
+    } else {}
+    const st = static_declaration(s, tree, base);
+    if st != tree.len() - 1 {
+        const ann = annotation(s, tree, st);
+        if ann != st {
+            const ty = hint_result(resolve_type_shape(s, tree, st, ann, state));
+            if ty != END {
+                return match state.shape(base_type(&*state, ty)) {
+                    Shape.Nominal(_, _) => true,
+                    _ => false,
+                };
+            } else {}
+        } else {}
+    } else {}
+    return false;
+}
+
+fn is_mem_family(tree: &parser.Tree, family: Text) -> bool {
+    return same(family, "intrinsic.mem")
+        || (tree.file_count() != 0 && (same(family, "core.mem") || same(family, "std.mem")));
+}
+
 fn is_layout_call(s: Text, tree: &parser.Tree, call: usize) -> bool {
     const head = ungroup(s, tree, first_child(s, tree, call));
     if node_kind(s, tree, head) != parser.Kind.Member {
@@ -323,7 +352,7 @@ fn is_layout_call(s: Text, tree: &parser.Tree, call: usize) -> bool {
     };
     const receiver = first_child(s, tree, head);
     if receiver == base {
-        return same(family, "intrinsic.mem");
+        return is_mem_family(tree, family);
     } else {}
     return (same(family, "intrinsic") || (tree.file_count() != 0 && intrinsic_family(family)))
         && node_kind(s, tree, receiver) == parser.Kind.Member
@@ -353,12 +382,12 @@ fn layout_call(
         Option.Some(value) => value,
         Option.None => return Result.Ok(END),
     };
-    if !same(family, "intrinsic") && !same(family, "intrinsic.mem") && local_type(s, tree, base, &*state) != END {
+    if !same(family, "intrinsic") && !same(family, "intrinsic.mem") && is_nominal_shadow(s, tree, base, state) {
         return Result.Ok(END);
     } else {}
     const receiver = first_child(s, tree, head);
     if receiver == base {
-        if !same(family, "intrinsic.mem") { return Result.Ok(END); } else {}
+        if !is_mem_family(tree, family) { return Result.Ok(END); } else {}
     } else if !(same(family, "intrinsic") || (tree.file_count() != 0 && intrinsic_family(family)))
         || node_kind(s, tree, receiver) != parser.Kind.Member
         || first_child(s, tree, receiver) != base || !same(node_text(s, tree, receiver - 1), "mem") {
@@ -398,7 +427,7 @@ fn raw_call(
     }
     const receiver = first_child(s, tree, head);
     if receiver == base {
-        if !same(family, "intrinsic.mem") { return Result.Ok(END); }
+        if !is_mem_family(tree, family) { return Result.Ok(END); }
     } else if !(same(family, "intrinsic") || (tree.file_count() != 0 && intrinsic_family(family)))
         || node_kind(s, tree, receiver) != parser.Kind.Member
         || first_child(s, tree, receiver) != base || !same(node_text(s, tree, receiver - 1), "mem") {

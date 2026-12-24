@@ -232,6 +232,119 @@ fn module_present(heap: &HeapAllocator, path: Text, mode: Discovery) -> Result<b
     return Result.Ok(false);
 }
 
+fn has_visible_static(
+    state: &Modules,
+    pool: &TextPool,
+    caller_file: usize,
+    module: usize,
+    name: Text,
+) -> bool {
+    var di: usize = 0;
+    const dlen = vectors.len::<Declaration>(&(*state).declarations);
+    while di < dlen {
+        const decl = *vectors.get::<Declaration>(&(*state).declarations, di);
+        di += 1;
+        if decl.kind != parser.Kind.Static {
+            continue;
+        } else {}
+        const dfile = *vectors.get::<Source>(&(*state).files, decl.file);
+        if dfile.module != module {
+            continue;
+        } else {}
+        if decl.visibility == Visibility.File && decl.file != caller_file {
+            continue;
+        } else {}
+        if same(get(pool, decl.name), name) {
+            return true;
+        } else {}
+    }
+    return false;
+}
+
+fn layout_arg_is_type(
+    graph: &Packages,
+    heap: &HeapAllocator,
+    state: &Modules,
+    pool: &TextPool,
+    file: usize,
+    callee: Text,
+    scratch: &mut strings.StringBuilder,
+) -> Result<bool, Error> {
+    if length(callee) == 0 {
+        return Result.Ok(false);
+    } else {}
+    const dot = separator(callee, b'.');
+    const cfirst = fragment(callee, 0, dot);
+    const crest = if dot == length(callee) { "" } else { fragment(callee, dot + 1, length(callee) - dot - 1) };
+    var ii: usize = 0;
+    const ilen = vectors.len::<Import>(&(*state).imports);
+    while ii < ilen {
+        const imp = *vectors.get::<Import>(&(*state).imports, ii);
+        ii += 1;
+        if imp.file != file || !same(get(pool, imp.alias), cfirst) {
+            continue;
+        } else {}
+        const dest = imp.destination;
+        return match dest {
+            Destination.Builtin(b) => Result.Ok(
+                (length(crest) == 0 && same(get(pool, b), "mem"))
+                    || (same(get(pool, b), "intrinsic") && same(crest, "mem"))
+            ),
+            Destination.Module(m) => {
+                if !same(crest, "mem") {
+                    Result.Ok(false)
+                } else {
+                    const mod_info = *vectors.get::<Module>(&(*state).modules, m);
+                    if mod_info.name.len != 0 {
+                        Result.Ok(false)
+                    } else {
+                        const pkg = *vectors.get::<Package>(&(*graph).entries, mod_info.package);
+                        const pkg_name = get(pool, pkg.name);
+                        if !same(pkg_name, "zeo-core") && !same(pkg_name, "zeo-std") {
+                            Result.Ok(false)
+                        } else {
+                            const dir = try module_directory(graph, pool, mod_info.package, "mem", scratch);
+                            Result.Ok(!try module_present(heap, dir, Discovery.Unit))
+                        }
+                    }
+                }
+            },
+            Destination.Pending => Result.Ok(false),
+        };
+    }
+    return Result.Ok(false);
+}
+
+fn reference_is_type_in_file(
+    graph: &Packages,
+    heap: &HeapAllocator,
+    state: &Modules,
+    pool: &TextPool,
+    reference: Reference,
+    scratch: &mut strings.StringBuilder,
+) -> Result<bool, Error> {
+    if type_reference(reference.kind) {
+        return Result.Ok(true);
+    } else if reference.kind == ReferenceKind.LayoutArg {
+        return layout_arg_is_type(graph, heap, state, pool, reference.file, get(pool, reference.callee), scratch);
+    } else {
+        return Result.Ok(false);
+    }
+}
+
+fn module_dir_exists(
+    graph: &Packages,
+    pool: &TextPool,
+    package: usize,
+    module_name: Text,
+    scratch: &mut strings.StringBuilder,
+) -> bool {
+    return match module_directory(graph, pool, package, module_name, scratch) {
+        Result.Ok(dir) => is_directory(dir),
+        Result.Err(_) => false,
+    };
+}
+
 fn load_imports(
     graph: &Packages,
     heap: &HeapAllocator,
@@ -245,7 +358,8 @@ fn load_imports(
 ) -> Result<void, Error> {
     var scratch = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move scratch);
-    for index in 0..vectors.len::<Import>(&(*state).imports) {
+    const explicit_count = vectors.len::<Import>(&(*state).imports);
+    for index in 0..explicit_count {
         const entry = *vectors.get::<Import>(&(*state).imports, index);
         if entry.file < first_file || entry.file >= after_files {
             continue;
@@ -277,7 +391,8 @@ fn load_imports(
                 Result.Ok(value) => value,
                 Result.Err(problem) => {
                     if problem == Error.MissingModule {
-                        return Result.Err(missing_module_diagnostic(heap, &*state, &*pool, entry));
+                        const empty_dir = module_dir_exists(graph, &*pool, package, get(&*pool, rest), &mut scratch);
+                        return Result.Err(missing_module_diagnostic(heap, &*state, &*pool, entry, empty_dir));
                     } else if problem == Error.ModuleCycle {
                         return Result.Err(module_cycle_diagnostic(heap, &*state, &*pool, entry));
                     } else {}
@@ -291,7 +406,7 @@ fn load_imports(
                     } else if builtin_family(get(&*pool, rest)) {
                         Destination.Builtin(rest)
                     } else {
-                        return Result.Err(missing_module_diagnostic(heap, &*state, &*pool, entry));
+                        return Result.Err(unknown_intrinsic_family_diagnostic(heap, &*state, &*pool, entry, get(&*pool, rest)));
                     }
                 } else if same(first, "std") {
                     return Result.Err(Error.MissingStdDependency);
@@ -313,7 +428,8 @@ fn load_imports(
                         Result.Ok(value) => value,
                         Result.Err(problem) => {
                             if problem == Error.MissingModule {
-                                return Result.Err(missing_module_diagnostic(heap, &*state, &*pool, entry));
+                                const empty_dir = module_dir_exists(graph, &*pool, request.package, get(&*pool, entry.path), &mut scratch);
+                                return Result.Err(missing_module_diagnostic(heap, &*state, &*pool, entry, empty_dir));
                             } else if problem == Error.ModuleCycle {
                                 return Result.Err(module_cycle_diagnostic(heap, &*state, &*pool, entry));
                             } else {}
@@ -324,7 +440,13 @@ fn load_imports(
             },
         };
         (*vectors.get_mut::<Import>(&mut (*state).imports, index)).destination = destination;
-        match destination {
+    }
+    for index in 0..explicit_count {
+        const entry = *vectors.get::<Import>(&(*state).imports, index);
+        if entry.file < first_file || entry.file >= after_files {
+            continue;
+        }
+        match entry.destination {
             Destination.Module(target) => {
                 const imported = *vectors.get::<Module>(&(*state).modules, target);
                 if imported.name.len == 0 {
@@ -339,10 +461,9 @@ fn load_imports(
                         state,
                         pool,
                     );
-                }
+                } else {}
             },
-            _ => {
-            },
+            _ => {},
         }
     }
     return Result.Ok();
@@ -406,6 +527,11 @@ fn namespace_imports(
         if dot == length(path) || library_intrinsic(graph, &*pool, package, fragment(path, dot + 1, length(path) - dot - 1)) {
             continue;
         }
+        const owner = (*vectors.get::<Source>(&(*state).files, entry.file)).module;
+        const is_ty = try reference_is_type_in_file(graph, heap, &*state, &*pool, reference, scratch);
+        if !is_ty && (reference.shadowed_value || has_visible_static(&*state, &*pool, entry.file, owner, get(&*pool, entry.alias))) {
+            continue;
+        } else {}
         const selected = try longest_module(graph, heap, selection, pool, reference.path, dot + 1, package, state, scratch);
         match selected {
             Option.None => {
@@ -418,7 +544,6 @@ fn namespace_imports(
                 if has_import(&*state, &*pool, reference.file, alias) {
                     continue;
                 }
-                const owner = (*vectors.get::<Source>(&(*state).files, entry.file)).module;
                 const destination = try follow_import(
                     graph,
                     heap,
@@ -570,38 +695,49 @@ fn bind_references(
     allow_missing: bool,
     heap: &HeapAllocator,
 ) -> Result<void, Error> {
+    var scratch = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move scratch);
     for index in 0..vectors.len::<Reference>(&(*state).references) {
         const reference = *vectors.get::<Reference>(&(*state).references, index);
         const requested = get(pool, reference.path);
+        const caller = *vectors.get::<Source>(&(*state).files, reference.file);
+        const base = fragment(requested, 0, separator(requested, b'.'));
+        const is_ty = try reference_is_type_in_file(graph, heap, &*state, pool, reference, &mut scratch);
+        const value_shadowed = !is_ty && (reference.shadowed_value || has_visible_static(&*state, pool, reference.file, caller.module, base));
+        if value_shadowed && separator(requested, b'.') < length(requested) {
+            continue;
+        } else {}
         var selected: Option<Import> = Option.None();
         var best: usize = 0;
         var intrinsic = false;
-        for candidate in 0..vectors.len::<Import>(&(*state).imports) {
-            const entry = *vectors.get::<Import>(&(*state).imports, candidate);
-            const len = entry.alias.len;
-            if entry.file != reference.file || len >= length(requested) || core.text.bytes(requested)[len] != b'.' || !same(fragment(requested, 0, len), get(pool, entry.alias)) {
-                continue;
+        if !value_shadowed {
+            for candidate in 0..vectors.len::<Import>(&(*state).imports) {
+                const entry = *vectors.get::<Import>(&(*state).imports, candidate);
+                const len = entry.alias.len;
+                if entry.file != reference.file || len >= length(requested) || core.text.bytes(requested)[len] != b'.' || !same(fragment(requested, 0, len), get(pool, entry.alias)) {
+                    continue;
+                }
+                match entry.destination {
+                    Destination.Module(module) => {
+                        const root = *vectors.get::<Module>(&(*state).modules, module);
+                        if root.name.len == 0 && library_intrinsic(
+                            graph,
+                            pool,
+                            root.package,
+                            fragment(requested, len + 1, length(requested) - len - 1),
+                        ) {
+                            intrinsic = true;
+                        }
+                    },
+                    _ => {
+                    },
+                }
+                if len > best {
+                    selected = Option.Some(entry);
+                    best = len;
+                }
             }
-            match entry.destination {
-                Destination.Module(module) => {
-                    const root = *vectors.get::<Module>(&(*state).modules, module);
-                    if root.name.len == 0 && library_intrinsic(
-                        graph,
-                        pool,
-                        root.package,
-                        fragment(requested, len + 1, length(requested) - len - 1),
-                    ) {
-                        intrinsic = true;
-                    }
-                },
-                _ => {
-                },
-            }
-            if len > best {
-                selected = Option.Some(entry);
-                best = len;
-            }
-        }
+        } else {}
         if intrinsic {
             continue;
         }
@@ -609,13 +745,12 @@ fn bind_references(
             Option.Some(entry) => match entry.destination {
                 Destination.Module(module) => {
                     const suffix = fragment(requested, best + 1, length(requested) - best - 1);
-                    resolve_reference(&*state, pool, reference, module, suffix, Access.Qualified)
+                    resolve_reference(&*state, pool, reference, module, suffix, Access.Qualified, is_ty)
                 },
                 _ => Result.Ok(Option.None()),
             },
             Option.None => {
-                const caller = *vectors.get::<Source>(&(*state).files, reference.file);
-                resolve_reference(&*state, pool, reference, caller.module, requested, Access.Local)
+                resolve_reference(&*state, pool, reference, caller.module, requested, Access.Local, is_ty)
             },
         };
         match binding {
@@ -696,11 +831,58 @@ fn bind_references(
     return Result.Ok();
 }
 
+fn unknown_intrinsic_family_diagnostic(
+    heap: &HeapAllocator,
+    state: &Modules,
+    pool: &TextPool,
+    entry: Import,
+    family: Text,
+) -> Error {
+    const format = match (*state).diagnostics {
+        Option.Some(value) => value,
+        Option.None => return Error.MissingModule,
+    };
+    const file = *vectors.get::<Source>(&(*state).files, entry.file);
+    const path = match file.physical_path {
+        Option.Some(id) => get(pool, id),
+        Option.None => get(pool, file.logical_path),
+    };
+    const view = source.from_text(source.SourceId.new(path), get(&(*state).texts, file.text));
+    const span = match source.span(view, entry.span.start, entry.span.end) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return Error.MissingModule,
+    };
+    var message = match strings.heap(heap, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return Error.MissingModule,
+    };
+    defer strings.release(move message);
+    match strings.append(&mut message, "unknown compiler intrinsic family '") {
+        Result.Ok => {},
+        Result.Err(_) => return Error.MissingModule,
+    }
+    match strings.append(&mut message, family) {
+        Result.Ok => {},
+        Result.Err(_) => return Error.MissingModule,
+    }
+    match strings.append(&mut message, "'") {
+        Result.Ok => {},
+        Result.Err(_) => return Error.MissingModule,
+    }
+    const text = match strings.view(&message) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return Error.MissingModule,
+    };
+    diagnostic.report(heap, diagnostic.at_span(span, "E0204", text), format);
+    return Error.Reported;
+}
+
 fn missing_module_diagnostic(
     heap: &HeapAllocator,
     state: &Modules,
     pool: &TextPool,
     entry: Import,
+    empty_dir: bool,
 ) -> Error {
     const format = match (*state).diagnostics {
         Option.Some(value) => value,
@@ -729,7 +911,7 @@ fn missing_module_diagnostic(
         Result.Ok => {},
         Result.Err(_) => return Error.MissingModule,
     }
-    match strings.append(&mut message, "' not found") {
+    match strings.append(&mut message, if empty_dir { "' has no .zeo files" } else { "' not found" }) {
         Result.Ok => {},
         Result.Err(_) => return Error.MissingModule,
     }
@@ -1017,6 +1199,7 @@ fn resolve_reference(
     module: usize,
     suffix: Text,
     access: Access,
+    is_ty: bool,
 ) -> Result<Option<Declaration>, Error> {
     const dot = separator(suffix, b'.');
     const name = fragment(suffix, 0, dot);
@@ -1034,6 +1217,16 @@ fn resolve_reference(
     var found = match reference.kind {
         ReferenceKind.Type => try lookup_declaration(state, pool, reference.file, module, name, access, Namespace.Type),
         ReferenceKind.Record => try lookup_declaration(state, pool, reference.file, module, name, access, Namespace.Type),
+        ReferenceKind.LayoutArg => if is_ty {
+            try lookup_declaration(state, pool, reference.file, module, name, access, Namespace.Type)
+        } else {
+            const value = try lookup_declaration(state, pool, reference.file, module, name, access, Namespace.Value);
+            match value {
+                Option.Some(_) => value,
+                Option.None if !members => try lookup_declaration(state, pool, reference.file, module, name, access, Namespace.Function),
+                Option.None => value,
+            }
+        },
         ReferenceKind.Schema => try lookup_declaration(state, pool, reference.file, module, name, access, Namespace.Schema),
         ReferenceKind.Value => {
             const value = try lookup_declaration(state, pool, reference.file, module, name, access, Namespace.Value);
@@ -1062,7 +1255,7 @@ fn resolve_reference(
             }
         },
     };
-    if members && !type_reference(reference.kind) {
+    if members && !is_ty {
         match found {
             Option.Some(_) => {
             },

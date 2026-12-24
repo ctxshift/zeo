@@ -1423,7 +1423,8 @@ fn maybe_complete_member(
         } else {}
     } else {}
     // 2. Check non-local type name or imported module.
-    if local_type(s, tree, place_root(s, tree, receiver), &*state) == END {
+    const base_root = place_root(s, tree, receiver);
+    if local_type(s, tree, base_root, &*state) == END && static_declaration(s, tree, base_root) == root {
         var type_decl = root;
         match tree.bound(receiver) {
             Option.Some(bound) => {
@@ -2232,4 +2233,381 @@ fn collect_references_checked(
         is_type_decl,
         decl_file,
     });
+}
+
+struct SemToken {
+    start: usize,
+    end: usize,
+    kind: usize,
+    mods: usize,
+    conflict: bool,
+}
+
+fn is_sem_ident(text: Text) -> bool {
+    const bytes = core.text.bytes(text);
+    const n = core.mem.len(bytes);
+    if n == 0 {
+        return false;
+    } else {}
+    const c0 = bytes[0];
+    if !((c0 >= b'a' && c0 <= b'z') || (c0 >= b'A' && c0 <= b'Z') || c0 == b'_') {
+        return false;
+    } else {}
+    var i: usize = 1;
+    while i < n {
+        const b = bytes[i];
+        if !((b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9') || b == b'_') {
+            return false;
+        } else {}
+        i += 1;
+    }
+    return true;
+}
+
+fn add_sem_token(
+    s: Text,
+    file_start: usize,
+    file_end: usize,
+    span: lexer.Span,
+    kind: usize,
+    mods: usize,
+    tokens: &mut vectors.Vec<SemToken>,
+) -> Result<void, Problem> {
+    if span.start < file_start || span.end > file_end || span.end <= span.start {
+        return Result.Ok();
+    } else {}
+    if !is_sem_ident(fragment(s, span.start, span.end)) {
+        return Result.Ok();
+    } else {}
+    return push::<SemToken>(tokens, SemToken {
+        start: span.start - file_start,
+        end: span.end - file_start,
+        kind,
+        mods,
+        conflict: false,
+    });
+}
+
+fn sem_type_decl_info(kind: parser.Kind) -> (bool, usize, usize) {
+    return match kind {
+        parser.Kind.Schema => (true, 1, 0),
+        parser.Kind.Struct => (true, 2, 0),
+        parser.Kind.GeneratedRecord => (true, 2, 2),
+        parser.Kind.Enum => (true, 3, 0),
+        parser.Kind.Interface => (true, 4, 0),
+        _ => (false, 0, 0),
+    };
+}
+
+fn advance_sem_cursor(text: Text, cur_byte: &mut usize, cur_line: &mut usize, cur_col: &mut usize, target: usize) -> void {
+    const bytes = core.text.bytes(text);
+    const total = length(text);
+    const limit = if target <= total { target } else { total };
+    while *cur_byte < limit {
+        const ch = bytes[*cur_byte];
+        if ch == b'\r' || ch == b'\n' {
+            *cur_byte += 1;
+            if ch == b'\r' && *cur_byte < total && bytes[*cur_byte] == b'\n' {
+                *cur_byte += 1;
+            } else {}
+            *cur_line += 1;
+            *cur_col = 0;
+        } else {
+            match core.text.next_scalar(text, *cur_byte) {
+                Result.Ok(item) => match item {
+                    Option.Some(scalar) => {
+                        *cur_byte = scalar.next_byte;
+                        *cur_col += if scalar.value > 65535 { 2 } else { 1 };
+                    },
+                    Option.None => break,
+                },
+                Result.Err(_) => break,
+            }
+        }
+    }
+}
+
+fn emit_semantic_tokens(
+    input: CheckInput,
+    tree: &parser.Tree,
+    heap: &HeapAllocator,
+    target: Target,
+    limits: Limits,
+    inputs: ComptimeInputs,
+    file_start: usize,
+    file_end: usize,
+    first_node: usize,
+    after_node: usize,
+    output: &mut strings.StringBuilder,
+) -> Result<bool, Problem> {
+    if tree.problem_count() != 0 {
+        release_inputs(move inputs);
+        try add(output, "{\"data\":[]}");
+        return Result.Ok(true);
+    } else {}
+    var scratch = match strings.heap(heap, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(issue) => {
+            release_inputs(move inputs);
+            return Result.Err(storage(issue));
+        },
+    };
+    defer strings.release(move scratch);
+    const capture = diagnostic.capture_open();
+    defer diagnostic.capture_close(capture);
+    var st = try state(heap, input.program, target, limits, move inputs);
+    defer release(move st);
+    st.inspect_editor = true;
+    _ = run_check_body(input, tree, heap, Mode.Analyze, diagnostic.Format.Captured(capture), &mut st, Inspection.Disabled, &mut scratch);
+    const s = input.text();
+    const root = tree.len() - 1;
+    var tokens = try vectors.heap::<SemToken>(heap, 0).map_err(storage);
+    defer vectors.release::<SemToken>(move tokens);
+    var idx = first_node;
+    while idx < after_node && idx < root {
+        const nk = node_kind(s, tree, idx);
+        if nk == parser.Kind.Schema {
+            const nn = name_node(s, tree, idx);
+            if nn != idx { try add_sem_token(s, file_start, file_end, tree.node(nn).span, 1, 1, &mut tokens); } else {}
+        } else if nk == parser.Kind.Struct {
+            const nn = name_node(s, tree, idx);
+            if nn != idx { try add_sem_token(s, file_start, file_end, tree.node(nn).span, 2, 1, &mut tokens); } else {}
+        } else if nk == parser.Kind.GeneratedRecord {
+            const nn = name_node(s, tree, idx);
+            if nn != idx { try add_sem_token(s, file_start, file_end, tree.node(nn).span, 2, 3, &mut tokens); } else {}
+        } else if nk == parser.Kind.Enum {
+            const nn = name_node(s, tree, idx);
+            if nn != idx { try add_sem_token(s, file_start, file_end, tree.node(nn).span, 3, 1, &mut tokens); } else {}
+        } else if nk == parser.Kind.Interface {
+            const nn = name_node(s, tree, idx);
+            if nn != idx { try add_sem_token(s, file_start, file_end, tree.node(nn).span, 4, 1, &mut tokens); } else {}
+        } else if nk == parser.Kind.Function {
+            const nn = name_node(s, tree, idx);
+            if nn != idx { try add_sem_token(s, file_start, file_end, tree.node(nn).span, 5, 1, &mut tokens); } else {}
+        } else if nk == parser.Kind.Local || nk == parser.Kind.Parameter || nk == parser.Kind.Constant || nk == parser.Kind.Static {
+            const nn = name_node(s, tree, idx);
+            if nn != idx { try add_sem_token(s, file_start, file_end, tree.node(nn).span, 6, 1, &mut tokens); } else {}
+        } else if nk == parser.Kind.Field {
+            const nn = name_node(s, tree, idx);
+            if nn != idx { try add_sem_token(s, file_start, file_end, tree.node(nn).span, 7, 1, &mut tokens); } else {}
+        } else if nk == parser.Kind.TypeName || nk == parser.Kind.TypeApplied || nk == parser.Kind.Record {
+            const head = first_child(s, tree, idx);
+            if head != idx {
+                var target_decl = root;
+                match tree.bound(idx) {
+                    Option.Some(b) => target_decl = b,
+                    Option.None => match tree.bound(head) {
+                        Option.Some(b) => target_decl = b,
+                        Option.None => {
+                            const htext = node_text(s, tree, head);
+                            const agg = find_aggregate(s, tree, idx, htext);
+                            if agg != root {
+                                target_decl = agg;
+                            } else {
+                                const gen = top_named(s, tree, idx, parser.Kind.GeneratedRecord, htext);
+                                if gen != root {
+                                    target_decl = gen;
+                                } else {
+                                    const sch = top_named(s, tree, idx, parser.Kind.Schema, htext);
+                                    if sch != root { target_decl = sch; } else {}
+                                }
+                            }
+                        },
+                    },
+                }
+                if target_decl < root {
+                    const info = sem_type_decl_info(node_kind(s, tree, target_decl));
+                    if info.0 {
+                        const idents = last_two_idents(s, tree.node(head).span);
+                        if idents.count > 0 {
+                            try add_sem_token(s, file_start, file_end, idents.last, info.1, info.2, &mut tokens);
+                        } else {}
+                    } else {}
+                } else {}
+            } else {}
+        } else {}
+        idx += 1;
+    }
+    var ridx: usize = 0;
+    const er_len = vectors.len::<EditorRef>(&st.editor_refs);
+    while ridx < er_len {
+        const item = *vectors.get::<EditorRef>(&st.editor_refs, ridx);
+        ridx += 1;
+        if item.kind == EditorRefKind.Field {
+            const span = if node_kind(s, tree, item.node) == parser.Kind.Member {
+                tree.node(item.node - 1).span
+            } else {
+                tree.node(item.node).span
+            };
+            const gen_mod: usize = if item.owner < root && node_kind(s, tree, item.owner) == parser.Kind.GeneratedRecord { 2 } else { 0 };
+            try add_sem_token(s, file_start, file_end, span, 7, gen_mod, &mut tokens);
+        } else if item.kind == EditorRefKind.Variant {
+            const span = if node_kind(s, tree, item.node) == parser.Kind.Member {
+                tree.node(item.node - 1).span
+            } else {
+                tree.node(item.node).span
+            };
+            try add_sem_token(s, file_start, file_end, span, 3, 0, &mut tokens);
+        } else {
+            try add_sem_token(s, file_start, file_end, tree.node(item.node).span, 6, 0, &mut tokens);
+        }
+    }
+    var cidx: usize = 0;
+    const row_len = vectors.len::<Row>(&st.rows);
+    while cidx < row_len {
+        const row = *vectors.get::<Row>(&st.rows, cidx);
+        cidx += 1;
+        if row.kind == RowKind.Call && row.target < root && node_kind(s, tree, row.target) == parser.Kind.Function && node_kind(s, tree, row.node) == parser.Kind.Call {
+            const head = ungroup(s, tree, first_child(s, tree, row.node));
+            try add_sem_token(s, file_start, file_end, callee_ident_span(s, tree, head), 5, 0, &mut tokens);
+        } else {}
+    }
+    const tlen = vectors.len::<SemToken>(&tokens);
+    var si: usize = 1;
+    while si < tlen {
+        const key = *vectors.get::<SemToken>(&tokens, si);
+        var sj = si;
+        while sj > 0 {
+            const prev = *vectors.get::<SemToken>(&tokens, sj - 1);
+            if prev.start < key.start || (prev.start == key.start && prev.end <= key.end) {
+                break;
+            } else {}
+            *vectors.get_mut::<SemToken>(&mut tokens, sj) = prev;
+            sj -= 1;
+        }
+        *vectors.get_mut::<SemToken>(&mut tokens, sj) = key;
+        si += 1;
+    }
+    const file_text = fragment(s, file_start, file_end);
+    var cur_byte: usize = 0;
+    var cur_line: usize = 0;
+    var cur_col: usize = 0;
+    var prev_line: usize = 0;
+    var prev_col: usize = 0;
+    var first_out = true;
+    try add(output, "{\"data\":[");
+    var ti: usize = 0;
+    while ti < tlen {
+        var tok = *vectors.get::<SemToken>(&tokens, ti);
+        ti += 1;
+        while ti < tlen {
+            const nxt = *vectors.get::<SemToken>(&tokens, ti);
+            if nxt.start != tok.start || nxt.end != tok.end {
+                break;
+            } else {}
+            if nxt.kind == tok.kind {
+                tok.mods = tok.mods | nxt.mods;
+            } else {
+                tok.conflict = true;
+            }
+            ti += 1;
+        }
+        if tok.conflict {
+            continue;
+        } else {}
+        advance_sem_cursor(file_text, &mut cur_byte, &mut cur_line, &mut cur_col, tok.start);
+        const sline = cur_line;
+        const scol = cur_col;
+        advance_sem_cursor(file_text, &mut cur_byte, &mut cur_line, &mut cur_col, tok.end);
+        if cur_line != sline || cur_col <= scol {
+            continue;
+        } else {}
+        if !first_out {
+            try add(output, ",");
+        } else {}
+        try number(output, sline - prev_line);
+        try add(output, ",");
+        try number(output, if sline == prev_line { scol - prev_col } else { scol });
+        try add(output, ",");
+        try number(output, cur_col - scol);
+        try add(output, ",");
+        try number(output, tok.kind);
+        try add(output, ",");
+        try number(output, tok.mods);
+        prev_line = sline;
+        prev_col = scol;
+        first_out = false;
+    }
+    try add(output, "]}");
+    return Result.Ok(true);
+}
+
+pub fn inspect_semantic_tokens_program(
+    program: &resolver.Program,
+    path: Text,
+    heap: &HeapAllocator,
+    target: Target,
+    limits: Limits,
+    inputs: ComptimeInputs,
+    output: &mut strings.StringBuilder,
+) -> Result<bool, Problem> {
+    var input = match strings.heap(heap, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(issue) => {
+            release_inputs(move inputs);
+            return Result.Err(storage(issue));
+        },
+    };
+    defer strings.release(move input);
+    var tree = match parser.empty(heap, program.source_count()) {
+        Result.Ok(value) => move value,
+        Result.Err(issue) => {
+            release_inputs(move inputs);
+            return Result.Err(package_syntax_storage(issue));
+        },
+    };
+    defer parser.release(move tree);
+    match populate_program_syntax(program, heap, &mut input, &mut tree) {
+        Result.Ok => {},
+        Result.Err(issue) => {
+            release_inputs(move inputs);
+            return Result.Err(issue);
+        },
+    }
+    const text = match strings.view(&input) {
+        Result.Ok(value) => value,
+        Result.Err(issue) => {
+            release_inputs(move inputs);
+            return Result.Err(package_text_storage(issue));
+        },
+    };
+    var file_index: usize = program.source_count();
+    for idx in 0..program.source_count() {
+        match program.source_file(idx).physical_path {
+            Option.Some(file_path) if resolver.same_source_path(file_path, path) => {
+                file_index = idx;
+                break;
+            },
+            _ => {},
+        }
+    }
+    if file_index == program.source_count() {
+        release_inputs(move inputs);
+        try add(output, "{\"data\":[]}");
+        return Result.Ok(true);
+    } else {}
+    const region = tree.file_region(file_index);
+    const view = source.from_text(source.SourceId.new(""), text);
+    return emit_semantic_tokens(
+        CheckInput { view, program: Option.Some(program), output: Option.None(), analysis: true, selected_tests: Option.None() },
+        &tree, heap, target, limits, move inputs,
+        region.byte_start, region.byte_end, region.first_node, region.after_node, output,
+    );
+}
+
+pub fn inspect_semantic_tokens_single(
+    input: source.View,
+    tree: &parser.Tree,
+    heap: &HeapAllocator,
+    target: Target,
+    limits: Limits,
+    inputs: ComptimeInputs,
+    output: &mut strings.StringBuilder,
+) -> Result<bool, Problem> {
+    const root = tree.len() - 1;
+    return emit_semantic_tokens(
+        CheckInput { view: input, program: Option.None(), output: Option.None(), analysis: true, selected_tests: Option.None() },
+        tree, heap, target, limits, move inputs,
+        0, length(input.text()), 0, root, output,
+    );
 }

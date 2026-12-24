@@ -1,11 +1,18 @@
 use core;
+use core.bytes;
 use core.decimal;
 use core.fmt as formatting;
 use core.string_builder as strings;
+use core.vector as vectors;
 use diagnostic;
+use lexer;
+use parser;
+use resolver;
+use source;
 use std.console;
 use std.console_native;
 use std.file;
+use std.process;
 
 const TEST_PROCESS_EXITED: i32 = 0;
 const TEST_PROCESS_SIGNALLED: i32 = 1;
@@ -396,3 +403,292 @@ fn native_test_console_error(_: console.WriteError) -> NativeError { return Nati
 fn native_test_format_error(_: formatting.FormatError) -> NativeError { return NativeError.Storage; }
 fn native_test_plan_error(_: decimal.ParseError) -> NativeError { return NativeError.Process; }
 fn native_test_path_error(_: FormatError) -> NativeError { return NativeError.Path; }
+
+struct ListedSpan {
+    start: usize,
+    end: usize,
+}
+
+fn manifest_source_root(text: Text, out: &mut strings.StringBuilder) -> Result<void, NativeError> {
+    strings.clear(out);
+    const tbytes = core.text.bytes(text);
+    const n = core.mem.len(tbytes);
+    var in_package = false;
+    var start: usize = 0;
+    while start < n {
+        var end = start;
+        while end < n && tbytes[end] != b'\n' { end += 1; }
+        var line_end = end;
+        if line_end > start && tbytes[line_end - 1] == b'\r' { line_end -= 1; } else {}
+        const line = proof_trim(native_part(text, start, line_end));
+        if bytes.starts_with(core.text.bytes(line), b"[") {
+            in_package = equals(line, "[package]");
+        } else if in_package && bytes.starts_with(core.text.bytes(line), b"source-root") {
+            const lb = core.text.bytes(line);
+            const llen = core.mem.len(lb);
+            var eq: usize = 0;
+            while eq < llen && lb[eq] != b'=' { eq += 1; }
+            if eq < llen {
+                const raw = proof_trim(native_part(line, eq + 1, llen));
+                const rlen = native_length(raw);
+                if rlen >= 2 {
+                    const rb = core.text.bytes(raw);
+                    if (rb[0] == b'"' && rb[rlen - 1] == b'"') || (rb[0] == b'\'' && rb[rlen - 1] == b'\'') {
+                        try strings.append(out, native_part(raw, 1, rlen - 1)).map_err(native_alloc);
+                        return Result.Ok();
+                    } else {}
+                } else {}
+            } else {}
+        } else {}
+        start = end + 1;
+    }
+    try strings.append(out, "src").map_err(native_alloc);
+    return Result.Ok();
+}
+
+fn collect_list_tests_in_file(
+    heap: &HeapAllocator,
+    abs_path: Text,
+    rel_path: Text,
+    pool: &mut strings.StringBuilder,
+    spans: &mut vectors.Vec<ListedSpan>,
+) -> Result<void, NativeError> {
+    const loaded = match source.load(abs_path, heap) {
+        Result.Ok(v) => move v,
+        Result.Err(_) => return Result.Ok(),
+    };
+    defer source.release(move loaded);
+    const view = match source.view(&loaded, source.SourceId.new(abs_path)) {
+        Result.Ok(v) => v,
+        Result.Err(_) => return Result.Ok(),
+    };
+    const text = view.text();
+    const tree = match parser.parse(text, heap) {
+        Result.Ok(v) => move v,
+        Result.Err(_) => return Result.Ok(),
+    };
+    defer parser.release(move tree);
+    if tree.len() == 0 {
+        return Result.Ok();
+    } else {}
+    const root = tree.len() - 1;
+    const rlen = native_length(rel_path);
+    const stem_end = if rlen >= 4 { rlen - 4 } else { rlen };
+    const rel_no_ext = native_part(rel_path, 0, stem_end);
+    var mod_buf = try strings.heap(heap, rlen).map_err(native_alloc);
+    defer strings.release(move mod_buf);
+    const rbytes = core.text.bytes(rel_no_ext);
+    const rn = core.mem.len(rbytes);
+    var ri: usize = 0;
+    while ri < rn {
+        if rbytes[ri] == b'/' || rbytes[ri] == b'\\' {
+            try strings.append(&mut mod_buf, "::").map_err(native_alloc);
+        } else {
+            try strings.append(&mut mod_buf, native_part(rel_no_ext, ri, ri + 1)).map_err(native_alloc);
+        }
+        ri += 1;
+    }
+    const mod_prefix = try strings.view(&mod_buf).map_err(native_text);
+    var line_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move line_buf);
+    var decoded = try core.mem.allocate_heap(heap, 256, 0).map_err(native_alloc);
+    defer core.mem.release(move decoded);
+    var child = root;
+    while child > tree.node(root).first {
+        const decl = child - 1;
+        const node = tree.node(decl);
+        if node.kind == parser.Kind.Test {
+            const first = node.first;
+            var name_len: usize = 0;
+            var name_start = node.span.start;
+            var name_end = node.span.end;
+            var scan = lexer.Scanner.new(native_part(text, node.span.start, node.span.end));
+            while true {
+                const tok = match scan.next() {
+                    lexer.Item.Token(v) => v,
+                    lexer.Item.Error(_) => break,
+                };
+                if tok.kind == lexer.Kind.Eof {
+                    break;
+                } else {}
+                if tok.kind == lexer.Kind.TextLiteral {
+                    name_start = node.span.start + tok.span.start;
+                    name_end = node.span.start + tok.span.end;
+                    const need = tok.span.end - tok.span.start;
+                    if need > core.mem.len(core.mem.slice(&decoded)) {
+                        _ = core.mem.resize(&mut decoded, need, 0);
+                    } else {}
+                    const abs_tok = lexer.Token { kind: tok.kind, span: lexer.Span { start: name_start, end: name_end } };
+                    match lexer.decode(abs_tok, core.text.bytes(text), &mut decoded) {
+                        Result.Ok(count) => { name_len = count; },
+                        Result.Err(_) => {},
+                    }
+                    break;
+                } else {}
+            }
+            const name_text = if name_len != 0 {
+                match core.text.validate(core.mem.subslice(core.mem.slice(&decoded), 0, name_len)) {
+                    Result.Ok(v) => v,
+                    Result.Err(_) => "",
+                }
+            } else {
+                ""
+            };
+            const span_res = source.span(view, name_start, name_end);
+            var line_no: usize = 1;
+            var col_no: usize = 1;
+            match span_res {
+                Result.Ok(sp) => {
+                    const loc = source.location(sp);
+                    line_no = loc.start.line;
+                    col_no = loc.start.column;
+                },
+                Result.Err(_) => {},
+            }
+            strings.clear(&mut line_buf);
+            try strings.append(&mut line_buf, mod_prefix).map_err(native_alloc);
+            try strings.append(&mut line_buf, "::").map_err(native_alloc);
+            try strings.append(&mut line_buf, name_text).map_err(native_alloc);
+            try strings.append(&mut line_buf, " (").map_err(native_alloc);
+            try strings.append(&mut line_buf, abs_path).map_err(native_alloc);
+            try strings.append(&mut line_buf, ":").map_err(native_alloc);
+            try strings.append_usize(&mut line_buf, line_no).map_err(native_test_format_error);
+            try strings.append(&mut line_buf, ":").map_err(native_alloc);
+            try strings.append_usize(&mut line_buf, col_no).map_err(native_test_format_error);
+            try strings.append(&mut line_buf, ")").map_err(native_alloc);
+            const pstart = strings.len(&*pool);
+            try strings.append(&mut *pool, try strings.view(&line_buf).map_err(native_text)).map_err(native_alloc);
+            const pend = strings.len(&*pool);
+            try vectors.push::<ListedSpan>(spans, ListedSpan { start: pstart, end: pend }).map_err(native_listed_storage);
+            _ = first;
+        } else {}
+        child = node.first;
+    }
+    return Result.Ok();
+}
+
+fn native_listed_storage(_: ListedSpan) -> NativeError { return NativeError.Storage; }
+
+fn collect_list_tests_dir(
+    heap: &HeapAllocator,
+    abs_root: Text,
+    rel_prefix: Text,
+    pool: &mut strings.StringBuilder,
+    spans: &mut vectors.Vec<ListedSpan>,
+) -> Result<void, NativeError> {
+    var dir = match file.open_directory(abs_root) {
+        Result.Ok(v) => move v,
+        Result.Err(_) => return Result.Ok(),
+    };
+    defer file.close_directory(move dir);
+    var entry_buf = try native_buffer(heap);
+    defer core.mem.release(move entry_buf);
+    var child_abs = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move child_abs);
+    var child_rel = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move child_rel);
+    while true {
+        const entry = try file.next_entry(&mut dir, &mut entry_buf).map_err(native_file_error);
+        const name = match entry {
+            Option.Some(v) => v,
+            Option.None => break,
+        };
+        if equals(name, ".") || equals(name, "..") { continue; } else {}
+        strings.clear(&mut child_abs);
+        const next_abs = try native_join::<comptime 3>(&mut child_abs, [abs_root, "\\", name]);
+        strings.clear(&mut child_rel);
+        const next_rel = if equals(rel_prefix, "") {
+            try native_join::<comptime 1>(&mut child_rel, [name])
+        } else {
+            try native_join::<comptime 3>(&mut child_rel, [rel_prefix, "/", name])
+        };
+        if native_is_dir(next_abs) {
+            try collect_list_tests_dir(heap, next_abs, next_rel, pool, spans);
+        } else if bytes.ends_with(core.text.bytes(name), b".zeo") && !bytes.ends_with(core.text.bytes(name), b"_law.zeo") {
+            try collect_list_tests_in_file(heap, next_abs, next_rel, pool, spans);
+        } else {}
+    }
+    return Result.Ok();
+}
+
+fn native_list_manifest_tests(
+    heap: &HeapAllocator,
+    manifest: Text,
+    explicit_manifest: bool,
+    target: Text,
+    filter: Text,
+    format: diagnostic.Format,
+) -> Result<Exit, NativeError> {
+    var cwd_data = try native_buffer(heap);
+    defer core.mem.release(move cwd_data);
+    const cwd = try process.current_directory(&mut cwd_data).map_err(native_process_error);
+    var abs_manifest_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move abs_manifest_buf);
+    const abs_manifest = try native_absolute(&mut abs_manifest_buf, cwd, manifest);
+    const dir = proof_parent(abs_manifest);
+    const loaded = match source.load(abs_manifest, heap) {
+        Result.Ok(v) => move v,
+        Result.Err(_) => return Result.Ok(error(heap, "could not read package manifest", format)),
+    };
+    defer source.release(move loaded);
+    const view = match source.view(&loaded, source.SourceId.new(abs_manifest)) {
+        Result.Ok(v) => v,
+        Result.Err(_) => return Result.Ok(error(heap, "could not read package manifest", format)),
+    };
+    var src_root_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move src_root_buf);
+    try manifest_source_root(view.text(), &mut src_root_buf);
+    const src_root = try strings.view(&src_root_buf).map_err(native_text);
+    var root_dir_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move root_dir_buf);
+    const root_dir = try native_join::<comptime 3>(&mut root_dir_buf, [dir, "\\", src_root]);
+    var pool = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move pool);
+    var spans = try vectors.heap::<ListedSpan>(heap, 0).map_err(native_alloc);
+    defer vectors.release::<ListedSpan>(move spans);
+    try collect_list_tests_dir(heap, root_dir, "", &mut pool, &mut spans);
+    const count = vectors.len::<ListedSpan>(&spans);
+    if count == 0 {
+        if !explicit_manifest && equals(target, "") {
+            var sibling_buf = try strings.heap(heap, 0).map_err(native_alloc);
+            defer strings.release(move sibling_buf);
+            const sibling = try native_join::<comptime 2>(&mut sibling_buf, [dir, "\\tests\\package.toml"]);
+            if native_exists(sibling) {
+                return native_list_manifest_tests(heap, sibling, true, target, filter, format);
+            } else {}
+        } else {}
+        return Result.Ok(error(heap, "no tests found; add a named test to an implementation file or declare an integration test target", format));
+    } else {}
+    const pool_text = try strings.view(&pool).map_err(native_text);
+    var si: usize = 1;
+    while si < count {
+        const key = *vectors.get::<ListedSpan>(&spans, si);
+        const key_text = native_part(pool_text, key.start, key.end);
+        var sj = si;
+        while sj > 0 {
+            const prev = *vectors.get::<ListedSpan>(&spans, sj - 1);
+            if core.text.compare(native_part(pool_text, prev.start, prev.end), key_text) <= 0 {
+                break;
+            } else {}
+            *vectors.get_mut::<ListedSpan>(&mut spans, sj) = prev;
+            sj -= 1;
+        }
+        *vectors.get_mut::<ListedSpan>(&mut spans, sj) = key;
+        si += 1;
+    }
+    var printed: usize = 0;
+    var oi: usize = 0;
+    while oi < count {
+        const sp = *vectors.get::<ListedSpan>(&spans, oi);
+        const line = native_part(pool_text, sp.start, sp.end);
+        if equals(filter, "") || native_text_contains(line, filter) {
+            try console.println(line).map_err(native_test_console_error);
+            printed += 1;
+        } else {}
+        oi += 1;
+    }
+    if printed == 0 {
+        return Result.Ok(error(heap, "no tests matched filter", format));
+    } else {}
+    return Result.Ok(Exit.Success);
+}

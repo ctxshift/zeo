@@ -21,7 +21,7 @@ fn source_request(
 ) -> Result<void, Failure> {
     const doc = *vectors.get::<Document>(&(*state).documents, job.doc);
     const text = try stored(&(*state).documents_text, doc.content);
-    if job.method == Method.Tokens { return semantic_tokens(text, output); }
+    if job.method == Method.Tokens { return semantic_tokens_feature(heap, state, job, output); }
     if job.method == Method.Definition { return editor_feature(heap, state, job, checker.EditorQueryKind.Definition, output); }
     if job.method == Method.Hover { return editor_feature(heap, state, job, checker.EditorQueryKind.Hover, output); }
     if job.method == Method.SignatureHelp { return signature_help(heap, state, job, output); }
@@ -42,53 +42,55 @@ fn diagnostic_error(_: diagnostic.RenderError) -> Failure { return Failure.Stora
 fn check_error(_: checker.Problem) -> Failure { return Failure.Storage; }
 fn formatter_error(_: formatter.Error) -> Failure { return Failure.Invalid; }
 
-fn token_type(kind: lexer.Kind) -> Option<usize> {
-    return match kind {
-        lexer.Kind.Keyword => Option.Some(0),
-        lexer.Kind.TextLiteral => Option.Some(1),
-        lexer.Kind.ByteString => Option.Some(1),
-        lexer.Kind.ByteCharacter => Option.Some(1),
-        lexer.Kind.Number => Option.Some(2),
-        lexer.Kind.Identifier => Option.Some(3),
-        lexer.Kind.Lifetime => Option.Some(3),
-        _ => Option.None(),
-    };
-}
-
-fn semantic_tokens(text: Text, output: &mut strings.StringBuilder) -> Result<void, Failure> {
-    try append(output, "{\"data\":[");
-    var scanner = lexer.Scanner.new(text);
-    var cursor = start_cursor();
-    var previous = cursor.position;
-    var first = true;
-    while true {
-        const token = match scanner.next() {
-            lexer.Item.Token(value) => value,
-            lexer.Item.Error(_) => continue,
-        };
-        if token.kind == lexer.Kind.Eof { break; }
-        const kind = match token_type(token.kind) {
-            Option.Some(value) => value,
-            Option.None => continue,
-        };
-        const start = try position_at(text, cursor, token.span.start);
-        cursor = try position_at(text, start, token.span.end);
-        const line = start.position.line;
-        const column = start.position.column;
-        if cursor.position.line != line || cursor.position.column == column { continue; }
-        if !first { try append(output, ","); }
-        try number(output, line - previous.line);
-        try append(output, ",");
-        try number(output, if line == previous.line { column - previous.column } else { column });
-        try append(output, ",");
-        try number(output, cursor.position.column - column);
-        try append(output, ",");
-        try number(output, kind);
-        try append(output, ",0");
-        previous = start.position;
-        first = false;
+fn semantic_tokens_feature(
+    heap: &HeapAllocator,
+    state: &Server,
+    job: Job,
+    output: &mut strings.StringBuilder,
+) -> Result<void, Failure> {
+    const doc = *vectors.get::<Document>(&(*state).documents, job.doc);
+    const path = try stored(&(*state).documents_text, doc.path);
+    const text = try stored(&(*state).documents_text, doc.content);
+    const cfg = try project_config_for_path(state, path);
+    const overlays = try all_overlays(heap, state);
+    defer resolver.release_overlays(move overlays);
+    const capture = open_capture();
+    defer close_capture(capture);
+    var input_err = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move input_err);
+    var proj_err = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move proj_err);
+    const prog_opt = try load_program_for_doc(heap, state, doc, cfg, &overlays, diagnostic.Format.Captured(capture), &mut proj_err);
+    match move prog_opt {
+        Option.Some(program) => {
+            defer resolver.release_program(move program);
+            const inputs = try load_doc_comptime_inputs(heap, state, doc, cfg, &mut input_err);
+            const ok = match checker.inspect_semantic_tokens_program(&program, path, heap, doc_target(cfg), doc_limits(cfg), move inputs, output) {
+                Result.Ok(value) => value,
+                Result.Err(_) => false,
+            };
+            if !ok {
+                strings.clear(output);
+                return append(output, "{\"data\":[]}");
+            } else {}
+            return Result.Ok();
+        },
+        Option.None => {
+            const tree = try parser.parse(text, heap).map_err(parse_storage);
+            defer parser.release(move tree);
+            const inputs = try load_doc_comptime_inputs(heap, state, doc, cfg, &mut input_err);
+            const view = source.from_text(source.SourceId.new(path), text);
+            const ok = match checker.inspect_semantic_tokens_single(view, &tree, heap, doc_target(cfg), doc_limits(cfg), move inputs, output) {
+                Result.Ok(value) => value,
+                Result.Err(_) => false,
+            };
+            if !ok {
+                strings.clear(output);
+                return append(output, "{\"data\":[]}");
+            } else {}
+            return Result.Ok();
+        },
     }
-    return append(output, "]}");
 }
 
 enum SymbolKind { Function, Structure, Enumeration, Interface, Constant, Variable }
@@ -1855,31 +1857,6 @@ fn completion_feature(heap: &HeapAllocator, state: &Server, job: Job, output: &m
     try write_range(&mut range_buf, text, lexer.Span { start, end });
     const range_json = try strings.view(&range_buf).map_err(invalid);
     const cfg = try project_config_for_path(state, path);
-    // Check std/intrinsic namespace completion first (using original program when available).
-    {
-        const overlays = try all_overlays(heap, state);
-        defer resolver.release_overlays(move overlays);
-        const capture = open_capture();
-        defer close_capture(capture);
-        var proj_err = try strings.heap(heap, 0).map_err(storage);
-        defer strings.release(move proj_err);
-        const prog_opt = try load_program_for_doc_mode(heap, state, doc, cfg, &overlays, diagnostic.Format.Captured(capture), true, &mut proj_err);
-        match move prog_opt {
-            Option.Some(program) => {
-                defer resolver.release_program(move program);
-                const file_idx = program_file_index(&program, path);
-                const std_opt = if file_idx < program.source_count() { Option.Some(&program) } else { Option.None() };
-                if try std_completion(heap, text, std_opt, file_idx, start, prefix, range_json, output) {
-                    return Result.Ok();
-                } else {}
-            },
-            Option.None => {
-                if try std_completion(heap, text, Option.None(), 0, start, prefix, range_json, output) {
-                    return Result.Ok();
-                } else {}
-            },
-        }
-    }
     // Pass 1: original text (useful for C/C++ headers and existing identifiers).
     if contains_bytes(text, b"c import") || contains_bytes(text, b"cpp import") || end > start {
         if try run_completion_probe(heap, state, doc, cfg, text, start, prefix, range_json, output) {
@@ -1923,6 +1900,32 @@ fn completion_feature(heap: &HeapAllocator, state: &Server, job: Job, output: &m
             return Result.Ok();
         } else {}
     } else {}
+    // Fallback: std/intrinsic namespace completion.
+    {
+        strings.clear(&mut *output);
+        const overlays = try all_overlays(heap, state);
+        defer resolver.release_overlays(move overlays);
+        const capture = open_capture();
+        defer close_capture(capture);
+        var proj_err = try strings.heap(heap, 0).map_err(storage);
+        defer strings.release(move proj_err);
+        const prog_opt = try load_program_for_doc_mode(heap, state, doc, cfg, &overlays, diagnostic.Format.Captured(capture), true, &mut proj_err);
+        match move prog_opt {
+            Option.Some(program) => {
+                defer resolver.release_program(move program);
+                const file_idx = program_file_index(&program, path);
+                const std_opt = if file_idx < program.source_count() { Option.Some(&program) } else { Option.None() };
+                if try std_completion(heap, text, std_opt, file_idx, start, prefix, range_json, output) {
+                    return Result.Ok();
+                } else {}
+            },
+            Option.None => {
+                if try std_completion(heap, text, Option.None(), 0, start, prefix, range_json, output) {
+                    return Result.Ok();
+                } else {}
+            },
+        }
+    }
     if strings.len(&*output) == 0 {
         try append(&mut *output, "{\"isIncomplete\":false,\"items\":[]}");
     } else {}
