@@ -679,9 +679,13 @@ fn c_place(
                             } else if c_packed(input, tree, state, base_item.ty) {
                                 try w.ids("uint8_t *zp@ = (uint8_t *)(void *)zv@ + offsetof(", result, ptr, 0, 0);
                                 try c_type(w, input, tree, state, base_item.ty);
-                                try w.ids(", f@);\n", field, 0, 0, 0);
+                                try w.put(", ");
+                                try c_record_member(w, input, tree, state, base_item.ty, field);
+                                try w.put(");\n");
                             } else {
-                                try w.ids("uint8_t *zp@ = (uint8_t *)(void *)&((zv@)->f@);\n", result, ptr, field, 0);
+                                try w.ids("uint8_t *zp@ = (uint8_t *)(void *)&((zv@)->", result, ptr, 0, 0);
+                                try c_record_member(w, input, tree, state, base_item.ty, field);
+                                try w.put(");\n");
                             }
                             return Result.Ok(Option.Some(result));
                         },
@@ -699,7 +703,9 @@ fn c_place(
             if !c_transparent(input, tree, state, ty) {
                 try w.put(" + offsetof(");
                 try c_type(w, input, tree, state, ty);
-                try w.ids(", f@)", field, 0, 0, 0);
+                try w.put(", ");
+                try c_record_member(w, input, tree, state, ty, field);
+                try w.put(")");
             }
             try w.put(";\n");
         },
@@ -849,7 +855,9 @@ fn c_aggregate(
                 } else if c_transparent(input, tree, state, ty) {
                     try w.ids("zv@ = zv@;\n", result, rhs, 0, 0);
                 } else {
-                    try w.ids("zv@.f@ = zv@;\n", result, field, rhs, 0);
+                    try w.ids("zv@.", result, 0, 0, 0);
+                    try c_record_member(w, input, tree, state, ty, field);
+                    try w.ids(" = zv@;\n", rhs, 0, 0, 0);
                 }
             },
             _ => return Result.Err(checked_invariant()),

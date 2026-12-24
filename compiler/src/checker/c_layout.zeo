@@ -1757,6 +1757,30 @@ fn c_sum_layout(
     return w.put("} payload; };\n");
 }
 
+fn c_record_member(w: &mut CWriter, input: CheckInput, tree: &parser.Tree, state: &State, ty: usize, field: usize) -> Result<void, Problem> {
+    const s = input.text();
+    const owner = match (*state).shape(ty) {
+        Shape.Nominal(owner, _) => owner,
+        _ => return w.ids("f@", field, 0, 0, 0),
+    };
+    if node_kind(s, tree, owner) != parser.Kind.Struct || !c_record(s, tree, owner) {
+        return w.ids("f@", field, 0, 0, 0);
+    }
+    for index in 0..vectors.len::<Row>(&(*state).checked.layouts) {
+        if (*vectors.get::<Row>(&(*state).checked.layouts, index)).ty != ty { continue; }
+        match try c_layout(input, tree, state, index) {
+            CheckedLayout.Field(_, _, ordinal, declaration, _) if ordinal == field => {
+                const name = name_node(s, tree, declaration);
+                const spelling = node_text(s, tree, name);
+                if name != declaration && c_identifier(spelling) { return w.put(spelling); }
+                return w.ids("_zeo_field_@", field, 0, 0, 0);
+            },
+            _ => {},
+        }
+    }
+    return Result.Err(checked_invariant());
+}
+
 fn c_nominal_layout(
     w: &mut CWriter,
     input: CheckInput,
@@ -1840,7 +1864,9 @@ fn c_nominal_layout(
                     try w.ids(") : @) ", alignment, 0, 0, 0);
                 }
                 try c_type(w, input, tree, state, item);
-                try w.ids(" f@;\n", field, 0, 0, 0);
+                try w.put(" ");
+                try c_record_member(w, input, tree, state, ty, field);
+                try w.put(";\n");
             },
             _ => {
             },

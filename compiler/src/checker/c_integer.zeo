@@ -1122,7 +1122,8 @@ fn c_equality_address(
         if tag != NO_NODE {
             try w.ids("payload.v@.", tag, 0, 0, 0);
         }
-        try w.ids("f@)", field, 0, 0, 0);
+        try c_record_member(w, input, tree, state, ty, field);
+        try w.put(")");
     }
     try w.put(";\n");
     return Result.Ok(ptr);
