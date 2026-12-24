@@ -3,7 +3,22 @@ use core.string_builder as strings;
 use core.vector as vectors;
 use source;
 use std.console;
+use std.file;
 use std.process;
+use std.time;
+
+extern C fn zdev_set_env(name: RawPointer, name_len: usize, value: RawPointer, value_len: usize) -> u32;
+
+pub fn set_env_var(name: Text, value: Text) -> bool {
+    const nb = core.text.bytes(name);
+    const vb = core.text.bytes(value);
+    const ok: u32;
+    // SAFETY: Both UTF-8 slices remain valid for the synchronous OS call.
+    unsafe {
+        ok = zdev_set_env(core.mem.raw_slice(nb), core.mem.len(nb), core.mem.raw_slice(vb), core.mem.len(vb));
+    }
+    return ok != 0;
+}
 
 const TEMPLATE_LIMIT: usize = 1000000;
 const TEMPLATE_DIRECTIVE_LIMIT: usize = 100000;
@@ -55,25 +70,48 @@ fn generate_modules(
             return Result.Err(Error.BuildStep);
         }
         const tool = try manifest_string(input, fields, section, "tool");
-        if !same(tool, "zeo:template") {
-            return Result.Err(Error.BuildStepTool);
-        }
+        const cache_raw = field_value(input, fields, section, 0, "cache");
+        const cache_enabled = if length(cache_raw) == 0 {
+            true
+        } else if same(cache_raw, "true") {
+            true
+        } else if same(cache_raw, "false") {
+            false
+        } else {
+            return Result.Err(Error.BuildStep);
+        };
         // The locked registry payload currently covers the package's source tree.
         // A published template input outside that tree has no verified identity.
         if !editable {
             return Result.Err(Error.BuildStep);
         }
-        for field_index in 0..vectors.len::<Field>(fields) {
-            const field = *vectors.get::<Field>(fields, field_index);
-            if field.key.len != 0 && same(at(input, field.section), section) {
-                const key = at(input, field.key);
-                if !same(key, "tool") && !same(key, "inputs") && !same(key, "environment") && !same(key, "outputs") &&
-                    !core.bytes.starts_with(core.text.bytes(key), b"outputs.") {
-                    return Result.Err(Error.BuildStep);
+        if same(tool, "zeo:template") && cache_enabled {
+            for field_index in 0..vectors.len::<Field>(fields) {
+                const field = *vectors.get::<Field>(fields, field_index);
+                if field.key.len != 0 && same(at(input, field.section), section) {
+                    const key = at(input, field.key);
+                    if !same(key, "tool") && !same(key, "inputs") && !same(key, "environment") && !same(key, "outputs") &&
+                        !same(key, "cache") && !core.bytes.starts_with(core.text.bytes(key), b"outputs.") {
+                        return Result.Err(Error.BuildStep);
+                    }
                 }
             }
+            try generate_template(input, fields, section, name, owner, directory, heap, graph, pool);
+        } else if !cache_enabled && !same(tool, "zeo:template") {
+            for field_index in 0..vectors.len::<Field>(fields) {
+                const field = *vectors.get::<Field>(fields, field_index);
+                if field.key.len != 0 && same(at(input, field.section), section) {
+                    const key = at(input, field.key);
+                    if !same(key, "tool") && !same(key, "args") && !same(key, "inputs") && !same(key, "environment") &&
+                        !same(key, "outputs") && !same(key, "cache") && !core.bytes.starts_with(core.text.bytes(key), b"outputs.") {
+                        return Result.Err(Error.BuildStep);
+                    }
+                }
+            }
+            try generate_external_step(input, fields, section, name, tool, owner, directory, heap, graph, pool);
+        } else {
+            return Result.Err(Error.BuildStepTool);
         }
-        try generate_template(input, fields, section, name, owner, directory, heap, graph, pool);
     }
     return Result.Ok();
 }
@@ -108,8 +146,220 @@ fn record_build_step_meta(
     const name_id = try put(pool, step_name);
     const mod_id = try put(pool, mod_name);
     const digest_id = try put(pool, sum_text);
-    return append::<BuildStepMeta>(&mut (*graph).build_step_metas, BuildStepMeta { name: name_id, module: mod_id, content, digest: digest_id });
+    return append::<BuildStepMeta>(&mut (*graph).build_step_metas, BuildStepMeta { name: name_id, module: mod_id, content, digest: digest_id, uncontrolled: false });
 }
+
+fn step_set_env(name: Text, value: Text) -> void {
+    _ = set_env_var(name, value);
+}
+
+fn report_missing_generated_output(heap: &HeapAllocator, name: Text) -> Error {
+    var msg = match strings.heap(heap, 0) {
+        Result.Ok(v) => move v,
+        Result.Err(_) => return Error.BuildStep,
+    };
+    defer strings.release(move msg);
+    _ = strings.append(&mut msg, "error: missing generated output '");
+    _ = strings.append(&mut msg, name);
+    _ = strings.append(&mut msg, "' [E9000]");
+    match strings.view(&msg) {
+        Result.Ok(text) => { _ = console.eprintln(text); },
+        Result.Err(_) => return Error.BuildStep,
+    }
+    return Error.Reported;
+}
+
+fn generate_external_step(
+    input: Text, fields: &vectors.Vec<Field>, section: Text, step_name: Text, tool: Text,
+    owner: usize, directory: Text, heap: &HeapAllocator, graph: &mut Packages, pool: &mut TextPool,
+) -> Result<void, Error> {
+    var out_dir_buf = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move out_dir_buf);
+    var env_buf = try core.mem.allocate_heap(heap, ENTRY_CAPACITY, 0).map_err(storage);
+    defer core.mem.release(move env_buf);
+    const temp_base = match process.environment("TEMP", &mut env_buf) {
+        Result.Ok(found) => match found {
+            Option.Some(v) if length(v) != 0 => v,
+            _ => directory,
+        },
+        Result.Err(_) => directory,
+    };
+    try strings.append(&mut out_dir_buf, temp_base).map_err(storage);
+    try strings.append(&mut out_dir_buf, "/zeo-step-").map_err(storage);
+    try strings.append(&mut out_dir_buf, step_name).map_err(storage);
+    try strings.append(&mut out_dir_buf, "-").map_err(storage);
+    try strings.append_u64(&mut out_dir_buf, time.now().ticks_ns).map_err(step_fmt_error);
+    const out_dir = try strings.view(&out_dir_buf).map_err(text_error);
+    try file.create_directory_all(out_dir).map_err(step_file_error);
+
+    var cmd_ready = try process.Command.new(tool).map_err(step_proc_error);
+    defer process.Command.close(move cmd_ready);
+    try cmd_ready.working_directory(directory).map_err(step_proc_error);
+    const args_raw = field_value(input, fields, section, 0, "args");
+    if length(args_raw) != 0 {
+        var cursor = Toml { input: args_raw, offset: 0 };
+        try cursor.require(b'[');
+        cursor.lines();
+        while !cursor.eat(b']') {
+            const item = try cursor.value(0);
+            const arg_val = try string_value(at(args_raw, item));
+            try cmd_ready.arg(arg_val).map_err(step_proc_error);
+            cursor.lines();
+            if !cursor.eat(b',') {
+                try cursor.require(b']');
+                break;
+            }
+            cursor.lines();
+        }
+    }
+    var prev_out = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move prev_out);
+    var prev_pkg = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move prev_pkg);
+    match process.environment("ZEO_OUTPUT_DIR", &mut env_buf) {
+        Result.Ok(found) => match found {
+            Option.Some(v) => { try strings.append(&mut prev_out, v).map_err(storage); },
+            Option.None => {},
+        },
+        Result.Err(_) => {},
+    }
+    match process.environment("ZEO_PACKAGE_DIR", &mut env_buf) {
+        Result.Ok(found) => match found {
+            Option.Some(v) => { try strings.append(&mut prev_pkg, v).map_err(storage); },
+            Option.None => {},
+        },
+        Result.Err(_) => {},
+    }
+    step_set_env("ZEO_OUTPUT_DIR", out_dir);
+    step_set_env("ZEO_PACKAGE_DIR", directory);
+    const spawn_res = cmd_ready.spawn(process.ChildStdio {
+        stdin: process.Stdio.Inherit, stdout: process.Stdio.Inherit, stderr: process.Stdio.Inherit,
+    });
+    step_set_env("ZEO_OUTPUT_DIR", match strings.view(&prev_out) { Result.Ok(v) => v, Result.Err(_) => "" });
+    step_set_env("ZEO_PACKAGE_DIR", match strings.view(&prev_pkg) { Result.Ok(v) => v, Result.Err(_) => "" });
+    var child = match move spawn_res {
+        Result.Ok(c) => move c,
+        Result.Err(e) => return Result.Err(step_proc_error(e)),
+    };
+    const status = try process.Child.close(move child).map_err(step_proc_error);
+    const ok_exit = match status {
+        process.ExitStatus.Exited(code) => code == 0,
+        process.ExitStatus.Signalled(_) => false,
+    };
+    if !ok_exit {
+        _ = file.remove_directory(out_dir);
+        return Result.Err(Error.BuildStep);
+    }
+
+    var staged_mods = try vectors.heap::<GeneratedModule>(heap, 0).map_err(storage);
+    defer vectors.release::<GeneratedModule>(move staged_mods);
+    var staged_metas = try vectors.heap::<BuildStepMeta>(heap, 0).map_err(storage);
+    defer vectors.release::<BuildStepMeta>(move staged_metas);
+    var fpath = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move fpath);
+    var location = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move location);
+    const outputs = field_value(input, fields, section, 0, "outputs");
+    var has_dotted = false;
+    for field_index in 0..vectors.len::<Field>(fields) {
+        const field = *vectors.get::<Field>(fields, field_index);
+        if field.key.len != 0 && same(at(input, field.section), section) &&
+            core.bytes.starts_with(core.text.bytes(at(input, field.key)), b"outputs.") {
+            has_dotted = true;
+            break;
+        }
+    }
+    if length(outputs) != 0 && has_dotted {
+        return Result.Err(Error.BuildStep);
+    }
+    var count: usize = 0;
+    if has_dotted {
+        for field_index in 0..vectors.len::<Field>(fields) {
+            const field = *vectors.get::<Field>(fields, field_index);
+            if field.key.len == 0 || !same(at(input, field.section), section) { continue; }
+            const key = at(input, field.key);
+            if !core.bytes.starts_with(core.text.bytes(key), b"outputs.") { continue; }
+            const name = fragment(key, length("outputs."), length(key) - length("outputs."));
+            const rel = try string_value(at(input, field.value));
+            try stage_external_output(heap, out_dir, rel, name, step_name, owner, &*graph, &mut *pool, &mut fpath, &mut location, &mut staged_mods, &mut staged_metas);
+            count += 1;
+        }
+    } else {
+        var cursor = Toml { input: outputs, offset: 0 };
+        try cursor.require(b'{');
+        cursor.spaces();
+        while !cursor.eat(b'}') {
+            const assignment = try cursor.assignment(0);
+            const name = at(outputs, assignment.key);
+            const rel = try string_value(at(outputs, assignment.value));
+            try stage_external_output(heap, out_dir, rel, name, step_name, owner, &*graph, &mut *pool, &mut fpath, &mut location, &mut staged_mods, &mut staged_metas);
+            count += 1;
+            cursor.spaces();
+            if !cursor.eat(b',') {
+                try cursor.require(b'}');
+                break;
+            }
+            cursor.spaces();
+        }
+    }
+    _ = file.remove_directory(out_dir);
+    if count == 0 {
+        return Result.Err(Error.BuildStep);
+    }
+    for i in 0..vectors.len::<GeneratedModule>(&staged_mods) {
+        try append::<GeneratedModule>(&mut (*graph).generated, *vectors.get::<GeneratedModule>(&staged_mods, i));
+    }
+    for i in 0..vectors.len::<BuildStepMeta>(&staged_metas) {
+        try append::<BuildStepMeta>(&mut (*graph).build_step_metas, *vectors.get::<BuildStepMeta>(&staged_metas, i));
+    }
+    return Result.Ok();
+}
+
+fn stage_external_output(
+    heap: &HeapAllocator, out_dir: Text, rel: Text, mod_name: Text, step_name: Text, owner: usize,
+    graph: &Packages, pool: &mut TextPool, fpath: &mut strings.StringBuilder, location: &mut strings.StringBuilder,
+    staged_mods: &mut vectors.Vec<GeneratedModule>, staged_metas: &mut vectors.Vec<BuildStepMeta>,
+) -> Result<void, Error> {
+    if !module_path(mod_name) || generated_present(graph, &*pool, owner, mod_name) ||
+        !relative_source_root(rel) || separator(rel, b'\\') != length(rel) {
+        return Result.Err(Error.BuildStep);
+    }
+    const existing_dir = try module_directory(graph, &*pool, owner, mod_name, location);
+    if is_directory(existing_dir) {
+        return Result.Err(Error.BuildStep);
+    }
+    strings.clear(fpath);
+    try strings.append(fpath, out_dir).map_err(storage);
+    try strings.append(fpath, "/").map_err(storage);
+    try strings.append(fpath, rel).map_err(storage);
+    const full = try strings.view(&*fpath).map_err(text_error);
+    if !regular_payload_entry(full) {
+        return Result.Err(report_missing_generated_output(heap, rel));
+    }
+    const loaded = match source.load(full, heap) {
+        Result.Ok(v) => move v,
+        Result.Err(_) => return Result.Err(report_missing_generated_output(heap, rel)),
+    };
+    defer source.release(move loaded);
+    const view = try source.view(&loaded, source.SourceId.new(full)).map_err(template_source_error);
+    const content_text = view.text();
+    const mod_id = try put(pool, mod_name);
+    const content_id = try put(pool, content_text);
+    const name_id = try put(pool, step_name);
+    const sum = native_text_digest(content_text);
+    const sum_text = match core.text.validate(core.mem.slice_from_array(&sum)) {
+        Result.Ok(v) => v,
+        Result.Err(_) => return Result.Err(Error.BuildStep),
+    };
+    const digest_id = try put(pool, sum_text);
+    _ = file.remove_file(full);
+    try append::<GeneratedModule>(staged_mods, GeneratedModule { owner, module: mod_id, content: content_id });
+    return append::<BuildStepMeta>(staged_metas, BuildStepMeta { name: name_id, module: mod_id, content: content_id, digest: digest_id, uncontrolled: true });
+}
+
+fn step_fmt_error(_: core.fmt.FormatError) -> Error { return Error.BuildStep; }
+fn step_file_error(_: file.FileError) -> Error { return Error.BuildStep; }
+fn step_proc_error(_: process.ProcessError) -> Error { return Error.BuildStep; }
 
 fn generate_template(
     input: Text, fields: &vectors.Vec<Field>, section: Text, step_name: Text, owner: usize, directory: Text,

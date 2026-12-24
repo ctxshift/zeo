@@ -259,6 +259,12 @@ fn manifest_compute_key(
     try strings.append(&mut payload, try strings.view(&pkg_buf).map_err(native_text)).map_err(native_alloc);
     try strings.append(&mut payload, "\ntest_name=").map_err(native_alloc);
     try strings.append(&mut payload, request.test_name).map_err(native_alloc);
+    if request.mode == BuildMode.Test {
+        try strings.append(&mut payload, "\nmode=test\ntest_module=").map_err(native_alloc);
+        try strings.append(&mut payload, request.test_module).map_err(native_alloc);
+        try strings.append(&mut payload, "\ntest_filter=").map_err(native_alloc);
+        try strings.append(&mut payload, request.test_filter).map_err(native_alloc);
+    }
     try strings.append(&mut payload, "\nplatform=").map_err(native_alloc);
     try strings.append(&mut payload, match request.selection.platform {
         Option.Some(target) => match target.platform {
@@ -401,11 +407,52 @@ fn manifest_populate_units(
         strings.clear(&mut label);
         try strings.append(&mut label, "/").map_err(native_alloc);
         try strings.append(&mut label, native_basename(request_path)).map_err(native_alloc);
-        return unit_list_push(units, "program.c", try strings.view(&label).map_err(native_text));
+        try unit_list_push(units, "program.c", try strings.view(&label).map_err(native_text));
+        return manifest_append_spec_units(heap, stage, units, &mut label, &mut probe);
     }
     match program {
-        Option.Some(pkg) => return manifest_populate_program_units(heap, pkg, stage, units, &mut fname, &mut label, &mut probe),
+        Option.Some(pkg) => {
+            try manifest_populate_program_units(heap, pkg, stage, units, &mut fname, &mut label, &mut probe);
+            return manifest_append_spec_units(heap, stage, units, &mut label, &mut probe);
+        },
         Option.None => {},
+    }
+    return Result.Ok();
+}
+
+fn manifest_append_spec_units(
+    heap: &HeapAllocator, stage: Text, units: &mut NativeUnitList,
+    label: &mut strings.StringBuilder, probe: &mut strings.StringBuilder,
+) -> Result<void, NativeError> {
+    const spec_path = try native_join::<comptime 2>(probe, [stage, "/.spec-units"]);
+    if !native_exists(spec_path) {
+        return Result.Ok();
+    }
+    var raw = try buffers.heap(heap, 0).map_err(native_alloc);
+    defer buffers.release(move raw);
+    try native_read_text_file(heap, spec_path, &mut raw);
+    const text = match core.text.validate(buffers.view(&raw)) {
+        Result.Ok(v) => v,
+        Result.Err(_) => return Result.Ok(),
+    };
+    const data = core.text.bytes(text);
+    const n = core.mem.len(data);
+    var start: usize = 0;
+    while start < n {
+        var end = start;
+        while end < n && data[end] != b'\n' { end += 1; }
+        const line = native_trim_ascii(native_part(text, start, end));
+        start = end + 1;
+        if native_length(line) == 0 { continue; }
+        const uname = manifest_col(line, 0);
+        const ulabel = manifest_col(line, 1);
+        if native_length(uname) == 0 { continue; }
+        const upath = try native_join::<comptime 3>(probe, [stage, "/", uname]);
+        if !native_exists(upath) { continue; }
+        strings.clear(label);
+        try strings.append(label, "spec:").map_err(native_alloc);
+        try strings.append(label, ulabel).map_err(native_alloc);
+        try unit_list_push(units, uname, try strings.view(&*label).map_err(native_text));
     }
     return Result.Ok();
 }
@@ -531,16 +578,18 @@ struct ManifestStatus {
     lookup: ManifestLookup,
     had_prior: bool,
     codegen_repair: bool,
+    transfer_changed: bool,
     ast_hits: usize,
     ast_misses: usize,
 }
 
 fn manifest_check_cached(
     heap: &HeapAllocator, cache: Text, manifest_key: Text, codegen_key: Text, exe_digest: Text,
+    request_path: Text, cwd: Text, program: Option<&resolver.Program>,
     stage: Text, units: &mut NativeUnitList, status: &mut ManifestStatus,
     timings: &mut NativeTimings,
 ) -> Result<void, NativeError> {
-    (*status) = ManifestStatus { lookup: ManifestLookup.Miss, had_prior: false, codegen_repair: false, ast_hits: 0, ast_misses: 0 };
+    (*status) = ManifestStatus { lookup: ManifestLookup.Miss, had_prior: false, codegen_repair: false, transfer_changed: false, ast_hits: 0, ast_misses: 0 };
     var path_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move path_buf);
     const manifest_path_s = try native_join::<comptime 4>(&mut path_buf, [cache, "/source-manifests/manifest-", manifest_key, ".txt"]);
@@ -577,6 +626,8 @@ fn manifest_check_cached(
     defer core.mem.release(move io_buf);
     var dir_sum = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move dir_sum);
+    var prev_transfer_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move prev_transfer_buf);
     var compiler_ok = false;
     var all_inputs_ok = true;
     var is_ok_status = false;
@@ -596,6 +647,9 @@ fn manifest_check_cached(
             compiler_ok = equals(manifest_col(line, 1), exe_digest);
         } else if equals(tag, "status") {
             is_ok_status = equals(manifest_col(line, 1), "ok");
+        } else if equals(tag, "transfer") {
+            strings.clear(&mut prev_transfer_buf);
+            try strings.append(&mut prev_transfer_buf, manifest_col(line, 1)).map_err(native_alloc);
         } else if equals(tag, "file") {
             const expected = manifest_col(line, 1);
             const fpath = manifest_col(line, 2);
@@ -655,6 +709,20 @@ fn manifest_check_cached(
                 },
                 Result.Err(_) => { all_inputs_ok = false; },
             }
+        }
+    }
+    if strings.len(&prev_transfer_buf) != 0 {
+        const prev_transfer = try strings.view(&prev_transfer_buf).map_err(native_text);
+        var cur_transfer_buf = try strings.heap(heap, 0).map_err(native_alloc);
+        defer strings.release(move cur_transfer_buf);
+        match manifest_transfer_digest(heap, cwd, request_path, program, &mut cur_transfer_buf) {
+            Result.Ok => {
+                const cur_transfer = try strings.view(&cur_transfer_buf).map_err(native_text);
+                if !equals(prev_transfer, cur_transfer) {
+                    (*status).transfer_changed = true;
+                }
+            },
+            Result.Err(_) => {},
         }
     }
     (*status).ast_hits = hit_files;
@@ -773,6 +841,29 @@ fn manifest_restore_codegen(
             }
             const h_dst = try native_join::<comptime 3>(&mut dst_path_buf, [stage, "/", hname]);
             try native_copy_file(heap, h_gen, h_dst);
+            continue;
+        }
+        if equals(row_tag, "plan") {
+            const pname = manifest_col(line, 1);
+            const p_sha = manifest_col(line, 2);
+            const p_path = try native_join::<comptime 4>(&mut gen_path_buf, [cache, "/test-plans/", p_sha, ".plan"]);
+            if !native_exists(p_path) {
+                unit_list_clear(units);
+                return Result.Ok(false);
+            }
+            const p_actual = match native_digest(p_path, io_buf) {
+                Result.Ok(sum) => sum,
+                Result.Err(_) => {
+                    unit_list_clear(units);
+                    return Result.Ok(false);
+                },
+            };
+            if !equals(try native_digest_text(&p_actual), p_sha) {
+                unit_list_clear(units);
+                return Result.Ok(false);
+            }
+            const p_dst = try native_join::<comptime 3>(&mut dst_path_buf, [stage, "/", pname]);
+            try native_copy_file(heap, p_path, p_dst);
             continue;
         }
         if !equals(row_tag, "unit") {
@@ -938,6 +1029,12 @@ fn manifest_save_success(
         Option.Some(pkg) => try manifest_append_program_entries(heap, cwd, pkg, request.path, &mut body, &mut scratch, &mut dir_sum, &mut io_buf),
         Option.None => try manifest_append_file_entry(heap, cwd, &mut body, request.path, &mut io_buf),
     }
+    var transfer_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move transfer_buf);
+    try manifest_transfer_digest(heap, cwd, request.path, program, &mut transfer_buf);
+    try strings.append(&mut body, "transfer\t").map_err(native_alloc);
+    try strings.append(&mut body, try strings.view(&transfer_buf).map_err(native_text)).map_err(native_alloc);
+    try strings.append(&mut body, "\n").map_err(native_alloc);
     const mbody_text = try strings.view(&body).map_err(native_text);
     const mbody_sum = resolver.native_text_digest(mbody_text);
     var mdoc = try strings.heap(heap, 0).map_err(native_alloc);
@@ -1061,6 +1158,32 @@ fn manifest_save_success(
         try strings.append(&mut cg_body, c_sha).map_err(native_alloc);
         try strings.append(&mut cg_body, "\n").map_err(native_alloc);
     }
+    const plan_src = try native_join::<comptime 2>(&mut hdr_src_buf, [stage, "/.test-plan"]);
+    if native_exists(plan_src) {
+        const p_sum = try native_digest(plan_src, &mut io_buf);
+        const p_sha = try native_digest_text(&p_sum);
+        const p_gen = try native_join::<comptime 4>(&mut gen_path_buf, [cache, "/test-plans/", p_sha, ".plan"]);
+        var reused_plan = false;
+        if native_exists(p_gen) {
+            match native_digest(p_gen, &mut io_buf) {
+                Result.Ok(existing) => {
+                    if equals(try native_digest_text(&existing), p_sha) {
+                        reused_plan = true;
+                    }
+                },
+                Result.Err(_) => {},
+            }
+        }
+        if !reused_plan {
+            const p_tmp = try native_join::<comptime 4>(&mut tmp_path_buf, [p_gen, ".", stage_base, ".tmp"]);
+            defer { _ = file.remove_file(p_tmp); }
+            try native_copy_file(heap, plan_src, p_tmp);
+            try file.rename(p_tmp, p_gen).map_err(native_file_error);
+        }
+        try strings.append(&mut cg_body, "plan\t.test-plan\t").map_err(native_alloc);
+        try strings.append(&mut cg_body, p_sha).map_err(native_alloc);
+        try strings.append(&mut cg_body, "\n").map_err(native_alloc);
+    }
     const cg_text = try strings.view(&cg_body).map_err(native_text);
     const cg_sum = resolver.native_text_digest(cg_text);
     var cg_doc = try strings.heap(heap, 0).map_err(native_alloc);
@@ -1092,6 +1215,77 @@ fn manifest_prev_cg_has_unit(prev_body: Text, uname: Text, ulabel: Text, c_sha: 
     return false;
 }
 
+fn manifest_is_ident_byte(ch: u8) -> bool {
+    return (ch >= b'a' && ch <= b'z') || (ch >= b'A' && ch <= b'Z') || (ch >= b'0' && ch <= b'9') || ch == b'_';
+}
+
+fn manifest_scan_transfer_tokens(text: Text, out: &mut strings.StringBuilder) -> Result<void, NativeError> {
+    const data = core.text.bytes(text);
+    const n = core.mem.len(data);
+    var i: usize = 0;
+    while i < n {
+        if !manifest_is_ident_byte(data[i]) {
+            i += 1;
+            continue;
+        }
+        const s = i;
+        while i < n && manifest_is_ident_byte(data[i]) { i += 1; }
+        const tok = native_part(text, s, i);
+        if equals(tok, "local") || equals(tok, "portable") {
+            try strings.append(out, tok).map_err(native_alloc);
+            try strings.append(out, "\n").map_err(native_alloc);
+        }
+    }
+    return Result.Ok();
+}
+
+fn manifest_transfer_file(heap: &HeapAllocator, cwd: Text, path: Text, out: &mut strings.StringBuilder) -> Result<void, NativeError> {
+    var canon_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move canon_buf);
+    try manifest_canon_path(heap, cwd, path, &mut canon_buf);
+    const canon = try strings.view(&canon_buf).map_err(native_text);
+    if !native_exists(canon) {
+        return Result.Ok();
+    }
+    var raw = try buffers.heap(heap, 0).map_err(native_alloc);
+    defer buffers.release(move raw);
+    match native_read_text_file(heap, canon, &mut raw) {
+        Result.Ok => {
+            match core.text.validate(buffers.view(&raw)) {
+                Result.Ok(text) => return manifest_scan_transfer_tokens(text, out),
+                Result.Err(_) => return Result.Ok(),
+            }
+        },
+        Result.Err(_) => return Result.Ok(),
+    }
+}
+
+fn manifest_transfer_program(
+    heap: &HeapAllocator, cwd: Text, pkg: &resolver.Program, out: &mut strings.StringBuilder,
+) -> Result<void, NativeError> {
+    for s in 0..pkg.source_count() {
+        match pkg.source_file(s).physical_path {
+            Option.Some(spath) => try manifest_transfer_file(heap, cwd, spath, out),
+            Option.None => {},
+        }
+    }
+    return Result.Ok();
+}
+
+fn manifest_transfer_digest(
+    heap: &HeapAllocator, cwd: Text, request_path: Text, program: Option<&resolver.Program>, out: &mut strings.StringBuilder,
+) -> Result<void, NativeError> {
+    strings.clear(out);
+    var tokens = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move tokens);
+    match program {
+        Option.Some(pkg) => try manifest_transfer_program(heap, cwd, pkg, &mut tokens),
+        Option.None => try manifest_transfer_file(heap, cwd, request_path, &mut tokens),
+    }
+    const sum = resolver.native_text_digest(try strings.view(&tokens).map_err(native_text));
+    return strings.append(out, try native_digest_text(&sum)).map_err(native_alloc);
+}
+
 fn manifest_sync_host_steps(
     heap: &HeapAllocator, cache: Text, stage_base: Text, pkg: &resolver.Program,
     format: diagnostic.Format, explain: bool,
@@ -1118,8 +1312,9 @@ fn manifest_sync_host_steps(
         const sha_file = try native_join::<comptime 4>(&mut sha_buf, [cache, "/host-steps/", digest, ".sha256"]);
         const content_sum = resolver.native_text_digest(content);
         const content_sha = try native_digest_text(&content_sum);
+        const uncontrolled = pkg.build_step_meta_uncontrolled(i);
         var hit = false;
-        if native_exists(out_file) && native_exists(sha_file) {
+        if !uncontrolled && native_exists(out_file) && native_exists(sha_file) {
             var raw = try buffers.heap(heap, 0).map_err(native_alloc);
             defer buffers.release(move raw);
             match native_read_text_file(heap, sha_file, &mut raw) {
@@ -1151,7 +1346,7 @@ fn manifest_sync_host_steps(
         if explain {
             native_explain_print(format, "build step ");
             native_explain_print(format, sname);
-            native_explain_println(format, if hit { ": reused" } else { ": ran" });
+            native_explain_println(format, if uncontrolled { ": ran (cache = false)" } else if hit { ": reused" } else { ": ran" });
         }
     }
     return Result.Ok();

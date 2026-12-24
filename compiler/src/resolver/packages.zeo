@@ -55,6 +55,7 @@ struct BuildStepMeta {
     module: TextId,
     content: TextId,
     digest: TextId,
+    uncontrolled: bool,
 }
 
 resource struct Packages {

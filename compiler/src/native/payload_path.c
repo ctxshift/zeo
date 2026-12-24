@@ -17,6 +17,8 @@
 #include <wchar.h>
 #include <windows.h>
 #else
+#include <fcntl.h>
+#include <sys/file.h>
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -1086,4 +1088,44 @@ uint32_t zdev_init_write_new(uint8_t *path, uintptr_t path_length,
     const size_t written = fwrite(data, 1, length, file);
     const int closed = fclose(file);
     return written == length && closed == 0;
+}
+
+uintptr_t zdev_cache_lock(uint8_t *path, uintptr_t length) {
+#ifdef _WIN32
+    wchar_t name[PATH_CAPACITY];
+    if (!windows_path(path, length, name)) return 0;
+    HANDLE handle = CreateFileW(name, GENERIC_READ | GENERIC_WRITE,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (handle == INVALID_HANDLE_VALUE) return 0;
+    OVERLAPPED ov = {0};
+    if (!LockFileEx(handle, LOCKFILE_EXCLUSIVE_LOCK, 0, MAXDWORD, MAXDWORD, &ov)) {
+        CloseHandle(handle);
+        return 0;
+    }
+    return (uintptr_t)handle;
+#else
+    char name[PATH_CAPACITY];
+    if (!format_path(path, length, name)) return 0;
+    int fd = open(name, O_CREAT | O_RDWR, 0666);
+    if (fd < 0) return 0;
+    if (flock(fd, LOCK_EX) != 0) {
+        close(fd);
+        return 0;
+    }
+    return (uintptr_t)(fd + 1);
+#endif
+}
+
+void zdev_cache_unlock(uintptr_t handle) {
+    if (!handle) return;
+#ifdef _WIN32
+    OVERLAPPED ov = {0};
+    UnlockFileEx((HANDLE)handle, 0, MAXDWORD, MAXDWORD, &ov);
+    CloseHandle((HANDLE)handle);
+#else
+    int fd = (int)(handle - 1);
+    flock(fd, LOCK_UN);
+    close(fd);
+#endif
 }

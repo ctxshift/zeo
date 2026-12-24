@@ -1,4 +1,5 @@
 use core;
+use core.buffer as buffers;
 use core.bytes;
 use core.decimal;
 use core.fmt as formatting;
@@ -52,6 +53,7 @@ struct NativeTestRun<'a> {
     cwd: Text<'a>,
     wasi_runtime: Text<'a>,
     wasi_args: Text<'a>,
+    use_harness_env: bool,
 }
 
 fn run_native_tests(
@@ -63,25 +65,51 @@ fn run_native_tests(
     const plan = try native_test_output(heap, plan_path);
     defer file.release_contents(move plan);
     const records = try core.text.validate(file.contents_view(&plan)).map_err(native_text);
-    const run = NativeTestRun { image, cwd, wasi_runtime: "", wasi_args: "" };
+    const run = NativeTestRun { image, cwd, wasi_runtime: "", wasi_args: "", use_harness_env: false };
     return run_native_plan(heap, run, records, format);
+}
+
+fn run_native_tests_batch(
+    heap: &HeapAllocator, image: Text, stage: Text, cwd: Text, use_harness_env: bool,
+    passed: &mut usize, failed: &mut usize,
+) -> Result<void, NativeError> {
+    var path = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move path);
+    const plan_path = try native_join::<comptime 2>(&mut path, [stage, "/.test-plan"]);
+    const plan = try native_test_output(heap, plan_path);
+    defer file.release_contents(move plan);
+    const records = try core.text.validate(file.contents_view(&plan)).map_err(native_text);
+    const run = NativeTestRun { image, cwd, wasi_runtime: "", wasi_args: "", use_harness_env };
+    return run_native_plan_batch(heap, run, records, passed, failed);
+}
+
+fn run_native_plan_batch(
+    heap: &HeapAllocator, run: NativeTestRun, records: Text,
+    passed: &mut usize, failed: &mut usize,
+) -> Result<void, NativeError> {
+    var report = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move report);
+    var offset: usize = 0;
+    var index: usize = 0;
+    while offset < native_length(records) {
+        const item = try native_test_case(records, &mut offset);
+        if try native_test_one(heap, run, item, index, &mut report) {
+            *passed += 1;
+        } else {
+            *failed += 1;
+        }
+        index += 1;
+    }
+    return Result.Ok();
 }
 
 fn run_native_plan(heap: &HeapAllocator, run: NativeTestRun, records: Text, format: diagnostic.Format) -> Result<Exit, NativeError> {
     var report = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move report);
-    var offset: usize = 0;
-    var index: usize = 0;
+    var passed: usize = 0;
     var failed: usize = 0;
-    while offset < native_length(records) {
-        const item = try native_test_case(records, &mut offset);
-        if !try native_test_one(heap, run, item, index, &mut report) {
-            failed += 1;
-        }
-        index += 1;
-    }
-    strings.clear(&mut report);
-    try strings.append_usize(&mut report, index - failed).map_err(native_test_format_error);
+    try run_native_plan_batch(heap, run, records, &mut passed, &mut failed);
+    try strings.append_usize(&mut report, passed).map_err(native_test_format_error);
     try strings.append(&mut report, " passed; ").map_err(native_alloc);
     try strings.append_usize(&mut report, failed).map_err(native_test_format_error);
     try strings.append(&mut report, " failed").map_err(native_alloc);
@@ -125,17 +153,40 @@ fn native_test_execute(
         _ = try native_join::<comptime 7>(&mut *command, [
             run.wasi_runtime, "\0", run.cwd, "\0\0\0", run.wasi_args, run.image, "\0",
         ]);
+        try strings.append_usize(&mut *command, index).map_err(native_test_format_error);
+        try strings.append(&mut *command, "\0").map_err(native_alloc);
     }
-    try strings.append_usize(&mut *command, index).map_err(native_test_format_error);
-    try strings.append(&mut *command, "\0").map_err(native_alloc);
     const args = core.text.bytes(try strings.view(&*command).map_err(native_text));
     const out = core.mem.slice_mut(&mut *stdout);
     const err = core.mem.slice_mut(&mut *stderr);
+    const use_env = equals(run.wasi_runtime, "") && run.use_harness_env;
+    if use_env {
+        // Format index into a tiny stack buffer without heap allocation.
+        var digits: [u8; 32] = [0; 32];
+        var v = index;
+        var pos: usize = 32;
+        if v == 0 {
+            pos -= 1;
+            digits[pos] = b'0';
+        } else {
+            while v != 0 {
+                pos -= 1;
+                digits[pos] = b'0' + core.num.truncate(u8, v % 10);
+                v /= 10;
+            }
+        }
+        const idx_bytes = core.mem.subslice(core.mem.slice_from_array(&digits), pos, 32 - pos);
+        const idx_text = try core.text.validate(idx_bytes).map_err(native_text);
+        _ = resolver.set_env_var("ZEO_TEST_INDEX", idx_text);
+    }
     const outcome: NativeTestOutcome;
     // SAFETY: The adapter drains both streams synchronously and bounds writes to the supplied slices.
     unsafe {
         outcome = zdev_run_test_case(core.mem.raw_slice(args), core.mem.len(args),
             core.mem.raw_slice_mut(&out), core.mem.raw_slice_mut(&err), TEST_TAIL_LIMIT);
+    }
+    if use_env {
+        _ = resolver.set_env_var("ZEO_TEST_INDEX", "");
     }
     return Result.Ok(outcome);
 }
@@ -691,4 +742,321 @@ fn native_list_manifest_tests(
         return Result.Ok(error(heap, "no tests matched filter", format));
     } else {}
     return Result.Ok(Exit.Success);
+}
+
+struct TestBatchSpec {
+    is_integration: bool,
+    key_off: usize,
+    key_len: usize,
+    first_off: usize,
+    first_len: usize,
+    match_count: usize,
+    has_main_match: bool,
+}
+
+resource struct TestBatchList {
+    pool: buffers.ByteBuffer,
+    items: vectors.Vec<TestBatchSpec>,
+}
+
+fn new_test_batch_list(heap: &HeapAllocator) -> Result<TestBatchList, NativeError> {
+    var pool = try buffers.heap(heap, 0).map_err(native_alloc);
+    errdefer buffers.release(move pool);
+    const items = try vectors.heap::<TestBatchSpec>(heap, 0).map_err(native_alloc);
+    return Result.Ok(TestBatchList { pool: move pool, items: move items });
+}
+
+fn release_test_batch_list(list: TestBatchList) -> void {
+    buffers.release(move list.pool);
+    vectors.release::<TestBatchSpec>(move list.items);
+}
+
+fn test_batch_count(list: &TestBatchList) -> usize {
+    return vectors.len::<TestBatchSpec>(&(*list).items);
+}
+
+fn test_batch_at(list: &TestBatchList, index: usize) -> TestBatchSpec {
+    return *vectors.get::<TestBatchSpec>(&(*list).items, index);
+}
+
+fn test_batch_key<'a>(list: &'a TestBatchList, index: usize) -> Text<'a> {
+    const item = *vectors.get::<TestBatchSpec>(&(*list).items, index);
+    return match core.text.validate(core.mem.subslice(buffers.view(&(*list).pool), item.key_off, item.key_len)) {
+        Result.Ok(v) => v,
+        Result.Err(_) => "",
+    };
+}
+
+fn test_batch_first<'a>(list: &'a TestBatchList, index: usize) -> Text<'a> {
+    const item = *vectors.get::<TestBatchSpec>(&(*list).items, index);
+    return match core.text.validate(core.mem.subslice(buffers.view(&(*list).pool), item.first_off, item.first_len)) {
+        Result.Ok(v) => v,
+        Result.Err(_) => "",
+    };
+}
+
+fn test_batch_storage(_: TestBatchSpec) -> NativeError {
+    return NativeError.Storage;
+}
+
+fn test_batch_append_text(pool: &mut buffers.ByteBuffer, text: Text) -> Result<(usize, usize), NativeError> {
+    const off = buffers.len(&*pool);
+    const raw = core.text.bytes(text);
+    try buffers.append(pool, raw).map_err(native_alloc);
+    return Result.Ok((off, core.mem.len(raw)));
+}
+
+fn test_batch_record(
+    list: &mut TestBatchList,
+    is_integration: bool,
+    key: Text,
+    label: Text,
+    is_main: bool,
+) -> Result<void, NativeError> {
+    const count = vectors.len::<TestBatchSpec>(&(*list).items);
+    for i in 0..count {
+        const cur = *vectors.get::<TestBatchSpec>(&(*list).items, i);
+        if cur.is_integration == is_integration {
+            const cur_key = match core.text.validate(core.mem.subslice(buffers.view(&(*list).pool), cur.key_off, cur.key_len)) {
+                Result.Ok(v) => v,
+                Result.Err(_) => "",
+            };
+            if equals(cur_key, key) {
+                var updated = cur;
+                updated.match_count += 1;
+                if is_main {
+                    updated.has_main_match = true;
+                }
+                *vectors.get_mut::<TestBatchSpec>(&mut (*list).items, i) = updated;
+                return Result.Ok();
+            }
+        }
+    }
+    const key_span = try test_batch_append_text(&mut (*list).pool, key);
+    const first_span = try test_batch_append_text(&mut (*list).pool, label);
+    return vectors.push::<TestBatchSpec>(&mut (*list).items, TestBatchSpec {
+        is_integration,
+        key_off: key_span.0,
+        key_len: key_span.1,
+        first_off: first_span.0,
+        first_len: first_span.1,
+        match_count: 1,
+        has_main_match: is_main,
+    }).map_err(test_batch_storage);
+}
+
+fn test_batch_fn_is_main(text: Text, span_start: usize, span_end: usize) -> bool {
+    var scan = lexer.Scanner.new(native_part(text, span_start, span_end));
+    var saw_fn = false;
+    while true {
+        const tok = match scan.next() {
+            lexer.Item.Token(v) => v,
+            lexer.Item.Error(_) => return false,
+        };
+        if tok.kind == lexer.Kind.Eof {
+            return false;
+        }
+        const tok_text = native_part(text, span_start + tok.span.start, span_start + tok.span.end);
+        if saw_fn {
+            if tok.kind == lexer.Kind.Identifier {
+                return equals(tok_text, "main");
+            }
+            return false;
+        }
+        if tok.kind == lexer.Kind.Keyword && equals(tok_text, "fn") {
+            saw_fn = true;
+        }
+    }
+    return false;
+}
+
+fn test_batch_decode_name<'a>(
+    text: Text, span_start: usize, span_end: usize, decoded: &'a mut Buffer,
+) -> Text<'a> {
+    var scan = lexer.Scanner.new(native_part(text, span_start, span_end));
+    while true {
+        const tok = match scan.next() {
+            lexer.Item.Token(v) => v,
+            lexer.Item.Error(_) => return "",
+        };
+        if tok.kind == lexer.Kind.Eof {
+            return "";
+        }
+        if tok.kind == lexer.Kind.TextLiteral {
+            const abs_start = span_start + tok.span.start;
+            const abs_end = span_start + tok.span.end;
+            const need = tok.span.end - tok.span.start;
+            if need > core.mem.len(core.mem.slice(&*decoded)) {
+                _ = core.mem.resize(&mut *decoded, need, 0);
+            }
+            const abs_tok = lexer.Token { kind: tok.kind, span: lexer.Span { start: abs_start, end: abs_end } };
+            return match lexer.decode(abs_tok, core.text.bytes(text), &mut *decoded) {
+                Result.Ok(count) => match core.text.validate(core.mem.subslice(core.mem.slice(&*decoded), 0, count)) {
+                    Result.Ok(v) => v,
+                    Result.Err(_) => "",
+                },
+                Result.Err(_) => "",
+            };
+        }
+    }
+    return "";
+}
+
+fn test_batch_append_mod_colons(mod_name: Text, out: &mut strings.StringBuilder) -> Result<void, NativeError> {
+    const mbytes = core.text.bytes(mod_name);
+    var start: usize = 0;
+    for i in 0..core.mem.len(mbytes) {
+        if mbytes[i] == b'.' {
+            if i > start {
+                try strings.append(&mut *out, native_part(mod_name, start, i)).map_err(native_alloc);
+            }
+            try strings.append(&mut *out, "::").map_err(native_alloc);
+            start = i + 1;
+        }
+    }
+    if start < core.mem.len(mbytes) {
+        try strings.append(&mut *out, native_part(mod_name, start, core.mem.len(mbytes))).map_err(native_alloc);
+    }
+    return Result.Ok();
+}
+
+fn discover_test_batches(
+    heap: &HeapAllocator,
+    program: &resolver.Program,
+    filter: Text,
+    include_units: bool,
+    batches: &mut TestBatchList,
+) -> Result<void, NativeError> {
+    var label_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move label_buf);
+    var decoded = try core.mem.allocate_heap(heap, 256, 0).map_err(native_alloc);
+    defer core.mem.release(move decoded);
+
+    for t in 0..program.target_count() {
+        const mod_idx = match program.integration_module(t, false) {
+            Option.Some(value) => value,
+            Option.None => continue,
+        };
+        const integ_name = program.integration_name(t);
+        var has_main = false;
+        var named_count: usize = 0;
+        for f in 0..program.source_count() {
+            const src = program.source_file(f);
+            if src.package != 0 || src.module != mod_idx {
+                continue;
+            }
+            const tree = match parser.parse(src.text, heap) {
+                Result.Ok(v) => move v,
+                Result.Err(_) => continue,
+            };
+            defer parser.release(move tree);
+            if tree.len() == 0 {
+                continue;
+            }
+            const root = tree.len() - 1;
+            var child = root;
+            while child > tree.node(root).first {
+                const decl = child - 1;
+                const node = tree.node(decl);
+                if node.kind == parser.Kind.Function {
+                    if test_batch_fn_is_main(src.text, node.span.start, node.span.end) {
+                        has_main = true;
+                    }
+                } else if node.kind == parser.Kind.Test {
+                    named_count += 1;
+                    const tname = test_batch_decode_name(src.text, node.span.start, node.span.end, &mut decoded);
+                    strings.clear(&mut label_buf);
+                    try strings.append(&mut label_buf, integ_name).map_err(native_alloc);
+                    try strings.append(&mut label_buf, "::").map_err(native_alloc);
+                    try strings.append(&mut label_buf, tname).map_err(native_alloc);
+                    const full_label = try strings.view(&label_buf).map_err(native_text);
+                    if equals(filter, "") || native_text_contains(full_label, filter) {
+                        try test_batch_record(&mut *batches, true, integ_name, full_label, false);
+                    }
+                }
+                child = node.first;
+            }
+        }
+        if has_main || named_count == 0 {
+            if equals(filter, "") || native_text_contains(integ_name, filter) {
+                try test_batch_record(&mut *batches, true, integ_name, integ_name, true);
+            }
+        }
+    }
+
+    if include_units {
+        const pkg_name = program.package_name();
+        for f in 0..program.source_count() {
+            const src = program.source_file(f);
+            if src.package != 0 || program.is_integration_module(src.module) {
+                continue;
+            }
+            const tree = match parser.parse(src.text, heap) {
+                Result.Ok(v) => move v,
+                Result.Err(_) => continue,
+            };
+            defer parser.release(move tree);
+            if tree.len() == 0 {
+                continue;
+            }
+            const nlen = native_length(src.name);
+            const stem_end = if nlen >= 4 { nlen - 4 } else { nlen };
+            const stem = native_part(src.name, 0, stem_end);
+            const root = tree.len() - 1;
+            var child = root;
+            while child > tree.node(root).first {
+                const decl = child - 1;
+                const node = tree.node(decl);
+                if node.kind == parser.Kind.Test {
+                    const tname = test_batch_decode_name(src.text, node.span.start, node.span.end, &mut decoded);
+                    strings.clear(&mut label_buf);
+                    if equals(src.module_name, "") {
+                        try strings.append(&mut label_buf, pkg_name).map_err(native_alloc);
+                    } else {
+                        try test_batch_append_mod_colons(src.module_name, &mut label_buf);
+                    }
+                    try strings.append(&mut label_buf, "::").map_err(native_alloc);
+                    try strings.append(&mut label_buf, stem).map_err(native_alloc);
+                    try strings.append(&mut label_buf, "::").map_err(native_alloc);
+                    try strings.append(&mut label_buf, tname).map_err(native_alloc);
+                    const full_label = try strings.view(&label_buf).map_err(native_text);
+                    if equals(filter, "") || native_text_contains(full_label, filter) {
+                        try test_batch_record(&mut *batches, false, src.module_name, full_label, false);
+                    }
+                }
+                child = node.first;
+            }
+        }
+    }
+
+    const total = vectors.len::<TestBatchSpec>(&(*batches).items);
+    var si: usize = 1;
+    while si < total {
+        const key_item = *vectors.get::<TestBatchSpec>(&(*batches).items, si);
+        const key_text = match core.text.validate(core.mem.subslice(buffers.view(&(*batches).pool), key_item.key_off, key_item.key_len)) {
+            Result.Ok(v) => v,
+            Result.Err(_) => "",
+        };
+        var sj = si;
+        while sj > 0 {
+            const prev_item = *vectors.get::<TestBatchSpec>(&(*batches).items, sj - 1);
+            const prev_text = match core.text.validate(core.mem.subslice(buffers.view(&(*batches).pool), prev_item.key_off, prev_item.key_len)) {
+                Result.Ok(v) => v,
+                Result.Err(_) => "",
+            };
+            const earlier = if key_item.is_integration == prev_item.is_integration {
+                core.text.compare(key_text, prev_text) < 0
+            } else {
+                key_item.is_integration
+            };
+            if !earlier {
+                break;
+            }
+            *vectors.get_mut::<TestBatchSpec>(&mut (*batches).items, sj) = prev_item;
+            sj -= 1;
+        }
+        *vectors.get_mut::<TestBatchSpec>(&mut (*batches).items, sj) = key_item;
+        si += 1;
+    }
+    return Result.Ok();
 }

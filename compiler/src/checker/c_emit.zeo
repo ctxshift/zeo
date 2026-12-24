@@ -22,6 +22,8 @@ pub struct COutput<'a> {
     pub tests: bool,
     pub test_filter: Text<'a>,
     pub test_name: Text<'a>,
+    pub test_module: Text<'a>,
+    pub filter_test_module: bool,
     pub list_tests: bool,
     pub artifact: CArtifact,
     pub destination: Text<'a>,
@@ -440,7 +442,7 @@ fn emit_checked_c(
 ) -> Result<void, Problem> {
     const floating = (*state).checked.floating;
     const wasm = output.wasm != WasmOutput.None;
-    const is_public_units = output.layout == CLayout.PublicUnits && vectors.len::<HeaderImport>(&(*state).headers.imports) == 0 && tree.file_count() != 0;
+    const is_public_units = output.layout == CLayout.PublicUnits && vectors.len::<HeaderImport>(&(*state).headers.imports) == 0;
     var w = try new_c_writer(heap, is_public_units, output.fast_float, floating && !output.fast_float, output.checks);
     defer strings.release(move w.text);
     defer strings.release(move w.line_prefix);
@@ -750,412 +752,10 @@ fn emit_checked_c(
         } else {
             0
         };
+        const file_count: usize = if tree.file_count() == 0 { 1 } else { tree.file_count() };
         const shapes_count = vectors.len::<Shape>(&(*state).shapes);
         const static_count = vectors.len::<Row>(&(*state).checked.statics);
-        for file_idx in 0..tree.file_count() {
-            strings.clear(&mut w.line_prefix);
-            w.at_line_start = true;
-            w.current_file = file_idx;
-            w.current_inlined_fn = NO_NODE;
-            vectors.clear::<usize>(&mut w.inlined_callees);
-            for i in 0..count {
-                const item = try c_function(input, tree, state, i);
-                const item_file = match tree.file_of_node(item.declaration) {
-                    Option.Some(idx) => idx,
-                    Option.None => 0,
-                };
-                if item_file != file_idx {
-                    continue;
-                }
-                const body = match item.body {
-                    CheckedBody.Zeo(node) => node,
-                    CheckedBody.CExport(node) => node,
-                    CheckedBody.CImport => NO_NODE,
-                };
-                if body != NO_NODE {
-                    try c_collect_inlined_callees(&mut w.inlined_callees, input, tree, state, file_idx, body);
-                }
-            }
-            var scan_pos: usize = 0;
-            while scan_pos < vectors.len::<usize>(&w.inlined_callees) {
-                const callee_idx = *vectors.get::<usize>(&w.inlined_callees, scan_pos);
-                scan_pos += 1;
-                const callee = try c_function(input, tree, state, callee_idx);
-                match callee.body {
-                    CheckedBody.Zeo(callee_body) => try c_collect_inlined_callees(&mut w.inlined_callees, input, tree, state, file_idx, callee_body),
-                    _ => {},
-                }
-            }
-            vectors.clear::<usize>(&mut w.inlined_helper_protos);
-            for k in 0..vectors.len::<usize>(&w.inlined_callees) {
-                const callee_idx = *vectors.get::<usize>(&w.inlined_callees, k);
-                const callee = try c_function(input, tree, state, callee_idx);
-                match callee.body {
-                    CheckedBody.Zeo(callee_body) => try c_collect_inlined_helpers(&mut w.inlined_helper_protos, input, tree, state, file_idx, callee_body),
-                    _ => {},
-                }
-            }
-            var unit_fns = try core.mem.allocate_heap(heap, if count == 0 { 1 } else { count }, 0).map_err(storage);
-            defer core.mem.release(move unit_fns);
-            var unit_frames = try core.mem.allocate_heap(heap, if count == 0 { 1 } else { count }, 0).map_err(storage);
-            defer core.mem.release(move unit_frames);
-            var unit_types = try core.mem.allocate_heap(heap, if shapes_count == 0 { 1 } else { shapes_count }, 0).map_err(storage);
-            defer core.mem.release(move unit_types);
-            var unit_statics = try core.mem.allocate_heap(heap, if static_count == 0 { 1 } else { static_count }, 0).map_err(storage);
-            defer core.mem.release(move unit_statics);
-            var flags = UnitScanFlags { spawns: false, workers: false, views: false };
-            for i in 0..count {
-                const item = try c_function(input, tree, state, i);
-                const item_file = match tree.file_of_node(item.declaration) {
-                    Option.Some(idx) => idx,
-                    Option.None => 0,
-                };
-                if item_file != file_idx {
-                    continue;
-                }
-                core.mem.slice_mut(&mut unit_fns)[i] = 1;
-                if item.async_task_ty != END {
-                    core.mem.slice_mut(&mut unit_frames)[i] = 1;
-                }
-                const body = match item.body {
-                    CheckedBody.Zeo(node) => node,
-                    CheckedBody.CExport(node) => node,
-                    CheckedBody.CImport => NO_NODE,
-                };
-                if body != NO_NODE {
-                    try c_unit_scan_node(input, tree, state, body, &mut unit_fns, &mut unit_frames, &mut unit_types, &mut unit_statics, &mut flags);
-                }
-            }
-            for k in 0..vectors.len::<usize>(&w.inlined_callees) {
-                const callee_idx = *vectors.get::<usize>(&w.inlined_callees, k);
-                core.mem.slice_mut(&mut unit_fns)[callee_idx] = 1;
-                const callee = try c_function(input, tree, state, callee_idx);
-                match callee.body {
-                    CheckedBody.Zeo(callee_body) => try c_unit_scan_node(input, tree, state, callee_body, &mut unit_fns, &mut unit_frames, &mut unit_types, &mut unit_statics, &mut flags),
-                    _ => {},
-                }
-            }
-            for k in 0..vectors.len::<usize>(&w.inlined_helper_protos) {
-                const helper_idx = *vectors.get::<usize>(&w.inlined_helper_protos, k);
-                core.mem.slice_mut(&mut unit_fns)[helper_idx] = 1;
-            }
-            if file_idx == entry_file {
-                if entry != NO_NODE {
-                    const entry_idx = try c_find_function_index(input, tree, state, entry, END);
-                    core.mem.slice_mut(&mut unit_fns)[entry_idx] = 1;
-                }
-                if output.tests && length(output.test_name) != 0 {
-                    for i in 0..count {
-                        const item = try c_function(input, tree, state, i);
-                        if node_kind(input.text(), tree, item.declaration) == parser.Kind.Test {
-                            core.mem.slice_mut(&mut unit_fns)[i] = 1;
-                        }
-                    }
-                }
-                for si in 0..static_count {
-                    core.mem.slice_mut(&mut unit_statics)[si] = 1;
-                    const srow = *vectors.get::<Row>(&(*state).checked.statics, si);
-                    match srow.flow {
-                        Option.Some(sentry) => match sentry {
-                            FlowEntry.CheckedStatic(sitem) => {
-                                if sitem.ty != END {
-                                    core.mem.slice_mut(&mut unit_types)[sitem.ty] = 1;
-                                }
-                                if sitem.initializer != NO_NODE {
-                                    try c_unit_scan_node(input, tree, state, sitem.initializer, &mut unit_fns, &mut unit_frames, &mut unit_types, &mut unit_statics, &mut flags);
-                                }
-                            },
-                            _ => {},
-                        },
-                        Option.None => {},
-                    }
-                }
-            }
-            if flags.spawns {
-                for nidx in 0..(*state).checked.node_count() {
-                    const nitem = try c_node(input, tree, state, nidx);
-                    match nitem.operation {
-                        CheckedOperation.SyncSpawnClosure(fn_decl, closure_node) => {
-                            const callee_idx = try c_find_function_index(input, tree, state, fn_decl, END);
-                            core.mem.slice_mut(&mut unit_fns)[callee_idx] = 1;
-                            core.mem.slice_mut(&mut unit_types)[nitem.ty] = 1;
-                            core.mem.slice_mut(&mut unit_types)[(try c_node(input, tree, state, closure_node)).ty] = 1;
-                        },
-                        _ => {},
-                    }
-                }
-            }
-            if flags.workers {
-                for nidx in 0..(*state).checked.node_count() {
-                    const nitem = try c_node(input, tree, state, nidx);
-                    match nitem.operation {
-                        CheckedOperation.Intrinsic(op, args) if op == BootstrapIntrinsic.CpuStart => {
-                            const fut_node = c_next(input, tree, state, c_optional(args.first));
-                            const fut_ty = (try c_node(input, tree, state, fut_node)).ty;
-                            match (*state).shape(fut_ty) {
-                                Shape.Task(tk, fn_decl, fn_args, _, _) if tk == TaskKind.Value => {
-                                    const callee_idx = try c_find_function_index(input, tree, state, fn_decl, fn_args);
-                                    core.mem.slice_mut(&mut unit_fns)[callee_idx] = 1;
-                                    core.mem.slice_mut(&mut unit_frames)[callee_idx] = 1;
-                                },
-                                _ => {},
-                            }
-                        },
-                        _ => {},
-                    }
-                }
-            }
-            if flags.views {
-                for nidx in 0..(*state).checked.node_count() {
-                    match try c_view_node_info(input, tree, state, nidx) {
-                        Option.Some(ventry) => {
-                            core.mem.slice_mut(&mut unit_types)[ventry.view_ty] = 1;
-                            core.mem.slice_mut(&mut unit_types)[ventry.concrete] = 1;
-                            if ventry.release_fn != NO_NODE {
-                                const rel_idx = try c_find_function_index(input, tree, state, ventry.release_fn, END);
-                                core.mem.slice_mut(&mut unit_fns)[rel_idx] = 1;
-                            }
-                            try c_unit_mark_view_methods(input, tree, state, ventry, &mut unit_fns);
-                        },
-                        Option.None => {},
-                    }
-                }
-            }
-            for i in 0..count {
-                if core.mem.slice(&unit_fns)[i] == 0 {
-                    continue;
-                }
-                const item = try c_function(input, tree, state, i);
-                if item.result != END {
-                    core.mem.slice_mut(&mut unit_types)[item.result] = 1;
-                }
-                if item.async_task_ty != END {
-                    core.mem.slice_mut(&mut unit_types)[item.async_task_ty] = 1;
-                }
-                var param = c_optional(item.parameters.first);
-                while param != NO_NODE {
-                    const pnode = try c_node(input, tree, state, param);
-                    if pnode.ty != END {
-                        core.mem.slice_mut(&mut unit_types)[pnode.ty] = 1;
-                    }
-                    param = c_next(input, tree, state, param);
-                }
-            }
-            for si in 0..static_count {
-                if core.mem.slice(&unit_statics)[si] != 0 {
-                    const srow = *vectors.get::<Row>(&(*state).checked.statics, si);
-                    match srow.flow {
-                        Option.Some(sentry) => match sentry {
-                            FlowEntry.CheckedStatic(sitem) => {
-                                if sitem.ty != END {
-                                    core.mem.slice_mut(&mut unit_types)[sitem.ty] = 1;
-                                }
-                            },
-                            _ => {},
-                        },
-                        Option.None => {},
-                    }
-                }
-            }
-            try w.put_raw(prelude_text);
-            try c_layouts_filtered(&mut w, input, tree, state, heap, &unit_types, &mut unit_frames);
-            for i in 0..count {
-                if core.mem.slice(&unit_fns)[i] == 0 && core.mem.slice(&unit_frames)[i] == 0 {
-                    continue;
-                }
-                const item = try c_function(input, tree, state, i);
-                if item.private_fn {
-                    continue;
-                }
-                if wasm {
-                    try c_wasm_declaration(&mut w, item);
-                } else if output.artifact == CArtifact.SharedLibrary {
-                    match item.body {
-                        CheckedBody.CExport(_) => try w.put("ZEO_EXPORT "),
-                        _ => {},
-                    }
-                }
-                try c_signature(CSignature.Prototype, &mut w, input, tree, state, item);
-                try w.put(";\n");
-                if item.async_task_ty != END && core.mem.slice(&unit_frames)[i] != 0 {
-                    try w.put("bool ");
-                    try c_symbol(&mut w, input, tree, state, item);
-                    try w.put("_poll(");
-                    try c_symbol(&mut w, input, tree, state, item);
-                    try w.put("_frame *zeo_frame);\n");
-                }
-            }
-            try c_statics_filtered(&mut w, input, tree, state, &unit_statics, false);
-            if flags.spawns {
-                try c_spawn_adapters(&mut w, input, tree, state);
-            }
-            if flags.workers {
-                try c_worker_adapters(&mut w, input, tree, state);
-            }
-            if flags.views {
-                try c_view_tables(&mut w, input, tree, state);
-            }
-            try w.put("#endif\n");
-            for i in 0..count {
-                const item = try c_function(input, tree, state, i);
-                if !item.private_fn {
-                    continue;
-                }
-                const item_file = match tree.file_of_node(item.declaration) {
-                    Option.Some(idx) => idx,
-                    Option.None => 0,
-                };
-                if item_file != file_idx {
-                    continue;
-                }
-                try c_signature(CSignature.Prototype, &mut w, input, tree, state, item);
-                try w.put(";\n");
-                if item.async_task_ty != END {
-                    try w.put("bool ");
-                    try c_symbol(&mut w, input, tree, state, item);
-                    try w.put("_poll(");
-                    try c_symbol(&mut w, input, tree, state, item);
-                    try w.put("_frame *zeo_frame);\n");
-                }
-            }
-            for k in 0..vectors.len::<usize>(&w.inlined_helper_protos) {
-                const helper_idx = *vectors.get::<usize>(&w.inlined_helper_protos, k);
-                const helper = try c_function(input, tree, state, helper_idx);
-                try c_signature(CSignature.Prototype, &mut w, input, tree, state, helper);
-                try w.put(";\n");
-            }
-            for k in 0..vectors.len::<usize>(&w.inlined_callees) {
-                const callee_idx = *vectors.get::<usize>(&w.inlined_callees, k);
-                const callee = try c_function(input, tree, state, callee_idx);
-                try c_signature(CSignature.InlinedPrototype, &mut w, input, tree, state, callee);
-                try w.put(";\n");
-            }
-            for k in 0..vectors.len::<usize>(&w.inlined_callees) {
-                const callee_idx = *vectors.get::<usize>(&w.inlined_callees, k);
-                const callee = try c_function(input, tree, state, callee_idx);
-                const callee_body = match callee.body {
-                    CheckedBody.Zeo(node) => node,
-                    _ => continue,
-                };
-                w.next = 0;
-                w.test_sites = false;
-                w.current_inlined_fn = callee_idx;
-                w.current_params = callee.parameters;
-                try c_function_location(&mut w, input, tree, heap, callee);
-                try c_signature(CSignature.InlinedDefinition, &mut w, input, tree, state, callee);
-                try w.put(" {\n");
-                _ = try c_statement(&mut w, input, tree, state, callee_body, Option.None());
-                try w.put("}\n");
-                strings.clear(&mut w.line_prefix);
-                w.at_line_start = true;
-            }
-            w.current_inlined_fn = NO_NODE;
-            if file_idx == entry_file {
-                if !wasm {
-                    try w.put_raw("#line 1 \"<zeo-generated>\"\nint zeo_process_argc = 0; char **zeo_process_argv = 0;\n");
-                } else {}
-                try c_statics(&mut w, input, tree, state, true);
-                if output.tests && length(output.test_name) != 0 {
-                    try c_single_test_entry(&mut w, input, tree, state);
-                } else if output.wasm == WasmOutput.Command {
-                    try c_wasm_entry(&mut w, input, tree, state, entry);
-                } else if !wasm && output.artifact == CArtifact.Executable && entry != NO_NODE {
-                    try w.put_raw("#line 1 \"<zeo-generated>\"\n");
-                    if uses_host_os {
-                        try w.put("int main(int argc, char **argv) { zeo_process_argc = argc; zeo_process_argv = argv; ");
-                    } else {
-                        try w.put("int main(void) { ");
-                    }
-                    if w.strict_float {
-                        try w.put("zeo_float_environment(); ");
-                    } else {}
-                    const item = try c_find_function(input, tree, state, entry, END);
-                    if item.result != VOID {
-                        try w.put("return (int)");
-                    } else {}
-                    try c_symbol(&mut w, input, tree, state, item);
-                    try w.put("(); }\n");
-                } else {}
-            } else {}
-            for i in 0..count {
-                const item = try c_function(input, tree, state, i);
-                const body = match item.body {
-                    CheckedBody.Zeo(node) => node,
-                    CheckedBody.CExport(node) => node,
-                    CheckedBody.CImport => NO_NODE,
-                };
-                if body == NO_NODE {
-                    continue;
-                } else {}
-                const item_file = match tree.file_of_node(item.declaration) {
-                    Option.Some(idx) => idx,
-                    Option.None => 0,
-                };
-                if item_file != file_idx {
-                    continue;
-                } else {}
-                w.next = 0;
-                const named_test = node_kind(input.text(), tree, item.declaration) == parser.Kind.Test;
-                w.test_sites = output.tests && named_test;
-                try c_function_location(&mut w, input, tree, heap, item);
-                if item.async_task_ty != END {
-                    try c_signature(CSignature.Definition, &mut w, input, tree, state, item);
-                    try w.put(" {\nreturn (");
-                    try c_type(&mut w, input, tree, state, item.async_task_ty);
-                    try w.put("){");
-                    var param = c_optional(item.parameters.first);
-                    if param == NO_NODE {
-                        try w.put("0");
-                    } else {}
-                    var pi: usize = 0;
-                    while param != NO_NODE {
-                        if pi != 0 { try w.put(", "); } else {}
-                        const pnode = try c_node(input, tree, state, param);
-                        const pid = match pnode.operation {
-                            CheckedOperation.Parameter(id) => id,
-                            _ => return Result.Err(checked_invariant()),
-                        };
-                        try w.ids("zl@", pid, 0, 0, 0);
-                        pi += 1;
-                        param = c_next(input, tree, state, param);
-                    }
-                    try w.put("};\n}\n");
-                    strings.clear(&mut w.line_prefix);
-                    w.at_line_start = true;
-                    try w.put_raw("#line 1 \"<zeo-generated>\"\nbool ");
-                    try c_symbol(&mut w, input, tree, state, item);
-                    try w.put("_poll(");
-                    try c_symbol(&mut w, input, tree, state, item);
-                    try w.put("_frame *zeo_frame) {\nswitch (zeo_frame->pc) { case 0: break; ");
-                    try c_async_dispatch_cases(&mut w, input, tree, state, body);
-                    try w.put("default: return true; }\n");
-                    w.current_params = item.parameters;
-                    w.in_async = true;
-                    _ = try c_statement(&mut w, input, tree, state, body, Option.None());
-                    w.in_async = false;
-                    if item.result == VOID {
-                        try w.put("zeo_frame->pc = UINT_MAX; return true;\n");
-                    } else {}
-                    try w.put("}\n");
-                } else {
-                    try c_signature(CSignature.Definition, &mut w, input, tree, state, item);
-                    try w.put(" {\n");
-                    match item.body {
-                        CheckedBody.CExport(_) => try c_float_environment(&mut w),
-                        _ => {},
-                    }
-                    w.current_params = item.parameters;
-                    _ = try c_statement(&mut w, input, tree, state, body, Option.None());
-                    if named_test {
-                        try w.put("return (");
-                        try c_type(&mut w, input, tree, state, item.result);
-                        try w.put("){0};\n");
-                    } else {}
-                    try w.put("}\n");
-                    strings.clear(&mut w.line_prefix);
-                    w.at_line_start = true;
-                }
-            }
+        for file_idx in 0..file_count {
             var unit_name_buf = try strings.heap(heap, 0).map_err(storage);
             defer strings.release(move unit_name_buf);
             match input.program {
@@ -1163,10 +763,73 @@ fn emit_checked_c(
                     const src = pkg.source_file(file_idx);
                     try c_public_unit_filename(heap, src.package_id, src.module_name, src.name, &mut unit_name_buf);
                 },
-                Option.None => try c_public_unit_filename(heap, "", "", "unit", &mut unit_name_buf),
+                Option.None => try add(&mut unit_name_buf, "program.c"),
             }
             const unit_name = try strings.view(&unit_name_buf).map_err(package_text_storage);
-            try c_save_unit(&mut w, &mut path, output.directory, unit_name, Option.None());
+            try c_emit_public_unit(
+                &mut w, &mut path, input, tree, state, heap, output, prelude_text,
+                file_idx, entry, entry_file, NO_NODE, unit_name, uses_host_os, wasm,
+                count, shapes_count, static_count,
+            );
+        }
+        var spec_w = try new_c_writer(heap, false, false, false, false);
+        defer strings.release(move spec_w.text);
+        defer strings.release(move spec_w.line_prefix);
+        defer strings.release(move spec_w.sym_scratch);
+        defer vectors.release::<usize>(move spec_w.inlined_callees);
+        defer vectors.release::<usize>(move spec_w.inlined_helper_protos);
+        var sym_w = try new_c_writer(heap, true, output.fast_float, floating && !output.fast_float, output.checks);
+        defer strings.release(move sym_w.text);
+        defer strings.release(move sym_w.line_prefix);
+        defer strings.release(move sym_w.sym_scratch);
+        defer vectors.release::<usize>(move sym_w.inlined_callees);
+        defer vectors.release::<usize>(move sym_w.inlined_helper_protos);
+        var spec_name_buf = try strings.heap(heap, 0).map_err(storage);
+        defer strings.release(move spec_name_buf);
+        var spec_args_buf = try strings.heap(heap, 0).map_err(storage);
+        defer strings.release(move spec_args_buf);
+        for spec_idx in 0..count {
+            const spec_item = try c_function(input, tree, state, spec_idx);
+            if !c_is_specialization_unit(input.text(), tree, spec_item) {
+                continue;
+            }
+            const spec_file = match tree.file_of_node(spec_item.declaration) {
+                Option.Some(idx) => idx,
+                Option.None => 0,
+            };
+            strings.clear(&mut sym_w.text);
+            try c_symbol(&mut sym_w, input, tree, state, spec_item);
+            const sym_text = try strings.view(&sym_w.text).map_err(package_text_storage);
+            const sym_digest = resolver.native_text_digest(sym_text);
+            const short_hex = match core.text.validate(core.mem.subslice(core.mem.slice_from_array(&sym_digest), 0, 16)) {
+                Result.Ok(v) => v,
+                Result.Err(_) => return Result.Err(checked_invariant()),
+            };
+            strings.clear(&mut spec_name_buf);
+            try add(&mut spec_name_buf, "zeo_spec_");
+            try add(&mut spec_name_buf, short_hex);
+            try add(&mut spec_name_buf, ".c");
+            const spec_filename = try strings.view(&spec_name_buf).map_err(package_text_storage);
+            try c_emit_public_unit(
+                &mut w, &mut path, input, tree, state, heap, output, prelude_text,
+                spec_file, entry, entry_file, spec_idx, spec_filename, uses_host_os, wasm,
+                count, shapes_count, static_count,
+            );
+            const fname = node_text(input.text(), tree, name_node(input.text(), tree, spec_item.declaration));
+            try spec_w.put(spec_filename);
+            try spec_w.put("\t");
+            try spec_w.put(fname);
+            if spec_item.arguments != END {
+                strings.clear(&mut spec_args_buf);
+                try render_list(input.text(), tree, state, spec_item.arguments, TypeText.Identity, &mut spec_args_buf);
+                try spec_w.put("::<");
+                try spec_w.put(try strings.view(&spec_args_buf).map_err(package_text_storage));
+                try spec_w.put(">");
+            }
+            try spec_w.put("\n");
+        }
+        if strings.len(&spec_w.text) != 0 {
+            try c_save_unit(&mut spec_w, &mut path, output.directory, ".spec-units", Option.None());
         }
         return Result.Ok();
     } else {}
@@ -1207,9 +870,7 @@ fn emit_checked_c(
         try w.put("int zeo_process_argc;\nchar **zeo_process_argv;\n");
     }
     try c_statics(&mut w, input, tree, state, true);
-    if output.tests && length(output.test_name) != 0 {
-        try c_single_test_entry(&mut w, input, tree, state);
-    } else if output.tests {
+    if output.tests {
         // The parent reads the plan before launching any test process.
         var plan = try new_c_writer(heap, false, false, false, false);
         defer strings.release(move plan.text);
@@ -1219,7 +880,11 @@ fn emit_checked_c(
         defer vectors.release::<usize>(move plan.inlined_helper_protos);
         try c_test_plan(&mut plan, input, tree, heap);
         try c_save_unit(&mut plan, &mut path, output.directory, ".test-plan", Option.None());
-        try c_test_entry(&mut w, input, tree, state);
+        if length(output.test_name) != 0 {
+            try c_single_test_entry(&mut w, input, tree, state);
+        } else {
+            try c_test_entry(&mut w, input, tree, state, heap, wasm || (*state).target.platform == Platform.Wasi);
+        }
     } else if output.wasm == WasmOutput.Command {
         try c_wasm_entry(&mut w, input, tree, state, entry);
     } else if !wasm && output.artifact == CArtifact.Executable && entry != NO_NODE {
@@ -1329,6 +994,462 @@ fn emit_checked_c(
     }
     try c_header_units(&mut w, &mut path, input, tree, state, output.directory);
     return Result.Ok();
+}
+
+fn c_is_specialization_unit(s: Text, tree: &parser.Tree, item: CheckedFunction) -> bool {
+    const is_import = match item.body {
+        CheckedBody.CImport => true,
+        _ => false,
+    };
+    if is_import {
+        return false;
+    }
+    return (item.arguments != END && has_type_parameters(s, tree, item.declaration))
+        || is_generated_function(s, tree, item.declaration);
+}
+
+fn c_emit_public_unit(
+    w: &mut CWriter,
+    path: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    heap: &HeapAllocator,
+    output: COutput,
+    prelude_text: Text,
+    file_idx: usize,
+    entry: usize,
+    entry_file: usize,
+    spec_only_idx: usize,
+    unit_name: Text,
+    uses_host_os: bool,
+    wasm: bool,
+    count: usize,
+    shapes_count: usize,
+    static_count: usize,
+) -> Result<void, Problem> {
+    const spec_mode = spec_only_idx != NO_NODE;
+    strings.clear(&mut (*w).line_prefix);
+    (*w).at_line_start = true;
+    (*w).current_file = file_idx;
+    (*w).current_inlined_fn = NO_NODE;
+    vectors.clear::<usize>(&mut (*w).inlined_callees);
+    for i in 0..count {
+        const item = try c_function(input, tree, state, i);
+        const owned = if spec_mode {
+            i == spec_only_idx
+        } else {
+            const item_file = match tree.file_of_node(item.declaration) {
+                Option.Some(idx) => idx,
+                Option.None => 0,
+            };
+            item_file == file_idx && !c_is_specialization_unit(input.text(), tree, item)
+        };
+        if !owned {
+            continue;
+        }
+        const body = match item.body {
+            CheckedBody.Zeo(node) => node,
+            CheckedBody.CExport(node) => node,
+            CheckedBody.CImport => NO_NODE,
+        };
+        if body != NO_NODE {
+            try c_collect_inlined_callees(&mut (*w).inlined_callees, input, tree, state, file_idx, body);
+        }
+    }
+    var scan_pos: usize = 0;
+    while scan_pos < vectors.len::<usize>(&(*w).inlined_callees) {
+        const callee_idx = *vectors.get::<usize>(&(*w).inlined_callees, scan_pos);
+        scan_pos += 1;
+        const callee = try c_function(input, tree, state, callee_idx);
+        match callee.body {
+            CheckedBody.Zeo(callee_body) => try c_collect_inlined_callees(&mut (*w).inlined_callees, input, tree, state, file_idx, callee_body),
+            _ => {},
+        }
+    }
+    vectors.clear::<usize>(&mut (*w).inlined_helper_protos);
+    for k in 0..vectors.len::<usize>(&(*w).inlined_callees) {
+        const callee_idx = *vectors.get::<usize>(&(*w).inlined_callees, k);
+        const callee = try c_function(input, tree, state, callee_idx);
+        match callee.body {
+            CheckedBody.Zeo(callee_body) => try c_collect_inlined_helpers(&mut (*w).inlined_helper_protos, input, tree, state, file_idx, callee_body),
+            _ => {},
+        }
+    }
+    var unit_fns = try core.mem.allocate_heap(heap, if count == 0 { 1 } else { count }, 0).map_err(storage);
+    defer core.mem.release(move unit_fns);
+    var unit_frames = try core.mem.allocate_heap(heap, if count == 0 { 1 } else { count }, 0).map_err(storage);
+    defer core.mem.release(move unit_frames);
+    var unit_types = try core.mem.allocate_heap(heap, if shapes_count == 0 { 1 } else { shapes_count }, 0).map_err(storage);
+    defer core.mem.release(move unit_types);
+    var unit_statics = try core.mem.allocate_heap(heap, if static_count == 0 { 1 } else { static_count }, 0).map_err(storage);
+    defer core.mem.release(move unit_statics);
+    var flags = UnitScanFlags { spawns: false, workers: false, views: false };
+    for i in 0..count {
+        const item = try c_function(input, tree, state, i);
+        const owned = if spec_mode {
+            i == spec_only_idx
+        } else {
+            const item_file = match tree.file_of_node(item.declaration) {
+                Option.Some(idx) => idx,
+                Option.None => 0,
+            };
+            item_file == file_idx && !c_is_specialization_unit(input.text(), tree, item)
+        };
+        if !owned {
+            continue;
+        }
+        core.mem.slice_mut(&mut unit_fns)[i] = 1;
+        if item.async_task_ty != END {
+            core.mem.slice_mut(&mut unit_frames)[i] = 1;
+        }
+        const body = match item.body {
+            CheckedBody.Zeo(node) => node,
+            CheckedBody.CExport(node) => node,
+            CheckedBody.CImport => NO_NODE,
+        };
+        if body != NO_NODE {
+            try c_unit_scan_node(input, tree, state, body, &mut unit_fns, &mut unit_frames, &mut unit_types, &mut unit_statics, &mut flags);
+        }
+    }
+    for k in 0..vectors.len::<usize>(&(*w).inlined_callees) {
+        const callee_idx = *vectors.get::<usize>(&(*w).inlined_callees, k);
+        core.mem.slice_mut(&mut unit_fns)[callee_idx] = 1;
+        const callee = try c_function(input, tree, state, callee_idx);
+        match callee.body {
+            CheckedBody.Zeo(callee_body) => try c_unit_scan_node(input, tree, state, callee_body, &mut unit_fns, &mut unit_frames, &mut unit_types, &mut unit_statics, &mut flags),
+            _ => {},
+        }
+    }
+    for k in 0..vectors.len::<usize>(&(*w).inlined_helper_protos) {
+        const helper_idx = *vectors.get::<usize>(&(*w).inlined_helper_protos, k);
+        core.mem.slice_mut(&mut unit_fns)[helper_idx] = 1;
+    }
+    if !spec_mode && file_idx == entry_file {
+        if entry != NO_NODE {
+            const entry_idx = try c_find_function_index(input, tree, state, entry, END);
+            core.mem.slice_mut(&mut unit_fns)[entry_idx] = 1;
+        }
+        if output.tests && length(output.test_name) != 0 {
+            for i in 0..count {
+                const item = try c_function(input, tree, state, i);
+                if node_kind(input.text(), tree, item.declaration) == parser.Kind.Test {
+                    core.mem.slice_mut(&mut unit_fns)[i] = 1;
+                }
+            }
+        }
+        for si in 0..static_count {
+            core.mem.slice_mut(&mut unit_statics)[si] = 1;
+            const srow = *vectors.get::<Row>(&(*state).checked.statics, si);
+            match srow.flow {
+                Option.Some(sentry) => match sentry {
+                    FlowEntry.CheckedStatic(sitem) => {
+                        if sitem.ty != END {
+                            core.mem.slice_mut(&mut unit_types)[sitem.ty] = 1;
+                        }
+                        if sitem.initializer != NO_NODE {
+                            try c_unit_scan_node(input, tree, state, sitem.initializer, &mut unit_fns, &mut unit_frames, &mut unit_types, &mut unit_statics, &mut flags);
+                        }
+                    },
+                    _ => {},
+                },
+                Option.None => {},
+            }
+        }
+    }
+    if flags.spawns {
+        for nidx in 0..(*state).checked.node_count() {
+            const nitem = try c_node(input, tree, state, nidx);
+            match nitem.operation {
+                CheckedOperation.SyncSpawnClosure(fn_decl, closure_node) => {
+                    const callee_idx = try c_find_function_index(input, tree, state, fn_decl, END);
+                    core.mem.slice_mut(&mut unit_fns)[callee_idx] = 1;
+                    core.mem.slice_mut(&mut unit_types)[nitem.ty] = 1;
+                    core.mem.slice_mut(&mut unit_types)[(try c_node(input, tree, state, closure_node)).ty] = 1;
+                },
+                _ => {},
+            }
+        }
+    }
+    if flags.workers {
+        for nidx in 0..(*state).checked.node_count() {
+            const nitem = try c_node(input, tree, state, nidx);
+            match nitem.operation {
+                CheckedOperation.Intrinsic(op, args) if op == BootstrapIntrinsic.CpuStart => {
+                    const fut_node = c_next(input, tree, state, c_optional(args.first));
+                    const fut_ty = (try c_node(input, tree, state, fut_node)).ty;
+                    match (*state).shape(fut_ty) {
+                        Shape.Task(tk, fn_decl, fn_args, _, _) if tk == TaskKind.Value => {
+                            const callee_idx = try c_find_function_index(input, tree, state, fn_decl, fn_args);
+                            core.mem.slice_mut(&mut unit_fns)[callee_idx] = 1;
+                            core.mem.slice_mut(&mut unit_frames)[callee_idx] = 1;
+                        },
+                        _ => {},
+                    }
+                },
+                _ => {},
+            }
+        }
+    }
+    if flags.views {
+        for nidx in 0..(*state).checked.node_count() {
+            match try c_view_node_info(input, tree, state, nidx) {
+                Option.Some(ventry) => {
+                    core.mem.slice_mut(&mut unit_types)[ventry.view_ty] = 1;
+                    core.mem.slice_mut(&mut unit_types)[ventry.concrete] = 1;
+                    if ventry.release_fn != NO_NODE {
+                        const rel_idx = try c_find_function_index(input, tree, state, ventry.release_fn, END);
+                        core.mem.slice_mut(&mut unit_fns)[rel_idx] = 1;
+                    }
+                    try c_unit_mark_view_methods(input, tree, state, ventry, &mut unit_fns);
+                },
+                Option.None => {},
+            }
+        }
+    }
+    for i in 0..count {
+        if core.mem.slice(&unit_fns)[i] == 0 {
+            continue;
+        }
+        const item = try c_function(input, tree, state, i);
+        if item.result != END {
+            core.mem.slice_mut(&mut unit_types)[item.result] = 1;
+        }
+        if item.async_task_ty != END {
+            core.mem.slice_mut(&mut unit_types)[item.async_task_ty] = 1;
+        }
+        var param = c_optional(item.parameters.first);
+        while param != NO_NODE {
+            const pnode = try c_node(input, tree, state, param);
+            if pnode.ty != END {
+                core.mem.slice_mut(&mut unit_types)[pnode.ty] = 1;
+            }
+            param = c_next(input, tree, state, param);
+        }
+    }
+    for si in 0..static_count {
+        if core.mem.slice(&unit_statics)[si] != 0 {
+            const srow = *vectors.get::<Row>(&(*state).checked.statics, si);
+            match srow.flow {
+                Option.Some(sentry) => match sentry {
+                    FlowEntry.CheckedStatic(sitem) => {
+                        if sitem.ty != END {
+                            core.mem.slice_mut(&mut unit_types)[sitem.ty] = 1;
+                        }
+                    },
+                    _ => {},
+                },
+                Option.None => {},
+            }
+        }
+    }
+    try (*w).put_raw(prelude_text);
+    try c_layouts_filtered(w, input, tree, state, heap, &unit_types, &mut unit_frames);
+    for i in 0..count {
+        if core.mem.slice(&unit_fns)[i] == 0 && core.mem.slice(&unit_frames)[i] == 0 {
+            continue;
+        }
+        const item = try c_function(input, tree, state, i);
+        if !spec_mode && item.private_fn && !c_is_specialization_unit(input.text(), tree, item) {
+            continue;
+        }
+        if wasm {
+            try c_wasm_declaration(w, item);
+        } else if output.artifact == CArtifact.SharedLibrary {
+            match item.body {
+                CheckedBody.CExport(_) => try (*w).put("ZEO_EXPORT "),
+                _ => {},
+            }
+        }
+        try c_signature(CSignature.Prototype, w, input, tree, state, item);
+        try (*w).put(";\n");
+        if item.async_task_ty != END && core.mem.slice(&unit_frames)[i] != 0 {
+            try (*w).put("bool ");
+            try c_symbol(w, input, tree, state, item);
+            try (*w).put("_poll(");
+            try c_symbol(w, input, tree, state, item);
+            try (*w).put("_frame *zeo_frame);\n");
+        }
+    }
+    try c_statics_filtered(w, input, tree, state, &unit_statics, false);
+    if flags.spawns {
+        try c_spawn_adapters(w, input, tree, state);
+    }
+    if flags.workers {
+        try c_worker_adapters(w, input, tree, state);
+    }
+    if flags.views {
+        try c_view_tables(w, input, tree, state);
+    }
+    try (*w).put("#endif\n");
+    if !spec_mode {
+        for i in 0..count {
+            const item = try c_function(input, tree, state, i);
+            if !item.private_fn || c_is_specialization_unit(input.text(), tree, item) {
+                continue;
+            }
+            const item_file = match tree.file_of_node(item.declaration) {
+                Option.Some(idx) => idx,
+                Option.None => 0,
+            };
+            if item_file != file_idx {
+                continue;
+            }
+            try c_signature(CSignature.Prototype, w, input, tree, state, item);
+            try (*w).put(";\n");
+            if item.async_task_ty != END {
+                try (*w).put("bool ");
+                try c_symbol(w, input, tree, state, item);
+                try (*w).put("_poll(");
+                try c_symbol(w, input, tree, state, item);
+                try (*w).put("_frame *zeo_frame);\n");
+            }
+        }
+    }
+    for k in 0..vectors.len::<usize>(&(*w).inlined_helper_protos) {
+        const helper_idx = *vectors.get::<usize>(&(*w).inlined_helper_protos, k);
+        const helper = try c_function(input, tree, state, helper_idx);
+        try c_signature(CSignature.Prototype, w, input, tree, state, helper);
+        try (*w).put(";\n");
+    }
+    for k in 0..vectors.len::<usize>(&(*w).inlined_callees) {
+        const callee_idx = *vectors.get::<usize>(&(*w).inlined_callees, k);
+        const callee = try c_function(input, tree, state, callee_idx);
+        try c_signature(CSignature.InlinedPrototype, w, input, tree, state, callee);
+        try (*w).put(";\n");
+    }
+    for k in 0..vectors.len::<usize>(&(*w).inlined_callees) {
+        const callee_idx = *vectors.get::<usize>(&(*w).inlined_callees, k);
+        const callee = try c_function(input, tree, state, callee_idx);
+        const callee_body = match callee.body {
+            CheckedBody.Zeo(node) => node,
+            _ => continue,
+        };
+        (*w).next = 0;
+        (*w).test_sites = false;
+        (*w).current_inlined_fn = callee_idx;
+        (*w).current_params = callee.parameters;
+        try c_function_location(w, input, tree, heap, callee);
+        try c_signature(CSignature.InlinedDefinition, w, input, tree, state, callee);
+        try (*w).put(" {\n");
+        _ = try c_statement(w, input, tree, state, callee_body, Option.None());
+        try (*w).put("}\n");
+        strings.clear(&mut (*w).line_prefix);
+        (*w).at_line_start = true;
+    }
+    (*w).current_inlined_fn = NO_NODE;
+    if !spec_mode && file_idx == entry_file {
+        if !wasm {
+            try (*w).put_raw("#line 1 \"<zeo-generated>\"\nint zeo_process_argc = 0; char **zeo_process_argv = 0;\n");
+        } else {}
+        try c_statics(w, input, tree, state, true);
+        if output.tests && length(output.test_name) != 0 {
+            try c_single_test_entry(w, input, tree, state);
+        } else if output.wasm == WasmOutput.Command {
+            try c_wasm_entry(w, input, tree, state, entry);
+        } else if !wasm && output.artifact == CArtifact.Executable && entry != NO_NODE {
+            try (*w).put_raw("#line 1 \"<zeo-generated>\"\n");
+            if uses_host_os {
+                try (*w).put("int main(int argc, char **argv) { zeo_process_argc = argc; zeo_process_argv = argv; ");
+            } else {
+                try (*w).put("int main(void) { ");
+            }
+            if (*w).strict_float {
+                try (*w).put("zeo_float_environment(); ");
+            } else {}
+            const item = try c_find_function(input, tree, state, entry, END);
+            if item.result != VOID {
+                try (*w).put("return (int)");
+            } else {}
+            try c_symbol(w, input, tree, state, item);
+            try (*w).put("(); }\n");
+        } else {}
+    } else {}
+    for i in 0..count {
+        const item = try c_function(input, tree, state, i);
+        const body = match item.body {
+            CheckedBody.Zeo(node) => node,
+            CheckedBody.CExport(node) => node,
+            CheckedBody.CImport => NO_NODE,
+        };
+        if body == NO_NODE {
+            continue;
+        } else {}
+        const owned = if spec_mode {
+            i == spec_only_idx
+        } else {
+            const item_file = match tree.file_of_node(item.declaration) {
+                Option.Some(idx) => idx,
+                Option.None => 0,
+            };
+            item_file == file_idx && !c_is_specialization_unit(input.text(), tree, item)
+        };
+        if !owned {
+            continue;
+        } else {}
+        (*w).next = 0;
+        const named_test = node_kind(input.text(), tree, item.declaration) == parser.Kind.Test;
+        (*w).test_sites = output.tests && named_test;
+        try c_function_location(w, input, tree, heap, item);
+        if item.async_task_ty != END {
+            try c_signature(CSignature.Definition, w, input, tree, state, item);
+            try (*w).put(" {\nreturn (");
+            try c_type(w, input, tree, state, item.async_task_ty);
+            try (*w).put("){");
+            var param = c_optional(item.parameters.first);
+            if param == NO_NODE {
+                try (*w).put("0");
+            } else {}
+            var pi: usize = 0;
+            while param != NO_NODE {
+                if pi != 0 { try (*w).put(", "); } else {}
+                const pnode = try c_node(input, tree, state, param);
+                const pid = match pnode.operation {
+                    CheckedOperation.Parameter(id) => id,
+                    _ => return Result.Err(checked_invariant()),
+                };
+                try (*w).ids("zl@", pid, 0, 0, 0);
+                pi += 1;
+                param = c_next(input, tree, state, param);
+            }
+            try (*w).put("};\n}\n");
+            strings.clear(&mut (*w).line_prefix);
+            (*w).at_line_start = true;
+            try (*w).put_raw("#line 1 \"<zeo-generated>\"\nbool ");
+            try c_symbol(w, input, tree, state, item);
+            try (*w).put("_poll(");
+            try c_symbol(w, input, tree, state, item);
+            try (*w).put("_frame *zeo_frame) {\nswitch (zeo_frame->pc) { case 0: break; ");
+            try c_async_dispatch_cases(w, input, tree, state, body);
+            try (*w).put("default: return true; }\n");
+            (*w).current_params = item.parameters;
+            (*w).in_async = true;
+            _ = try c_statement(w, input, tree, state, body, Option.None());
+            (*w).in_async = false;
+            if item.result == VOID {
+                try (*w).put("zeo_frame->pc = UINT_MAX; return true;\n");
+            } else {}
+            try (*w).put("}\n");
+        } else {
+            try c_signature(CSignature.Definition, w, input, tree, state, item);
+            try (*w).put(" {\n");
+            match item.body {
+                CheckedBody.CExport(_) => try c_float_environment(w),
+                _ => {},
+            }
+            (*w).current_params = item.parameters;
+            _ = try c_statement(w, input, tree, state, body, Option.None());
+            if named_test {
+                try (*w).put("return (");
+                try c_type(w, input, tree, state, item.result);
+                try (*w).put("){0};\n");
+            } else {}
+            try (*w).put("}\n");
+            strings.clear(&mut (*w).line_prefix);
+            (*w).at_line_start = true;
+        }
+    }
+    return c_save_unit(w, path, output.directory, unit_name, Option.None());
 }
 
 fn c_async_dispatch_cases(
@@ -1892,7 +2013,7 @@ fn c_push_inlined_callee_mode(
     const callee_idx = try c_find_function_index(input, tree, state, declaration, types);
     const callee = try c_function(input, tree, state, callee_idx);
     const want = if private_helpers {
-        callee.private_fn && !callee.inline_fn
+        callee.private_fn && !callee.inline_fn && !c_is_specialization_unit(input.text(), tree, callee)
     } else {
         callee.inline_fn
     };

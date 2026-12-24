@@ -1,5 +1,6 @@
 use core;
 use core.buffer as buffers;
+use core.bytes;
 use core.string_builder as strings;
 use diagnostic;
 use resolver;
@@ -34,8 +35,8 @@ fn native_create_cache_dirs(heap: &HeapAllocator, cache: Text) -> Result<void, N
     try file.create_directory_all(cache).map_err(native_file_error);
     var scratch = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move scratch);
-    const subs = ["/source-manifests", "/checked", "/codegen", "/generated", "/objects", "/observed", "/links"];
-    for i in 0..7 {
+    const subs = ["/source-manifests", "/checked", "/codegen", "/generated", "/test-plans", "/objects", "/observed", "/links"];
+    for i in 0..8 {
         const sub = try native_join::<comptime 2>(&mut scratch, [cache, subs[i]]);
         try file.create_directory_all(sub).map_err(native_file_error);
     }
@@ -481,26 +482,63 @@ fn native_write_object_record(
     return Result.Ok();
 }
 
+extern C fn zdev_cache_lock(path: RawPointer, length: usize) -> usize;
+extern C fn zdev_cache_unlock(handle: usize) -> void;
+
+fn native_acquire_cache_lock(heap: &HeapAllocator, cache: Text) -> usize {
+    if equals(cache, "") {
+        return 0;
+    }
+    _ = file.create_directory_all(cache);
+    var path_buf = match strings.heap(heap, 0) {
+        Result.Ok(v) => move v,
+        Result.Err(_) => return 0,
+    };
+    defer strings.release(move path_buf);
+    const lock_path = match native_join::<comptime 2>(&mut path_buf, [cache, "/lock"]) {
+        Result.Ok(v) => v,
+        Result.Err(_) => return 0,
+    };
+    const raw = core.text.bytes(lock_path);
+    const handle: usize;
+    // SAFETY: lock_path bytes remain valid for the synchronous OS call.
+    unsafe {
+        handle = zdev_cache_lock(core.mem.raw_slice(raw), core.mem.len(raw));
+    }
+    return handle;
+}
+
+fn native_release_cache_lock(handle: usize) -> void {
+    if handle != 0 {
+        // SAFETY: handle was returned by zdev_cache_lock and is released once.
+        unsafe { zdev_cache_unlock(handle); }
+    }
+}
+
 fn native_cache_report(format: diagnostic.Format, cache: NativeCache, hit: bool, label: Text) -> void {
     if cache.explain {
+        const lbytes = core.text.bytes(label);
+        const is_spec = bytes.starts_with(lbytes, b"spec:");
+        const kind = if is_spec { "specialization " } else { "object " };
+        const shown = if is_spec { native_part(label, 5, core.mem.len(lbytes)) } else { label };
         if hit {
-            native_explain_print(format, "object ");
-            native_explain_print(format, label);
+            native_explain_print(format, kind);
+            native_explain_print(format, shown);
             native_explain_println(format, ": reused;");
         } else if cache.kind_changed {
-            native_explain_print(format, "object ");
-            native_explain_print(format, label);
+            native_explain_print(format, kind);
+            native_explain_print(format, shown);
             native_explain_println(format, ": artifact kind changed");
-            native_explain_print(format, "object ");
-            native_explain_print(format, label);
+            native_explain_print(format, kind);
+            native_explain_print(format, shown);
             native_explain_println(format, ": compiled; artifact kind changed");
         } else if cache.profile_changed {
-            native_explain_print(format, "object ");
-            native_explain_print(format, label);
+            native_explain_print(format, kind);
+            native_explain_print(format, shown);
             native_explain_println(format, ": compiled; profile changed");
         } else {
-            native_explain_print(format, "object ");
-            native_explain_print(format, label);
+            native_explain_print(format, kind);
+            native_explain_print(format, shown);
             native_explain_println(format, ": compiled; input changed");
         }
     } else {}

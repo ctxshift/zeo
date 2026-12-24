@@ -210,18 +210,52 @@ fn check_named_test(s: Text, tree: &parser.Tree, node: usize, state: &mut State)
     return Result.Ok();
 }
 
-fn c_test_entry(w: &mut CWriter, input: CheckInput, tree: &parser.Tree, state: &State) -> Result<void, Problem> {
+fn c_test_entry(w: &mut CWriter, input: CheckInput, tree: &parser.Tree, state: &State, heap: &HeapAllocator, wasm: bool) -> Result<void, Problem> {
     const tests = match input.selected_tests {
         Option.Some(value) => value,
         Option.None => return Result.Err(checked_invariant()),
     };
-    try w.put("#include <stdio.h>\nint main(int argc, char **argv) {\n");
-    try w.put("if (argc != 2) return 2;\nchar *end;\n");
-    try w.put("const unsigned long long selected = strtoull(argv[1], &end, 10);\n");
-    try w.put("if (end == argv[1] || *end) return 2;\n");
-    try w.put("zeo_process_argc = 1; zeo_process_argv = argv;\n");
-    try c_float_environment(w);
-    try w.put("switch (selected) {\n");
+    if vectors.len::<NativeTest>(tests) != 0 {
+        var first_label = try strings.heap(heap, 0).map_err(storage);
+        defer strings.release(move first_label);
+        try native_test_label(input, tree, *vectors.get::<NativeTest>(tests, 0), heap, &mut first_label);
+        const raw_label = try strings.view(&first_label).map_err(package_text_storage);
+        try w.put("/* zeo test harness: ");
+        const lbytes = core.text.bytes(raw_label);
+        var lstart: usize = 0;
+        for li in 0..core.mem.len(lbytes) {
+            if lbytes[li] == b'/' || lbytes[li] == b'*' {
+                if li > lstart {
+                    try w.put(fragment(raw_label, lstart, li));
+                }
+                try w.put("_");
+                lstart = li + 1;
+            }
+        }
+        if lstart < core.mem.len(lbytes) {
+            try w.put(fragment(raw_label, lstart, core.mem.len(lbytes)));
+        }
+        try w.put(" */\n");
+    }
+    if wasm {
+        try w.put("#include <stdio.h>\nint main(int argc, char **argv) {\n");
+        try w.put("if (argc != 2) return 2;\nchar *end;\n");
+        try w.put("const unsigned long long selected = strtoull(argv[1], &end, 10);\n");
+        try w.put("if (end == argv[1] || *end) return 2;\n");
+        try w.put("zeo_process_argc = 1; zeo_process_argv = argv;\n");
+        try c_float_environment(w);
+        try w.put("switch (selected) {\n");
+    } else {
+        try w.put("#include <stdio.h>\n#include <stdlib.h>\nint main(int argc, char **argv) {\n");
+        try w.put("zeo_process_argc = argc; zeo_process_argv = argv;\n");
+        try c_float_environment(w);
+        try w.put("const char *raw = getenv(\"ZEO_TEST_INDEX\");\n");
+        try w.put("if (!raw || !*raw) { fprintf(stderr, \"missing ZEO_TEST_INDEX\\n\"); return 101; }\n");
+        try w.put("char *end = NULL;\n");
+        try w.put("const unsigned long long selected = strtoull(raw, &end, 10);\n");
+        try w.put("if (!end || *end != '\\0') { fprintf(stderr, \"invalid ZEO_TEST_INDEX: %s\\n\", raw); return 101; }\n");
+        try w.put("switch (selected) {\n");
+    }
     for index in 0..vectors.len::<NativeTest>(tests) {
         const node = (*vectors.get::<NativeTest>(tests, index)).node;
         const named = node_kind(input.text(), tree, node) == parser.Kind.Test;
@@ -241,7 +275,10 @@ fn c_test_entry(w: &mut CWriter, input: CheckInput, tree: &parser.Tree, state: &
         }
         try w.put("}\n");
     }
-    return w.put("default: return 2;\n}\n}\n");
+    if wasm {
+        return w.put("default: return 2;\n}\n}\n");
+    }
+    return w.put("default:\nfprintf(stderr, \"unknown ZEO_TEST_INDEX: %llu\\n\", selected);\nreturn 101;\n}\n}\n");
 }
 
 fn c_single_test_entry(w: &mut CWriter, input: CheckInput, tree: &parser.Tree, state: &State) -> Result<void, Problem> {
@@ -328,6 +365,33 @@ fn test_name<'a>(text: Text, data: &'a mut Buffer) -> Result<Text<'a>, Problem> 
     return core.text.validate(core.mem.subslice(core.mem.slice(&*data), 0, size)).map_err(package_text_storage);
 }
 
+fn test_node_in_module(input: CheckInput, tree: &parser.Tree, node: usize, module_name: Text) -> bool {
+    const program = match input.program {
+        Option.Some(value) => value,
+        Option.None => return true,
+    };
+    const index = match tree.file_of_node(node) {
+        Option.Some(value) => value,
+        Option.None => return false,
+    };
+    const actual = program.source_file(index).module_name;
+    comptime if core.comptime.is_windows() {
+        if length(actual) != length(module_name) {
+            return false;
+        }
+        const a = core.text.bytes(actual);
+        const b = core.text.bytes(module_name);
+        for i in 0..length(actual) {
+            const ca = if a[i] >= b'A' && a[i] <= b'Z' { a[i] + 32 } else { a[i] };
+            const cb = if b[i] >= b'A' && b[i] <= b'Z' { b[i] + 32 } else { b[i] };
+            if ca != cb { return false; }
+        }
+        return true;
+    } else {
+        return same(actual, module_name);
+    }
+}
+
 fn select_native_tests(
     input: CheckInput, tree: &parser.Tree, heap: &HeapAllocator, output: COutput, selected: &mut vectors.Vec<NativeTest>,
 ) -> Result<void, Problem> {
@@ -338,12 +402,16 @@ fn select_native_tests(
     var node = first_test(s, tree);
     while node != root {
         if node_kind(s, tree, node) == parser.Kind.Test && !integration_source_node(input, tree, node) {
-            try select_native_test(input, tree, heap, output, NativeTest { node, target: Option.None() },
-                &mut label, &mut *selected);
+            if !output.filter_test_module || test_node_in_module(input, tree, node, output.test_module) {
+                try select_native_test(input, tree, heap, output, NativeTest { node, target: Option.None() },
+                    &mut label, &mut *selected);
+            }
         }
         node = next_child(s, tree, root, node);
     }
-    try select_integrations(input, tree, heap, output, &mut label, &mut *selected);
+    if !output.filter_test_module {
+        try select_integrations(input, tree, heap, output, &mut label, &mut *selected);
+    }
     if length(output.test_name) != 0 {
         if vectors.len::<NativeTest>(&*selected) != 1 {
             return Result.Err(at_node(s, tree, root, ProblemKind.SingleNamedTest));

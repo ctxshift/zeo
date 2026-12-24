@@ -122,6 +122,8 @@ struct Selection<'a> {
     units: bool,
     inline_laws: bool,
     check_tests: bool,
+    restrict_unit_module: bool,
+    unit_module: Text<'a>,
 }
 
 derive(Eq) enum Discovery {
@@ -204,7 +206,10 @@ fn select_targets<'a>(
     }
     const primary = *vectors.get::<Target>(&*chosen, 0);
     const check_tests = request.mode == Mode.Check && supports_test_checks(pool, primary);
-    return Result.Ok(Selection { mode: request.mode, target: request.target, units, inline_laws, check_tests });
+    return Result.Ok(Selection {
+        mode: request.mode, target: request.target, units, inline_laws, check_tests,
+        restrict_unit_module: false, unit_module: "",
+    });
 }
 
 fn order_verification_targets(pool: &TextPool, targets: &mut vectors.Vec<Target>) -> void {
@@ -239,9 +244,14 @@ fn resolve_targets(
     selected: &mut vectors.Vec<Target>,
     units_only: bool,
     allow_missing: bool,
+    restrict_unit_module: bool,
+    unit_module: Text,
 ) -> Result<void, Error> {
     if units_only {
-        const selection = Selection { mode: Mode.Test, target: "", units: true, inline_laws: false, check_tests: false };
+        const selection = Selection {
+            mode: Mode.Test, target: "", units: true, inline_laws: false, check_tests: false,
+            restrict_unit_module: false, unit_module: "",
+        };
         const root = try put(pool, "");
         var visited = try vectors.heap::<TextId>(heap, 0).map_err(storage);
         defer vectors.release::<TextId>(move visited);
@@ -252,7 +262,30 @@ fn resolve_targets(
         }
         return bind_references(graph, state, &*pool, visibility, allow_missing, heap);
     }
-    const selection = try select_targets(request, graph, &*pool, &mut *selected);
+    var selection = try select_targets(request, graph, &*pool, &mut *selected);
+    if restrict_unit_module {
+        selection.restrict_unit_module = true;
+        selection.unit_module = unit_module;
+        const target_mod = try put(pool, unit_module);
+        _ = try load_module(
+            graph,
+            heap,
+            selection,
+            ModuleRequest {
+                package: 0,
+                name: target_mod,
+                law: false,
+                depth: 0,
+            },
+            &mut *state,
+            pool,
+        );
+        try flush_diagnostics(state);
+        if request.mode == Mode.Test && !has_tests(&*state, &*selected) {
+            return Result.Err(Error.NoTests);
+        }
+        return bind_references(graph, state, &*pool, visibility, allow_missing, heap);
+    }
     if request.mode == Mode.CheckProduction && length(request.target) == 0 {
         for index in 0..vectors.len::<Target>(&(*graph).targets) {
             const target = *vectors.get::<Target>(&(*graph).targets, index);
@@ -343,6 +376,12 @@ fn discovery(
         }
     }
     if !integration && selection.mode == Mode.Test && selection.units {
+        if selection.restrict_unit_module {
+            if length(selection.unit_module) == 0 {
+                return if length(module) == 0 { Discovery.Unit } else { Discovery.None };
+            }
+            return if module_spelling_matches(module, selection.unit_module) { Discovery.Unit } else { Discovery.None };
+        }
         return Discovery.Unit;
     }
     return Discovery.None;

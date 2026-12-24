@@ -59,7 +59,7 @@ fn wasi_build(
         directory: stage, layout: checker.CLayout.SingleFile, loose_site_path: Option.None(),
         checks: request.checks, locations: profile_debug, fast_float: request.fast_float,
         tests: named_tests || request.list_tests,
-        test_filter: request.test_filter, test_name: "", list_tests: request.list_tests,
+        test_filter: request.test_filter, test_name: "", test_module: "", filter_test_module: false, list_tests: request.list_tests,
         artifact: if command_world { checker.CArtifact.Executable } else { checker.CArtifact.SharedLibrary },
         destination: output, native_target: false, wasm: checker.WasmOutput.None,
     };

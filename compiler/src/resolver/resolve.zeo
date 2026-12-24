@@ -19,7 +19,7 @@ pub derive(Eq) enum LockPolicy { IfPresent, Required }
 derive(Eq) enum HiddenFunctions { Reject, Retain }
 
 pub fn resolve(request: Request, heap: &HeapAllocator) -> Result<void, Error> {
-    const program = try resolve_with_visibility(request, HiddenFunctions.Reject, Option.None(), Option.None(), false, false, heap);
+    const program = try resolve_with_visibility(request, HiddenFunctions.Reject, Option.None(), Option.None(), false, false, false, "", heap);
     defer release_program(move program);
     for index in 0..vectors.len::<Target>(&program.selected) {
         try write_target(&program.pool, *vectors.get::<Target>(&program.selected, index));
@@ -149,6 +149,10 @@ impl Program {
 
     pub fn build_step_meta_digest<'a>(self: &'a Self, index: usize) -> Text<'a> {
         return get(&(*self).pool, (*vectors.get::<BuildStepMeta>(&(*self).graph.build_step_metas, index)).digest);
+    }
+
+    pub fn build_step_meta_uncontrolled(self: &Self, index: usize) -> bool {
+        return (*vectors.get::<BuildStepMeta>(&(*self).graph.build_step_metas, index)).uncontrolled;
     }
 
     pub fn line_mapping_path(self: &Self, file_index: usize, out: &mut strings.StringBuilder) -> Result<bool, Error> {
@@ -376,7 +380,7 @@ pub fn resolve_check_directory<'a>(path: Text, format: diagnostic.Format, heap: 
         owner: 0, name: empty, root: empty, physical: directory, kind, platform: empty, world: empty, bindings: empty,
         integration: false, law: false, single_threaded: false,
     });
-    const selection = Selection { mode: Mode.CheckProduction, target: "", units: false, inline_laws: false, check_tests: false };
+    const selection = Selection { mode: Mode.CheckProduction, target: "", units: false, inline_laws: false, check_tests: false, restrict_unit_module: false, unit_module: "" };
     _ = try load_module(&graph, heap, selection, ModuleRequest {
         package: 0, name: empty, law: false, depth: 0,
     }, &mut state, &mut pool);
@@ -412,7 +416,7 @@ pub fn resolve_verify_directory<'a>(path: Text, format: diagnostic.Format, heap:
         owner: 0, name: empty, root: empty, physical: directory, kind, platform: empty, world: empty, bindings: empty,
         integration: false, law: false, single_threaded: false,
     });
-    const selection = Selection { mode: Mode.Law, target: "", units: false, inline_laws: true, check_tests: false };
+    const selection = Selection { mode: Mode.Law, target: "", units: false, inline_laws: true, check_tests: false, restrict_unit_module: false, unit_module: "" };
     _ = try load_module(&graph, heap, selection, ModuleRequest {
         package: 0, name: empty, law: false, depth: 0,
     }, &mut state, &mut pool);
@@ -492,7 +496,7 @@ fn resolve_loose_file_inner<'a>(
     try strings.append(&mut logical, basename).map_err(storage);
     const logical_id = try put(&mut pool, try strings.view(&logical).map_err(text_error));
     (*vectors.get_mut::<Source>(&mut state.files, 0)).logical_path = logical_id;
-    const selection = Selection { mode: Mode.CheckProduction, target: "", units: false, inline_laws: false, check_tests: false };
+    const selection = Selection { mode: Mode.CheckProduction, target: "", units: false, inline_laws: false, check_tests: false, restrict_unit_module: false, unit_module: "" };
     try load_imports(&graph, heap, selection, root_req, 0, 0, 1, &mut state, &mut pool);
     (*vectors.get_mut::<Module>(&mut state.modules, 0)).active = false;
     try bind_references(&graph, &mut state, &pool, visibility, allow_missing, heap);
@@ -567,7 +571,7 @@ pub fn release_program(program: Program) -> void {
 }
 
 pub fn resolve_program<'a>(request: Request, heap: &'a HeapAllocator) -> Result<Program<'a>, Error> {
-    return resolve_with_visibility(request, HiddenFunctions.Retain, Option.None(), Option.None(), false, false, heap);
+    return resolve_with_visibility(request, HiddenFunctions.Retain, Option.None(), Option.None(), false, false, false, "", heap);
 }
 
 pub fn analyze_program<'a>(
@@ -575,7 +579,16 @@ pub fn analyze_program<'a>(
     format: diagnostic.Format,
     heap: &'a HeapAllocator,
 ) -> Result<Program<'a>, Error> {
-    return resolve_with_visibility(request, HiddenFunctions.Retain, Option.Some(format), Option.None(), false, false, heap);
+    return resolve_with_visibility(request, HiddenFunctions.Retain, Option.Some(format), Option.None(), false, false, false, "", heap);
+}
+
+pub fn analyze_unit_test_module<'a>(
+    request: Request,
+    module_name: Text,
+    format: diagnostic.Format,
+    heap: &'a HeapAllocator,
+) -> Result<Program<'a>, Error> {
+    return resolve_with_visibility(request, HiddenFunctions.Retain, Option.Some(format), Option.None(), false, false, true, module_name, heap);
 }
 
 pub fn analyze_overlays<'a>(
@@ -584,7 +597,7 @@ pub fn analyze_overlays<'a>(
     overlays: &Overlays,
     heap: &'a HeapAllocator,
 ) -> Result<Program<'a>, Error> {
-    return resolve_with_visibility(request, HiddenFunctions.Retain, Option.Some(format), Option.Some(overlays), false, false, heap);
+    return resolve_with_visibility(request, HiddenFunctions.Retain, Option.Some(format), Option.Some(overlays), false, false, false, "", heap);
 }
 
 pub fn analyze_completion_overlays<'a>(
@@ -593,7 +606,7 @@ pub fn analyze_completion_overlays<'a>(
     overlays: &Overlays,
     heap: &'a HeapAllocator,
 ) -> Result<Program<'a>, Error> {
-    return resolve_with_visibility(request, HiddenFunctions.Retain, Option.Some(format), Option.Some(overlays), false, true, heap);
+    return resolve_with_visibility(request, HiddenFunctions.Retain, Option.Some(format), Option.Some(overlays), false, true, false, "", heap);
 }
 
 pub fn analyze_package_units_overlays<'a>(
@@ -603,7 +616,7 @@ pub fn analyze_package_units_overlays<'a>(
     allow_missing: bool,
     heap: &'a HeapAllocator,
 ) -> Result<Program<'a>, Error> {
-    return resolve_with_visibility(request, HiddenFunctions.Retain, Option.Some(format), Option.Some(overlays), true, allow_missing, heap);
+    return resolve_with_visibility(request, HiddenFunctions.Retain, Option.Some(format), Option.Some(overlays), true, allow_missing, false, "", heap);
 }
 
 fn resolve_with_visibility<'a>(
@@ -613,6 +626,8 @@ fn resolve_with_visibility<'a>(
     overlays: Option<&Overlays>,
     units_only: bool,
     allow_missing: bool,
+    restrict_unit_module: bool,
+    unit_module: Text,
     heap: &'a HeapAllocator,
 ) -> Result<Program<'a>, Error> {
     var scratch = try strings.heap(heap, 0).map_err(storage);
@@ -654,14 +669,14 @@ fn resolve_with_visibility<'a>(
             if length(view.text()) == 0 {
                 return Result.Err(Error.Lock);
             }
-            return resolve_graph(request, workspace, cache, view.text(), visibility, diagnostics, overlays, units_only, allow_missing, heap);
+            return resolve_graph(request, workspace, cache, view.text(), visibility, diagnostics, overlays, units_only, allow_missing, restrict_unit_module, unit_module, heap);
         },
         Result.Err(problem) => match problem {
             source.LoadError.Missing => {
                 if request.lock == LockPolicy.Required {
                     return Result.Err(Error.Lock);
                 }
-                return resolve_graph(request, workspace, cache, "", visibility, diagnostics, overlays, units_only, allow_missing, heap);
+                return resolve_graph(request, workspace, cache, "", visibility, diagnostics, overlays, units_only, allow_missing, restrict_unit_module, unit_module, heap);
             },
             _ => return Result.Err(Error.Lock),
         },
@@ -678,6 +693,8 @@ fn resolve_graph<'a>(
     overlays: Option<&Overlays>,
     units_only: bool,
     allow_missing: bool,
+    restrict_unit_module: bool,
+    unit_module: Text,
     heap: &'a HeapAllocator,
 ) -> Result<Program<'a>, Error> {
     var fields = try vectors.heap::<Field>(heap, 0).map_err(storage);
@@ -719,7 +736,7 @@ fn resolve_graph<'a>(
     try copy_overlays(&mut state.overlays, overlays);
     var selected = try vectors.heap::<Target>(heap, 0).map_err(storage);
     errdefer vectors.release::<Target>(move selected);
-    try resolve_targets(request, visibility, &graph, &mut pool, heap, &mut state, &mut selected, units_only, allow_missing);
+    try resolve_targets(request, visibility, &graph, &mut pool, heap, &mut state, &mut selected, units_only, allow_missing, restrict_unit_module, unit_module);
     const mode = request.mode;
     return Result.Ok(Program {
         pool: move pool,

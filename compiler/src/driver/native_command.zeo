@@ -489,6 +489,8 @@ struct BuildRequest<'a> {
     timings: bool,
     test_filter: Text<'a>,
     test_name: Text<'a>,
+    test_module: Text<'a>,
+    filter_test_module: bool,
     list_tests: bool,
     explicit_manifest: bool,
     run_arg: usize,
@@ -802,6 +804,7 @@ fn native_arguments(heap: &HeapAllocator, arguments: Arguments, format: diagnost
         runtime: try optional_argument(arguments, runtime, &mut runtime_data).map_err(native_argument_error),
         test_filter: try optional_argument(arguments, filter, &mut filter_data).map_err(native_argument_error),
         test_name: try optional_argument(arguments, test_name_arg, &mut test_name_data).map_err(native_argument_error),
+        test_module: "", filter_test_module: false,
         cross, kind, arguments, link_inputs, selection, wasi_grants, limits, has_comptime_inputs,
         lock, profile, checks, checks_set, fast_float, float_set, cache, explain, timings: wants_timings, list_tests, explicit_manifest, run_arg: arguments.original(run_arg), argc: arguments.original(argc), mode,
     };
@@ -916,6 +919,11 @@ fn native_build(heap: &HeapAllocator, parsed: BuildRequest, format: diagnostic.F
         if native_length(name) == 0 {
             return Result.Err(if request.mode == BuildMode.Test { NativeError.TestTarget } else { NativeError.Target });
         }
+        comptime if core.comptime.is_windows() {
+            if request.mode == BuildMode.Test && prefix.driver() == NativeDriver.Host {
+                return run_manifest_test_batches(heap, request, format, &program, &prefix, timings);
+            }
+        }
         const inputs = if prefix.driver() == NativeDriver.Zig {
             try program.native_inputs_for(heap, request.cross.overlay()).map_err(resolver_message)
         } else {
@@ -985,6 +993,119 @@ fn manifest_path(path: Text) -> bool {
     return equals(native_basename(path), "package.toml");
 }
 
+fn run_manifest_test_batches(
+    heap: &HeapAllocator,
+    request: BuildRequest,
+    format: diagnostic.Format,
+    program: &resolver.Program,
+    prefix: &CrossPrefix,
+    timings: &mut NativeTimings,
+) -> Result<Exit, NativeError> {
+    var cwd_data = try native_buffer(heap);
+    defer core.mem.release(move cwd_data);
+    const cwd = try process.current_directory(&mut cwd_data).map_err(native_process_error);
+    var manifest_abs_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move manifest_abs_buf);
+    const manifest_abs = try native_absolute(&mut manifest_abs_buf, cwd, request.path);
+    const root = native_parent_dir(manifest_abs);
+    var batches = try new_test_batch_list(heap);
+    defer release_test_batch_list(move batches);
+    const include_units = equals(request.target, "") || !program.explicit_integration();
+    try discover_test_batches(heap, program, request.test_filter, include_units, &mut batches);
+    const count = test_batch_count(&batches);
+    if count == 0 {
+        const msg = if equals(request.test_filter, "") {
+            "no tests found; add a named test to an implementation file or declare an integration test target"
+        } else {
+            "no tests matched filter"
+        };
+        return Result.Ok(error(heap, msg, format));
+    }
+    var total_passed: usize = 0;
+    var total_failed: usize = 0;
+    var key_hash_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move key_hash_buf);
+    var out_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move out_buf);
+    var report_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move report_buf);
+    for bi in 0..count {
+        const spec = test_batch_at(&batches, bi);
+        const key = test_batch_key(&batches, bi);
+        const first_label = test_batch_first(&batches, bi);
+        const single = if spec.is_integration {
+            spec.match_count == 1 && !spec.has_main_match
+        } else {
+            spec.match_count == 1
+        };
+        var batch_req = request;
+        if spec.is_integration {
+            batch_req.target = key;
+            batch_req.test_module = "";
+            batch_req.filter_test_module = false;
+        } else {
+            batch_req.test_module = key;
+            batch_req.filter_test_module = true;
+        }
+        if single {
+            batch_req.test_name = first_label;
+            batch_req.test_filter = "";
+        } else {
+            batch_req.test_name = "";
+            batch_req.test_filter = request.test_filter;
+        }
+        strings.clear(&mut key_hash_buf);
+        try strings.append(&mut key_hash_buf, if spec.is_integration { "integ:" } else { "unit:" }).map_err(native_alloc);
+        try strings.append(&mut key_hash_buf, key).map_err(native_alloc);
+        try strings.append(&mut key_hash_buf, "\0").map_err(native_alloc);
+        try strings.append(&mut key_hash_buf, if single { first_label } else { request.test_filter }).map_err(native_alloc);
+        const digest = resolver.native_text_digest(try strings.view(&key_hash_buf).map_err(native_text));
+        const full_hex = try native_digest_text(&digest);
+        const short_hex = native_part(full_hex, 0, 16);
+        strings.clear(&mut out_buf);
+        const out_path = try native_join::<comptime 5>(&mut out_buf, [
+            root, "/build/tests/", if spec.is_integration { "integ-" } else { "unit-" }, short_hex, ".exe",
+        ]);
+        batch_req.output = out_path;
+        const mod_res = if spec.is_integration {
+            resolver.analyze_program(resolver.Request {
+                manifest: request.path, target: key, cache: request.packages,
+                mode: resolver.Mode.Test, lock: request.lock,
+            }, format, heap)
+        } else {
+            resolver.analyze_unit_test_module(resolver.Request {
+                manifest: request.path, target: request.target, cache: request.packages,
+                mode: resolver.Mode.Test, lock: request.lock,
+            }, key, format, heap)
+        };
+        const mod_prog = match move mod_res {
+            Result.Ok(v) => move v,
+            Result.Err(problem) => return Result.Err(resolver_message(problem)),
+        };
+        defer resolver.release_program(move mod_prog);
+        const mod_inputs = try mod_prog.native_inputs(heap).map_err(resolver_message);
+        defer resolver.release_native_inputs(move mod_inputs);
+        const batch_label = if single { first_label } else { key };
+        _ = try native_output_inner(
+            heap, batch_req, format, batch_label, Option.Some(&mod_prog), Option.Some(&mod_inputs),
+            prefix, timings, true, !single, spec.match_count, &mut total_passed, &mut total_failed,
+        );
+    }
+    strings.clear(&mut report_buf);
+    try strings.append_usize(&mut report_buf, total_passed).map_err(native_test_format_error);
+    try strings.append(&mut report_buf, " passed; ").map_err(native_alloc);
+    try strings.append_usize(&mut report_buf, total_failed).map_err(native_test_format_error);
+    try strings.append(&mut report_buf, " failed").map_err(native_alloc);
+    try console.println(try strings.view(&report_buf).map_err(native_text)).map_err(native_test_console_error);
+    if total_failed == 0 {
+        return Result.Ok(Exit.Success);
+    }
+    strings.clear(&mut report_buf);
+    try strings.append_usize(&mut report_buf, total_failed).map_err(native_test_format_error);
+    try strings.append(&mut report_buf, " test(s) failed").map_err(native_alloc);
+    return Result.Ok(error(heap, try strings.view(&report_buf).map_err(native_text), format));
+}
+
 fn native_output(
     heap: &HeapAllocator,
     request: BuildRequest,
@@ -994,6 +1115,29 @@ fn native_output(
     inputs: Option<&resolver.NativeInputs>,
     prefix: &CrossPrefix,
     timings: &mut NativeTimings,
+) -> Result<Exit, NativeError> {
+    var dummy_passed: usize = 0;
+    var dummy_failed: usize = 0;
+    return native_output_inner(
+        heap, request, format, name, program, inputs, prefix, timings,
+        false, false, 1, &mut dummy_passed, &mut dummy_failed,
+    );
+}
+
+fn native_output_inner(
+    heap: &HeapAllocator,
+    request: BuildRequest,
+    format: diagnostic.Format,
+    name: Text,
+    program: Option<&resolver.Program>,
+    inputs: Option<&resolver.NativeInputs>,
+    prefix: &CrossPrefix,
+    timings: &mut NativeTimings,
+    batch_mode: bool,
+    use_harness_env: bool,
+    batch_fail_count: usize,
+    batch_passed: &mut usize,
+    batch_failed: &mut usize,
 ) -> Result<Exit, NativeError> {
     var cwd_data = try native_buffer(heap);
     defer core.mem.release(move cwd_data);
@@ -1090,6 +1234,8 @@ fn native_output(
     if request.mode != BuildMode.EmitC {
         try file.create_directory_all(parent).map_err(native_file_error);
     }
+    const cache_lock = if !equals(cache, "") { native_acquire_cache_lock(heap, cache) } else { 0 };
+    defer native_release_cache_lock(cache_lock);
     var stage_data = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move stage_data);
     const stage = try native_stage(&mut stage_data, parent, heap);
@@ -1107,7 +1253,7 @@ fn native_output(
     defer release_native_unit_list(move units);
     const use_manifest_cache = request.cache && !equals(cache, "") && !request.list_tests &&
         (request.cross == CrossTarget.Host || request.mode == BuildMode.EmitC) && !request.selection.is_wasm() &&
-        request.mode != BuildMode.Test && !request.has_comptime_inputs && (prefix.driver() == NativeDriver.Host || request.mode == BuildMode.EmitC);
+        !request.has_comptime_inputs && (prefix.driver() == NativeDriver.Host || request.mode == BuildMode.EmitC);
     var canon_input_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move canon_input_buf);
     var manifest_key_buf = try strings.heap(heap, 0).map_err(native_alloc);
@@ -1116,7 +1262,7 @@ fn native_output(
     defer strings.release(move codegen_key_buf);
     var exe_digest_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move exe_digest_buf);
-    var mstatus = ManifestStatus { lookup: ManifestLookup.Miss, had_prior: false, codegen_repair: false, ast_hits: 0, ast_misses: 0 };
+    var mstatus = ManifestStatus { lookup: ManifestLookup.Miss, had_prior: false, codegen_repair: false, transfer_changed: false, ast_hits: 0, ast_misses: 0 };
     var manifest_key = "";
     var codegen_key = "";
     var exe_digest = "";
@@ -1137,11 +1283,14 @@ fn native_output(
         exe_digest = try strings.view(&exe_digest_buf).map_err(native_text);
         try manifest_compute_key(heap, request, cwd, &mut canon_input_buf, &mut manifest_key_buf);
         manifest_key = try strings.view(&manifest_key_buf).map_err(native_text);
-        const layout_tag = if request.mode == BuildMode.EmitC && !manifest_path(request.path) && !native_is_directory(request.path) {
+        const layout_tag = if request.mode == BuildMode.Test {
+            "units"
+        } else if request.mode == BuildMode.EmitC && !manifest_path(request.path) && !native_is_directory(request.path) {
             "single"
         } else {
             match program {
                 Option.None if request.mode == BuildMode.EmitC => "single",
+                Option.None if (request.mode == BuildMode.Build || request.mode == BuildMode.Run) && request.cross == CrossTarget.Host && !request.selection.is_wasm() && equals(request.test_name, "") => "public",
                 Option.None if equals(request.test_name, "") => "single",
                 Option.Some(_) if request.mode == BuildMode.EmitC && (request.kind == NativeKind.Static || request.kind == NativeKind.Shared) => "single",
                 Option.Some(_) if equals(request.test_name, "") => "public",
@@ -1150,7 +1299,7 @@ fn native_output(
         };
         try manifest_codegen_key(heap, manifest_key, layout_tag, request.profile == BuildProfile.Debug, &mut codegen_key_buf);
         codegen_key = try strings.view(&codegen_key_buf).map_err(native_text);
-        try manifest_check_cached(heap, cache, manifest_key, codegen_key, exe_digest, stage, &mut units, &mut mstatus, timings);
+        try manifest_check_cached(heap, cache, manifest_key, codegen_key, exe_digest, request.path, cwd, program, stage, &mut units, &mut mstatus, timings);
     }
     const check_reused = use_manifest_cache && mstatus.lookup == ManifestLookup.Hit;
     if check_reused {
@@ -1213,8 +1362,15 @@ fn native_output(
                     _ = console.print("FAIL ");
                     _ = console.print(name);
                     _ = console.println(": compilation failed");
+                    if batch_mode {
+                        *batch_failed += batch_fail_count;
+                    }
                 },
-                _ => {},
+                _ => {
+                    if batch_mode {
+                        *batch_failed += batch_fail_count;
+                    }
+                },
             }
             if request.mode == BuildMode.Run {
                 match format {
@@ -1228,6 +1384,9 @@ fn native_output(
         }
         if use_manifest_cache && request.explain && mstatus.lookup != ManifestLookup.ErrHit {
             native_explain_println(format, "check: checked;");
+            if mstatus.transfer_changed {
+                native_explain_println(format, "check: transfer changed");
+            }
         }
         try manifest_populate_units(heap, program, request.path, stage, &mut units);
         if use_manifest_cache {
@@ -1338,6 +1497,10 @@ fn native_output(
         return Result.Ok(Exit.Success);
     }
     if request.mode == BuildMode.Test {
+        if batch_mode {
+            try run_native_tests_batch(heap, image, stage, cwd, use_harness_env, batch_passed, batch_failed);
+            return Result.Ok(Exit.Success);
+        }
         return run_native_tests(heap, image, stage, cwd, format);
     }
     var child = try process.Command.new(image).map_err(native_process_error);
@@ -1452,7 +1615,7 @@ fn native_emit(
     } else {
         match program {
             Option.None if request.mode == BuildMode.EmitC => checker.CLayout.SingleFile,
-            Option.None if (request.mode == BuildMode.Build || request.mode == BuildMode.Run) && request.cross == CrossTarget.Host && !request.selection.is_wasm() && equals(request.test_name, "") => checker.CLayout.SingleFile,
+            Option.None if (request.mode == BuildMode.Build || request.mode == BuildMode.Run) && request.cross == CrossTarget.Host && !request.selection.is_wasm() && equals(request.test_name, "") => checker.CLayout.PublicUnits,
             Option.Some(_) if request.mode == BuildMode.EmitC && (request.kind == NativeKind.Static || request.kind == NativeKind.Shared) => checker.CLayout.SingleFile,
             Option.Some(_) if request.mode == BuildMode.EmitC => checker.CLayout.PublicUnits,
             Option.Some(_) if (request.mode == BuildMode.Build || request.mode == BuildMode.Run) && request.cross == CrossTarget.Host && !request.selection.is_wasm() && equals(request.test_name, "") => checker.CLayout.PublicUnits,
@@ -1462,7 +1625,9 @@ fn native_emit(
     const emission = checker.COutput {
         directory, layout, loose_site_path: Option.None(), checks: request.checks, locations: request.profile == BuildProfile.Debug,
         fast_float: request.fast_float, tests: request.mode == BuildMode.Test || !equals(request.test_name, ""),
-        test_filter: request.test_filter, test_name: request.test_name, list_tests: request.list_tests,
+        test_filter: request.test_filter, test_name: request.test_name,
+        test_module: request.test_module, filter_test_module: request.filter_test_module,
+        list_tests: request.list_tests,
         artifact: match request.kind {
             NativeKind.Static => checker.CArtifact.StaticLibrary,
             NativeKind.Shared => checker.CArtifact.SharedLibrary,

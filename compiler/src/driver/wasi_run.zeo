@@ -225,7 +225,7 @@ fn wasi_test(heap: &HeapAllocator, runtime: Text, image: Text, stage: Text, cwd:
     defer strings.release(move options);
     _ = try wasi_runtime_arguments(heap, arguments, false, &mut options).map_err(wasi_error);
     const wasi_args = try strings.view(&options).map_err(native_text);
-    return run_native_plan(heap, NativeTestRun { image, cwd, wasi_runtime: runtime, wasi_args }, records, format);
+    return run_native_plan(heap, NativeTestRun { image, cwd, wasi_runtime: runtime, wasi_args, use_harness_env: false }, records, format);
 }
 
 fn wasi_prebuilt_arguments(heap: &HeapAllocator, mode: BuildMode, arguments: Arguments) -> Result<void, NativeError> {
