@@ -42,6 +42,8 @@ resource struct Modules<'a> {
     references: vectors.Vec<Reference>,
     bindings: vectors.Vec<Binding>,
     missing_modules: vectors.Vec<MissingModule>,
+    diag_batch: strings.StringBuilder,
+    diag_count: usize,
 }
 
 fn modules<'a>(heap: &'a HeapAllocator, diagnostics: Option<diagnostic.Format>) -> Result<Modules<'a>, Error> {
@@ -66,6 +68,8 @@ fn modules<'a>(heap: &'a HeapAllocator, diagnostics: Option<diagnostic.Format>) 
     const bindings = try vectors.heap::<Binding>(heap, 0).map_err(storage);
     errdefer vectors.release::<Binding>(move bindings);
     const missing_modules = try vectors.heap::<MissingModule>(heap, 0).map_err(storage);
+    errdefer vectors.release::<MissingModule>(move missing_modules);
+    const diag_batch = try strings.heap(heap, 0).map_err(storage);
     return Result.Ok(Modules {
         diagnostics,
         overlays: move empty_overlays,
@@ -79,6 +83,8 @@ fn modules<'a>(heap: &'a HeapAllocator, diagnostics: Option<diagnostic.Format>) 
         references: move references,
         bindings: move bindings,
         missing_modules: move missing_modules,
+        diag_batch: move diag_batch,
+        diag_count: 0,
     });
 }
 
@@ -94,6 +100,20 @@ fn release_modules(state: Modules) -> void {
     vectors.release::<Reference>(move state.references);
     vectors.release::<Binding>(move state.bindings);
     vectors.release::<MissingModule>(move state.missing_modules);
+    strings.release(move state.diag_batch);
+}
+
+fn flush_diagnostics(state: &mut Modules) -> Result<void, Error> {
+    if (*state).diag_count == 0 {
+        return Result.Ok();
+    } else {}
+    match (*state).diagnostics {
+        Option.Some(format) => {
+            try diagnostic.finish_check_report(format, &mut (*state).diag_batch).map_err(render_error);
+        },
+        Option.None => {},
+    }
+    return Result.Err(Error.Reported);
 }
 
 struct Selection<'a> {
@@ -223,6 +243,7 @@ fn resolve_targets(
         var visited = try vectors.heap::<TextId>(heap, 0).map_err(storage);
         defer vectors.release::<TextId>(move visited);
         try discover_units(graph, heap, selection, root, 0, &mut visited, &mut *state, pool);
+        try flush_diagnostics(state);
         if vectors.len::<Source>(&(*state).files) == 0 {
             return Result.Err(Error.NoTests);
         }
@@ -269,6 +290,7 @@ fn resolve_targets(
         defer vectors.release::<TextId>(move visited);
         try discover_units(graph, heap, selection, root, 0, &mut visited, &mut *state, pool);
     }
+    try flush_diagnostics(state);
     if request.mode == Mode.Test && !has_tests(&*state, &*selected) {
         return Result.Err(Error.NoTests);
     }
@@ -532,7 +554,7 @@ fn load_module(
         },
         Option.None => try load_directory_sources(heap, selection, request, discover, module, path, virtual_module, state, pool),
     }
-    if vectors.len::<Source>(&(*state).files) == first_file && length(get(&*pool, request.name)) != 0 {
+    if (*state).diag_count == 0 && vectors.len::<Source>(&(*state).files) == first_file && length(get(&*pool, request.name)) != 0 {
         return Result.Err(Error.MissingModule);
     }
     const after_files = vectors.len::<Source>(&(*state).files);
@@ -554,6 +576,7 @@ fn load_module(
     if request.law && !has_law(&*state, first_file, after_files) {
         return Result.Err(Error.LawSource);
     }
+    try flush_diagnostics(state);
     try load_imports(graph, heap, selection, request, module, first_file, after_files, state, pool);
     (*vectors.get_mut::<Module>(&mut (*state).modules, module)).active = false;
     return Result.Ok(module);

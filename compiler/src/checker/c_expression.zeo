@@ -415,12 +415,12 @@ fn c_expression(
             const closure_ty = (try c_node(input, tree, state, closure_node)).ty;
             const handle_ty = node.ty;
             const result = try c_zero(w, input, tree, state, handle_ty);
-            try w.ids("{ zeo_spawn_@_zt@_zt@_ctx *zeo_ctx = ", fn_decl, closure_ty, handle_ty, 0);
-            try w.ids("(zeo_spawn_@_zt@_zt@_ctx *)malloc(sizeof(", fn_decl, closure_ty, handle_ty, 0);
-            try w.ids("zeo_spawn_@_zt@_zt@_ctx)); ", fn_decl, closure_ty, handle_ty, 0);
+            try w.ids("{ zeo_spawn_@_zeo_type_@_zeo_type_@_ctx *zeo_ctx = ", fn_decl, closure_ty, handle_ty, 0);
+            try w.ids("(zeo_spawn_@_zeo_type_@_zeo_type_@_ctx *)malloc(sizeof(", fn_decl, closure_ty, handle_ty, 0);
+            try w.ids("zeo_spawn_@_zeo_type_@_zeo_type_@_ctx)); ", fn_decl, closure_ty, handle_ty, 0);
             try w.ids("if (zeo_ctx == NULL) zeo_sync_abort(); zeo_ctx->env = zv@; ", env_tmp, 0, 0, 0);
             try w.ids("zv@.slot = &zeo_ctx->slot; zv@.ctx = zeo_ctx; ", result, result, 0, 0);
-            try w.ids("zv@.handle = zeo_thread_spawn(zeo_spawn_@_zt@_zt@_fn, (uint8_t *)zeo_ctx); }\n", result, fn_decl, closure_ty, handle_ty);
+            try w.ids("zv@.handle = zeo_thread_spawn(zeo_spawn_@_zeo_type_@_zeo_type_@_fn, (uint8_t *)zeo_ctx); }\n", result, fn_decl, closure_ty, handle_ty);
             return Result.Ok(CExpression.Value(result));
         },
         CheckedOperation.AwaitSuspend => {

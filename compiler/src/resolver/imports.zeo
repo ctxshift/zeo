@@ -77,7 +77,41 @@ fn collect_import(
     for prior in 0..vectors.len::<Import>(&(*state).imports) {
         const entry = *vectors.get::<Import>(&(*state).imports, prior);
         if entry.file == collect.file && same(get(&*pool, entry.alias), alias) {
-            return Result.Err(Error.ImportAlias);
+            match (*state).diagnostics {
+                Option.Some(format) => {
+                    const src = *vectors.get::<Source>(&(*state).files, collect.file);
+                    const file_path = match src.physical_path {
+                        Option.Some(id) => get(&*pool, id),
+                        Option.None => get(&*pool, src.logical_path),
+                    };
+                    const view = source.from_text(source.SourceId.new(file_path), get(&(*state).texts, src.text));
+                    const loc = match source.span(view, first.span.start, first.span.end) {
+                        Result.Ok(v) => source.location(v),
+                        Result.Err(_) => return Result.Err(Error.ImportAlias),
+                    };
+                    try diagnostic.check_report(
+                        heap,
+                        view,
+                        diagnostic.CheckError {
+                            location: loc,
+                            code: "E0202",
+                            message: Error.message(Error.ImportAlias),
+                            secondary: Option.None(),
+                            note: "",
+                            limit_reached: false,
+                            suggestion: diagnostic.Suggestion.None,
+                            replacement: "",
+                            hint: "",
+                        },
+                        format,
+                        &mut (*state).diag_batch,
+                        (*state).diag_count,
+                    ).map_err(render_error);
+                    (*state).diag_count = (*state).diag_count + 1;
+                    return Result.Ok();
+                },
+                Option.None => return Result.Err(Error.ImportAlias),
+            }
         }
     }
     const entry = Import {
@@ -244,6 +278,8 @@ fn load_imports(
                 Result.Err(problem) => {
                     if problem == Error.MissingModule {
                         return Result.Err(missing_module_diagnostic(heap, &*state, &*pool, entry));
+                    } else if problem == Error.ModuleCycle {
+                        return Result.Err(module_cycle_diagnostic(heap, &*state, &*pool, entry));
                     } else {}
                     return Result.Err(problem);
                 },
@@ -278,6 +314,8 @@ fn load_imports(
                         Result.Err(problem) => {
                             if problem == Error.MissingModule {
                                 return Result.Err(missing_module_diagnostic(heap, &*state, &*pool, entry));
+                            } else if problem == Error.ModuleCycle {
+                                return Result.Err(module_cycle_diagnostic(heap, &*state, &*pool, entry));
                             } else {}
                             return Result.Err(problem);
                         },
@@ -596,21 +634,60 @@ fn bind_references(
                             Option.Some(value) => value,
                             Option.None => return Result.Err(Error.PrivateAccess),
                         };
+                        const caller = *vectors.get::<Source>(&(*state).files, reference.file);
+                        const caller_path = match caller.physical_path {
+                            Option.Some(id) => get(pool, id),
+                            Option.None => get(pool, caller.logical_path),
+                        };
+                        const caller_view = source.from_text(source.SourceId.new(caller_path), get(&(*state).texts, caller.text));
+                        const primary = match source.span(caller_view, reference.span.start, reference.span.end) {
+                            Result.Ok(v) => source.location(v),
+                            Result.Err(_) => {
+                                diagnostic.report(heap, diagnostic.on_path(caller_path, Error.message(Error.PrivateAccess)), format);
+                                return Result.Err(Error.Reported);
+                            },
+                        };
                         const origin = *vectors.get::<Source>(&(*state).files, declaration.file);
-                        const path = match origin.physical_path {
+                        const origin_path = match origin.physical_path {
                             Option.Some(id) => get(pool, id),
                             Option.None => get(pool, origin.logical_path),
                         };
-                        diagnostic.report(heap, diagnostic.on_path(path, Error.message(Error.PrivateAccess)), format);
+                        const origin_text = get(&(*state).texts, origin.text);
+                        const origin_view = source.from_text(source.SourceId.new(origin_path), origin_text);
+                        const secondary = match source.span(origin_view, declaration.span.start, declaration.span.end) {
+                            Result.Ok(v) => Option.Some(diagnostic.Related { text: origin_text, location: source.location(v), label: "declared here" }),
+                            Result.Err(_) => Option.None(),
+                        };
+                        var batch = try strings.heap(heap, 0).map_err(storage);
+                        defer strings.release(move batch);
+                        try diagnostic.check_report(
+                            heap,
+                            caller_view,
+                            diagnostic.CheckError {
+                                location: primary,
+                                code: "E0203",
+                                message: Error.message(Error.PrivateAccess),
+                                secondary,
+                                note: "",
+                                limit_reached: false,
+                                suggestion: diagnostic.Suggestion.None,
+                                replacement: "",
+                                hint: "",
+                            },
+                            format,
+                            &mut batch,
+                            0,
+                        ).map_err(render_error);
+                        try diagnostic.finish_check_report(format, &mut batch).map_err(render_error);
                         return Result.Err(Error.Reported);
                     }
                     try append::<Binding>(&mut (*state).bindings, Binding { reference, declaration, visible: false });
                 },
                 Error.MissingDeclaration => if !allow_missing {
-                    return Result.Err(missing_reference(heap, &*state, pool, reference, problem));
+                    return Result.Err(missing_reference(heap, &*state, pool, reference, selected, best, problem));
                 } else {},
                 Error.MissingSpecialization => if !allow_missing {
-                    return Result.Err(missing_reference(heap, &*state, pool, reference, problem));
+                    return Result.Err(missing_reference(heap, &*state, pool, reference, selected, best, problem));
                 } else {},
                 _ => return Result.Err(problem),
             },
@@ -664,11 +741,143 @@ fn missing_module_diagnostic(
     return Error.Reported;
 }
 
+fn module_cycle_diagnostic(
+    heap: &HeapAllocator,
+    state: &Modules,
+    pool: &TextPool,
+    entry: Import,
+) -> Error {
+    const format = match (*state).diagnostics {
+        Option.Some(value) => value,
+        Option.None => return Error.ModuleCycle,
+    };
+    const file = *vectors.get::<Source>(&(*state).files, entry.file);
+    const path = match file.physical_path {
+        Option.Some(id) => get(pool, id),
+        Option.None => get(pool, file.logical_path),
+    };
+    const view = source.from_text(source.SourceId.new(path), get(&(*state).texts, file.text));
+    const span = match source.span(view, entry.span.start, entry.span.end) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return Error.ModuleCycle,
+    };
+    diagnostic.report(heap, diagnostic.at_span(span, "E0204", Error.message(Error.ModuleCycle)), format);
+    return Error.Reported;
+}
+
+fn resolver_edit_distance(a: Text, b: Text) -> usize {
+    const ab = core.text.bytes(a);
+    const bb = core.text.bytes(b);
+    const n = core.mem.len(ab);
+    const m = core.mem.len(bb);
+    if n > 64 || m > 64 {
+        return 3;
+    } else {}
+    if n > m + 2 || m > n + 2 {
+        return 3;
+    } else {}
+    var prev: [usize; 65] = [0; 65];
+    var curr: [usize; 65] = [0; 65];
+    for j in 0..m + 1 {
+        prev[j] = j;
+    }
+    for i in 1..n + 1 {
+        curr[0] = i;
+        var row_min = i;
+        for j in 1..m + 1 {
+            const cost: usize = if ab[i - 1] == bb[j - 1] { 0 } else { 1 };
+            var best = prev[j - 1] + cost;
+            if prev[j] + 1 < best {
+                best = prev[j] + 1;
+            } else {}
+            if curr[j - 1] + 1 < best {
+                best = curr[j - 1] + 1;
+            } else {}
+            curr[j] = best;
+            if best < row_min {
+                row_min = best;
+            } else {}
+        }
+        if row_min > 2 {
+            return 3;
+        } else {}
+        for j in 0..m + 1 {
+            prev[j] = curr[j];
+        }
+    }
+    return prev[m];
+}
+
+fn resolver_call_suggestion(
+    state: &Modules,
+    pool: &TextPool,
+    caller_module: usize,
+    requested: Text,
+    selected: Option<Import>,
+    best_alias: usize,
+    out: &mut strings.StringBuilder,
+) -> void {
+    const entry = match selected {
+        Option.Some(v) => v,
+        Option.None => return,
+    };
+    const target_mod = match entry.destination {
+        Destination.Module(m) => m,
+        _ => return,
+    };
+    if best_alias + 1 >= length(requested) {
+        return;
+    } else {}
+    const suffix = fragment(requested, best_alias + 1, length(requested) - best_alias - 1);
+    const dlen = vectors.len::<Declaration>(&(*state).declarations);
+    var chosen: usize = dlen;
+    var best_dist: usize = 3;
+    var tie = false;
+    var di: usize = 0;
+    while di < dlen {
+        const idx = di;
+        const decl = *vectors.get::<Declaration>(&(*state).declarations, idx);
+        di += 1;
+        if decl.kind != parser.Kind.Function {
+            continue;
+        } else {}
+        const dfile = *vectors.get::<Source>(&(*state).files, decl.file);
+        if dfile.module != target_mod {
+            continue;
+        } else {}
+        const visible = decl.visibility == Visibility.Public || (decl.visibility == Visibility.Module && caller_module == target_mod);
+        if !visible {
+            continue;
+        } else {}
+        const dname = get(pool, decl.name);
+        const dist = resolver_edit_distance(suffix, dname);
+        if dist < best_dist {
+            best_dist = dist;
+            chosen = idx;
+            tie = false;
+        } else if dist == best_dist && dist <= 2 && chosen < dlen {
+            const prev = *vectors.get::<Declaration>(&(*state).declarations, chosen);
+            if !same(dname, get(pool, prev.name)) {
+                tie = true;
+            } else {}
+        } else {}
+    }
+    if !tie && chosen < dlen {
+        const alias = get(pool, entry.alias);
+        const decl = *vectors.get::<Declaration>(&(*state).declarations, chosen);
+        _ = strings.append(out, alias);
+        _ = strings.append(out, ".");
+        _ = strings.append(out, get(pool, decl.name));
+    } else {}
+}
+
 fn missing_reference(
     heap: &HeapAllocator,
     state: &Modules,
     pool: &TextPool,
     reference: Reference,
+    selected: Option<Import>,
+    best_alias: usize,
     problem: Error,
 ) -> Error {
     const format = match (*state).diagnostics {
@@ -692,6 +901,7 @@ fn missing_reference(
     };
     if problem == Error.MissingDeclaration &&
         (reference.kind == ReferenceKind.Call || reference.kind == ReferenceKind.SpecializedCall) {
+        const requested = get(pool, reference.path);
         var message = match strings.heap(heap, 0) {
             Result.Ok(value) => move value,
             Result.Err(_) => return problem,
@@ -701,7 +911,7 @@ fn missing_reference(
             Result.Ok => {},
             Result.Err(_) => return problem,
         }
-        match strings.append(&mut message, get(pool, reference.path)) {
+        match strings.append(&mut message, requested) {
             Result.Ok => {},
             Result.Err(_) => return problem,
         }
@@ -713,7 +923,67 @@ fn missing_reference(
             Result.Ok(value) => value,
             Result.Err(_) => return problem,
         };
-        diagnostic.report(heap, diagnostic.at_span(span, code, text), format);
+        var replacement_buf = match strings.heap(heap, 0) {
+            Result.Ok(value) => move value,
+            Result.Err(_) => return problem,
+        };
+        defer strings.release(move replacement_buf);
+        var hint_buf = match strings.heap(heap, 0) {
+            Result.Ok(value) => move value,
+            Result.Err(_) => return problem,
+        };
+        defer strings.release(move hint_buf);
+        resolver_call_suggestion(&*state, pool, file.module, requested, selected, best_alias, &mut replacement_buf);
+        const replacement = match strings.view(&replacement_buf) {
+            Result.Ok(v) => v,
+            Result.Err(_) => "",
+        };
+        const suggestion = if length(replacement) != 0 {
+            _ = strings.append(&mut hint_buf, "If you meant '");
+            _ = strings.append(&mut hint_buf, replacement);
+            _ = strings.append(&mut hint_buf, "', replace '");
+            _ = strings.append(&mut hint_buf, get(pool, reference.written));
+            _ = strings.append(&mut hint_buf, "' with '");
+            _ = strings.append(&mut hint_buf, replacement);
+            _ = strings.append(&mut hint_buf, "'.");
+            diagnostic.Suggestion.Replace
+        } else {
+            diagnostic.Suggestion.None
+        };
+        const hint = match strings.view(&hint_buf) {
+            Result.Ok(v) => v,
+            Result.Err(_) => "",
+        };
+        var batch = match strings.heap(heap, 0) {
+            Result.Ok(value) => move value,
+            Result.Err(_) => return problem,
+        };
+        defer strings.release(move batch);
+        match diagnostic.check_report(
+            heap,
+            view,
+            diagnostic.CheckError {
+                location: source.location(span),
+                code,
+                message: text,
+                secondary: Option.None(),
+                note: "",
+                limit_reached: false,
+                suggestion,
+                replacement,
+                hint,
+            },
+            format,
+            &mut batch,
+            0,
+        ) {
+            Result.Ok => {},
+            Result.Err(_) => return problem,
+        }
+        match diagnostic.finish_check_report(format, &mut batch) {
+            Result.Ok => {},
+            Result.Err(_) => return problem,
+        }
         return Error.Reported;
     } else {}
     diagnostic.report(heap, diagnostic.at_span(span, code, problem.message()), format);

@@ -575,6 +575,134 @@ fn emit_checked_c(
     try w.put("#endif\n");
     const split = output.layout != CLayout.SingleFile || vectors.len::<HeaderImport>(&(*state).headers.imports) != 0;
     try validate_header_outputs(&mut path, output, &(*state).headers, split, count);
+    if output.layout == CLayout.PublicUnits && vectors.len::<HeaderImport>(&(*state).headers.imports) == 0 && tree.file_count() != 0 {
+        var header_buf = try strings.heap(heap, 0).map_err(storage);
+        defer strings.release(move header_buf);
+        const initial_header = match strings.view(&w.text) {
+            Result.Ok(v) => v,
+            Result.Err(_) => return Result.Err(checked_invariant()),
+        };
+        try strings.append(&mut header_buf, initial_header).map_err(storage);
+        const header_text = match strings.view(&header_buf) {
+            Result.Ok(v) => v,
+            Result.Err(_) => return Result.Err(checked_invariant()),
+        };
+        strings.clear(&mut w.text);
+        const entry_file = if entry != NO_NODE {
+            match tree.file_of_node(entry) {
+                Option.Some(idx) => idx,
+                Option.None => 0,
+            }
+        } else {
+            0
+        };
+        for file_idx in 0..tree.file_count() {
+            try w.put(header_text);
+            if file_idx == entry_file {
+                if !wasm {
+                    try w.put("int zeo_process_argc;\nchar **zeo_process_argv;\n");
+                } else {}
+                try c_statics(&mut w, input, tree, state, true);
+                if output.tests && length(output.test_name) != 0 {
+                    try c_single_test_entry(&mut w, input, tree, state);
+                } else if output.wasm == WasmOutput.Command {
+                    try c_wasm_entry(&mut w, input, tree, state, entry);
+                } else if !wasm && output.artifact == CArtifact.Executable && entry != NO_NODE {
+                    try w.put("#line 1 \"<zeo-generated>\"\n");
+                    if uses_host_os {
+                        try w.put("int main(int argc, char **argv) { zeo_process_argc = argc; zeo_process_argv = argv; ");
+                    } else {
+                        try w.put("int main(void) { ");
+                    }
+                    if w.strict_float {
+                        try w.put("zeo_float_environment(); ");
+                    } else {}
+                    const item = try c_find_function(input, tree, state, entry, END);
+                    if item.result != VOID {
+                        try w.put("return (int)");
+                    } else {}
+                    try c_symbol(&mut w, input, tree, state, item);
+                    try w.put("(); }\n");
+                } else {}
+            } else {}
+            for i in 0..count {
+                const item = try c_function(input, tree, state, i);
+                const body = match item.body {
+                    CheckedBody.Zeo(node) => node,
+                    CheckedBody.CExport(node) => node,
+                    CheckedBody.CImport => NO_NODE,
+                };
+                if body == NO_NODE {
+                    continue;
+                } else {}
+                const item_file = match tree.file_of_node(item.declaration) {
+                    Option.Some(idx) => idx,
+                    Option.None => 0,
+                };
+                if item_file != file_idx {
+                    continue;
+                } else {}
+                w.next = 0;
+                const named_test = node_kind(input.text(), tree, item.declaration) == parser.Kind.Test;
+                w.test_sites = output.tests && named_test;
+                try c_function_location(&mut w, input, tree, item);
+                if item.async_task_ty != END {
+                    try c_signature(CSignature.Definition, &mut w, input, tree, state, item);
+                    try w.put(" {\nreturn (");
+                    try c_type(&mut w, input, tree, state, item.async_task_ty);
+                    try w.put("){");
+                    var param = c_optional(item.parameters.first);
+                    if param == NO_NODE {
+                        try w.put("0");
+                    } else {}
+                    var pi: usize = 0;
+                    while param != NO_NODE {
+                        if pi != 0 { try w.put(", "); } else {}
+                        const pnode = try c_node(input, tree, state, param);
+                        const pid = match pnode.operation {
+                            CheckedOperation.Parameter(id) => id,
+                            _ => return Result.Err(checked_invariant()),
+                        };
+                        try w.ids("zl@", pid, 0, 0, 0);
+                        pi += 1;
+                        param = c_next(input, tree, state, param);
+                    }
+                    try w.put("};\n}\n#line 1 \"<zeo-generated>\"\nbool ");
+                    try c_symbol(&mut w, input, tree, state, item);
+                    try w.put("_poll(");
+                    try c_symbol(&mut w, input, tree, state, item);
+                    try w.put("_frame *zeo_frame) {\nswitch (zeo_frame->pc) { case 0: break; ");
+                    try c_async_dispatch_cases(&mut w, input, tree, state, body);
+                    try w.put("default: return true; }\n");
+                    w.current_params = item.parameters;
+                    w.in_async = true;
+                    _ = try c_statement(&mut w, input, tree, state, body, Option.None());
+                    w.in_async = false;
+                    if item.result == VOID {
+                        try w.put("zeo_frame->pc = UINT_MAX; return true;\n");
+                    } else {}
+                    try w.put("}\n");
+                } else {
+                    try c_signature(CSignature.Definition, &mut w, input, tree, state, item);
+                    try w.put(" {\n");
+                    match item.body {
+                        CheckedBody.CExport(_) => try c_float_environment(&mut w),
+                        _ => {},
+                    }
+                    w.current_params = item.parameters;
+                    _ = try c_statement(&mut w, input, tree, state, body, Option.None());
+                    if named_test {
+                        try w.put("return (");
+                        try c_type(&mut w, input, tree, state, item.result);
+                        try w.put("){0};\n");
+                    } else {}
+                    try w.put("}\n");
+                }
+            }
+            try c_save_unit(&mut w, &mut path, output.directory, "zeo_file_", Option.Some(file_idx));
+        }
+        return Result.Ok();
+    } else {}
     if split {
         try c_save_unit(&mut w, &mut path, output.directory, "zeo_program.h", Option.None());
         try w.put("#include \"zeo_program.h\"\n");
@@ -1168,11 +1296,11 @@ fn c_spawn_adapters(
                     Shape.Closure(_, captures, _, result_ty) => (captures, result_ty),
                     _ => return Result.Err(checked_invariant()),
                 };
-                try w.ids("typedef struct { zt@ env; zt@_slot slot; } zeo_spawn_@", closure_ty, handle_ty, fn_decl, 0);
-                try w.ids("_zt@_zt@_ctx;\n", closure_ty, handle_ty, 0, 0);
-                try w.ids("static int32_t zeo_spawn_@_zt@_zt@_fn(uint8_t *zeo_raw) {\n", fn_decl, closure_ty, handle_ty, 0);
-                try w.ids("zeo_spawn_@_zt@_zt@_ctx *zeo_ctx = ", fn_decl, closure_ty, handle_ty, 0);
-                try w.ids("(zeo_spawn_@_zt@_zt@_ctx *)zeo_raw;\n", fn_decl, closure_ty, handle_ty, 0);
+                try w.ids("typedef struct { zeo_type_@ env; zeo_type_@_slot slot; } zeo_spawn_@", closure_ty, handle_ty, fn_decl, 0);
+                try w.ids("_zeo_type_@_zeo_type_@_ctx;\n", closure_ty, handle_ty, 0, 0);
+                try w.ids("static int32_t zeo_spawn_@_zeo_type_@_zeo_type_@_fn(uint8_t *zeo_raw) {\n", fn_decl, closure_ty, handle_ty, 0);
+                try w.ids("zeo_spawn_@_zeo_type_@_zeo_type_@_ctx *zeo_ctx = ", fn_decl, closure_ty, handle_ty, 0);
+                try w.ids("(zeo_spawn_@_zeo_type_@_zeo_type_@_ctx *)zeo_raw;\n", fn_decl, closure_ty, handle_ty, 0);
                 if info.1 != VOID {
                     try w.put("zeo_ctx->slot.value = ");
                 } else {}

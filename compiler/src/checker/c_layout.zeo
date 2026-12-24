@@ -66,12 +66,12 @@ fn c_type(
         Shape.RawPtr(_) => return w.ids("zeo_type_@", ty, 0, 0, 0),
         Shape.View(_, _, _) => return w.ids("zeo_type_@", ty, 0, 0, 0),
         Shape.OwnedView(_) => return w.ids("zeo_type_@", ty, 0, 0, 0),
-        Shape.Function(_, _) => return w.ids("zt@", ty, 0, 0, 0),
+        Shape.Function(_, _) => return w.ids("zeo_type_@", ty, 0, 0, 0),
         Shape.Closure(_, _, _, _) => {
         },
         Shape.Cancel(kind) => return match kind {
             CancelKind.Cancelled => w.put("zdev_error"),
-            _ => w.ids("zt@", ty, 0, 0, 0),
+            _ => w.ids("zeo_type_@", ty, 0, 0, 0),
         },
         Shape.Task(_, _, _, _, _) => {
         },
@@ -82,7 +82,7 @@ fn c_type(
         Shape.Order => return w.put("zdev_error"),
         Shape.NetError => return w.put("zdev_error"),
         Shape.Interior(kind) => return match kind {
-            InteriorKind.CellI32 => w.ids("zt@", ty, 0, 0, 0),
+            InteriorKind.CellI32 => w.ids("zeo_type_@", ty, 0, 0, 0),
             _ => w.put(kind.c_type()),
         },
         Shape.SendRawPtr => return w.put("uint8_t *"),
@@ -91,7 +91,7 @@ fn c_type(
             SyncKind.RwLock => w.put("zeo_rwlock"),
             SyncKind.Condvar => w.put("zeo_condvar"),
             SyncKind.Thread => w.put("zeo_thread_handle"),
-            _ => w.ids("zt@", ty, 0, 0, 0),
+            _ => w.ids("zeo_type_@", ty, 0, 0, 0),
         },
         Shape.Net(kind) => return w.put(match kind {
             NetKind.TcpListener => "zeo_tcp_listener",
@@ -105,19 +105,19 @@ fn c_type(
             MemoryOwner.UninitBuffer => w.put("zeo_buffer"),
             MemoryOwner.OwnedString => w.put("zeo_buffer"),
             MemoryOwner.CString => w.put("zeo_buffer"),
-            MemoryOwner.SmallCString(_) => w.ids("zt@", ty, 0, 0, 0),
+            MemoryOwner.SmallCString(_) => w.ids("zeo_type_@", ty, 0, 0, 0),
             MemoryOwner.Arena => w.put("zeo_arena"),
             MemoryOwner.Region => w.put("zeo_region"),
             MemoryOwner.File => w.put("zeo_file"),
             MemoryOwner.MappedFile => w.put("zeo_mapped_file"),
             MemoryOwner.DynLib => w.put("zeo_dynlib"),
             MemoryOwner.ExecBuffer => w.put("zeo_exec_buffer"),
-            MemoryOwner.VectorStorage(_) => w.ids("zt@", ty, 0, 0, 0),
-            MemoryOwner.OwnerStorage(_) => w.ids("zt@", ty, 0, 0, 0),
-            MemoryOwner.OwnerArena(_) => w.ids("zt@", ty, 0, 0, 0),
-            MemoryOwner.OwnerRegion(_) => w.ids("zt@", ty, 0, 0, 0),
-            MemoryOwner.VacantSlot(_) => w.ids("zt@", ty, 0, 0, 0),
-            MemoryOwner.RegionOwner(_) => w.ids("zt@", ty, 0, 0, 0),
+            MemoryOwner.VectorStorage(_) => w.ids("zeo_type_@", ty, 0, 0, 0),
+            MemoryOwner.OwnerStorage(_) => w.ids("zeo_type_@", ty, 0, 0, 0),
+            MemoryOwner.OwnerArena(_) => w.ids("zeo_type_@", ty, 0, 0, 0),
+            MemoryOwner.OwnerRegion(_) => w.ids("zeo_type_@", ty, 0, 0, 0),
+            MemoryOwner.VacantSlot(_) => w.ids("zeo_type_@", ty, 0, 0, 0),
+            MemoryOwner.RegionOwner(_) => w.ids("zeo_type_@", ty, 0, 0, 0),
             MemoryOwner.HashMap(_, _) => w.put("zdev_map"),
         },
         Shape.Array(_, _) => {
@@ -132,7 +132,7 @@ fn c_type(
         },
         _ => return Result.Err(checked_invariant()),
     }
-    return w.ids("zt@", ty, 0, 0, 0);
+    return w.ids("zeo_type_@", ty, 0, 0, 0);
 }
 
 fn c_layout(
@@ -302,7 +302,7 @@ fn c_forward(
         },
         Shape.Cancel(kind) => return match kind {
             CancelKind.Cancelled => Result.Ok(),
-            _ => w.ids("typedef struct zt@ zt@;\n", ty, ty, 0, 0),
+            _ => w.ids("typedef struct zeo_type_@ zeo_type_@;\n", ty, ty, 0, 0),
         },
         Shape.Task(kind, _, _, params, res) => {
             var list = params;
@@ -317,9 +317,9 @@ fn c_forward(
             }
             try c_forward(w, input, tree, state, res, &mut *emitted);
             return if kind == TaskKind.Storage {
-                w.ids("typedef union zt@ zt@;\n", ty, ty, 0, 0)
+                w.ids("typedef union zeo_type_@ zeo_type_@;\n", ty, ty, 0, 0)
             } else {
-                w.ids("typedef struct zt@ zt@;\n", ty, ty, 0, 0)
+                w.ids("typedef struct zeo_type_@ zeo_type_@;\n", ty, ty, 0, 0)
             };
         },
         Shape.Pair(first, rest) => {
@@ -354,29 +354,29 @@ fn c_forward(
         Shape.MemoryOwner(kind) => match kind {
             MemoryOwner.OwnerStorage(inner) => {
                 try c_forward_slot(w, input, tree, state, inner, emitted);
-                return w.ids("typedef zt_slot_@ zt@;\n", inner, ty, 0, 0);
+                return w.ids("typedef zt_slot_@ zeo_type_@;\n", inner, ty, 0, 0);
             },
             MemoryOwner.OwnerArena(inner) => {
                 try c_forward_slot(w, input, tree, state, inner, emitted);
-                return w.ids("typedef struct zt@ zt@;\n", ty, ty, 0, 0);
+                return w.ids("typedef struct zeo_type_@ zeo_type_@;\n", ty, ty, 0, 0);
             },
             MemoryOwner.OwnerRegion(inner) => {
                 try c_forward_slot(w, input, tree, state, inner, emitted);
-                return w.ids("typedef struct zt@ zt@;\n", ty, ty, 0, 0);
+                return w.ids("typedef struct zeo_type_@ zeo_type_@;\n", ty, ty, 0, 0);
             },
             MemoryOwner.VacantSlot(inner) => {
                 try c_forward_slot(w, input, tree, state, inner, emitted);
-                return w.ids("typedef struct zt@ zt@;\n", ty, ty, 0, 0);
+                return w.ids("typedef struct zeo_type_@ zeo_type_@;\n", ty, ty, 0, 0);
             },
             MemoryOwner.RegionOwner(inner) => {
                 try c_forward_slot(w, input, tree, state, inner, emitted);
-                return w.ids("typedef struct zt@ zt@;\n", ty, ty, 0, 0);
+                return w.ids("typedef struct zeo_type_@ zeo_type_@;\n", ty, ty, 0, 0);
             },
             MemoryOwner.VectorStorage(inner) => {
                 try c_forward_slot(w, input, tree, state, inner, emitted);
-                return w.ids("typedef struct zt@ zt@;\n", ty, ty, 0, 0);
+                return w.ids("typedef struct zeo_type_@ zeo_type_@;\n", ty, ty, 0, 0);
             },
-            MemoryOwner.SmallCString(_) => return w.ids("typedef struct zt@ zt@;\n", ty, ty, 0, 0),
+            MemoryOwner.SmallCString(_) => return w.ids("typedef struct zeo_type_@ zeo_type_@;\n", ty, ty, 0, 0),
             _ => return Result.Ok(),
         },
         Shape.Array(inner, _) => try c_forward(w, input, tree, state, inner, &mut *emitted),
@@ -428,7 +428,7 @@ fn c_forward(
         },
         _ => return Result.Ok(),
     }
-    return w.ids("typedef struct zt@ zt@;\n", ty, ty, 0, 0);
+    return w.ids("typedef struct zeo_type_@ zeo_type_@;\n", ty, ty, 0, 0);
 }
 
 fn c_define_dependency(
@@ -920,7 +920,7 @@ fn c_define_type(
         },
         Shape.Closure(_, captures, _, _) => {
             if captures == END {
-                return w.ids("struct zt@ { unsigned char empty; };\n", ty, 0, 0, 0);
+                return w.ids("struct zeo_type_@ { unsigned char empty; };\n", ty, 0, 0, 0);
             } else {}
             var list = captures;
             while list != END {
@@ -932,7 +932,7 @@ fn c_define_type(
                     _ => return Result.Err(checked_invariant()),
                 }
             }
-            try w.ids("struct zt@ {\n", ty, 0, 0, 0);
+            try w.ids("struct zeo_type_@ {\n", ty, 0, 0, 0);
             list = captures;
             var idx: usize = 0;
             while list != END {
@@ -949,14 +949,14 @@ fn c_define_type(
             return w.put("};\n");
         },
         Shape.Cancel(kind) => return match kind {
-            CancelKind.Source => w.ids("struct zt@ { bool requested; };\n", ty, 0, 0, 0),
-            CancelKind.Token => w.ids("struct zt@ { bool *requested; bool shielded; };\n", ty, 0, 0, 0),
+            CancelKind.Source => w.ids("struct zeo_type_@ { bool requested; };\n", ty, 0, 0, 0),
+            CancelKind.Token => w.ids("struct zeo_type_@ { bool *requested; bool shielded; };\n", ty, 0, 0, 0),
             CancelKind.Cancelled => Result.Ok(),
         },
         Shape.Task(kind, fn_decl, fn_args, params, _) => {
             if kind == TaskKind.Value {
                 if params == END {
-                    return w.ids("struct zt@ { unsigned char empty; };\n", ty, 0, 0, 0);
+                    return w.ids("struct zeo_type_@ { unsigned char empty; };\n", ty, 0, 0, 0);
                 }
                 var list = params;
                 while list != END {
@@ -968,7 +968,7 @@ fn c_define_type(
                         _ => return Result.Err(checked_invariant()),
                     }
                 }
-                try w.ids("struct zt@ {\n", ty, 0, 0, 0);
+                try w.ids("struct zeo_type_@ {\n", ty, 0, 0, 0);
                 list = params;
                 var idx: usize = 0;
                 while list != END {
@@ -988,19 +988,19 @@ fn c_define_type(
             try c_define_frame(w, input, tree, state, fn_idx, emitted, emitted_frames);
             const item = try c_function(input, tree, state, fn_idx);
             if kind == TaskKind.Storage {
-                try w.ids("union zt@ { unsigned char vacant; ", ty, 0, 0, 0);
+                try w.ids("union zeo_type_@ { unsigned char vacant; ", ty, 0, 0, 0);
                 try c_symbol(w, input, tree, state, item);
                 return w.put("_frame live; };\n");
             } else if kind == TaskKind.Running {
-                try w.ids("struct zt@ { ", ty, 0, 0, 0);
+                try w.ids("struct zeo_type_@ { ", ty, 0, 0, 0);
                 try c_symbol(w, input, tree, state, item);
                 return w.put("_frame *frame; };\n");
             } else if kind == TaskKind.CpuStorage {
-                try w.ids("struct zt@ { ", ty, 0, 0, 0);
+                try w.ids("struct zeo_type_@ { ", ty, 0, 0, 0);
                 try c_symbol(w, input, tree, state, item);
                 return w.put("_frame live; zeo_worker worker; };\n");
             } else {
-                try w.ids("struct zt@ { ", ty, 0, 0, 0);
+                try w.ids("struct zeo_type_@ { ", ty, 0, 0, 0);
                 try c_symbol(w, input, tree, state, item);
                 return w.put("_frame *frame; zeo_worker *worker; };\n");
             }
@@ -1011,22 +1011,22 @@ fn c_define_type(
         },
         Shape.Array(element, count) => {
             if count == 0 {
-                return w.ids("struct zt@ { unsigned char empty; };\n", ty, 0, 0, 0);
+                return w.ids("struct zeo_type_@ { unsigned char empty; };\n", ty, 0, 0, 0);
             }
             try c_define_dependency(w, input, tree, state, element, emitted, emitted_frames);
-            try w.ids("struct zt@ { ", ty, 0, 0, 0);
+            try w.ids("struct zeo_type_@ { ", ty, 0, 0, 0);
             try c_type(w, input, tree, state, element);
             return w.ids(" items[@]; };\n", count, 0, 0, 0);
         },
         Shape.Tuple(items) => {
             try c_tuple_layout(w, input, tree, state, items, emitted, emitted_frames, false);
-            try w.ids("struct zt@ {\n", ty, 0, 0, 0);
+            try w.ids("struct zeo_type_@ {\n", ty, 0, 0, 0);
             try c_tuple_layout(w, input, tree, state, items, emitted, emitted_frames, true);
             return w.put("};\n");
         },
         Shape.Optional(inner) => return c_sum_layout(w, input, tree, state, ty, VOID, inner, emitted, emitted_frames),
         Shape.Interior(kind) => return match kind {
-            InteriorKind.CellI32 => w.ids("struct zt@ { int32_t value; };\n", ty, 0, 0, 0),
+            InteriorKind.CellI32 => w.ids("struct zeo_type_@ { int32_t value; };\n", ty, 0, 0, 0),
             _ => Result.Ok(),
         },
         Shape.Sync(kind) => return c_sync_layout(w, input, tree, state, ty, kind, emitted, emitted_frames),
@@ -1063,26 +1063,26 @@ fn c_define_type(
             MemoryOwner.OwnerStorage(inner) => return c_define_slot(w, input, tree, state, inner, emitted, emitted_frames),
             MemoryOwner.OwnerArena(inner) => {
                 try c_define_slot(w, input, tree, state, inner, emitted, emitted_frames);
-                return w.ids("struct zt@ { zt_slot_@ *data; uintptr_t capacity; };\n", ty, inner, 0, 0);
+                return w.ids("struct zeo_type_@ { zt_slot_@ *data; uintptr_t capacity; };\n", ty, inner, 0, 0);
             },
             MemoryOwner.OwnerRegion(inner) => {
                 try c_define_slot(w, input, tree, state, inner, emitted, emitted_frames);
-                return w.ids("struct zt@ { zt_slot_@ *data; uintptr_t capacity; };\n", ty, inner, 0, 0);
+                return w.ids("struct zeo_type_@ { zt_slot_@ *data; uintptr_t capacity; };\n", ty, inner, 0, 0);
             },
             MemoryOwner.VacantSlot(inner) => {
                 try c_define_slot(w, input, tree, state, inner, emitted, emitted_frames);
-                return w.ids("struct zt@ { zt_slot_@ *slot; };\n", ty, inner, 0, 0);
+                return w.ids("struct zeo_type_@ { zt_slot_@ *slot; };\n", ty, inner, 0, 0);
             },
             MemoryOwner.RegionOwner(inner) => {
                 try c_define_slot(w, input, tree, state, inner, emitted, emitted_frames);
-                return w.ids("struct zt@ { zt_slot_@ *slot; };\n", ty, inner, 0, 0);
+                return w.ids("struct zeo_type_@ { zt_slot_@ *slot; };\n", ty, inner, 0, 0);
             },
             MemoryOwner.VectorStorage(inner) => {
                 try c_define_slot(w, input, tree, state, inner, emitted, emitted_frames);
-                return w.ids("struct zt@ { zt_slot_@ *data; uintptr_t capacity; uintptr_t length; bool heap; };\n", ty, inner, 0, 0);
+                return w.ids("struct zeo_type_@ { zt_slot_@ *data; uintptr_t capacity; uintptr_t length; bool heap; };\n", ty, inner, 0, 0);
             },
             MemoryOwner.SmallCString(capacity) => {
-                return w.ids("struct zt@ { uint8_t *heap; uintptr_t length; uint8_t stack[@]; };\n", ty, capacity, 0, 0);
+                return w.ids("struct zeo_type_@ { uint8_t *heap; uintptr_t length; uint8_t stack[@]; };\n", ty, capacity, 0, 0);
             },
             _ => return Result.Ok(),
         },
@@ -1253,7 +1253,7 @@ fn c_sync_layout(
         SyncKind.Thread => Result.Ok(),
         SyncKind.MutexValue(inner) => {
             try c_define_dependency(w, input, tree, state, inner, emitted, emitted_frames);
-            try w.ids("struct zt@ { zeo_mutex lock; ", ty, 0, 0, 0);
+            try w.ids("struct zeo_type_@ { zeo_mutex lock; ", ty, 0, 0, 0);
             try c_type(w, input, tree, state, inner);
             w.put(" value; };\n")
         },
@@ -1261,13 +1261,13 @@ fn c_sync_layout(
             if c_transparent(input, tree, state, inner) {
                 try c_define_type(w, input, tree, state, inner, emitted, emitted_frames);
             } else {}
-            try w.ids("struct zt@ { zeo_mutex *lock; ", ty, 0, 0, 0);
+            try w.ids("struct zeo_type_@ { zeo_mutex *lock; ", ty, 0, 0, 0);
             try c_type(w, input, tree, state, inner);
             w.put(" *value; };\n")
         },
         SyncKind.RwLockValue(inner) => {
             try c_define_dependency(w, input, tree, state, inner, emitted, emitted_frames);
-            try w.ids("struct zt@ { zeo_rwlock lock; ", ty, 0, 0, 0);
+            try w.ids("struct zeo_type_@ { zeo_rwlock lock; ", ty, 0, 0, 0);
             try c_type(w, input, tree, state, inner);
             w.put(" value; };\n")
         },
@@ -1275,7 +1275,7 @@ fn c_sync_layout(
             if c_transparent(input, tree, state, inner) {
                 try c_define_type(w, input, tree, state, inner, emitted, emitted_frames);
             } else {}
-            try w.ids("struct zt@ { zeo_rwlock *lock; const ", ty, 0, 0, 0);
+            try w.ids("struct zeo_type_@ { zeo_rwlock *lock; const ", ty, 0, 0, 0);
             try c_type(w, input, tree, state, inner);
             w.put(" *value; };\n")
         },
@@ -1283,13 +1283,13 @@ fn c_sync_layout(
             if c_transparent(input, tree, state, inner) {
                 try c_define_type(w, input, tree, state, inner, emitted, emitted_frames);
             } else {}
-            try w.ids("struct zt@ { zeo_rwlock *lock; ", ty, 0, 0, 0);
+            try w.ids("struct zeo_type_@ { zeo_rwlock *lock; ", ty, 0, 0, 0);
             try c_type(w, input, tree, state, inner);
             w.put(" *value; };\n")
         },
         SyncKind.SpinLock(inner) => {
             try c_define_dependency(w, input, tree, state, inner, emitted, emitted_frames);
-            try w.ids("struct zt@ { zeo_atomic_u32 state; ", ty, 0, 0, 0);
+            try w.ids("struct zeo_type_@ { zeo_atomic_u32 state; ", ty, 0, 0, 0);
             try c_type(w, input, tree, state, inner);
             w.put(" value; };\n")
         },
@@ -1297,7 +1297,7 @@ fn c_sync_layout(
             if c_transparent(input, tree, state, inner) {
                 try c_define_type(w, input, tree, state, inner, emitted, emitted_frames);
             } else {}
-            try w.ids("struct zt@ { zeo_atomic_u32 *lock; ", ty, 0, 0, 0);
+            try w.ids("struct zeo_type_@ { zeo_atomic_u32 *lock; ", ty, 0, 0, 0);
             try c_type(w, input, tree, state, inner);
             w.put(" *value; };\n")
         },
@@ -1305,7 +1305,7 @@ fn c_sync_layout(
             try c_define_dependency(w, input, tree, state, inner, emitted, emitted_frames);
             try w.put("typedef struct { zeo_atomic_usize count; ");
             try c_type(w, input, tree, state, inner);
-            try w.ids(" value; } zt@_block;\nstruct zt@ { zt@_block *block; };\n", ty, ty, ty, 0);
+            try w.ids(" value; } zeo_type_@_block;\nstruct zeo_type_@ { zeo_type_@_block *block; };\n", ty, ty, ty, 0);
             Result.Ok()
         },
         SyncKind.JoinHandle(res) => c_thread_slot_layout(w, input, tree, state, ty, res, emitted, emitted_frames),
@@ -1324,14 +1324,14 @@ fn c_thread_slot_layout(
     emitted_frames: &mut Buffer,
 ) -> Result<void, Problem> {
     if res == VOID {
-        try w.ids("typedef struct { unsigned char empty; } zt@_slot;\n", ty, 0, 0, 0);
+        try w.ids("typedef struct { unsigned char empty; } zeo_type_@_slot;\n", ty, 0, 0, 0);
     } else {
         try c_define_dependency(w, input, tree, state, res, emitted, emitted_frames);
         try w.put("typedef struct { ");
         try c_type(w, input, tree, state, res);
-        try w.ids(" value; } zt@_slot;\n", ty, 0, 0, 0);
+        try w.ids(" value; } zeo_type_@_slot;\n", ty, 0, 0, 0);
     }
-    return w.ids("struct zt@ { zeo_thread_handle handle; zt@_slot *slot; void *ctx; };\n", ty, ty, ty, 0);
+    return w.ids("struct zeo_type_@ { zeo_thread_handle handle; zeo_type_@_slot *slot; void *ctx; };\n", ty, ty, ty, 0);
 }
 
 fn c_sum_layout(
@@ -1347,7 +1347,7 @@ fn c_sum_layout(
 ) -> Result<void, Problem> {
     try c_define_dependency(w, input, tree, state, first, emitted, emitted_frames);
     try c_define_dependency(w, input, tree, state, second, emitted, emitted_frames);
-    try w.ids("struct zt@ { uint32_t tag; union { unsigned char empty;\n", ty, 0, 0, 0);
+    try w.ids("struct zeo_type_@ { uint32_t tag; union { unsigned char empty;\n", ty, 0, 0, 0);
     if first != VOID {
         try w.put("struct { ");
         try c_type(w, input, tree, state, first);
@@ -1410,12 +1410,12 @@ fn c_nominal_layout(
         }
         try w.put("typedef ");
         try c_type(w, input, tree, state, field_type);
-        return w.ids(" zt@;\n", ty, 0, 0, 0);
+        return w.ids(" zeo_type_@;\n", ty, 0, 0, 0);
     }
     if packed {
         try w.put("#pragma pack(push, 1)\n");
     }
-    try w.ids("struct zt@ {\n", ty, 0, 0, 0);
+    try w.ids("struct zeo_type_@ {\n", ty, 0, 0, 0);
     if sum {
         try w.put("uint32_t tag; union { unsigned char empty;\n");
     } else if fields == 0 {
@@ -1462,7 +1462,7 @@ fn c_nominal_layout(
     }
     if alignment != 0 && fields != 0 {
         try w.ids(
-            "_Static_assert(_Alignof(zt@) >= @, \"Zeo explicit record alignment mismatch\");\n",
+            "_Static_assert(_Alignof(zeo_type_@) >= @, \"Zeo explicit record alignment mismatch\");\n",
             ty,
             alignment,
             0,

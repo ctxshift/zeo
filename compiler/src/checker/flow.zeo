@@ -527,8 +527,8 @@ fn flow_bind(
             initialized,
             possibly_initialized: initialized,
             moved: false,
-            init_fields: if initialized { flow_all_fields(s, tree, info.ty, &*state) } else { 0 },
-            possibly_init_fields: if initialized { flow_all_fields(s, tree, info.ty, &*state) } else { 0 },
+            init_fields: if initialized { try flow_all_fields(s, tree, info.ty, state) } else { 0 },
+            possibly_init_fields: if initialized { try flow_all_fields(s, tree, info.ty, state) } else { 0 },
             moved_fields: 0,
             live_fields: if initialized && owns {
                 try flow_owner_fields(s, tree, info.ty, state)
@@ -555,7 +555,7 @@ fn flow_result(state: &State, ty: usize) -> bool {
 fn flow_join(
     s: Text,
     tree: &parser.Tree,
-    state: &State,
+    state: &mut State,
     flow: &mut Flow,
     base: usize,
     left: FlowValue,
@@ -583,7 +583,7 @@ fn flow_join(
             const joined = try flow_union(flow, a.loan, b.loan);
             const joined_init = a.init_fields & b.init_fields;
             const joined_moved = a.moved_fields | b.moved_fields;
-            const all = flow_all_fields(s, tree, flow_info(state, (*flow).floor, name, FlowFactKind.Typed).ty, state);
+            const all = try flow_all_fields(s, tree, flow_info(&*state, (*flow).floor, name, FlowFactKind.Typed).ty, state);
             const joined_initialized = (a.initialized && b.initialized) || (all != 0 && (joined_init & all) == all && joined_moved == 0);
             version = try flow_change(
                 flow,
@@ -1284,7 +1284,7 @@ fn flow_assignment(
                 updated.initialized = true;
                 updated.possibly_initialized = true;
                 updated.moved = false;
-                updated.init_fields = flow_all_fields(s, tree, info.ty, &*state);
+                updated.init_fields = try flow_all_fields(s, tree, info.ty, state);
                 updated.possibly_init_fields = updated.init_fields;
                 updated.owner = try derive_payload_owns(s, tree, tree.len() - 1, info.ty, state);
                 updated.moved_fields = 0;
@@ -1315,7 +1315,7 @@ fn flow_assignment(
             if node_kind(s, tree, root) == parser.Kind.Name && node_kind(s, tree, top) == parser.Kind.Member && ungroup(s, tree, first_child(s, tree, top)) == root {
                 const base_info = flow_info(&*state, (*flow).floor, root, FlowFactKind.Typed);
                 const top_info = flow_info(&*state, (*flow).floor, top, FlowFactKind.Typed);
-                const mask = flow_field_mask(s, tree, base_info.ty, top - 1, &*state);
+                const mask = try flow_place_field_mask(s, tree, base_info.ty, place, root, state);
                 if !flow_reference(&*state, base_info.ty) && mask != 0 {
                     return flow_assign_struct_field(s, tree, place, value_node, base_info, top_info.ty, info.ty, mask, top == place, value.loan, assigned.version, cx, flow, state);
                 } else {}
@@ -1350,7 +1350,7 @@ fn flow_assignment(
                     } else {}
                     var updated = cell;
                     updated.pending = true;
-                    updated.pending_fields = flow_all_fields(s, tree, base_info.ty, &*state);
+                    updated.pending_fields = try flow_all_fields(s, tree, base_info.ty, state);
                     return Result.Ok(flow_value(try flow_change(flow, assigned.version, updated)));
                 } else {}
             } else {}
@@ -1394,9 +1394,9 @@ fn flow_assign_struct_field(
         Option.Some(item) => item,
         Option.None => return Result.Err(flow_token(s, tree, place, ProblemKind.Unsupported)),
     };
-    const all = flow_all_fields(s, tree, base_info.ty, &*state);
-    const top_owns = try derive_payload_owns(s, tree, tree.len() - 1, top_ty, state);
-    if !direct && try derive_payload_owns(s, tree, tree.len() - 1, field_ty, state) {
+    const all = try flow_all_fields(s, tree, base_info.ty, state);
+    const field_owns = try derive_payload_owns(s, tree, tree.len() - 1, field_ty, state);
+    if !direct && mask == 0 && field_owns {
         return Result.Err(flow_token(s, tree, place, ProblemKind.Unsupported));
     } else {}
     if !flow_mutable(s, tree, cell.binding) && (cell.initialized || (cell.possibly_init_fields & mask) != 0 || (cx.loop_scope != NO_NODE && !flow_within(tree, cell.scope, cx.loop_scope))) {
@@ -1407,7 +1407,7 @@ fn flow_assign_struct_field(
             RelatedLabel.Immutable,
         ));
     }
-    if direct && top_owns && (cell.live_fields & mask) != 0 {
+    if field_owns && (cell.live_fields & mask) != 0 {
         return Result.Err(related(
             flow_token(s, tree, place, ProblemKind.FlowOverwrite),
             tree,
@@ -1422,8 +1422,7 @@ fn flow_assign_struct_field(
     updated.possibly_initialized = true;
     updated.initialized = cell.initialized || (all != 0 && (updated.init_fields & all) == all && updated.moved_fields == 0);
     const field_pending = try flow_property(s, tree, field_ty, FlowProperty.Pending, 0, state);
-    const single_nested_pending = !direct && field_pending && try flow_pending_leaf_count(s, tree, top_ty, 0, state) == 1;
-    if (direct || single_nested_pending) && field_pending && (cell.pending_fields & mask) != 0 {
+    if field_pending && (cell.pending_fields & mask) != 0 {
         return Result.Err(related(
             flow_token(s, tree, place, ProblemKind.FlowOverwriteResult),
             tree,
@@ -1435,7 +1434,7 @@ fn flow_assign_struct_field(
         updated.pending_fields = updated.pending_fields | mask;
         updated.pending = true;
     } else {}
-    if top_owns {
+    if field_owns {
         updated.live_fields = updated.live_fields | mask;
         updated.owner = true;
         return Result.Ok(flow_value(try flow_change(flow, version, updated)));
@@ -1703,7 +1702,7 @@ fn flow_if(
     if right.stop == FlowStop.Cutoff {
         return Result.Ok(right);
     }
-    return flow_join(s, tree, &*state, flow, checked.version, left, right);
+    return flow_join(s, tree, state, flow, checked.version, left, right);
 }
 
 fn flow_match(
@@ -1786,7 +1785,7 @@ fn flow_match(
             try flow_obligations(s, tree, arm, checked.version, &*flow);
         }
         restore::<Row>(&mut (*flow).bindings, bindings);
-        result = try flow_join(s, tree, &*state, flow, value.version, result, checked);
+        result = try flow_join(s, tree, state, flow, value.version, result, checked);
         arm = next_child(s, tree, node, arm);
     }
     return Result.Ok(result);
@@ -1810,7 +1809,7 @@ fn flow_loop(
         } else {}
         iter += 1;
         pass_result = try flow_loop_pass(s, tree, node, cx, pass_result.head, LoopPass.Recheck, flow, state);
-        exit = try flow_join(s, tree, &*state, flow, version, exit, pass_result.exit);
+        exit = try flow_join(s, tree, state, flow, version, exit, pass_result.exit);
     }
     return Result.Ok(exit);
 }
@@ -1938,9 +1937,9 @@ fn flow_loop_pass(
         };
         const path = match edge {
             FlowLoopEdge.Break(at) => at,
-            FlowLoopEdge.Back(at) => { next = try flow_join(s, tree, &*state, flow, incoming, next, flow_value(at)); at },
+            FlowLoopEdge.Back(at) => { next = try flow_join(s, tree, state, flow, incoming, next, flow_value(at)); at },
         };
-        joined = try flow_join(s, tree, &*state, flow, boundary.version, joined, flow_value(path));
+        joined = try flow_join(s, tree, state, flow, boundary.version, joined, flow_value(path));
     }
     return Result.Ok(LoopResult { entry: incoming, head: next.version, exit: joined });
 }
@@ -3370,7 +3369,7 @@ fn flow_member(
     const holder = try flow_expression(s, tree, first, use_as, cx, version, flow, state);
     const ty = flow_info(&*state, (*flow).floor, first, FlowFactKind.Typed).ty;
     if holder.stop == FlowStop.None && ty != END {
-        const kept = flow_field_mask(s, tree, ty, node - 1, &*state);
+        const kept = try flow_field_mask(s, tree, ty, node - 1, state);
         const pending = try flow_pending_fields(s, tree, ty, state);
         if (pending & ~kept) != 0 {
             return Result.Err(flow_token(s, tree, node, ProblemKind.FlowFieldDiscardResult));
@@ -3613,7 +3612,7 @@ fn flow_binary(
         return flow_join(
             s,
             tree,
-            &*state,
+            state,
             flow,
             left.version,
             flow_value(left.version),

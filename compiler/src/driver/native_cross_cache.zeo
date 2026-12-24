@@ -122,11 +122,28 @@ fn cross_generated(heap: &HeapAllocator, stage: Text, cache: Text) -> Result<voi
     var data = try native_buffer(heap);
     defer core.mem.release(move data);
     const single = try native_join::<comptime 2>(&mut path, [stage, "/program.c"]);
-    if native_exists(single) {
-        try cross_snapshot_unit(heap, stage, temp, "program.c", &mut key, &mut scratch, &mut data);
+    const has_single = native_exists(single);
+    const has_header = if has_single {
+        false
     } else {
+        native_exists(try native_join::<comptime 2>(&mut scratch, [stage, "/zeo_program.h"]))
+    };
+    if has_single {
+        try cross_snapshot_unit(heap, stage, temp, "program.c", &mut key, &mut scratch, &mut data);
+    } else if has_header {
         try cross_snapshot_unit(heap, stage, temp, "zeo_program.h", &mut key, &mut scratch, &mut data);
         try cross_snapshot_unit(heap, stage, temp, "zeo_entry.c", &mut key, &mut scratch, &mut data);
+    } else {
+        var pub_name = try strings.heap(heap, 0).map_err(native_alloc);
+        defer strings.release(move pub_name);
+        var pub_index: usize = 0;
+        while true {
+            const pub_unit = try native_index(&mut pub_name, "zeo_file_", pub_index, ".c");
+            const pub_origin = try native_join::<comptime 3>(&mut scratch, [stage, "/", pub_unit]);
+            if !native_exists(pub_origin) { break; }
+            try cross_snapshot_unit(heap, stage, temp, pub_unit, &mut key, &mut scratch, &mut data);
+            pub_index += 1;
+        }
     }
     var name = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move name);

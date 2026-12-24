@@ -1761,7 +1761,7 @@ fn c_sync_or_interior(
         },
         BootstrapIntrinsic.SyncArc => {
             const result = try c_zero(w, input, tree, state, node.ty);
-            try w.ids("{ zt@_block *zeo_blk = (zt@_block *)malloc(sizeof(zt@_block)); ", node.ty, node.ty, node.ty, 0);
+            try w.ids("{ zeo_type_@_block *zeo_blk = (zeo_type_@_block *)malloc(sizeof(zeo_type_@_block)); ", node.ty, node.ty, node.ty, 0);
             try w.ids("if (zeo_blk == NULL) zeo_sync_abort(); zeo_atomic_usize_store(&zeo_blk->count, 1, 0); zeo_blk->value = zv@; zv@.block = zeo_blk; }\n", a, result, 0, 0);
             Result.Ok(CExpression.Value(result))
         },
@@ -1771,7 +1771,7 @@ fn c_sync_or_interior(
                 _ => return Result.Err(checked_invariant()),
             };
             const result = try c_zero(w, input, tree, state, node.ty);
-            try w.ids("{ zt@_block *zeo_blk = (zt@_block *)malloc(sizeof(zt@_block)); ", arc_ty, arc_ty, arc_ty, 0);
+            try w.ids("{ zeo_type_@_block *zeo_blk = (zeo_type_@_block *)malloc(sizeof(zeo_type_@_block)); ", arc_ty, arc_ty, arc_ty, 0);
             try w.ids("if (zeo_blk == NULL) { zv@.tag = 1; zv@.payload.v1.f0 = zv@; } else { zeo_atomic_usize_store(&zeo_blk->count, 1, 0); ", result, result, a, 0);
             try w.ids("zeo_blk->value = zv@; zv@.tag = 0; zv@.payload.v0.f0.block = zeo_blk; } }\n", a, result, result, 0);
             Result.Ok(CExpression.Value(result))

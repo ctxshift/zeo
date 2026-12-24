@@ -538,8 +538,9 @@ fn resolve_package_entry(
     defer vectors.release::<Field>(move fields);
     try parse_toml(input, &mut fields);
     if !same(field_value(input, &fields, "", 0, "manifest-version"), "1") {
-        return Result.Err(Error.Manifest);
+        return Result.Err(Error.ManifestVersion);
     }
+    try validate_manifest_profiles(heap, input, &fields);
     const name = try manifest_string(input, &fields, "package", "name");
     const version = try manifest_string(input, &fields, "package", "version");
     try validate_compiler_version(try optional_string(field_value(input, &fields, "package", 0, "minimum-compiler-version")));
@@ -863,4 +864,98 @@ fn validate_compiler_version(required: Text) -> Result<void, Error> {
         }
     }
     return Result.Ok();
+}
+
+
+fn validate_manifest_profiles(heap: &HeapAllocator, input: Text, fields: &vectors.Vec<Field>) -> Result<void, Error> {
+    var names = try vectors.heap::<TextId>(heap, 0).map_err(storage);
+    defer vectors.release::<TextId>(move names);
+    for index in 0..vectors.len::<Field>(fields) {
+        const field = *vectors.get::<Field>(fields, index);
+        const section = at(input, field.section);
+        const key = at(input, field.key);
+        if starts_with_text(section, "profiles.") {
+            const name = fragment(section, 9, length(section) - 9);
+            const dot = separator(name, b'.');
+            const prof = fragment(name, 0, dot);
+            if !same(prof, "debug") && !same(prof, "iteration") && !same(prof, "shipping") {
+                return Result.Err(Error.ProfileUnknown);
+            } else {}
+            if dot != length(name) {
+                return Result.Err(Error.ProfileField);
+            } else {}
+            if field.key.len != 0 {
+                try validate_manifest_profile_setting(prof, key, at(input, field.value));
+            } else {}
+        } else if same(section, "profiles") && field.key.len != 0 {
+            const dot = separator(key, b'.');
+            const prof = fragment(key, 0, dot);
+            if !same(prof, "debug") && !same(prof, "iteration") && !same(prof, "shipping") {
+                return Result.Err(Error.ProfileUnknown);
+            } else {}
+            if dot != length(key) {
+                try validate_manifest_profile_setting(prof, fragment(key, dot + 1, length(key) - dot - 1), at(input, field.value));
+            } else {}
+        } else if same(section, "") && starts_with_text(key, "profiles.") {
+            const rest = fragment(key, 9, length(key) - 9);
+            const dot = separator(rest, b'.');
+            const prof = fragment(rest, 0, dot);
+            if !same(prof, "debug") && !same(prof, "iteration") && !same(prof, "shipping") {
+                return Result.Err(Error.ProfileUnknown);
+            } else {}
+            if dot != length(rest) {
+                try validate_manifest_profile_setting(prof, fragment(rest, dot + 1, length(rest) - dot - 1), at(input, field.value));
+            } else {}
+        } else {}
+    }
+    return Result.Ok();
+}
+
+fn validate_manifest_profile_setting(profile: Text, key: Text, raw: Text) -> Result<void, Error> {
+    const debug = same(profile, "debug");
+    const shipping = same(profile, "shipping");
+    if same(key, "debug-info") || same(key, "runtime-checks") || same(key, "incremental-link") {
+        const flag = try verification_profile_bool(raw);
+        if shipping && same(key, "incremental-link") && flag {
+            return Result.Err(Error.Manifest);
+        } else {}
+        return Result.Ok();
+    } else if same(key, "float-mode") {
+        const value = try string_value(raw);
+        if !same(value, "strict") && !same(value, "fast") {
+            return Result.Err(Error.Manifest);
+        } else {}
+        return Result.Ok();
+    } else if same(key, "linker") {
+        const value = try string_value(raw);
+        if !same(value, "auto") && !same(value, "system") && !same(value, "lld") && !same(value, "mold") {
+            return Result.Err(Error.Manifest);
+        } else {}
+        return Result.Ok();
+    } else if same(key, "lto") {
+        const value = try string_value(raw);
+        if debug {
+            if !same(value, "off") { return Result.Err(Error.ProfileLto); } else {}
+        } else if !shipping {
+            if !same(value, "off") && !same(value, "thin") { return Result.Err(Error.ProfileLto); } else {}
+        } else {
+            if !same(value, "off") && !same(value, "thin") && !same(value, "auto") { return Result.Err(Error.ProfileLto); } else {}
+        }
+        return Result.Ok();
+    } else if same(key, "optimization") {
+        const value = try string_value(raw);
+        const expected = if debug { "none" } else if shipping { "maximum" } else { "speed" };
+        if !same(value, expected) {
+            return Result.Err(Error.Manifest);
+        } else {}
+        return Result.Ok();
+    } else if same(key, "cross-unit-inlining") {
+        const value = try string_value(raw);
+        const expected = if shipping { "allowed" } else { "explicit" };
+        if !same(value, expected) {
+            return Result.Err(Error.ProfileCrossUnit);
+        } else {}
+        return Result.Ok();
+    } else {}
+    return Result.Err(Error.ProfileField);
 }

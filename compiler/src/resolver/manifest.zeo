@@ -208,7 +208,7 @@ fn parse_toml_in(input: Text, fields: &mut vectors.Vec<Field>, mode: TomlMode) -
             for index in 0..vectors.len::<Field>(&*fields) {
                 const field = *vectors.get::<Field>(&*fields, index);
                 if field.key.len == 0 && field.instance == instance && same(at(input, field.section), at(input, section)) {
-                    return Result.Err(Error.Manifest);
+                    return Result.Err(Error.DuplicateKey);
                 }
             }
             // Header rows preserve empty tables and distinguish array elements.
@@ -226,7 +226,7 @@ fn parse_toml_in(input: Text, fields: &mut vectors.Vec<Field>, mode: TomlMode) -
             for index in 0..vectors.len::<Field>(&*fields) {
                 const field = *vectors.get::<Field>(&*fields, index);
                 if field.instance == instance && same(at(input, field.section), at(input, section)) && same(at(input, field.key), at(input, key)) {
-                    return Result.Err(Error.Manifest);
+                    return Result.Err(Error.DuplicateKey);
                 }
             }
             try append::<Field>(fields, Field { section, instance, key, value });

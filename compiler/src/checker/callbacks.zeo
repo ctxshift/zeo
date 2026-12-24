@@ -150,7 +150,7 @@ fn c_callback_type(
 ) -> Result<void, Problem> {
     try w.put("typedef ");
     try c_type(w, input, tree, state, returns);
-    try w.ids(" (*zt@)(", ty, 0, 0, 0);
+    try w.ids(" (*zeo_type_@)(", ty, 0, 0, 0);
     if parameters == END {
         try w.put("void");
     }

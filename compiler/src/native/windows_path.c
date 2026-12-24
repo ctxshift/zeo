@@ -127,3 +127,38 @@ uint32_t zdev_windows_read(uint8_t *handle, uint8_t *output, uintptr_t capacity,
 int32_t zdev_windows_close(uint8_t *handle) {
     return CloseHandle((HANDLE)handle);
 }
+
+uint32_t zdev_set_env(const uint8_t *name, uintptr_t name_len, const uint8_t *value, uintptr_t value_len) {
+    if (name_len == 0 || name_len > 255 || memchr(name, 0, name_len) != NULL) {
+        return 0;
+    }
+    if (value_len > 0 && memchr(value, 0, value_len) != NULL) {
+        return 0;
+    }
+    wchar_t wname[256];
+    int name_units = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)name, (int)name_len, wname, 255);
+    if (name_units == 0) {
+        return 0;
+    }
+    wname[name_units] = L'\0';
+    if (value_len == 0) {
+        return SetEnvironmentVariableW(wname, L"") ? 1u : 0u;
+    }
+    int needed = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)value, (int)value_len, NULL, 0);
+    if (needed <= 0) {
+        return 0;
+    }
+    wchar_t *wvalue = (wchar_t *)HeapAlloc(GetProcessHeap(), 0, ((size_t)needed + 1) * sizeof(wchar_t));
+    if (wvalue == NULL) {
+        return 0;
+    }
+    int written = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)value, (int)value_len, wvalue, needed);
+    if (written != needed) {
+        HeapFree(GetProcessHeap(), 0, wvalue);
+        return 0;
+    }
+    wvalue[written] = L'\0';
+    BOOL ok = SetEnvironmentVariableW(wname, wvalue);
+    HeapFree(GetProcessHeap(), 0, wvalue);
+    return ok ? 1u : 0u;
+}

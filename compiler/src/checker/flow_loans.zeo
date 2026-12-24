@@ -709,46 +709,332 @@ fn flow_writing(use_as: FlowUse) -> bool {
     return use_as == FlowUse.Write || use_as == FlowUse.Compound || use_as == FlowUse.Move || use_as == FlowUse.Exclusive;
 }
 
-// Direct record fields use declaration order, independent of the selector
-// spelling and the order in which cleanup visits the fields.
-fn flow_field_mask(s: Text, tree: &parser.Tree, ty: usize, selector: usize, state: &State) -> u128 {
-    if selector == NO_NODE {
+fn flow_bit_range(start: usize, count: usize) -> u128 {
+    if count == 0 || start >= 128 || start + count > 128 {
         return 0;
+    } else {}
+    if count == 128 {
+        return 0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff;
+    } else {}
+    return ((core.num.assert_exact(u128, 1) << core.num.assert_exact(u32, count)) - 1) << core.num.assert_exact(u32, start);
+}
+
+fn flow_struct_decomposed(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+    args: usize,
+    depth: usize,
+    state: &mut State,
+) -> Result<bool, Problem> {
+    if depth > MAX_LAYOUT_DEPTH || node_kind(s, tree, owner) != parser.Kind.Struct {
+        return Result.Ok(false);
+    } else {}
+    const fields = child_kind(s, tree, owner, parser.Kind.Fields);
+    var field = first_child(s, tree, fields);
+    if field == fields {
+        return Result.Ok(false);
+    } else {}
+    if !map_struct_resource(s, tree, owner) {
+        return Result.Ok(true);
+    } else {}
+    while field != fields {
+        const ty_field = try field_type_with(s, tree, owner, args, field, Resolution.Shape, state);
+        if try derive_payload_owns(s, tree, tree.len() - 1, ty_field, state) {
+            return Result.Ok(true);
+        } else {}
+        field = next_child(s, tree, fields, field);
     }
-    const path = node_text(s, tree, selector);
-    const name = fragment(path, 0, path_dot(path));
-    const owner = match state.shape(ty) {
-        Shape.Tuple(_) => {
-            const index = flow_member_index(s, tree, ty, name, state);
-            if index < 128 {
-                return core.num.assert_exact(u128, 1) << core.num.assert_exact(u32, index);
-            }
-            return 0;
+    return Result.Ok(false);
+}
+
+fn flow_leaf_count(
+    s: Text,
+    tree: &parser.Tree,
+    ty: usize,
+    depth: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    if depth > MAX_LAYOUT_DEPTH || ty == END {
+        return Result.Ok(1);
+    } else {}
+    const shape = state.shape(ty);
+    match shape {
+        Shape.Nominal(owner, args) => {
+            if !try flow_struct_decomposed(s, tree, owner, args, depth, state) {
+                return Result.Ok(1);
+            } else {}
+            return flow_struct_leaf_count(s, tree, owner, args, depth, state);
         },
-        Shape.Nominal(id, _) => id,
-        _ => return 0,
+        Shape.Tuple(items) => {
+            return flow_tuple_leaf_count(s, tree, items, depth, state);
+        },
+        _ => return Result.Ok(1),
+    }
+}
+
+fn flow_struct_leaf_count(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+    args: usize,
+    depth: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const fields = child_kind(s, tree, owner, parser.Kind.Fields);
+    var field = first_child(s, tree, fields);
+    var total: usize = 0;
+    while field != fields {
+        const ty_field = try field_type_with(s, tree, owner, args, field, Resolution.Shape, state);
+        total += try flow_leaf_count(s, tree, ty_field, depth + 1, state);
+        if total > 128 {
+            return Result.Ok(129);
+        } else {}
+        field = next_child(s, tree, fields, field);
+    }
+    return Result.Ok(if total == 0 { 1 } else { total });
+}
+
+fn flow_tuple_leaf_count(
+    s: Text,
+    tree: &parser.Tree,
+    items: usize,
+    depth: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    var rest = items;
+    var total: usize = 0;
+    while rest != END {
+        match state.shape(rest) {
+            Shape.Pair(elem, next) => {
+                total += try flow_leaf_count(s, tree, elem, depth + 1, state);
+                if total > 128 {
+                    return Result.Ok(129);
+                } else {}
+                rest = next;
+            },
+            _ => return Result.Ok(1),
+        }
+    }
+    return Result.Ok(if total == 0 { 1 } else { total });
+}
+
+fn flow_member_range(
+    s: Text,
+    tree: &parser.Tree,
+    root_ty: usize,
+    node: usize,
+    root: usize,
+    state: &mut State,
+) -> Result<(usize, usize, usize), Problem> {
+    if node == root {
+        const count = try flow_leaf_count(s, tree, root_ty, 0, state);
+        return Result.Ok((root_ty, 0, count));
+    } else {}
+    if node_kind(s, tree, node) != parser.Kind.Member {
+        return Result.Ok((END, 0, 0));
+    } else {}
+    const parent = ungroup(s, tree, first_child(s, tree, node));
+    const parent_range = try flow_member_range(s, tree, root_ty, parent, root, state);
+    const pty = parent_range.0;
+    const poff = parent_range.1;
+    const pcount = parent_range.2;
+    if pcount == 0 {
+        return Result.Ok((END, 0, 0));
+    } else {}
+    if pty == END || pcount == 1 {
+        return Result.Ok((END, poff, 1));
+    } else {}
+    const path = node_text(s, tree, node - 1);
+    const name = fragment(path, 0, path_dot(path));
+    const shape = state.shape(pty);
+    return match shape {
+        Shape.Tuple(items) => flow_member_range_tuple(s, tree, pty, items, name, poff, state),
+        Shape.Nominal(owner, args) => flow_member_range_nominal(s, tree, owner, args, name, poff, state),
+        _ => Result.Ok((END, 0, 0)),
     };
+}
+
+fn flow_member_range_tuple(
+    s: Text,
+    tree: &parser.Tree,
+    pty: usize,
+    items: usize,
+    name: Text,
+    poff: usize,
+    state: &mut State,
+) -> Result<(usize, usize, usize), Problem> {
+    const target = flow_member_index(s, tree, pty, name, &*state);
+    if target == NO_NODE {
+        return Result.Ok((END, 0, 0));
+    } else {}
+    var rest = items;
+    var index: usize = 0;
+    var off = poff;
+    while rest != END {
+        match state.shape(rest) {
+            Shape.Pair(elem, next) => {
+                const count = try flow_leaf_count(s, tree, elem, 1, state);
+                if index == target {
+                    return Result.Ok((elem, off, count));
+                } else {}
+                off += count;
+                if off > 128 {
+                    return Result.Ok((END, 0, 0));
+                } else {}
+                index += 1;
+                rest = next;
+            },
+            _ => return Result.Ok((END, 0, 0)),
+        }
+    }
+    return Result.Ok((END, 0, 0));
+}
+
+fn flow_member_range_nominal(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+    args: usize,
+    name: Text,
+    poff: usize,
+    state: &mut State,
+) -> Result<(usize, usize, usize), Problem> {
     if node_kind(s, tree, owner) == parser.Kind.GeneratedRecord {
-        return match generated_record_find_field(s, tree, state, owner, name) {
-            Option.Some(hit) => if hit.index < 128 { core.num.assert_exact(u128, 1) << core.num.assert_exact(u32, hit.index) } else { 0 },
-            Option.None => 0,
+        return match generated_record_find_field(s, tree, &*state, owner, name) {
+            Option.Some(hit) => if hit.index < 128 {
+                Result.Ok((hit.ty, poff + hit.index, 1))
+            } else {
+                Result.Ok((END, 0, 0))
+            },
+            Option.None => Result.Ok((END, 0, 0)),
         };
-    }
-    if node_kind(s, tree, owner) != parser.Kind.Struct {
-        return 0;
-    }
+    } else {}
+    if !try flow_struct_decomposed(s, tree, owner, args, 0, state) {
+        return Result.Ok((END, poff, 1));
+    } else {}
     const fields = child_kind(s, tree, owner, parser.Kind.Fields);
     const selected = select_field(s, tree, fields, name);
     var field = first_child(s, tree, fields);
-    var index: u32 = 0;
-    while field != fields && index < 128 {
+    var off = poff;
+    while field != fields {
+        const ty_field = try field_type_with(s, tree, owner, args, field, Resolution.Shape, state);
+        const count = try flow_leaf_count(s, tree, ty_field, 1, state);
         if field == selected {
-            return core.num.assert_exact(u128, 1) << index;
-        }
-        index += 1;
+            return Result.Ok((ty_field, off, count));
+        } else {}
+        off += count;
+        if off > 128 {
+            return Result.Ok((END, 0, 0));
+        } else {}
         field = next_child(s, tree, fields, field);
     }
-    return 0;
+    return Result.Ok((END, 0, 0));
+}
+
+fn flow_place_field_mask(
+    s: Text,
+    tree: &parser.Tree,
+    root_ty: usize,
+    place: usize,
+    root: usize,
+    state: &mut State,
+) -> Result<u128, Problem> {
+    if place == root {
+        return Result.Ok(0);
+    } else {}
+    const range = try flow_member_range(s, tree, root_ty, place, root, state);
+    return Result.Ok(flow_bit_range(range.1, range.2));
+}
+
+// Direct record fields use declaration order, independent of the selector
+// spelling and the order in which cleanup visits the fields.
+fn flow_field_mask(s: Text, tree: &parser.Tree, ty: usize, selector: usize, state: &mut State) -> Result<u128, Problem> {
+    if selector == NO_NODE {
+        return Result.Ok(0);
+    }
+    const path = node_text(s, tree, selector);
+    const name = fragment(path, 0, path_dot(path));
+    const shape = state.shape(ty);
+    return match shape {
+        Shape.Tuple(items) => flow_field_mask_tuple(s, tree, ty, items, name, state),
+        Shape.Nominal(owner, args) => flow_field_mask_nominal(s, tree, owner, args, name, state),
+        _ => Result.Ok(0),
+    };
+}
+
+fn flow_field_mask_tuple(
+    s: Text,
+    tree: &parser.Tree,
+    ty: usize,
+    items: usize,
+    name: Text,
+    state: &mut State,
+) -> Result<u128, Problem> {
+    const target = flow_member_index(s, tree, ty, name, &*state);
+    if target == NO_NODE {
+        return Result.Ok(0);
+    } else {}
+    var rest = items;
+    var index: usize = 0;
+    var off: usize = 0;
+    while rest != END {
+        match state.shape(rest) {
+            Shape.Pair(elem, next) => {
+                const count = try flow_leaf_count(s, tree, elem, 1, state);
+                if index == target {
+                    return Result.Ok(flow_bit_range(off, count));
+                } else {}
+                off += count;
+                if off > 128 {
+                    return Result.Ok(0);
+                } else {}
+                index += 1;
+                rest = next;
+            },
+            _ => return Result.Ok(0),
+        }
+    }
+    return Result.Ok(0);
+}
+
+fn flow_field_mask_nominal(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+    args: usize,
+    name: Text,
+    state: &mut State,
+) -> Result<u128, Problem> {
+    if node_kind(s, tree, owner) == parser.Kind.GeneratedRecord {
+        return match generated_record_find_field(s, tree, &*state, owner, name) {
+            Option.Some(hit) => if hit.index < 128 { Result.Ok(core.num.assert_exact(u128, 1) << core.num.assert_exact(u32, hit.index)) } else { Result.Ok(0) },
+            Option.None => Result.Ok(0),
+        };
+    } else {}
+    if node_kind(s, tree, owner) != parser.Kind.Struct {
+        return Result.Ok(0);
+    } else {}
+    if !try flow_struct_decomposed(s, tree, owner, args, 0, state) {
+        return Result.Ok(0);
+    } else {}
+    const fields = child_kind(s, tree, owner, parser.Kind.Fields);
+    const selected = select_field(s, tree, fields, name);
+    var field = first_child(s, tree, fields);
+    var off: usize = 0;
+    while field != fields {
+        const ty_field = try field_type_with(s, tree, owner, args, field, Resolution.Shape, state);
+        const count = try flow_leaf_count(s, tree, ty_field, 1, state);
+        if field == selected {
+            return Result.Ok(flow_bit_range(off, count));
+        } else {}
+        off += count;
+        if off > 128 {
+            return Result.Ok(0);
+        } else {}
+        field = next_child(s, tree, fields, field);
+    }
+    return Result.Ok(0);
 }
 
 fn flow_const_index_mask(s: Text, tree: &parser.Tree, ty: usize, index_node: usize, state: &State) -> u128 {
@@ -795,50 +1081,118 @@ fn flow_const_index_chain(s: Text, tree: &parser.Tree, place: usize, root: usize
     return true;
 }
 
-fn flow_all_fields(s: Text, tree: &parser.Tree, ty: usize, state: &State) -> u128 {
+fn flow_all_fields(s: Text, tree: &parser.Tree, ty: usize, state: &mut State) -> Result<u128, Problem> {
     const owner = match state.shape(ty) {
         Shape.Array(_, size) => {
-            if size == 0 || size > 128 {
-                return 0;
-            } else if size == 128 {
-                return 0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff;
-            } else {
-                return (core.num.assert_exact(u128, 1) << core.num.assert_exact(u32, size)) - 1;
-            }
+            return Result.Ok(flow_bit_range(0, size));
         },
         Shape.Nominal(declaration, _) => declaration,
-        _ => return 0,
+        _ => return Result.Ok(0),
     };
     if node_kind(s, tree, owner) == parser.Kind.GeneratedRecord {
-        const count = generated_record_field_count(state, owner);
-        if count == 0 || count > 128 {
-            return 0;
-        }
-        if count == 128 {
-            return 0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff;
-        }
-        return (core.num.assert_exact(u128, 1) << core.num.assert_exact(u32, count)) - 1;
+        const count = generated_record_field_count(&*state, owner);
+        return Result.Ok(flow_bit_range(0, count));
     }
     if node_kind(s, tree, owner) != parser.Kind.Struct {
-        return 0;
+        return Result.Ok(0);
     }
+    const count = try flow_leaf_count(s, tree, ty, 0, state);
+    if count > 128 {
+        return Result.Ok(0);
+    } else {}
+    return Result.Ok(flow_bit_range(0, count));
+}
+
+fn flow_owner_fields_at(
+    s: Text,
+    tree: &parser.Tree,
+    ty: usize,
+    offset: usize,
+    depth: usize,
+    state: &mut State,
+) -> Result<(usize, u128), Problem> {
+    if offset > 128 {
+        return Result.Ok((129, 0));
+    } else {}
+    if depth <= MAX_LAYOUT_DEPTH && ty != END {
+        const shape = state.shape(ty);
+        match shape {
+            Shape.Nominal(owner, args) => {
+                if try flow_struct_decomposed(s, tree, owner, args, depth, state) {
+                    return flow_struct_owner_fields_at(s, tree, owner, args, offset, depth, state);
+                } else {}
+            },
+            Shape.Tuple(items) => {
+                const sub = try flow_tuple_owner_fields_at(s, tree, items, offset, depth, state);
+                if sub.0 != 0 {
+                    return Result.Ok(sub);
+                } else {}
+            },
+            _ => {},
+        }
+    } else {}
+    const bit = if offset < 128 && try derive_payload_owns(s, tree, tree.len() - 1, ty, state) {
+        core.num.assert_exact(u128, 1) << core.num.assert_exact(u32, offset)
+    } else {
+        0
+    };
+    return Result.Ok((1, bit));
+}
+
+fn flow_struct_owner_fields_at(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+    args: usize,
+    offset: usize,
+    depth: usize,
+    state: &mut State,
+) -> Result<(usize, u128), Problem> {
     const fields = child_kind(s, tree, owner, parser.Kind.Fields);
     var field = first_child(s, tree, fields);
-    var count: u32 = 0;
+    var off = offset;
+    var mask: u128 = 0;
     while field != fields {
-        count += 1;
-        if count > 128 {
-            return 0;
-        }
+        const ty_field = try field_type_with(s, tree, owner, args, field, Resolution.Shape, state);
+        const sub = try flow_owner_fields_at(s, tree, ty_field, off, depth + 1, state);
+        off += sub.0;
+        if off > 128 {
+            return Result.Ok((129, 0));
+        } else {}
+        mask = mask | sub.1;
         field = next_child(s, tree, fields, field);
     }
-    if count == 0 {
-        return 0;
+    return Result.Ok((off - offset, mask));
+}
+
+fn flow_tuple_owner_fields_at(
+    s: Text,
+    tree: &parser.Tree,
+    items: usize,
+    offset: usize,
+    depth: usize,
+    state: &mut State,
+) -> Result<(usize, u128), Problem> {
+    var rest = items;
+    var off = offset;
+    var mask: u128 = 0;
+    var any = false;
+    while rest != END {
+        match state.shape(rest) {
+            Shape.Pair(elem, next) => {
+                any = true;
+                const sub = try flow_owner_fields_at(s, tree, elem, off, depth + 1, state);
+                off += sub.0;
+                if off > 128 {
+                    return Result.Ok((129, 0));
+                } else {}
+                mask = mask | sub.1;
+                rest = next;
+            },
+            _ => return Result.Ok((129, 0)),
+        }
     }
-    if count == 128 {
-        return 0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff;
-    }
-    return (core.num.assert_exact(u128, 1) << count) - 1;
+    return Result.Ok(if any { (off - offset, mask) } else { (0, 0) });
 }
 
 fn flow_owner_fields(
@@ -847,46 +1201,48 @@ fn flow_owner_fields(
     ty: usize,
     state: &mut State,
 ) -> Result<u128, Problem> {
-    const nominal = match state.shape(ty) {
-        Shape.Tuple(items) => return flow_tuple_owner_fields(s, tree, items, state),
-        Shape.Nominal(owner, args) => (owner, args),
+    const shape = state.shape(ty);
+    match shape {
+        Shape.Tuple(items) => {
+            const sub = try flow_owner_fields_at(s, tree, ty, 0, 0, state);
+            return Result.Ok(if sub.0 <= 128 { sub.1 } else { 0 });
+        },
+        Shape.Nominal(owner, args) => {
+            if node_kind(s, tree, owner) == parser.Kind.GeneratedRecord {
+                return flow_generated_record_owner_fields(s, tree, owner, state);
+            } else {}
+            if !try flow_struct_decomposed(s, tree, owner, args, 0, state) {
+                return Result.Ok(0);
+            } else {}
+            const sub = try flow_owner_fields_at(s, tree, ty, 0, 0, state);
+            return Result.Ok(if sub.0 <= 128 { sub.1 } else { 0 });
+        },
         _ => return Result.Ok(0),
-    };
-    if node_kind(s, tree, nominal.0) == parser.Kind.GeneratedRecord {
-        const fcount = generated_record_field_count(&*state, nominal.0);
-        if fcount > 128 {
-            return Result.Ok(0);
-        }
-        var mask: u128 = 0;
-        for fi in 0..fcount {
-            match generated_record_field_at(&*state, nominal.0, fi) {
-                Option.Some(rf) => {
-                    if try derive_payload_owns(s, tree, tree.len() - 1, rf.ty, state) {
-                        mask = mask | (core.num.assert_exact(u128, 1) << core.num.assert_exact(u32, fi));
-                    }
-                },
-                Option.None => {},
-            }
-        }
-        return Result.Ok(mask);
     }
-    if node_kind(s, tree, nominal.0) != parser.Kind.Struct {
+}
+
+fn flow_generated_record_owner_fields(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+    state: &mut State,
+) -> Result<u128, Problem> {
+    const fcount = generated_record_field_count(&*state, owner);
+    if fcount > 128 {
         return Result.Ok(0);
-    }
-    const fields = child_kind(s, tree, nominal.0, parser.Kind.Fields);
-    var field = first_child(s, tree, fields);
-    var index: u32 = 0;
+    } else {}
     var mask: u128 = 0;
-    while field != fields {
-        if index == 128 {
-            return Result.Ok(0);
+    var fi: usize = 0;
+    while fi < fcount {
+        match generated_record_field_at(&*state, owner, fi) {
+            Option.Some(rf) => {
+                if try derive_payload_owns(s, tree, tree.len() - 1, rf.ty, state) {
+                    mask = mask | (core.num.assert_exact(u128, 1) << core.num.assert_exact(u32, fi));
+                } else {}
+            },
+            Option.None => {},
         }
-        const ty_field = try field_type_with(s, tree, nominal.0, nominal.1, field, Resolution.Shape, state);
-        if try derive_payload_owns(s, tree, tree.len() - 1, ty_field, state) {
-            mask = mask | (core.num.assert_exact(u128, 1) << index);
-        }
-        index += 1;
-        field = next_child(s, tree, fields, field);
+        fi += 1;
     }
     return Result.Ok(mask);
 }
@@ -919,6 +1275,98 @@ fn flow_tuple_owner_fields(
     });
 }
 
+fn flow_pending_fields_at(
+    s: Text,
+    tree: &parser.Tree,
+    ty: usize,
+    offset: usize,
+    depth: usize,
+    state: &mut State,
+) -> Result<(usize, u128), Problem> {
+    if offset > 128 {
+        return Result.Ok((129, 0));
+    } else {}
+    if depth <= MAX_LAYOUT_DEPTH && ty != END {
+        const shape = state.shape(ty);
+        match shape {
+            Shape.Nominal(owner, args) => {
+                if try flow_struct_decomposed(s, tree, owner, args, depth, state) {
+                    return flow_struct_pending_fields_at(s, tree, owner, args, offset, depth, state);
+                } else {}
+            },
+            Shape.Tuple(items) => {
+                const sub = try flow_tuple_pending_fields_at(s, tree, items, offset, depth, state);
+                if sub.0 != 0 {
+                    return Result.Ok(sub);
+                } else {}
+            },
+            _ => {},
+        }
+    } else {}
+    const bit = if offset < 128 && try flow_property(s, tree, ty, FlowProperty.Pending, 0, state) {
+        core.num.assert_exact(u128, 1) << core.num.assert_exact(u32, offset)
+    } else {
+        0
+    };
+    return Result.Ok((1, bit));
+}
+
+fn flow_struct_pending_fields_at(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+    args: usize,
+    offset: usize,
+    depth: usize,
+    state: &mut State,
+) -> Result<(usize, u128), Problem> {
+    const fields = child_kind(s, tree, owner, parser.Kind.Fields);
+    var field = first_child(s, tree, fields);
+    var off = offset;
+    var mask: u128 = 0;
+    while field != fields {
+        const ty_field = try field_type_with(s, tree, owner, args, field, Resolution.Shape, state);
+        const sub = try flow_pending_fields_at(s, tree, ty_field, off, depth + 1, state);
+        off += sub.0;
+        if off > 128 {
+            return Result.Ok((129, 0));
+        } else {}
+        mask = mask | sub.1;
+        field = next_child(s, tree, fields, field);
+    }
+    return Result.Ok((off - offset, mask));
+}
+
+fn flow_tuple_pending_fields_at(
+    s: Text,
+    tree: &parser.Tree,
+    items: usize,
+    offset: usize,
+    depth: usize,
+    state: &mut State,
+) -> Result<(usize, u128), Problem> {
+    var rest = items;
+    var off = offset;
+    var mask: u128 = 0;
+    var any = false;
+    while rest != END {
+        match state.shape(rest) {
+            Shape.Pair(elem, next) => {
+                any = true;
+                const sub = try flow_pending_fields_at(s, tree, elem, off, depth + 1, state);
+                off += sub.0;
+                if off > 128 {
+                    return Result.Ok((129, 0));
+                } else {}
+                mask = mask | sub.1;
+                rest = next;
+            },
+            _ => return Result.Ok((129, 0)),
+        }
+    }
+    return Result.Ok(if any { (off - offset, mask) } else { (0, 0) });
+}
+
 fn flow_pending_fields(
     s: Text,
     tree: &parser.Tree,
@@ -930,12 +1378,15 @@ fn flow_pending_fields(
             if size == 0 || size > 128 {
                 return Result.Ok(0);
             } else if try flow_property(s, tree, elem, FlowProperty.Pending, 0, state) {
-                return Result.Ok(flow_all_fields(s, tree, ty, &*state));
+                return flow_all_fields(s, tree, ty, state);
             } else {
                 return Result.Ok(0);
             }
         },
-        Shape.Tuple(items) => return flow_tuple_pending_fields(s, tree, items, state),
+        Shape.Tuple(_) => {
+            const sub = try flow_pending_fields_at(s, tree, ty, 0, 0, state);
+            return Result.Ok(if sub.0 <= 128 { sub.1 } else { 0 });
+        },
         Shape.Nominal(owner, args) => (owner, args),
         _ => return Result.Ok(0),
     };
@@ -957,25 +1408,11 @@ fn flow_pending_fields(
         }
         return Result.Ok(mask);
     }
-    if node_kind(s, tree, nominal.0) != parser.Kind.Struct {
+    if !try flow_struct_decomposed(s, tree, nominal.0, nominal.1, 0, state) {
         return Result.Ok(0);
     } else {}
-    const fields = child_kind(s, tree, nominal.0, parser.Kind.Fields);
-    var field = first_child(s, tree, fields);
-    var index: u32 = 0;
-    var mask: u128 = 0;
-    while field != fields {
-        if index == 128 {
-            return Result.Ok(0);
-        } else {}
-        const ty_field = try field_type_with(s, tree, nominal.0, nominal.1, field, Resolution.Shape, state);
-        if try flow_property(s, tree, ty_field, FlowProperty.Pending, 0, state) {
-            mask = mask | (core.num.assert_exact(u128, 1) << index);
-        } else {}
-        index += 1;
-        field = next_child(s, tree, fields, field);
-    }
-    return Result.Ok(mask);
+    const sub = try flow_pending_fields_at(s, tree, ty, 0, 0, state);
+    return Result.Ok(if sub.0 <= 128 { sub.1 } else { 0 });
 }
 
 fn flow_pending_leaf_count(
@@ -1577,14 +2014,18 @@ fn flow_place(
             return Result.Ok(FlowValue { version: current, loan, stop: FlowStop.None });
         },
     };
-    const mask = flow_field_mask(s, tree, info.ty, path.field, &*state);
+    const nested_field = place != root && flow_member_chain(s, tree, place, root) != NO_NODE;
+    const mask = if nested_field {
+        try flow_place_field_mask(s, tree, info.ty, place, root, state)
+    } else {
+        try flow_field_mask(s, tree, info.ty, path.field, state)
+    };
     const moved_part = if mask == 0 {
         cell.moved_fields != 0
     } else {
         (cell.moved_fields & mask) != 0
     };
     const direct_field = place != root && mask != 0 && node_kind(s, tree, place) == parser.Kind.Member && ungroup(s, tree, first_child(s, tree, place)) == root;
-    const nested_field = place != root && mask != 0 && flow_member_chain(s, tree, place, root) != NO_NODE;
     var index_mask: u128 = 0;
     if place != root && flow_const_index_chain(s, tree, place, root) {
         var top_idx = place;
@@ -1596,9 +2037,9 @@ fn flow_place(
     const validate_storage = !cx.registration || flow_within(tree, cell.binding, cx.cleanup);
     if validate_storage && (use_as != FlowUse.Write || place != root) {
         if !cell.initialized {
-            const allow_field_write = use_as == FlowUse.Write && (nested_field || index_mask != 0);
+            const allow_field_write = use_as == FlowUse.Write && ((nested_field && mask != 0) || index_mask != 0);
             const direct_index = index_mask != 0 && node_kind(s, tree, place) == parser.Kind.Index && ungroup(s, tree, first_child(s, tree, place)) == root;
-            const allow_field_read = use_as != FlowUse.Write && ((direct_field && (cell.init_fields & mask) != 0 && (cell.moved_fields & mask) == 0) || (direct_index && (cell.init_fields & index_mask) != 0 && (cell.moved_fields & index_mask) == 0));
+            const allow_field_read = use_as != FlowUse.Write && (((direct_field || (nested_field && mask != 0)) && (cell.init_fields & mask) == mask && (cell.moved_fields & mask) == 0) || (direct_index && (cell.init_fields & index_mask) != 0 && (cell.moved_fields & index_mask) == 0));
             if !allow_field_write && !allow_field_read {
                 return Result.Err(related(
                     flow_place_issue(s, tree, place, site, ProblemKind.FlowUninitialized),
@@ -1609,7 +2050,7 @@ fn flow_place(
             }
         }
         if cell.moved || moved_part {
-            const allow_field_reinit = use_as == FlowUse.Write && direct_field && !cell.moved && moved_part;
+            const allow_field_reinit = use_as == FlowUse.Write && (direct_field || (nested_field && mask != 0)) && !cell.moved && moved_part;
             if !allow_field_reinit {
                 return Result.Err(related(
                     flow_place_issue(s, tree, place, site, ProblemKind.FlowMoved),
@@ -1791,15 +2232,15 @@ fn flow_place(
             while top != root && ungroup(s, tree, first_child(s, tree, top)) != root {
                 top = ungroup(s, tree, first_child(s, tree, top));
             }
-            const top_field_ty = flow_info(&*state, (*flow).floor, top, FlowFactKind.Typed).ty;
+            const top_mask = try flow_place_field_mask(s, tree, info.ty, top, root, state);
             updated.moved_fields = updated.moved_fields | mask;
-            if direct_field || try flow_owner_leaf_count(s, tree, top_field_ty, 0, state) <= 1 {
-                updated.live_fields = updated.live_fields & ~mask;
+            updated.live_fields = updated.live_fields & ~mask;
+            if cell.live_fields != 0 {
+                updated.owner = updated.live_fields != 0;
+            }
+            if direct_field || (top_mask != 0 && (updated.live_fields & top_mask) == 0) {
                 const field = flow_member_index(s, tree, info.ty, node_text(s, tree, path.field), &*state);
                 updated.loan = try flow_remove_slot(flow, cell.loan, field);
-                if cell.live_fields != 0 {
-                    updated.owner = updated.live_fields != 0;
-                }
             }
         }
     }
@@ -1807,7 +2248,7 @@ fn flow_place(
         if place == root {
             updated.pending = false;
             updated.pending_fields = 0;
-        } else if direct_field && mask != 0 && (updated.pending_fields & mask) != 0 {
+        } else if (direct_field || nested_field) && mask != 0 && (updated.pending_fields & mask) == mask {
             updated.pending_fields = updated.pending_fields & ~mask;
             updated.pending = updated.pending_fields != 0;
         } else if index_mask != 0 && node_kind(s, tree, place) == parser.Kind.Index && ungroup(s, tree, first_child(s, tree, place)) == root && (updated.pending_fields & index_mask) != 0 {
@@ -1815,18 +2256,6 @@ fn flow_place(
             updated.pending = updated.pending_fields != 0;
         } else if node_kind(s, tree, place) == parser.Kind.Index && index_mask == 0 {
             // Dynamic array index read cannot discharge a statically known slot.
-        } else if nested_field && mask != 0 && (updated.pending_fields & mask) != 0 {
-            var top_m = place;
-            while top_m != root && ungroup(s, tree, first_child(s, tree, top_m)) != root {
-                top_m = ungroup(s, tree, first_child(s, tree, top_m));
-            }
-            const top_field_ty = flow_info(&*state, (*flow).floor, top_m, FlowFactKind.Typed).ty;
-            if try flow_pending_leaf_count(s, tree, top_field_ty, 0, state) == 1 {
-                updated.pending_fields = updated.pending_fields & ~mask;
-                updated.pending = updated.pending_fields != 0;
-            } else {
-                return Result.Err(flow_token(s, tree, site, ProblemKind.Unsupported));
-            }
         } else {
             return Result.Err(flow_token(s, tree, site, ProblemKind.Unsupported));
         }

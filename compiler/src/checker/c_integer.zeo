@@ -184,9 +184,11 @@ fn c_arithmetic(
     }
     try w.ids(", @, @);\n", integer.width, integer.signed, 0, 0);
     if operation <= 6 || operation == 10 {
-        try w.ids("zdev_number_check(zc@.error, ", calculation, 0, 0, 0);
-        try c_site(w, input, tree, state, node);
-        try w.put(");\n");
+        if w.checks {
+            try w.ids("zeo_require_number((zeo_number){0, zc@.error}, ", calculation, 0, 0, 0);
+            try c_site(w, input, tree, state, node);
+            try w.put(");\n");
+        } else {}
     }
     const value = try c_temp(w, input, tree, state, ty);
     try w.put(" = ");
@@ -739,10 +741,10 @@ fn c_compare_fields(
                 const pb = w.fresh();
                 try w.ids("for (uintptr_t zi@ = 0; zi@ < @ && ", loop, loop, count, 0);
                 try w.ids("zv@; ++zi@) {\n", result, loop, 0, 0);
-                try w.ids("const uint8_t *zp@ = zp@ + offsetof(zt@, items[0]) + zi@ * sizeof(", pa, a, ty, loop);
+                try w.ids("const uint8_t *zp@ = zp@ + offsetof(zeo_type_@, items[0]) + zi@ * sizeof(", pa, a, ty, loop);
                 try c_type(w, input, tree, state, elem);
                 try w.put(");\n");
-                try w.ids("const uint8_t *zp@ = zp@ + offsetof(zt@, items[0]) + zi@ * sizeof(", pb, b, ty, loop);
+                try w.ids("const uint8_t *zp@ = zp@ + offsetof(zeo_type_@, items[0]) + zi@ * sizeof(", pb, b, ty, loop);
                 try c_type(w, input, tree, state, elem);
                 try w.put(");\n");
                 try c_compare_fields(w, input, tree, state, elem, pa, pb, result);
@@ -758,8 +760,8 @@ fn c_compare_fields(
                     Shape.Pair(elem, next) => {
                         const pa = w.fresh();
                         const pb = w.fresh();
-                        try w.ids("const uint8_t *zp@ = zp@ + offsetof(zt@, f@);\n", pa, a, ty, index);
-                        try w.ids("const uint8_t *zp@ = zp@ + offsetof(zt@, f@);\n", pb, b, ty, index);
+                        try w.ids("const uint8_t *zp@ = zp@ + offsetof(zeo_type_@, f@);\n", pa, a, ty, index);
+                        try w.ids("const uint8_t *zp@ = zp@ + offsetof(zeo_type_@, f@);\n", pb, b, ty, index);
                         try c_compare_fields(w, input, tree, state, elem, pa, pb, result);
                         rest = next;
                         index += 1;
@@ -778,8 +780,8 @@ fn c_compare_fields(
             try w.ids("if (zv@ && zg@ == 1) {\n", result, at, 0, 0);
             const pa = w.fresh();
             const pb = w.fresh();
-            try w.ids("const uint8_t *zp@ = zp@ + offsetof(zt@, payload.v1.f0);\n", pa, a, ty, 0);
-            try w.ids("const uint8_t *zp@ = zp@ + offsetof(zt@, payload.v1.f0);\n", pb, b, ty, 0);
+            try w.ids("const uint8_t *zp@ = zp@ + offsetof(zeo_type_@, payload.v1.f0);\n", pa, a, ty, 0);
+            try w.ids("const uint8_t *zp@ = zp@ + offsetof(zeo_type_@, payload.v1.f0);\n", pb, b, ty, 0);
             try c_compare_fields(w, input, tree, state, inner, pa, pb, result);
             return w.put("}\n");
         },
@@ -945,10 +947,10 @@ fn c_order_fields(
                 const pb = w.fresh();
                 try w.ids("for (uintptr_t zi@ = 0; zi@ < @ && ", loop, loop, count, 0);
                 try w.ids("zc@ == 0; ++zi@) {\n", cmp, loop, 0, 0);
-                try w.ids("const uint8_t *zp@ = zp@ + offsetof(zt@, items[0]) + zi@ * sizeof(", pa, a, ty, loop);
+                try w.ids("const uint8_t *zp@ = zp@ + offsetof(zeo_type_@, items[0]) + zi@ * sizeof(", pa, a, ty, loop);
                 try c_type(w, input, tree, state, elem);
                 try w.put(");\n");
-                try w.ids("const uint8_t *zp@ = zp@ + offsetof(zt@, items[0]) + zi@ * sizeof(", pb, b, ty, loop);
+                try w.ids("const uint8_t *zp@ = zp@ + offsetof(zeo_type_@, items[0]) + zi@ * sizeof(", pb, b, ty, loop);
                 try c_type(w, input, tree, state, elem);
                 try w.put(");\n");
                 try c_order_fields(w, input, tree, state, elem, pa, pb, cmp);
@@ -965,8 +967,8 @@ fn c_order_fields(
                         try w.ids("if (zc@ == 0) {\n", cmp, 0, 0, 0);
                         const pa = w.fresh();
                         const pb = w.fresh();
-                        try w.ids("const uint8_t *zp@ = zp@ + offsetof(zt@, f@);\n", pa, a, ty, index);
-                        try w.ids("const uint8_t *zp@ = zp@ + offsetof(zt@, f@);\n", pb, b, ty, index);
+                        try w.ids("const uint8_t *zp@ = zp@ + offsetof(zeo_type_@, f@);\n", pa, a, ty, index);
+                        try w.ids("const uint8_t *zp@ = zp@ + offsetof(zeo_type_@, f@);\n", pb, b, ty, index);
                         try c_order_fields(w, input, tree, state, elem, pa, pb, cmp);
                         try w.put("}\n");
                         rest = next;
@@ -987,8 +989,8 @@ fn c_order_fields(
             try w.ids("if (zc@ == 0 && zg@ == 1) {\n", cmp, at, 0, 0);
             const pa = w.fresh();
             const pb = w.fresh();
-            try w.ids("const uint8_t *zp@ = zp@ + offsetof(zt@, payload.v1.f0);\n", pa, a, ty, 0);
-            try w.ids("const uint8_t *zp@ = zp@ + offsetof(zt@, payload.v1.f0);\n", pb, b, ty, 0);
+            try w.ids("const uint8_t *zp@ = zp@ + offsetof(zeo_type_@, payload.v1.f0);\n", pa, a, ty, 0);
+            try w.ids("const uint8_t *zp@ = zp@ + offsetof(zeo_type_@, payload.v1.f0);\n", pb, b, ty, 0);
             try c_order_fields(w, input, tree, state, inner, pa, pb, cmp);
             return w.put("}\n");
         },

@@ -413,6 +413,820 @@ fn native_link_verbose_wait(
     return Result.Ok(status);
 }
 
+extern C fn zdev_set_env(name: RawPointer, name_len: usize, value: RawPointer, value_len: usize) -> u32;
+
+fn native_is_dir(path: Text) -> bool {
+    return match file.metadata(path) {
+        Result.Ok(metadata) => match metadata.kind {
+            file.EntryKind.Directory => true,
+            _ => false,
+        },
+        Result.Err(_) => false,
+    };
+}
+
+fn native_ascii_lower(byte: u8) -> u8 {
+    return if byte >= b'A' && byte <= b'Z' { byte + 32 } else { byte };
+}
+
+fn native_equals_ignore_case(a: Text, b: Text) -> bool {
+    const ab = core.text.bytes(a);
+    const bb = core.text.bytes(b);
+    const alen = core.mem.len(ab);
+    if alen != core.mem.len(bb) {
+        return false;
+    } else {}
+    for i in 0..alen {
+        if native_ascii_lower(ab[i]) != native_ascii_lower(bb[i]) {
+            return false;
+        } else {}
+    }
+    return true;
+}
+
+fn native_ends_ignore_case(haystack: Text, suffix: Text) -> bool {
+    const hb = core.text.bytes(haystack);
+    const sb = core.text.bytes(suffix);
+    const hlen = core.mem.len(hb);
+    const slen = core.mem.len(sb);
+    if slen > hlen {
+        return false;
+    } else {}
+    const off = hlen - slen;
+    for i in 0..slen {
+        if native_ascii_lower(hb[off + i]) != native_ascii_lower(sb[i]) {
+            return false;
+        } else {}
+    }
+    return true;
+}
+
+fn native_parent_dir<'a>(path: Text<'a>) -> Text<'a> {
+    const data = core.text.bytes(path);
+    var last: usize = 0;
+    for i in 0..core.mem.len(data) {
+        if data[i] == b'/' || data[i] == b'\\' {
+            last = i;
+        } else {}
+    }
+    return native_part(path, 0, last);
+}
+
+fn native_has_sep(path: Text) -> bool {
+    const data = core.text.bytes(path);
+    for i in 0..core.mem.len(data) {
+        if data[i] == b'/' || data[i] == b'\\' {
+            return true;
+        } else {}
+    }
+    return false;
+}
+
+fn native_set_env_var(name: Text, value: Text) -> bool {
+    const nb = core.text.bytes(name);
+    const vb = core.text.bytes(value);
+    const ok: u32;
+    // SAFETY: Both UTF-8 slices remain valid for the synchronous OS call.
+    unsafe {
+        ok = zdev_set_env(core.mem.raw_slice(nb), core.mem.len(nb), core.mem.raw_slice(vb), core.mem.len(vb));
+    }
+    return ok != 0;
+}
+
+fn native_msvc_dirs_valid(list: Text, scratch: &mut strings.StringBuilder) -> bool {
+    strings.clear(&mut *scratch);
+    if native_length(list) == 0 {
+        return false;
+    } else {}
+    const data = core.text.bytes(list);
+    const len = core.mem.len(data);
+    var start: usize = 0;
+    for i in 0..len + 1 {
+        if i == len || data[i] == b';' {
+            if i > start {
+                const entry = native_part(list, start, i);
+                if !native_is_dir(entry) {
+                    return false;
+                } else {}
+            } else {}
+            start = i + 1;
+        } else {}
+    }
+    return true;
+}
+
+fn native_msvc_bin_valid(bin: Text, scratch: &mut strings.StringBuilder) -> bool {
+    if native_length(bin) == 0 {
+        return false;
+    } else {}
+    const tools = ["/cl.exe", "/c1.dll", "/c2.dll", "/link.exe", "/lib.exe"];
+    for i in 0..5 {
+        const p = match native_join::<comptime 2>(&mut *scratch, [bin, tools[i]]) {
+            Result.Ok(v) => v,
+            Result.Err(_) => return false,
+        };
+        if !native_exists(p) {
+            return false;
+        } else {}
+    }
+    return true;
+}
+
+fn native_path_list_contains(list: Text, needle: Text) -> bool {
+    const data = core.text.bytes(list);
+    const len = core.mem.len(data);
+    var start: usize = 0;
+    for i in 0..len + 1 {
+        if i == len || data[i] == b';' {
+            if i > start && native_equals_ignore_case(native_part(list, start, i), needle) {
+                return true;
+            } else {}
+            start = i + 1;
+        } else {}
+    }
+    return false;
+}
+
+fn native_append_json_escaped(out: &mut strings.StringBuilder, text: Text) -> Result<void, NativeError> {
+    try strings.append(&mut *out, "\"").map_err(native_alloc);
+    const data = core.text.bytes(text);
+    const len = core.mem.len(data);
+    var start: usize = 0;
+    for i in 0..len {
+        const b = data[i];
+        if b == b'"' || b == b'\\' || b == b'\r' || b == b'\n' || b == b'\t' {
+            if i > start {
+                try strings.append(&mut *out, native_part(text, start, i)).map_err(native_alloc);
+            } else {}
+            if b == b'"' {
+                try strings.append(&mut *out, "\\\"").map_err(native_alloc);
+            } else if b == b'\\' {
+                try strings.append(&mut *out, "\\\\").map_err(native_alloc);
+            } else if b == b'\r' {
+                try strings.append(&mut *out, "\\r").map_err(native_alloc);
+            } else if b == b'\n' {
+                try strings.append(&mut *out, "\\n").map_err(native_alloc);
+            } else {
+                try strings.append(&mut *out, "\\t").map_err(native_alloc);
+            }
+            start = i + 1;
+        } else {}
+    }
+    if len > start {
+        try strings.append(&mut *out, native_part(text, start, len)).map_err(native_alloc);
+    } else {}
+    return strings.append(&mut *out, "\"").map_err(native_alloc);
+}
+
+fn native_hex_digit(b: u8) -> usize {
+    if b >= b'0' && b <= b'9' { return core.num.assert_exact(usize, b - b'0'); } else {}
+    if b >= b'a' && b <= b'f' { return core.num.assert_exact(usize, b - b'a' + 10); } else {}
+    if b >= b'A' && b <= b'F' { return core.num.assert_exact(usize, b - b'A' + 10); } else {}
+    return 16;
+}
+
+fn native_decode_json_string(raw: Slice, start: usize, out: &mut strings.StringBuilder) -> Option<usize> {
+    const len = core.mem.len(raw);
+    if start >= len || raw[start] != b'"' {
+        return Option.None();
+    } else {}
+    var i = start + 1;
+    while i < len {
+        const b = raw[i];
+        if b == b'"' {
+            return Option.Some(i + 1);
+        } else {}
+        if b == b'\\' {
+            i += 1;
+            if i >= len { return Option.None(); } else {}
+            const esc = raw[i];
+            if esc == b'"' {
+                match strings.append(&mut *out, "\"") { Result.Ok => {}, Result.Err(_) => return Option.None() }
+            } else if esc == b'\\' {
+                match strings.append(&mut *out, "\\") { Result.Ok => {}, Result.Err(_) => return Option.None() }
+            } else if esc == b'/' {
+                match strings.append(&mut *out, "/") { Result.Ok => {}, Result.Err(_) => return Option.None() }
+            } else if esc == b'r' {
+                match strings.append(&mut *out, "\r") { Result.Ok => {}, Result.Err(_) => return Option.None() }
+            } else if esc == b'n' {
+                match strings.append(&mut *out, "\n") { Result.Ok => {}, Result.Err(_) => return Option.None() }
+            } else if esc == b't' {
+                match strings.append(&mut *out, "\t") { Result.Ok => {}, Result.Err(_) => return Option.None() }
+            } else if esc == b'u' {
+                if i + 4 >= len { return Option.None(); } else {}
+                const h0 = native_hex_digit(raw[i + 1]);
+                const h1 = native_hex_digit(raw[i + 2]);
+                const h2 = native_hex_digit(raw[i + 3]);
+                const h3 = native_hex_digit(raw[i + 4]);
+                if h0 >= 16 || h1 >= 16 || h2 >= 16 || h3 >= 16 { return Option.None(); } else {}
+                const code = (h0 << 12) | (h1 << 8) | (h2 << 4) | h3;
+                var ch: [u8; 3] = [0; 3];
+                var clen: usize = 0;
+                if code < 128 {
+                    ch[0] = core.num.truncate(u8, code);
+                    clen = 1;
+                } else if code < 2048 {
+                    ch[0] = core.num.truncate(u8, 0xC0 | (code >> 6));
+                    ch[1] = core.num.truncate(u8, 0x80 | (code & 0x3F));
+                    clen = 2;
+                } else {
+                    ch[0] = core.num.truncate(u8, 0xE0 | (code >> 12));
+                    ch[1] = core.num.truncate(u8, 0x80 | ((code >> 6) & 0x3F));
+                    ch[2] = core.num.truncate(u8, 0x80 | (code & 0x3F));
+                    clen = 3;
+                }
+                const s = match core.text.validate(core.mem.subslice(core.mem.slice_from_array(&ch), 0, clen)) {
+                    Result.Ok(v) => v,
+                    Result.Err(_) => return Option.None(),
+                };
+                match strings.append(&mut *out, s) { Result.Ok => {}, Result.Err(_) => return Option.None() }
+                i += 4;
+            } else {
+                return Option.None();
+            }
+            i += 1;
+        } else {
+            var run = i + 1;
+            while run < len && raw[run] != b'"' && raw[run] != b'\\' {
+                run += 1;
+            }
+            const part = match core.text.validate(core.mem.subslice(raw, i, run - i)) {
+                Result.Ok(v) => v,
+                Result.Err(_) => return Option.None(),
+            };
+            match strings.append(&mut *out, part) { Result.Ok => {}, Result.Err(_) => return Option.None() }
+            i = run;
+        }
+    }
+    return Option.None();
+}
+
+fn native_json_find_key(text: Text, key: Text) -> Option<usize> {
+    const raw = core.text.bytes(text);
+    const len = core.mem.len(raw);
+    const klen = native_length(key);
+    const kbytes = core.text.bytes(key);
+    var i: usize = 0;
+    while i + klen + 2 < len {
+        if raw[i] == b'"' && bytes_match_at(raw, i + 1, kbytes) && raw[i + 1 + klen] == b'"' {
+            var j = i + 2 + klen;
+            while j < len && (raw[j] == b' ' || raw[j] == b'\t' || raw[j] == b'\r' || raw[j] == b'\n') {
+                j += 1;
+            }
+            if j < len && raw[j] == b':' {
+                j += 1;
+                while j < len && (raw[j] == b' ' || raw[j] == b'\t' || raw[j] == b'\r' || raw[j] == b'\n') {
+                    j += 1;
+                }
+                return Option.Some(j);
+            } else {}
+        } else {}
+        i += 1;
+    }
+    return Option.None();
+}
+
+fn bytes_match_at(haystack: Slice, offset: usize, needle: Slice) -> bool {
+    const nlen = core.mem.len(needle);
+    if offset + nlen > core.mem.len(haystack) {
+        return false;
+    } else {}
+    for i in 0..nlen {
+        if haystack[offset + i] != needle[i] {
+            return false;
+        } else {}
+    }
+    return true;
+}
+
+fn native_json_string(text: Text, key: Text, out: &mut strings.StringBuilder) -> bool {
+    strings.clear(&mut *out);
+    const start = match native_json_find_key(text, key) {
+        Option.Some(v) => v,
+        Option.None => return false,
+    };
+    return match native_decode_json_string(core.text.bytes(text), start, out) {
+        Option.Some(_) => true,
+        Option.None => false,
+    };
+}
+
+fn native_json_schema_is_one(text: Text) -> bool {
+    const start = match native_json_find_key(text, "schema") {
+        Option.Some(v) => v,
+        Option.None => return false,
+    };
+    const raw = core.text.bytes(text);
+    const len = core.mem.len(raw);
+    if start >= len || raw[start] != b'1' {
+        return false;
+    } else {}
+    if start + 1 < len && raw[start + 1] >= b'0' && raw[start + 1] <= b'9' {
+        return false;
+    } else {}
+    return true;
+}
+
+fn native_json_join_path_entries(heap: &HeapAllocator, text: Text, out: &mut strings.StringBuilder, scratch: &mut strings.StringBuilder) -> bool {
+    strings.clear(&mut *out);
+    var pos = match native_json_find_key(text, "path_entries") {
+        Option.Some(v) => v,
+        Option.None => return false,
+    };
+    const raw = core.text.bytes(text);
+    const len = core.mem.len(raw);
+    if pos >= len || raw[pos] != b'[' {
+        return false;
+    } else {}
+    pos += 1;
+    var first = true;
+    while pos < len {
+        while pos < len && (raw[pos] == b' ' || raw[pos] == b'\t' || raw[pos] == b'\r' || raw[pos] == b'\n') {
+            pos += 1;
+        }
+        if pos < len && raw[pos] == b']' {
+            return true;
+        } else {}
+        strings.clear(&mut *scratch);
+        const next = match native_decode_json_string(raw, pos, scratch) {
+            Option.Some(v) => v,
+            Option.None => return false,
+        };
+        const dir = match strings.view(&*scratch) {
+            Result.Ok(v) => v,
+            Result.Err(_) => return false,
+        };
+        if !native_is_dir(dir) {
+            return false;
+        } else {}
+        if !first {
+            match strings.append(&mut *out, ";") { Result.Ok => {}, Result.Err(_) => return false }
+        } else {}
+        first = false;
+        match strings.append(&mut *out, dir) { Result.Ok => {}, Result.Err(_) => return false }
+        pos = next;
+        while pos < len && (raw[pos] == b' ' || raw[pos] == b'\t' || raw[pos] == b'\r' || raw[pos] == b'\n') {
+            pos += 1;
+        }
+        if pos < len && raw[pos] == b',' {
+            pos += 1;
+        } else if pos < len && raw[pos] == b']' {
+            return true;
+        } else {
+            return false;
+        }
+    }
+    _ = heap;
+    return false;
+}
+
+fn native_pack_arg(buf: &mut strings.StringBuilder, arg: Text) -> Result<void, NativeError> {
+    try strings.append(&mut *buf, arg).map_err(native_alloc);
+    return strings.append(&mut *buf, "\0").map_err(native_alloc);
+}
+
+fn native_resolve_cc(cc: Text, search: Text, scratch: &mut strings.StringBuilder, resolved: &mut strings.StringBuilder) -> bool {
+    strings.clear(&mut *resolved);
+    if native_has_sep(cc) {
+        if native_exists(cc) {
+            return match strings.append(resolved, cc) { Result.Ok => true, Result.Err(_) => false };
+        } else {}
+        return false;
+    } else {}
+    const exts = ["", ".exe", ".cmd", ".bat"];
+    const data = core.text.bytes(search);
+    const len = core.mem.len(data);
+    var start: usize = 0;
+    for i in 0..len + 1 {
+        if i == len || data[i] == b';' {
+            if i > start {
+                const dir = native_part(search, start, i);
+                for ei in 0..4 {
+                    const candidate = match native_join::<comptime 4>(&mut *scratch, [dir, "/", cc, exts[ei]]) {
+                        Result.Ok(v) => v,
+                        Result.Err(_) => continue,
+                    };
+                    if native_exists(candidate) {
+                        return match strings.append(resolved, candidate) { Result.Ok => true, Result.Err(_) => false };
+                    } else {}
+                }
+            } else {}
+            start = i + 1;
+        } else {}
+    }
+    return false;
+}
+
+fn native_run_custom_cc(
+    heap: &HeapAllocator,
+    environment: &mut Buffer,
+    cc_raw: Text,
+    resolved: Text,
+    stage: Text,
+) -> Result<void, NativeError> {
+    var stdout = try core.mem.allocate_heap(heap, TEST_TAIL_LIMIT, 0).map_err(native_alloc);
+    defer core.mem.release(move stdout);
+    var stderr = try core.mem.allocate_heap(heap, TEST_TAIL_LIMIT, 0).map_err(native_alloc);
+    defer core.mem.release(move stderr);
+    var packed = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move packed);
+    var cmd_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move cmd_buf);
+    const is_script = native_ends_ignore_case(resolved, ".cmd") || native_ends_ignore_case(resolved, ".bat");
+    if is_script {
+        const sysroot = match try process.environment("SystemRoot", environment).map_err(native_process_error) {
+            Option.Some(v) if native_length(v) != 0 => v,
+            _ => "C:\\Windows",
+        };
+        const cmd_exe = try native_join::<comptime 2>(&mut cmd_buf, [sysroot, "\\System32\\cmd.exe"]);
+        try native_pack_arg(&mut packed, cmd_exe);
+        try native_pack_arg(&mut packed, stage);
+        try native_pack_arg(&mut packed, "");
+        try native_pack_arg(&mut packed, "");
+        try native_pack_arg(&mut packed, "/d");
+        try native_pack_arg(&mut packed, "/c");
+        try native_pack_arg(&mut packed, resolved);
+        try native_pack_arg(&mut packed, "zeo_entry.c");
+    } else {
+        try native_pack_arg(&mut packed, resolved);
+        try native_pack_arg(&mut packed, stage);
+        try native_pack_arg(&mut packed, "");
+        try native_pack_arg(&mut packed, "");
+        try native_pack_arg(&mut packed, "zeo_entry.c");
+    }
+    const args = core.text.bytes(try strings.view(&packed).map_err(native_text));
+    const out = core.mem.slice_mut(&mut stdout);
+    const err = core.mem.slice_mut(&mut stderr);
+    const outcome: NativeTestOutcome;
+    // SAFETY: The adapter runs synchronously and bounds output writes to the supplied buffers.
+    unsafe {
+        outcome = zdev_run_test_case(
+            core.mem.raw_slice(args), core.mem.len(args),
+            core.mem.raw_slice_mut(&out), core.mem.raw_slice_mut(&err), TEST_TAIL_LIMIT,
+        );
+    }
+    if outcome.kind == TEST_PROCESS_EXITED && outcome.code == 0 {
+        return Result.Ok();
+    } else {}
+    var msg = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move msg);
+    try strings.append(&mut msg, "error: C compiler '").map_err(native_alloc);
+    try strings.append(&mut msg, cc_raw).map_err(native_alloc);
+    try strings.append(&mut msg, "' failed with exit code ").map_err(native_alloc);
+    const exit_u: usize = if outcome.code < 0 { 1 } else { core.num.assert_exact(usize, outcome.code) };
+    try strings.append_usize(&mut msg, exit_u).map_err(native_format_error);
+    try strings.append(&mut msg, "\n").map_err(native_alloc);
+    const out_text = match core.text.validate(core.mem.subslice(core.mem.slice(&stdout), 0, outcome.stdout_size)) {
+        Result.Ok(v) => v,
+        Result.Err(_) => "",
+    };
+    const err_text = match core.text.validate(core.mem.subslice(core.mem.slice(&stderr), 0, outcome.stderr_size)) {
+        Result.Ok(v) => v,
+        Result.Err(_) => "",
+    };
+    if native_length(out_text) != 0 {
+        try strings.append(&mut msg, out_text).map_err(native_alloc);
+    } else {}
+    if native_length(err_text) != 0 {
+        try strings.append(&mut msg, err_text).map_err(native_alloc);
+    } else {}
+    _ = console.eprintln(try strings.view(&msg).map_err(native_text));
+    return Result.Err(NativeError.Reported);
+}
+
+fn native_try_load_msvc_cache(
+    heap: &HeapAllocator,
+    cache_file: Text,
+    orig_path: Text,
+    bin_path: &mut strings.StringBuilder,
+) -> bool {
+    if !native_exists(cache_file) {
+        return false;
+    } else {}
+    const contents = match native_test_output(heap, cache_file) {
+        Result.Ok(v) => move v,
+        Result.Err(_) => return false,
+    };
+    defer file.release_contents(move contents);
+    const text = match core.text.validate(file.contents_view(&contents)) {
+        Result.Ok(v) => v,
+        Result.Err(_) => return false,
+    };
+    if !native_json_schema_is_one(text) {
+        return false;
+    } else {}
+    var install_buf = match strings.heap(heap, 0) { Result.Ok(v) => move v, Result.Err(_) => return false };
+    defer strings.release(move install_buf);
+    var compiler_buf = match strings.heap(heap, 0) { Result.Ok(v) => move v, Result.Err(_) => return false };
+    defer strings.release(move compiler_buf);
+    var include_buf = match strings.heap(heap, 0) { Result.Ok(v) => move v, Result.Err(_) => return false };
+    defer strings.release(move include_buf);
+    var lib_buf = match strings.heap(heap, 0) { Result.Ok(v) => move v, Result.Err(_) => return false };
+    defer strings.release(move lib_buf);
+    var libpath_buf = match strings.heap(heap, 0) { Result.Ok(v) => move v, Result.Err(_) => return false };
+    defer strings.release(move libpath_buf);
+    var entries_buf = match strings.heap(heap, 0) { Result.Ok(v) => move v, Result.Err(_) => return false };
+    defer strings.release(move entries_buf);
+    var scratch = match strings.heap(heap, 0) { Result.Ok(v) => move v, Result.Err(_) => return false };
+    defer strings.release(move scratch);
+    if !native_json_string(text, "installation", &mut install_buf)
+        || !native_json_string(text, "compiler", &mut compiler_buf)
+        || !native_json_string(text, "include", &mut include_buf)
+        || !native_json_string(text, "lib", &mut lib_buf)
+        || !native_json_join_path_entries(heap, text, &mut entries_buf, &mut scratch) {
+        return false;
+    } else {}
+    _ = native_json_string(text, "libpath", &mut libpath_buf);
+    const install = match strings.view(&install_buf) { Result.Ok(v) => v, Result.Err(_) => return false };
+    const compiler = match strings.view(&compiler_buf) { Result.Ok(v) => v, Result.Err(_) => return false };
+    const include = match strings.view(&include_buf) { Result.Ok(v) => v, Result.Err(_) => return false };
+    const lib = match strings.view(&lib_buf) { Result.Ok(v) => v, Result.Err(_) => return false };
+    const libpath = match strings.view(&libpath_buf) { Result.Ok(v) => v, Result.Err(_) => "" };
+    const entries = match strings.view(&entries_buf) { Result.Ok(v) => v, Result.Err(_) => return false };
+    if !native_is_dir(install) || !native_exists(compiler) || !native_ends_ignore_case(native_basename(compiler), "cl.exe") {
+        return false;
+    } else {}
+    const bin = native_parent_dir(compiler);
+    if !native_msvc_bin_valid(bin, &mut scratch)
+        || !native_msvc_dirs_valid(include, &mut scratch)
+        || !native_msvc_dirs_valid(lib, &mut scratch) {
+        return false;
+    } else {}
+    var merged_path = match strings.heap(heap, 0) { Result.Ok(v) => move v, Result.Err(_) => return false };
+    defer strings.release(move merged_path);
+    if native_length(entries) != 0 {
+        match strings.append(&mut merged_path, entries) { Result.Ok => {}, Result.Err(_) => return false }
+        match strings.append(&mut merged_path, ";") { Result.Ok => {}, Result.Err(_) => return false }
+    } else {}
+    match strings.append(&mut merged_path, orig_path) { Result.Ok => {}, Result.Err(_) => return false }
+    const new_path = match strings.view(&merged_path) { Result.Ok(v) => v, Result.Err(_) => return false };
+    if !native_set_env_var("PATH", new_path)
+        || !native_set_env_var("INCLUDE", include)
+        || !native_set_env_var("LIB", lib)
+        || !native_set_env_var("LIBPATH", libpath) {
+        return false;
+    } else {}
+    strings.clear(&mut *bin_path);
+    return match strings.append(bin_path, bin) { Result.Ok => true, Result.Err(_) => false };
+}
+
+fn native_ensure_msvc(
+    heap: &HeapAllocator,
+    environment: &mut Buffer,
+    orig_path: Text,
+    stage: Text,
+    bin_path: &mut strings.StringBuilder,
+) -> Result<void, NativeError> {
+    var cache_dir_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move cache_dir_buf);
+    var cache_file_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move cache_file_buf);
+    const filename = comptime if core.comptime.is_aarch64() { "msvc-arm64.json" } else { "msvc-x64.json" };
+    match try process.environment("ZEO_TOOLCHAIN_CACHE_DIR", environment).map_err(native_process_error) {
+        Option.Some(v) => {
+            if native_length(v) != 0 {
+                try strings.append(&mut cache_dir_buf, v).map_err(native_alloc);
+            } else {}
+        },
+        Option.None => {},
+    }
+    if strings.len(&cache_dir_buf) == 0 {
+        match try process.environment("LOCALAPPDATA", environment).map_err(native_process_error) {
+            Option.Some(local) => {
+                if native_length(local) != 0 {
+                    try strings.append(&mut cache_dir_buf, local).map_err(native_alloc);
+                    try strings.append(&mut cache_dir_buf, "\\Zeo\\toolchains").map_err(native_alloc);
+                } else {}
+            },
+            Option.None => {},
+        }
+    } else {}
+    const cache_dir = try strings.view(&cache_dir_buf).map_err(native_text);
+    const cache_file = if native_length(cache_dir) != 0 {
+        try native_join::<comptime 3>(&mut cache_file_buf, [cache_dir, "\\", filename])
+    } else {
+        ""
+    };
+    if native_length(cache_file) != 0 && native_try_load_msvc_cache(heap, cache_file, orig_path, bin_path) {
+        return Result.Ok();
+    } else {}
+    const program_files = match try process.environment("ProgramFiles(x86)", environment).map_err(native_process_error) {
+        Option.Some(v) if native_length(v) != 0 => v,
+        _ => return Result.Err(NativeError.Toolchain),
+    };
+    const arch = comptime if core.comptime.is_aarch64() { "arm64" } else { "amd64" };
+    const component = comptime if core.comptime.is_aarch64() {
+        "Microsoft.VisualStudio.Component.VC.Tools.ARM64"
+    } else {
+        "Microsoft.VisualStudio.Component.VC.Tools.x86.x64"
+    };
+    var scratch = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move scratch);
+    var vswhere_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move vswhere_buf);
+    const vswhere = try native_join::<comptime 2>(&mut vswhere_buf, [program_files, "\\Microsoft Visual Studio\\Installer\\vswhere.exe"]);
+    if !native_exists(vswhere) {
+        return Result.Err(NativeError.Toolchain);
+    } else {}
+    var stdout = try core.mem.allocate_heap(heap, 128 * 1024, 0).map_err(native_alloc);
+    defer core.mem.release(move stdout);
+    var stderr = try core.mem.allocate_heap(heap, 128 * 1024, 0).map_err(native_alloc);
+    defer core.mem.release(move stderr);
+    var packed = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move packed);
+    try native_pack_arg(&mut packed, vswhere);
+    try native_pack_arg(&mut packed, stage);
+    try native_pack_arg(&mut packed, "");
+    try native_pack_arg(&mut packed, "");
+    try native_pack_arg(&mut packed, "-utf8");
+    try native_pack_arg(&mut packed, "-latest");
+    try native_pack_arg(&mut packed, "-products");
+    try native_pack_arg(&mut packed, "*");
+    try native_pack_arg(&mut packed, "-requires");
+    try native_pack_arg(&mut packed, component);
+    try native_pack_arg(&mut packed, "-property");
+    try native_pack_arg(&mut packed, "installationPath");
+    var outcome: NativeTestOutcome;
+    {
+        const args = core.text.bytes(try strings.view(&packed).map_err(native_text));
+        const out = core.mem.slice_mut(&mut stdout);
+        const err = core.mem.slice_mut(&mut stderr);
+        // SAFETY: Runs vswhere synchronously into the provided buffers.
+        unsafe {
+            outcome = zdev_run_test_case(
+                core.mem.raw_slice(args), core.mem.len(args),
+                core.mem.raw_slice_mut(&out), core.mem.raw_slice_mut(&err), 32 * 1024,
+            );
+        }
+    }
+    if outcome.kind != TEST_PROCESS_EXITED || outcome.code != 0 || outcome.stdout_size == 0 {
+        return Result.Err(NativeError.Toolchain);
+    } else {}
+    var end = outcome.stdout_size;
+    {
+        const sb = core.mem.slice(&stdout);
+        while end != 0 && (sb[end - 1] == b'\r' || sb[end - 1] == b'\n' || sb[end - 1] == b' ') {
+            end -= 1;
+        }
+    }
+    if end == 0 {
+        return Result.Err(NativeError.Toolchain);
+    } else {}
+    var install_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move install_buf);
+    const install_raw = try core.text.validate(core.mem.subslice(core.mem.slice(&stdout), 0, end)).map_err(native_text);
+    try strings.append(&mut install_buf, install_raw).map_err(native_alloc);
+    const install = try strings.view(&install_buf).map_err(native_text);
+    var launch_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move launch_buf);
+    const launch = try native_join::<comptime 2>(&mut launch_buf, [install, "\\Common7\\Tools\\Launch-VsDevShell.ps1"]);
+    if !native_exists(launch) {
+        return Result.Err(NativeError.Toolchain);
+    } else {}
+    if !native_set_env_var("ZEO_VS_LAUNCH", launch) || !native_set_env_var("ZEO_VS_ARCH", arch) {
+        return Result.Err(NativeError.Toolchain);
+    } else {}
+    const sysroot = match try process.environment("SystemRoot", environment).map_err(native_process_error) {
+        Option.Some(v) if native_length(v) != 0 => v,
+        _ => "C:\\Windows",
+    };
+    var ps_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move ps_buf);
+    const ps_exe = try native_join::<comptime 2>(&mut ps_buf, [sysroot, "\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"]);
+    const ps_script = "$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); & $env:ZEO_VS_LAUNCH -Arch $env:ZEO_VS_ARCH -HostArch $env:ZEO_VS_ARCH -SkipAutomaticLocation | Out-Null; [pscustomobject]@{ path=$env:PATH; include=$env:INCLUDE; lib=$env:LIB; libpath=$env:LIBPATH } | ConvertTo-Json -Compress";
+    strings.clear(&mut packed);
+    try native_pack_arg(&mut packed, ps_exe);
+    try native_pack_arg(&mut packed, stage);
+    try native_pack_arg(&mut packed, "");
+    try native_pack_arg(&mut packed, "");
+    try native_pack_arg(&mut packed, "-NoProfile");
+    try native_pack_arg(&mut packed, "-NonInteractive");
+    try native_pack_arg(&mut packed, "-ExecutionPolicy");
+    try native_pack_arg(&mut packed, "Bypass");
+    try native_pack_arg(&mut packed, "-Command");
+    try native_pack_arg(&mut packed, ps_script);
+    {
+        const args = core.text.bytes(try strings.view(&packed).map_err(native_text));
+        const out = core.mem.slice_mut(&mut stdout);
+        const err = core.mem.slice_mut(&mut stderr);
+        // SAFETY: Runs PowerShell synchronously into the provided buffers.
+        unsafe {
+            outcome = zdev_run_test_case(
+                core.mem.raw_slice(args), core.mem.len(args),
+                core.mem.raw_slice_mut(&out), core.mem.raw_slice_mut(&err), 128 * 1024,
+            );
+        }
+    }
+    if outcome.kind != TEST_PROCESS_EXITED || outcome.code != 0 || outcome.stdout_size == 0 {
+        return Result.Err(NativeError.Toolchain);
+    } else {}
+    const captured = try core.text.validate(core.mem.subslice(core.mem.slice(&stdout), 0, outcome.stdout_size)).map_err(native_text);
+    var path_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move path_buf);
+    var include_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move include_buf);
+    var lib_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move lib_buf);
+    var libpath_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move libpath_buf);
+    if !native_json_string(captured, "path", &mut path_buf)
+        || !native_json_string(captured, "include", &mut include_buf)
+        || !native_json_string(captured, "lib", &mut lib_buf) {
+        return Result.Err(NativeError.Toolchain);
+    } else {}
+    _ = native_json_string(captured, "libpath", &mut libpath_buf);
+    const full_path = try strings.view(&path_buf).map_err(native_text);
+    const include = try strings.view(&include_buf).map_err(native_text);
+    const lib = try strings.view(&lib_buf).map_err(native_text);
+    const libpath = match strings.view(&libpath_buf) { Result.Ok(v) => v, Result.Err(_) => "" };
+    if !native_msvc_dirs_valid(include, &mut scratch) || !native_msvc_dirs_valid(lib, &mut scratch) {
+        return Result.Err(NativeError.Toolchain);
+    } else {}
+    var compiler_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move compiler_buf);
+    var added_json = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move added_json);
+    var merged_path = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move merged_path);
+    strings.clear(&mut *bin_path);
+    try strings.append(&mut added_json, "[").map_err(native_alloc);
+    var first_entry = true;
+    const pdata = core.text.bytes(full_path);
+    const plen = core.mem.len(pdata);
+    var start: usize = 0;
+    for i in 0..plen + 1 {
+        if i == plen || pdata[i] == b';' {
+            if i > start {
+                const dir = native_part(full_path, start, i);
+                if strings.len(&*bin_path) == 0 && native_msvc_bin_valid(dir, &mut scratch) {
+                    try strings.append(bin_path, dir).map_err(native_alloc);
+                    const comp = try native_join::<comptime 2>(&mut scratch, [dir, "\\cl.exe"]);
+                    try strings.append(&mut compiler_buf, comp).map_err(native_alloc);
+                } else {}
+                if native_is_dir(dir) && !native_path_list_contains(orig_path, dir) {
+                    if !first_entry {
+                        try strings.append(&mut added_json, ",").map_err(native_alloc);
+                    } else {}
+                    first_entry = false;
+                    try native_append_json_escaped(&mut added_json, dir);
+                    try strings.append(&mut merged_path, dir).map_err(native_alloc);
+                    try strings.append(&mut merged_path, ";").map_err(native_alloc);
+                } else {}
+            } else {}
+            start = i + 1;
+        } else {}
+    }
+    try strings.append(&mut added_json, "]").map_err(native_alloc);
+    if strings.len(&*bin_path) == 0 {
+        return Result.Err(NativeError.Toolchain);
+    } else {}
+    try strings.append(&mut merged_path, orig_path).map_err(native_alloc);
+    const new_path = try strings.view(&merged_path).map_err(native_text);
+    if !native_set_env_var("PATH", new_path)
+        || !native_set_env_var("INCLUDE", include)
+        || !native_set_env_var("LIB", lib)
+        || !native_set_env_var("LIBPATH", libpath) {
+        return Result.Err(NativeError.Toolchain);
+    } else {}
+    if native_length(cache_dir) != 0 && native_length(cache_file) != 0 {
+        match file.create_directory_all(cache_dir) {
+            Result.Ok => {
+                var json_buf = try strings.heap(heap, 0).map_err(native_alloc);
+                defer strings.release(move json_buf);
+                try strings.append(&mut json_buf, "{\"schema\":1,\"installation\":").map_err(native_alloc);
+                try native_append_json_escaped(&mut json_buf, install);
+                try strings.append(&mut json_buf, ",\"compiler\":").map_err(native_alloc);
+                try native_append_json_escaped(&mut json_buf, try strings.view(&compiler_buf).map_err(native_text));
+                try strings.append(&mut json_buf, ",\"path_entries\":").map_err(native_alloc);
+                try strings.append(&mut json_buf, try strings.view(&added_json).map_err(native_text)).map_err(native_alloc);
+                try strings.append(&mut json_buf, ",\"include\":").map_err(native_alloc);
+                try native_append_json_escaped(&mut json_buf, include);
+                try strings.append(&mut json_buf, ",\"lib\":").map_err(native_alloc);
+                try native_append_json_escaped(&mut json_buf, lib);
+                try strings.append(&mut json_buf, ",\"libpath\":").map_err(native_alloc);
+                try native_append_json_escaped(&mut json_buf, libpath);
+                try strings.append(&mut json_buf, "}").map_err(native_alloc);
+                match file.open(cache_file, file.Mode.Write) {
+                    Result.Ok(f) => {
+                        var writer = move f;
+                        defer { _ = file.close(move writer); }
+                        match strings.view(&json_buf) {
+                            Result.Ok(jtext) => {
+                                _ = file.write_all(&mut writer, core.text.bytes(jtext));
+                                _ = file.flush(&mut writer);
+                            },
+                            Result.Err(_) => {},
+                        }
+                    },
+                    Result.Err(_) => {},
+                }
+            },
+            Result.Err(_) => {},
+        }
+    } else {}
+    return Result.Ok();
+}
+
 fn native_link(
     heap: &HeapAllocator, request: BuildRequest, stage: Text, runtime: Text,
     inputs: Option<&resolver.NativeInputs>, output: Text, cache: Text, image: Text, import_path: Text,
@@ -422,14 +1236,58 @@ fn native_link(
     // Reserve enough space for its UTF-8 representation.
     var environment = try core.mem.allocate_heap(heap, 3 * 32767, 0).map_err(native_alloc);
     defer core.mem.release(move environment);
+    var scratch = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move scratch);
+    var bin_path = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move bin_path);
+    var cc_raw_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move cc_raw_buf);
+    var cc_resolved_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move cc_resolved_buf);
+    var orig_path_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move orig_path_buf);
+    match process.environment("PATH", &mut environment) {
+        Result.Ok(maybe) => match maybe {
+            Option.Some(v) => {
+                try strings.append(&mut orig_path_buf, v).map_err(native_alloc);
+            },
+            Option.None => {},
+        },
+        Result.Err(_) => {},
+    }
+    const search = try strings.view(&orig_path_buf).map_err(native_text);
+    var has_cc = false;
     match try process.environment("CC", &mut environment).map_err(native_process_error) {
         Option.Some(value) => {
-            if native_length(native_basename(value)) != native_length(value) && !native_exists(value) {
-                return Result.Err(NativeError.CompilerUnavailable);
-            }
+            if native_length(value) == 0 {
+                return Result.Err(NativeError.EmptyCompiler);
+            } else {}
+            try strings.append(&mut cc_raw_buf, value).map_err(native_alloc);
+            has_cc = true;
         },
         Option.None => {},
     }
+    if has_cc {
+        const cc_raw = try strings.view(&cc_raw_buf).map_err(native_text);
+        if !native_resolve_cc(cc_raw, search, &mut scratch, &mut cc_resolved_buf) {
+            var missing = try strings.heap(heap, 0).map_err(native_alloc);
+            defer strings.release(move missing);
+            try strings.append(&mut missing, "error: cannot run C compiler '").map_err(native_alloc);
+            try strings.append(&mut missing, cc_raw).map_err(native_alloc);
+            try strings.append(&mut missing, "' from CC: executable not found").map_err(native_alloc);
+            _ = console.eprintln(try strings.view(&missing).map_err(native_text));
+            return Result.Err(NativeError.Reported);
+        } else {}
+        const resolved = try strings.view(&cc_resolved_buf).map_err(native_text);
+        const base = native_basename(resolved);
+        const is_msvc_cc = native_equals_ignore_case(base, "cl.exe")
+            || native_equals_ignore_case(base, "cl")
+            || native_equals_ignore_case(base, "clang-cl.exe")
+            || native_equals_ignore_case(base, "clang-cl");
+        if !is_msvc_cc {
+            try native_run_custom_cc(heap, &mut environment, cc_raw, resolved, stage);
+        } else {}
+    } else {}
     try native_clean_environment(&mut environment, "CL", NativeError.AmbientCl);
     try native_clean_environment(&mut environment, "_CL_", NativeError.AmbientClSuffix);
     try native_clean_environment(&mut environment, "LINK", NativeError.AmbientLink);
@@ -448,19 +1306,21 @@ fn native_link(
         },
         Option.None => {},
     }
-    var scratch = try strings.heap(heap, 0).map_err(native_alloc);
-    defer strings.release(move scratch);
-    var bin_path = try strings.heap(heap, 0).map_err(native_alloc);
-    defer strings.release(move bin_path);
-    const env = match process.environment("PATH", &mut environment) {
-        Result.Ok(value) => value,
-        Result.Err(_) => return Result.Err(NativeError.Toolchain),
-    };
-    const search = match env {
-        Option.Some(value) => value,
-        Option.None => return Result.Err(NativeError.Toolchain),
-    };
-    try native_msvc(search, &mut scratch, &mut bin_path);
+    if has_cc {
+        const resolved = try strings.view(&cc_resolved_buf).map_err(native_text);
+        const cc_dir = native_parent_dir(resolved);
+        if native_exists(try native_join::<comptime 2>(&mut scratch, [cc_dir, "/link.exe"])) {
+            try strings.append(&mut bin_path, cc_dir).map_err(native_alloc);
+        } else {}
+    } else {}
+    if strings.len(&bin_path) == 0 {
+        match native_msvc(search, &mut scratch, &mut bin_path) {
+            Result.Ok => {},
+            Result.Err(_) => {
+                try native_ensure_msvc(heap, &mut environment, search, stage, &mut bin_path);
+            },
+        }
+    } else {}
     const bin = try strings.view(&bin_path).map_err(native_text);
     const archive = request.kind == NativeKind.Static;
     var linker_path = try strings.heap(heap, 0).map_err(native_alloc);
@@ -500,7 +1360,11 @@ fn native_link(
     defer strings.release(move compiler_path);
     const build = NativeBuild {
         request, stage, runtime, inputs,
-        compiler: try native_join::<comptime 2>(&mut compiler_path, [bin, "/cl.exe"]),
+        compiler: if has_cc {
+            try strings.view(&cc_resolved_buf).map_err(native_text)
+        } else {
+            try native_join::<comptime 2>(&mut compiler_path, [bin, "/cl.exe"])
+        },
         cache: NativeCache {
             directory: cache,
             identity: try strings.view(&identity).map_err(native_text),

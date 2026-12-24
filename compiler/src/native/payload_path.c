@@ -820,6 +820,36 @@ static void close_capture(ProcessTail *capture) {
     }
 }
 
+#ifdef _WIN32
+static int windows_process_path(uint8_t *path, uintptr_t length, wchar_t output[PATH_CAPACITY]) {
+    wchar_t name[PATH_CAPACITY], absolute[PATH_CAPACITY];
+    if (!length || length >= PATH_CAPACITY || memchr(path, 0, length)) return 0;
+    int units = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)path,
+                                   (int)length, name, PATH_CAPACITY - 1);
+    if (units <= 0) return 0;
+    name[units] = L'\0';
+    for (int i = 0; i < units; ++i) if (name[i] == L'/') name[i] = L'\\';
+    if (wcsncmp(name, L"\\\\?\\", 4) == 0) {
+        memcpy(output, name, (units + 1) * sizeof(*name));
+        return 1;
+    }
+    DWORD count = GetFullPathNameW(name, PATH_CAPACITY, absolute, NULL);
+    if (!count || count >= PATH_CAPACITY - 8) return 0;
+    if (count < MAX_PATH) {
+        memcpy(output, absolute, (count + 1) * sizeof(*absolute));
+        return 1;
+    }
+    if (absolute[0] == L'\\' && absolute[1] == L'\\') {
+        wcscpy(output, L"\\\\?\\UNC\\");
+        wcscpy(output + 8, absolute + 2);
+    } else {
+        wcscpy(output, L"\\\\?\\");
+        wcscpy(output + 4, absolute);
+    }
+    return 1;
+}
+#endif
+
 static NativeProcessOutcome run_redirected(uint8_t *packed, uintptr_t size, uint32_t timeout_ms,
                                            uint32_t lean, ProcessTail *capture) {
     char *args[48];
@@ -828,8 +858,8 @@ static NativeProcessOutcome run_redirected(uint8_t *packed, uintptr_t size, uint
     NativeProcessOutcome result = failed;
 #ifdef _WIN32
     wchar_t exe[PATH_CAPACITY], cwd[PATH_CAPACITY];
-    if (!windows_path((uint8_t *)args[0], strlen(args[0]), exe) ||
-        !windows_path((uint8_t *)args[1], strlen(args[1]), cwd)) return failed;
+    if (!windows_process_path((uint8_t *)args[0], strlen(args[0]), exe) ||
+        !windows_process_path((uint8_t *)args[1], strlen(args[1]), cwd)) return failed;
     wchar_t command[32768];
     size_t used = 0;
     if (!proof_quote(command, &used, args[0])) return failed;

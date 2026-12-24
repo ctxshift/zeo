@@ -30,6 +30,7 @@ struct Declaration {
     visibility: Visibility,
     form: Form,
     members: MemberRange,
+    span: lexer.Span,
 }
 
 derive(Eq) enum Form {
@@ -154,8 +155,9 @@ fn collect_source(
                 var row = try strings.heap(heap, 0).map_err(storage);
                 defer strings.release(move row);
                 const view = source.from_text(source.SourceId.new(path), input);
-                try diagnostic.report_syntax(heap, view, &tree, format, &mut row).map_err(render_error);
-                return Result.Err(Error.Reported);
+                try diagnostic.append_parse_problems(heap, view, &tree, format, &mut row, &mut (*state).diag_batch, (*state).diag_count).map_err(render_error);
+                (*state).diag_count = (*state).diag_count + tree.problem_count();
+                return Result.Ok();
             },
             Option.None => return Result.Err(Error.Syntax),
         }
@@ -261,6 +263,7 @@ fn collect_declaration(
             const name = core.text.validate(core.mem.subslice(core.mem.slice(&decoded), 0, count)).map_err(text_error);
             const label = try name;
             match add_declaration(
+                heap,
                 collect.file,
                 index,
                 label,
@@ -268,6 +271,7 @@ fn collect_declaration(
                 visibility,
                 Form.Named,
                 MemberRange { start: 0, end: 0 },
+                node.span,
                 collect.discover,
                 state,
                 pool,
@@ -295,6 +299,7 @@ fn collect_declaration(
             const members = try collect_members(collect.input, tree, index, form, &mut (*state).members, pool);
             match name {
                 Option.Some(span) => try add_declaration(
+                    heap,
                     collect.file,
                     index,
                     spelling(collect.input, span),
@@ -302,6 +307,7 @@ fn collect_declaration(
                     visibility,
                     form,
                     members,
+                    span,
                     collect.discover,
                     state,
                     pool,
@@ -365,6 +371,7 @@ fn declaration_space(kind: parser.Kind) -> Text<'static> {
 }
 
 fn add_declaration(
+    heap: &HeapAllocator,
     file: usize,
     node: usize,
     text: Text,
@@ -372,6 +379,7 @@ fn add_declaration(
     visibility: Visibility,
     form: Form,
     members: MemberRange,
+    span: lexer.Span,
     discover: Discovery,
     state: &mut Modules,
     pool: &mut TextPool,
@@ -394,7 +402,50 @@ fn add_declaration(
         }
         if prior.file == file || (prior.visibility != Visibility.File && visibility != Visibility.File) {
             if kind == parser.Kind.Function && prior.kind == parser.Kind.Function {
-                return Result.Err(Error.DuplicateFunction);
+                match (*state).diagnostics {
+                    Option.Some(format) => {
+                        const path = match owner.physical_path {
+                            Option.Some(id) => get(&*pool, id),
+                            Option.None => get(&*pool, owner.logical_path),
+                        };
+                        const view = source.from_text(source.SourceId.new(path), get(&(*state).texts, owner.text));
+                        const primary = match source.span(view, span.start, span.end) {
+                            Result.Ok(v) => source.location(v),
+                            Result.Err(_) => return Result.Err(Error.DuplicateFunction),
+                        };
+                        const prior_path = match prior_file.physical_path {
+                            Option.Some(id) => get(&*pool, id),
+                            Option.None => get(&*pool, prior_file.logical_path),
+                        };
+                        const prior_text = get(&(*state).texts, prior_file.text);
+                        const prior_view = source.from_text(source.SourceId.new(prior_path), prior_text);
+                        const secondary = match source.span(prior_view, prior.span.start, prior.span.end) {
+                            Result.Ok(v) => Option.Some(diagnostic.Related { text: prior_text, location: source.location(v), label: "declared here" }),
+                            Result.Err(_) => Option.None(),
+                        };
+                        try diagnostic.check_report(
+                            heap,
+                            view,
+                            diagnostic.CheckError {
+                                location: primary,
+                                code: "E0202",
+                                message: Error.message(Error.DuplicateFunction),
+                                secondary,
+                                note: "",
+                                limit_reached: false,
+                                suggestion: diagnostic.Suggestion.None,
+                                replacement: "",
+                                hint: "",
+                            },
+                            format,
+                            &mut (*state).diag_batch,
+                            (*state).diag_count,
+                        ).map_err(render_error);
+                        (*state).diag_count = (*state).diag_count + 1;
+                        return Result.Ok();
+                    },
+                    Option.None => return Result.Err(Error.DuplicateFunction),
+                }
             }
             if kind == parser.Kind.Schema && prior.kind == parser.Kind.Schema {
                 return Result.Err(Error.DuplicateSchema);
@@ -413,6 +464,7 @@ fn add_declaration(
             visibility,
             form,
             members,
+            span,
         },
     );
 }
