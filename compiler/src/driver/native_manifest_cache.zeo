@@ -1411,6 +1411,159 @@ fn manifest_save_failure(
     return codec_write_source_manifest_json(heap, cache, stage_base, manifest_key, try strings.view(&mdoc).map_err(native_text), "");
 }
 
+fn manifest_append_cpp_inputs_key(
+    assets: &resolver.NativeInputs, out: &mut strings.StringBuilder,
+) -> Result<void, NativeError> {
+    try strings.append(out, "std=").map_err(native_alloc);
+    try strings.append(out, assets.cpp_standard(Option.None()).clang_flag()).map_err(native_alloc);
+    try strings.append(out, "\n").map_err(native_alloc);
+    for i in 0..assets.count() {
+        const k = assets.kind(i);
+        if k == resolver.NativeKind.CppDefine || k == resolver.NativeKind.CppInclude {
+            try strings.append(out, if k == resolver.NativeKind.CppDefine { "D:" } else { "I:" }).map_err(native_alloc);
+            try strings.append(out, assets.path(i)).map_err(native_alloc);
+            try strings.append(out, "\n").map_err(native_alloc);
+        }
+    }
+    return Result.Ok();
+}
+
+fn manifest_record_cpp_import_cache(
+    heap: &HeapAllocator, cwd: Text, cache: Text, exe_digest: Text,
+    inputs: Option<&resolver.NativeInputs>, stage: Text, timings: &mut NativeTimings,
+) -> Result<void, NativeError> {
+    if !(try has_cpp_header_units(heap, stage)) {
+        return Result.Ok();
+    }
+    try native_create_cache_dirs(heap, cache);
+    const stage_base = native_basename(stage);
+    var io_buf = try native_buffer(heap);
+    defer core.mem.release(move io_buf);
+    var key_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move key_buf);
+    var payload_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move payload_buf);
+    var canon_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move canon_buf);
+    var seen_deps = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move seen_deps);
+    var meta_path_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move meta_path_buf);
+    try strings.append(&mut key_buf, "zeo-cpp-import-key-v1\n").map_err(native_alloc);
+    try strings.append(&mut key_buf, exe_digest).map_err(native_alloc);
+    try strings.append(&mut key_buf, "\n").map_err(native_alloc);
+    match inputs {
+        Option.Some(assets) => try manifest_append_cpp_inputs_key(assets, &mut key_buf),
+        Option.None => {},
+    }
+    const meta_path = try native_join::<comptime 2>(&mut meta_path_buf, [stage, "/.header-imports"]);
+    if native_exists(meta_path) {
+        var raw = try buffers.heap(heap, 0).map_err(native_alloc);
+        defer buffers.release(move raw);
+        try native_read_text_file(heap, meta_path, &mut raw);
+        const text = match core.text.validate(buffers.view(&raw)) {
+            Result.Ok(v) => v,
+            Result.Err(_) => "",
+        };
+        const data = core.text.bytes(text);
+        const n = core.mem.len(data);
+        var start: usize = 0;
+        while start < n {
+            var end = start;
+            while end < n && data[end] != b'\n' { end += 1; }
+            const line = native_trim_ascii(native_part(text, start, end));
+            start = end + 1;
+            if native_length(line) == 0 { continue; }
+            const tag = manifest_col(line, 0);
+            if equals(tag, "import") {
+                try strings.append(&mut key_buf, "imp:").map_err(native_alloc);
+                try strings.append(&mut key_buf, manifest_col(line, 1)).map_err(native_alloc);
+                try strings.append(&mut key_buf, ":").map_err(native_alloc);
+                try strings.append(&mut key_buf, manifest_col(line, 2)).map_err(native_alloc);
+                try strings.append(&mut key_buf, "\n").map_err(native_alloc);
+            } else if equals(tag, "dep") {
+                const dep_path = manifest_col(line, 1);
+                if native_length(dep_path) == 0 { continue; }
+                try manifest_canon_path(heap, cwd, dep_path, &mut canon_buf);
+                const canon = try strings.view(&canon_buf).map_err(native_text);
+                if native_exists(canon) && !native_seen_line(try strings.view(&seen_deps).map_err(native_text), canon) {
+                    try strings.append(&mut seen_deps, canon).map_err(native_alloc);
+                    try strings.append(&mut seen_deps, "\n").map_err(native_alloc);
+                    try strings.append(&mut key_buf, "dep:").map_err(native_alloc);
+                    try strings.append(&mut key_buf, canon).map_err(native_alloc);
+                    try strings.append(&mut key_buf, "\n").map_err(native_alloc);
+                    const sum = try native_digest(canon, &mut io_buf);
+                    try strings.append(&mut payload_buf, "dep\t").map_err(native_alloc);
+                    try strings.append(&mut payload_buf, try native_digest_text(&sum)).map_err(native_alloc);
+                    try strings.append(&mut payload_buf, "\t").map_err(native_alloc);
+                    try strings.append(&mut payload_buf, canon).map_err(native_alloc);
+                    try strings.append(&mut payload_buf, "\n").map_err(native_alloc);
+                }
+            }
+        }
+    }
+    var hname = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move hname);
+    var hpath = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move hpath);
+    var hidx: usize = 0;
+    while true {
+        const unit = match try native_header_unit(stage, hidx, &mut hname, &mut hpath) {
+            Option.Some(u) => u,
+            Option.None => break,
+        };
+        if native_cpp_unit(unit) {
+            const upath = try native_join::<comptime 3>(&mut hpath, [stage, "/", unit]);
+            const usum = try native_digest(upath, &mut io_buf);
+            try strings.append(&mut payload_buf, "hdr\t").map_err(native_alloc);
+            try strings.append(&mut payload_buf, unit).map_err(native_alloc);
+            try strings.append(&mut payload_buf, "\t").map_err(native_alloc);
+            try strings.append(&mut payload_buf, try native_digest_text(&usum)).map_err(native_alloc);
+            try strings.append(&mut payload_buf, "\n").map_err(native_alloc);
+        }
+        hidx += 1;
+    }
+    const key_sum = resolver.native_text_digest(try strings.view(&key_buf).map_err(native_text));
+    const key_hex = try native_digest_text(&key_sum);
+    const cache_path = try native_join::<comptime 4>(&mut meta_path_buf, [cache, "/cpp-import/", key_hex, ".txt"]);
+    const cur_body = try strings.view(&payload_buf).map_err(native_text);
+    const cur_sum = resolver.native_text_digest(cur_body);
+    var hit = false;
+    if native_exists(cache_path) {
+        var craw = try buffers.heap(heap, 0).map_err(native_alloc);
+        defer buffers.release(move craw);
+        match native_read_text_file(heap, cache_path, &mut craw) {
+            Result.Ok => {
+                match core.text.validate(buffers.view(&craw)) {
+                    Result.Ok(ctext) => match manifest_verify_envelope(ctext, "zeo-cpp-import-v1") {
+                        Option.Some(prev_body) => {
+                            if equals(prev_body, cur_body) {
+                                hit = true;
+                            }
+                        },
+                        Option.None => {},
+                    },
+                    Result.Err(_) => {},
+                }
+            },
+            Result.Err(_) => {},
+        }
+    }
+    if hit {
+        (*timings).cpp_import_cache_hits += 1;
+        return Result.Ok();
+    }
+    var doc = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move doc);
+    try strings.append(&mut doc, "zeo-cpp-import-v1\t").map_err(native_alloc);
+    try strings.append(&mut doc, try native_digest_text(&cur_sum)).map_err(native_alloc);
+    try strings.append(&mut doc, "\n").map_err(native_alloc);
+    try strings.append(&mut doc, cur_body).map_err(native_alloc);
+    try manifest_write_atomic(heap, cache_path, stage_base, try strings.view(&doc).map_err(native_text));
+    (*timings).cpp_import_cache_misses += 1;
+    return Result.Ok();
+}
+
 fn manifest_process_header_imports(
     heap: &HeapAllocator, cwd: Text, cache: Text, stage: Text, stage_base: Text,
     format: diagnostic.Format, explain: bool, body: &mut strings.StringBuilder, io_buf: &mut Buffer,

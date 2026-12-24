@@ -40,9 +40,9 @@ fn native_create_cache_dirs(heap: &HeapAllocator, cache: Text) -> Result<void, N
         "/semantic-state", "/semantic-units", "/codegen", "/generated",
         "/test-plans", "/objects", "/observed", "/links",
         "/object-closures", "/link-closures", "/native-probes",
-        "/c-import-observed", "/native-objects", "/cpp-source-objects", "/incremental-links", "/thinlto",
+        "/c-import-observed", "/native-objects", "/cpp-import", "/cpp-objects", "/cpp-source-objects", "/incremental-links", "/thinlto",
     ];
-    for i in 0..20 {
+    for i in 0..22 {
         const sub = try native_join::<comptime 2>(&mut scratch, [cache, subs[i]]);
         try file.create_directory_all(sub).map_err(native_file_error);
     }

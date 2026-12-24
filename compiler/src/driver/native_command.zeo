@@ -42,8 +42,11 @@ struct NativeTimings {
     parsed_source_files: usize,
     parsed_ast_hits: usize,
     checker_invocations: usize,
+    c_units: usize,
     c_units_reused: usize,
     c_units_emitted: usize,
+    cpp_import_cache_hits: usize,
+    cpp_import_cache_misses: usize,
     semantic_units_rechecked: usize,
     semantic_units_reused: usize,
     generic_validations_reused: usize,
@@ -115,8 +118,11 @@ fn new_native_timings() -> NativeTimings {
         parsed_source_files: 0,
         parsed_ast_hits: 0,
         checker_invocations: 0,
+        c_units: 0,
         c_units_reused: 0,
         c_units_emitted: 0,
+        cpp_import_cache_hits: 0,
+        cpp_import_cache_misses: 0,
         semantic_units_rechecked: 0,
         semantic_units_reused: 0,
         generic_validations_reused: 0,
@@ -276,6 +282,10 @@ fn native_emit_timings(heap: &HeapAllocator, t: &NativeTimings, success: bool) -
         _ = strings.append(&mut out, ",\"checker_invocations\":");
         _ = strings.append_usize(&mut out, (*t).checker_invocations);
     }
+    if (*t).c_units > 0 {
+        _ = strings.append(&mut out, ",\"c_units\":");
+        _ = strings.append_usize(&mut out, (*t).c_units);
+    }
     if (*t).c_units_reused > 0 {
         _ = strings.append(&mut out, ",\"c_units_reused\":");
         _ = strings.append_usize(&mut out, (*t).c_units_reused);
@@ -283,6 +293,14 @@ fn native_emit_timings(heap: &HeapAllocator, t: &NativeTimings, success: bool) -
     if (*t).c_units_emitted > 0 {
         _ = strings.append(&mut out, ",\"c_units_emitted\":");
         _ = strings.append_usize(&mut out, (*t).c_units_emitted);
+    }
+    if (*t).cpp_import_cache_hits > 0 {
+        _ = strings.append(&mut out, ",\"cpp_import_cache_hits\":");
+        _ = strings.append_usize(&mut out, (*t).cpp_import_cache_hits);
+    }
+    if (*t).cpp_import_cache_misses > 0 {
+        _ = strings.append(&mut out, ",\"cpp_import_cache_misses\":");
+        _ = strings.append_usize(&mut out, (*t).cpp_import_cache_misses);
     }
     if (*t).semantic_units_rechecked > 0 {
         _ = strings.append(&mut out, ",\"semantic_units_rechecked\":");
@@ -1449,6 +1467,7 @@ fn native_output_inner(
     const check_reused = use_manifest_cache && mstatus.lookup == ManifestLookup.Hit;
     if check_reused {
         (*timings).source_manifest_hits = 1;
+        (*timings).c_units = unit_list_count(&units);
         (*timings).c_units_reused = unit_list_count(&units);
         (*timings).c_units_emitted = 0;
         (*timings).has_check = true;
@@ -1539,7 +1558,9 @@ fn native_output_inner(
             }
         }
         try manifest_populate_units(heap, program, request.path, stage, &mut units);
+        (*timings).c_units = unit_list_count(&units);
         if use_manifest_cache {
+            _ = manifest_record_cpp_import_cache(heap, cwd, cache, exe_digest, inputs, stage, timings);
             if mstatus.lookup == ManifestLookup.GeneratedCorrupt {
                 _ = manifest_repair_generated(heap, cache, stage, native_basename(stage), &units, timings);
             } else if mstatus.lookup == ManifestLookup.CodegenCorrupt {
