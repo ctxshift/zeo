@@ -1,0 +1,234 @@
+use core.string_builder as strings;
+use resolver;
+
+fn wasi_wit_sequence(ty: resolver.WitType) -> bool {
+    return ty.shape == resolver.WitShape.Text || ty.shape == resolver.WitShape.Bytes;
+}
+
+fn wasi_wit_sum(ty: resolver.WitType) -> bool {
+    return ty.shape == resolver.WitShape.Result || ty.shape == resolver.WitShape.Optional;
+}
+
+fn wasi_wit_vector(ty: resolver.WitType) -> bool {
+    return ty.shape == resolver.WitShape.List || ty.shape == resolver.WitShape.Map;
+}
+
+fn wasi_wit_indirect(ty: resolver.WitType) -> bool {
+    return wasi_wit_sequence(ty) || wasi_wit_sum(ty) || wasi_wit_vector(ty) ||
+        ty.shape == resolver.WitShape.Record || ty.shape == resolver.WitShape.Variant;
+}
+
+fn wasi_wit_converted(ty: resolver.WitType) -> bool {
+    return wasi_wit_indirect(ty) || wasi_wit_is_resource(ty);
+}
+
+fn wasi_wit_value(world: &resolver.WitWorld, index: usize, parameter: Option<usize>, ty: resolver.WitType) -> bool {
+    if ty.shape == resolver.WitShape.Scalar || ty.shape == resolver.WitShape.Void || wasi_wit_sequence(ty) ||
+        wasi_wit_vector(ty) || ty.shape == resolver.WitShape.Record || ty.shape == resolver.WitShape.Variant || wasi_wit_is_resource(ty) { return true; }
+    if !wasi_wit_sum(ty) { return false; }
+    const left = world.payload(index, parameter, false).shape;
+    const right = world.payload(index, parameter, true).shape;
+    return (left == resolver.WitShape.Scalar || left == resolver.WitShape.Record || left == resolver.WitShape.Resource) &&
+        (ty.shape == resolver.WitShape.Optional || right == resolver.WitShape.Scalar || right == resolver.WitShape.Record || right == resolver.WitShape.Resource);
+}
+
+fn wasi_wit_c_scalar(out: &mut strings.StringBuilder, ty: resolver.WitType) -> Result<void, NativeError> {
+    if equals(ty.zeo, "i8") { return wasi_bridge_text(out, "s8"); }
+    if equals(ty.zeo, "i16") { return wasi_bridge_text(out, "s16"); }
+    if equals(ty.zeo, "i32") { return wasi_bridge_text(out, "s32"); }
+    if equals(ty.zeo, "i64") { return wasi_bridge_text(out, "s64"); }
+    if ty.shape == resolver.WitShape.Record { return wasi_bridge_text(out, ty.c); }
+    if ty.shape == resolver.WitShape.Resource {
+        try wasi_bridge_text(out, "own_");
+        return wasi_bridge_text(out, ty.c);
+    }
+    return wasi_bridge_text(out, ty.zeo);
+}
+
+fn wasi_wit_c_value(
+    out: &mut strings.StringBuilder, world: &resolver.WitWorld, index: usize, param: Option<usize>,
+    names: WasiBridgeNames, ty: resolver.WitType,
+) -> Result<void, NativeError> {
+    if ty.shape == resolver.WitShape.Text { return wasi_bridge_template(out, "@_string_t", names); }
+    if ty.shape == resolver.WitShape.Bytes { return wasi_bridge_template(out, "@_list_u8_t", names); }
+    if ty.shape == resolver.WitShape.Map { return wasi_bridge_template(out, "@_map_u32_u32_t", names); }
+    if wasi_wit_is_resource(ty) {
+        try wasi_bridge_text(out, world.function(index).c_types);
+        try wasi_bridge_text(out, if ty.shape == resolver.WitShape.Borrow { "_borrow_" } else { "_own_" });
+        try wasi_bridge_text(out, ty.c);
+        return wasi_bridge_text(out, "_t");
+    }
+    if ty.shape == resolver.WitShape.Record || ty.shape == resolver.WitShape.Variant {
+        try wasi_bridge_text(out, world.function(index).c_types);
+        try wasi_bridge_text(out, "_");
+        try wasi_bridge_text(out, ty.c);
+        return wasi_bridge_text(out, "_t");
+    }
+    if ty.shape == resolver.WitShape.List {
+        const element = world.payload(index, param, false);
+        try wasi_bridge_text(out, if element.shape == resolver.WitShape.Record { world.function(index).c_types } else { names.world });
+        try wasi_bridge_text(out, "_list_");
+        try wasi_wit_c_scalar(out, element);
+        return wasi_bridge_text(out, "_t");
+    }
+    if !wasi_wit_sum(ty) { return wasi_bridge_text(out, ty.c); }
+    if ty.shape == resolver.WitShape.Result {
+        try wasi_bridge_text(out, world.function(index).c_types);
+        try wasi_bridge_text(out, "_result_");
+    } else { try wasi_bridge_template(out, "@_option_", names); }
+    try wasi_wit_c_scalar(out, world.payload(index, param, false));
+    if ty.shape == resolver.WitShape.Result {
+        try wasi_bridge_text(out, "_");
+        try wasi_wit_c_scalar(out, world.payload(index, param, true));
+    }
+    return wasi_bridge_text(out, "_t");
+}
+
+fn wasi_wit_zeo_value(
+    out: &mut strings.StringBuilder, ty: resolver.WitType, names: WasiBridgeNames, imported: bool, param: Option<usize>,
+) -> Result<void, NativeError> {
+    if wasi_wit_sequence(ty) {
+        return wasi_bridge_text(out, match param {
+            Option.Some(_) => "zeo_slice",
+            Option.None => "zeo_buffer",
+        });
+    }
+    if !wasi_wit_converted(ty) { return wasi_bridge_text(out, ty.c); }
+    try wasi_bridge_template(out, if imported { "zdev_wit_call_~" } else { "zdev_wit_export_$" }, names);
+    return match param {
+        Option.Some(index) => {
+            try wasi_bridge_text(out, "_p");
+            try wasi_bridge_index(out, index);
+            wasi_bridge_text(out, "_t")
+        },
+        Option.None => wasi_bridge_text(out, "_result_t"),
+    };
+}
+
+fn wasi_wit_from_c(
+    out: &mut strings.StringBuilder, world: &resolver.WitWorld, index: usize, param: Option<usize>,
+    ty: resolver.WitType, c_value: Text, zeo_value: Text, owned: bool,
+) -> Result<void, NativeError> {
+    const names = WasiBridgeNames { world: c_value, upper: zeo_value, binder: "", zeo: "" };
+    const edge = world.function(index);
+    if wasi_wit_is_resource(ty) { return wasi_wit_resource_value(out, edge, ty, c_value, zeo_value, true); }
+    if wasi_wit_sequence(ty) {
+        try wasi_bridge_template(out, "  if (@.len != 0 && !@.ptr) abort();\n", names);
+        if owned {
+            try wasi_bridge_template(out, "  ^ = (zeo_buffer){0, @.ptr ? @.ptr : malloc(1), @.len}; if (!^.data) abort();\n", names);
+            if ty.shape == resolver.WitShape.Text {
+                try wasi_bridge_template(out, "  if (!zeo_text_valid((zeo_slice){^.data, ^.length})) abort();\n", names);
+            } else {}
+        } else {
+            try wasi_bridge_template(out, "  ^ = (zeo_slice){@.ptr ? @.ptr : zeo_empty_byte_ptr(), @.len};\n", names);
+            if ty.shape == resolver.WitShape.Text { try wasi_bridge_template(out, "  if (!zeo_text_valid(^)) abort();\n", names); } else {}
+        }
+        return Result.Ok();
+    }
+    if wasi_wit_vector(ty) {
+        try wasi_bridge_template(out, "  if (@.len && !@.ptr) abort();\n", names);
+        if ty.shape == resolver.WitShape.Map { try wasi_wit_check_map(out, names); }
+        try wasi_bridge_template(out, "  ^.data = calloc(@.len ? @.len : 1, sizeof(*^.data)); if (!^.data) abort();\n", names);
+        try wasi_bridge_template(out, "  ^.length = ^.capacity = @.len; ^.heap = true;\n", names);
+        try wasi_bridge_template(out, "  _Static_assert(sizeof(*@.ptr) == sizeof(^.data[0].payload.value), \"WIT list element size mismatch\");\n", names);
+        try wasi_bridge_template(out, "  for (size_t i = 0; i < @.len; ++i) { memcpy(&^.data[i].payload.value, &@.ptr[i], sizeof(*@.ptr)); ^.data[i].used = true; }\n", names);
+        if owned { try wasi_bridge_template(out, "  free(@.ptr);\n", names); }
+        return Result.Ok();
+    }
+    if ty.shape == resolver.WitShape.Record {
+        if !edge.imported && try wasi_wit_record_resources(out, world, edge, ty, names, true) { return Result.Ok(); }
+        return wasi_bridge_template(out, "  _Static_assert(sizeof(@) == sizeof(^), \"WIT record layout mismatch\"); memcpy(&^, &@, sizeof(^));\n", names);
+    }
+    if ty.shape == resolver.WitShape.Variant { return wasi_wit_variant(out, world, edge, ty, names, true); }
+    if ty.shape == resolver.WitShape.Result {
+        if !edge.imported && try wasi_wit_result_resources(out, world, index, param, names, true) { return Result.Ok(); }
+        return wasi_bridge_template(out, "  ^.tag = @.is_err; if (@.is_err) memcpy(&^.payload.v1.f0, &@.val.err, sizeof(@.val.err)); else memcpy(&^.payload.v0.f0, &@.val.ok, sizeof(@.val.ok));\n", names);
+    }
+    return wasi_bridge_template(out, "  ^.tag = @.is_some; if (@.is_some) memcpy(&^.payload.v1.f0, &@.val, sizeof(@.val));\n", names);
+}
+
+fn wasi_wit_to_c(
+    out: &mut strings.StringBuilder, world: &resolver.WitWorld, index: usize, param: Option<usize>,
+    ty: resolver.WitType, c_value: Text, zeo_value: Text,
+) -> Result<void, NativeError> {
+    const names = WasiBridgeNames { world: c_value, upper: zeo_value, binder: "", zeo: "" };
+    const edge = world.function(index);
+    if wasi_wit_is_resource(ty) { return wasi_wit_resource_value(out, edge, ty, c_value, zeo_value, false); }
+    if wasi_wit_sequence(ty) {
+        return wasi_bridge_template(out, "  @.ptr = (uint8_t *)^.data; @.len = ^.length;\n", names);
+    }
+    if wasi_wit_vector(ty) {
+        try wasi_bridge_template(out, "  if (^.length > SIZE_MAX / sizeof(*@.ptr) || (^.length && !^.data)) abort();\n", names);
+        try wasi_bridge_template(out, "  @.len = ^.length; @.ptr = @.len ? malloc(@.len * sizeof(*@.ptr)) : NULL; if (@.len && !@.ptr) abort();\n", names);
+        try wasi_bridge_template(out, "  _Static_assert(sizeof(*@.ptr) == sizeof(^.data[0].payload.value), \"WIT list element size mismatch\");\n", names);
+        try wasi_bridge_template(out, "  for (size_t i = 0; i < @.len; ++i) { if (!^.data[i].used) abort(); memcpy(&@.ptr[i], &^.data[i].payload.value, sizeof(*@.ptr)); ^.data[i].used = false; }\n", names);
+        try wasi_bridge_template(out, "  if (^.heap) free(^.data);\n", names);
+        if ty.shape == resolver.WitShape.Map { try wasi_wit_check_map(out, names); }
+        return Result.Ok();
+    }
+    if ty.shape == resolver.WitShape.Record {
+        if !edge.imported && try wasi_wit_record_resources(out, world, edge, ty, names, false) { return Result.Ok(); }
+        return wasi_bridge_template(out, "  _Static_assert(sizeof(@) == sizeof(^), \"WIT record layout mismatch\"); memcpy(&@, &^, sizeof(@));\n", names);
+    }
+    if ty.shape == resolver.WitShape.Variant { return wasi_wit_variant(out, world, edge, ty, names, false); }
+    if ty.shape == resolver.WitShape.Result {
+        if !edge.imported && try wasi_wit_result_resources(out, world, index, param, names, false) { return Result.Ok(); }
+        return wasi_bridge_template(out, "  if (^.tag > 1) abort(); @.is_err = ^.tag; if (@.is_err) memcpy(&@.val.err, &^.payload.v1.f0, sizeof(@.val.err)); else memcpy(&@.val.ok, &^.payload.v0.f0, sizeof(@.val.ok));\n", names);
+    }
+    return wasi_bridge_template(out, "  if (^.tag > 1) abort(); @.is_some = ^.tag; if (@.is_some) memcpy(&@.val, &^.payload.v1.f0, sizeof(@.val));\n", names);
+}
+
+fn wasi_wit_check_map(out: &mut strings.StringBuilder, names: WasiBridgeNames) -> Result<void, NativeError> {
+    return wasi_bridge_template(out, "  for (size_t i = 0; i < @.len; ++i) for (size_t j = 0; j < i; ++j) if (@.ptr[i].key == @.ptr[j].key) abort();\n", names);
+}
+
+fn wasi_wit_variant(out: &mut strings.StringBuilder, world: &resolver.WitWorld, edge: resolver.WitFunction, ty: resolver.WitType, names: WasiBridgeNames, into_zeo: bool) -> Result<void, NativeError> {
+    const nominal = match world.nominal(ty.zeo) {
+        Option.Some(value) => value,
+        Option.None => return Result.Err(NativeError.Wasi(WasiError.World)),
+    };
+    try wasi_bridge_template(out, if into_zeo { "  ^.tag = @.tag; switch (@.tag) {\n" } else { "  @.tag = ^.tag; switch (^.tag) {\n" }, names);
+    var index: usize = 0;
+    while true {
+        const item = match world.nominal_member(nominal.index, index) {
+            Option.Some(value) => value,
+            Option.None => break,
+        };
+        try wasi_bridge_text(out, "    case ");
+        try wasi_bridge_index(out, index);
+        try wasi_bridge_text(out, ": ");
+        if item.ty.shape != resolver.WitShape.Void {
+            if item.ty.shape == resolver.WitShape.Resource && !edge.imported {
+                try wasi_wit_variant_resource(out, edge, names, item, index, into_zeo);
+            } else {
+                try wasi_bridge_text(out, "memcpy(");
+                if into_zeo {
+                    try wasi_wit_variant_zeo(out, names, index);
+                    try wasi_bridge_text(out, ", ");
+                    try wasi_wit_variant_c(out, names, item.name);
+                } else {
+                    try wasi_wit_variant_c(out, names, item.name);
+                    try wasi_bridge_text(out, ", ");
+                    try wasi_wit_variant_zeo(out, names, index);
+                }
+                try wasi_bridge_template(out, ", sizeof(@.val.", names);
+                try resolver.append_wit_c_name(out, item.name).map_err(resolver_message);
+                try wasi_bridge_text(out, ")); ");
+            }
+        }
+        try wasi_bridge_text(out, "break;\n");
+        index += 1;
+    }
+    return wasi_bridge_text(out, "    default: abort();\n  }\n");
+}
+
+fn wasi_wit_variant_c(out: &mut strings.StringBuilder, names: WasiBridgeNames, field: Text) -> Result<void, NativeError> {
+    try wasi_bridge_template(out, "&@.val.", names);
+    return resolver.append_wit_c_name(out, field).map_err(resolver_message);
+}
+
+fn wasi_wit_variant_zeo(out: &mut strings.StringBuilder, names: WasiBridgeNames, index: usize) -> Result<void, NativeError> {
+    try wasi_bridge_template(out, "&^.payload.v", names);
+    try wasi_bridge_index(out, index);
+    return wasi_bridge_text(out, ".f0");
+}

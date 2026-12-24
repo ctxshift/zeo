@@ -221,7 +221,9 @@ fn check_package_closure(
     }
     var declaration = first_child(s, tree, root);
     while declaration != root {
-        if node_kind(s, tree, declaration) == parser.Kind.Function && foreign_function(s, tree, declaration) && !c_import(s, tree, declaration) {
+        if node_kind(s, tree, declaration) == parser.Kind.Function &&
+            ((foreign_function(s, tree, declaration) && !c_import(s, tree, declaration)) ||
+            wasi_export_declaration(s, tree, &*state, declaration)) {
             try closure_push(declaration, END, &mut pending);
         } else if (tests && test_selected(input, declaration)) ||
             (mode == Mode.Check && checks_named_tests(input, mode) && node_kind(s, tree, declaration) == parser.Kind.Test) {

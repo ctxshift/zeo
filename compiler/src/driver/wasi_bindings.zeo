@@ -1,6 +1,8 @@
 use core;
 use core.bytes;
 use core.string_builder as strings;
+use diagnostic;
+use resolver;
 use std.file;
 use std.process;
 
@@ -8,14 +10,7 @@ fn wasi_http_world(world: Text) -> bool {
     return equals(world, "wasi:http/service@0.3.0") || equals(world, "wasi:http/service@0.3.1");
 }
 
-fn wasi_bindings_directory<'a>(heap: &HeapAllocator, request: BuildRequest, tools: &WasiSelection, runtime: Text, stage: Text, world: Text, output: &'a mut strings.StringBuilder) -> Result<Text<'a>, NativeError> {
-    var source = try strings.heap(heap, 0).map_err(native_alloc);
-    defer strings.release(move source);
-    const input = if wasi_http_world(world) {
-        try wasi_http_wit(heap, runtime, stage, world, &mut source)
-    } else {
-        try wasi_local_wit(request.path, &mut source)
-    };
+fn wasi_bindings_directory<'a>(heap: &HeapAllocator, input: Text, tools: &WasiSelection, stage: Text, world: Text, zeo: bool, output: &'a mut strings.StringBuilder) -> Result<Text<'a>, NativeError> {
     const directory = try native_join::<comptime 2>(output, [stage, "/bindings"]);
     try file.create_directory(directory).map_err(native_file_error);
     var bindgen = try process.Command.new((*tools).tools[WASI_BINDGEN].path).map_err(native_process_error);
@@ -24,8 +19,96 @@ fn wasi_bindings_directory<'a>(heap: &HeapAllocator, request: BuildRequest, tool
     for index in 0..6 {
         try bindgen.arg(args[index]).map_err(native_process_error);
     }
+    if zeo { try bindgen.arg("--no-sig-flattening").map_err(native_process_error); }
     if try native_wait(&bindgen) != 0 { return Result.Err(NativeError.Wasi(WasiError.World)); }
     return Result.Ok(directory);
+}
+
+fn wasi_bindings_input<'a>(
+    heap: &HeapAllocator, manifest: Text, runtime: Text, stage: Text, world: Text, format: diagnostic.Format,
+    output: &'a mut strings.StringBuilder,
+) -> Result<Text<'a>, NativeError> {
+    if wasi_http_world(world) { return wasi_http_wit(heap, runtime, stage, world, output); }
+    var local = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move local);
+    const original = try wasi_local_wit(manifest, &mut local);
+    const plan = try resolver.load_wit_world(heap, original, world, false, format).map_err(resolver_message);
+    defer resolver.release_wit_world(move plan);
+    if !plan.imports_wasi() {
+        try strings.append(output, original).map_err(native_alloc);
+        return strings.view(&*output).map_err(native_text);
+    }
+    try strings.append(output, stage).map_err(native_alloc);
+    try strings.append(output, "/wit").map_err(native_alloc);
+    const input = try strings.view(&*output).map_err(native_text);
+    try wasi_copy_wit(heap, original, input, 0);
+
+    var scratch = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move scratch);
+    var source = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move source);
+    var target = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move target);
+    const packages = ["cli", "clocks", "filesystem", "http", "random", "sockets"];
+    for version in 0..2 {
+        const archive = if version == 0 { "wasi-wit-0.3.0" } else { "wasi-wit-0.3.1" };
+        try wasi_extract_wit(heap, runtime, stage, version == 1, &mut scratch);
+        for index in 0..6 {
+            const package = packages[index];
+            strings.clear(&mut source);
+            strings.clear(&mut target);
+            for part in 0..7 {
+                const parts = [stage, "/", archive, "/", package, "/", package];
+                try strings.append(&mut source, parts[part]).map_err(native_alloc);
+            }
+            try strings.append(&mut source, ".wit").map_err(native_alloc);
+            try strings.append(&mut target, input).map_err(native_alloc);
+            try strings.append(&mut target, "/deps/").map_err(native_alloc);
+            const deps = try strings.view(&target).map_err(native_text);
+            try file.create_directory_all(deps).map_err(native_file_error);
+            try strings.append(&mut target, archive).map_err(native_alloc);
+            try strings.append(&mut target, "-").map_err(native_alloc);
+            try strings.append(&mut target, package).map_err(native_alloc);
+            try strings.append(&mut target, ".wit").map_err(native_alloc);
+            try native_copy_file(heap, try strings.view(&source).map_err(native_text), try strings.view(&target).map_err(native_text));
+        }
+    }
+    return Result.Ok(input);
+}
+
+fn wasi_copy_wit(heap: &HeapAllocator, source: Text, target: Text, depth: usize) -> Result<void, NativeError> {
+    if depth > 16 { return Result.Err(NativeError.Wasi(WasiError.World)); }
+    try file.create_directory_all(target).map_err(native_file_error);
+    var directory = try file.open_directory(source).map_err(native_file_error);
+    defer file.close_directory(move directory);
+    var entry = try native_buffer(heap);
+    defer core.mem.release(move entry);
+    var source_path = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move source_path);
+    var target_path = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move target_path);
+    while true {
+        const item = match try file.next_entry(&mut directory, &mut entry).map_err(native_file_error) {
+            Option.Some(name) => name,
+            Option.None => break,
+        };
+        strings.clear(&mut source_path);
+        strings.clear(&mut target_path);
+        try strings.append(&mut source_path, source).map_err(native_alloc);
+        try strings.append(&mut source_path, "/").map_err(native_alloc);
+        try strings.append(&mut source_path, item).map_err(native_alloc);
+        try strings.append(&mut target_path, target).map_err(native_alloc);
+        try strings.append(&mut target_path, "/").map_err(native_alloc);
+        try strings.append(&mut target_path, item).map_err(native_alloc);
+        const input = try strings.view(&source_path).map_err(native_text);
+        const output = try strings.view(&target_path).map_err(native_text);
+        if native_is_directory(input) {
+            try wasi_copy_wit(heap, input, output, depth + 1);
+        } else if bytes.ends_with(core.text.bytes(item), b".wit") || bytes.ends_with(core.text.bytes(item), b".wasm") {
+            try native_copy_file(heap, input, output);
+        } else {}
+    }
+    return Result.Ok();
 }
 
 fn wasi_local_wit<'a>(manifest: Text, out: &'a mut strings.StringBuilder) -> Result<Text<'a>, NativeError> {
@@ -63,18 +146,27 @@ fn wasi_distinct_wit_output(heap: &HeapAllocator, manifest: Text, output: Text) 
 
 fn wasi_http_wit<'a>(heap: &HeapAllocator, runtime: Text, stage: Text, world: Text, out: &'a mut strings.StringBuilder) -> Result<Text<'a>, NativeError> {
     const newer = equals(world, "wasi:http/service@0.3.1");
+    var scratch = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move scratch);
+    try wasi_extract_wit(heap, runtime, stage, newer, &mut scratch);
+    return native_join::<comptime 4>(out, [stage, "/", if newer { "wasi-wit-0.3.1" } else { "wasi-wit-0.3.0" }, "/http"]);
+}
+
+fn wasi_extract_wit(heap: &HeapAllocator, runtime: Text, stage: Text, newer: bool, scratch: &mut strings.StringBuilder) -> Result<void, NativeError> {
     const archive_name = if newer { "wasi-wit-0.3.1" } else { "wasi-wit-0.3.0" };
     const expected = if newer {
         "319d0eacc2d7abb8d5ccc44ac0e5c0d1ea0ebd8098ec83569aced46dbf9eb3e8"
     } else {
         "596182ecd79311c8d010389b78b0253d54bee596254002df504ea5cf0124b894"
     };
-    var scratch = try strings.heap(heap, 0).map_err(native_alloc);
-    defer strings.release(move scratch);
-    const path = try native_join::<comptime 4>(&mut scratch, [runtime, "/assets/", archive_name, ".tar.gz"]);
+    strings.clear(scratch);
+    try strings.append(scratch, runtime).map_err(native_alloc);
+    try strings.append(scratch, "/assets/").map_err(native_alloc);
+    try strings.append(scratch, archive_name).map_err(native_alloc);
+    try strings.append(scratch, ".tar.gz").map_err(native_alloc);
+    const path = try strings.view(&*scratch).map_err(native_text);
     if !try wasi_expected_digest(heap, path, expected) { return Result.Err(NativeError.Wasi(WasiError.World)); }
-    try wasi_call::<comptime 3>("tar", ["-xf", path, "-C"], stage).map_err(wasi_error);
-    return native_join::<comptime 4>(out, [stage, "/", archive_name, "/http"]);
+    return wasi_call::<comptime 3>("tar", ["-xf", path, "-C"], stage).map_err(wasi_error);
 }
 
 fn wasi_link_bindings(heap: &HeapAllocator, command: &mut process.Command, directory: Text, scratch: &mut strings.StringBuilder) -> Result<void, NativeError> {

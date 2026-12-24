@@ -1,4 +1,9 @@
+use core;
+use core.string_builder as strings;
 use core.vector as vectors;
+use diagnostic;
+use lexer;
+use parser;
 
 pub struct WasiTarget<'a> {
     pub name: Text<'a>,
@@ -18,4 +23,415 @@ fn wasi_package_backend(input: Text, fields: &vectors.Vec<Field>) -> Result<bool
     const wasi = field_value(input, fields, "", 0, "wasi-sources");
     return Result.Ok((length(common) != 0 && try has_native_source_entries(common)) ||
         (length(wasi) != 0 && try has_native_source_entries(wasi)));
+}
+
+fn wit_exports_key() -> Text<'static> { return "$wit.exports"; }
+
+fn prepare_wasi_target(
+    heap: &HeapAllocator, graph: &mut Packages, pool: &mut TextPool, target: Target, format: diagnostic.Format,
+) -> Result<void, Error> {
+    if !same(get(&*pool, target.kind), "component") || wasi_command_target(&*pool, target) { return Result.Ok(); }
+    const full = get(&*pool, target.world);
+    if same(full, "wasi:http/service@0.3.0") || same(full, "wasi:http/service@0.3.1") { return Result.Ok(); }
+    const zeo = !same(get(&*pool, target.bindings), "native");
+    var path = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move path);
+    const directory = try wasi_wit_path(&*graph, &*pool, target.owner, &mut path);
+    const loaded = try load_wit_world(heap, directory, full, zeo, format);
+    defer release_wit_world(move loaded);
+    if !zeo { return Result.Ok(); }
+    if generated_present(&*graph, &*pool, 0, "wit") {
+        diagnostic.report(heap, diagnostic.plain("component bindings reserve the `wit` Zeo module"), format);
+        return Result.Err(Error.Reported);
+    }
+    var output = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move output);
+    try wit_zeo_imports(&loaded, &mut output);
+    const module = try put(pool, "wit");
+    const content = try put(pool, try strings.view(&output).map_err(text_error));
+    try append::<GeneratedModule>(&mut (*graph).generated, GeneratedModule { owner: 0, module, content });
+
+    strings.clear(&mut output);
+    for index in 0..loaded.function_count() {
+        const edge = loaded.function(index);
+        if !edge.imported {
+            try strings.append(&mut output, edge.name).map_err(storage);
+            try strings.append(&mut output, "\n").map_err(storage);
+        }
+    }
+    const exports = try put(pool, wit_exports_key());
+    const names = try put(pool, try strings.view(&output).map_err(text_error));
+    return append::<GeneratedModule>(&mut (*graph).generated, GeneratedModule { owner: 0, module: exports, content: names });
+}
+
+fn wasi_wit_path<'a>(graph: &Packages, pool: &TextPool, owner: usize, path: &'a mut strings.StringBuilder) -> Result<Text<'a>, Error> {
+    const root = *vectors.get::<Package>(&(*graph).entries, owner);
+    const directory = get(pool, root.directory);
+    try strings.append(path, directory).map_err(storage);
+    if !ends(directory, b"/") { try strings.append(path, "/").map_err(storage); }
+    try strings.append(path, "wit").map_err(storage);
+    return strings.view(&*path).map_err(text_error);
+}
+
+fn validate_wasi_exports(
+    heap: &HeapAllocator, graph: &Packages, pool: &TextPool, state: &Modules,
+    target: Target, module: usize,
+) -> Result<void, Error> {
+    if !generated_present(graph, pool, 0, wit_exports_key()) { return Result.Ok(); }
+    const format = match (*state).diagnostics {
+        Option.Some(value) => value,
+        Option.None => diagnostic.Format.Human,
+    };
+    var path = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move path);
+    const directory = try wasi_wit_path(graph, pool, target.owner, &mut path);
+    const world = try load_wit_world(heap, directory, get(pool, target.world), true, format);
+    defer release_wit_world(move world);
+    try wit_validate_resource_types(heap, format, &world, state, pool, module);
+    for index in 0..world.function_count() {
+        const edge = world.function(index);
+        if edge.imported { continue; }
+        var valid = false;
+        for declaration in 0..vectors.len::<Declaration>(&(*state).declarations) {
+            const item = *vectors.get::<Declaration>(&(*state).declarations, declaration);
+            if item.kind != parser.Kind.Function || item.visibility != Visibility.Public ||
+                !same(get(pool, item.name), edge.name) { continue; }
+            const file = *vectors.get::<Source>(&(*state).files, item.file);
+            if file.module != module { continue; }
+            const text = get(&(*state).texts, file.text);
+            if try wit_signature_matches(heap, text, item.node, &world, index, edge) {
+                valid = true;
+                break;
+            }
+        }
+        if !valid {
+            return Result.Err(try wit_signature_error(heap, format, &world, index, edge));
+        }
+    }
+    return Result.Ok();
+}
+
+fn wit_annotation(tree: &parser.Tree, parent: usize) -> Option<lexer.Span> {
+    var child = parent;
+    while child != tree.node(parent).first {
+        const node = tree.node(child - 1);
+        if node.kind == parser.Kind.TypeName || node.kind == parser.Kind.TypeApplied || node.kind == parser.Kind.TypeReference ||
+            node.kind == parser.Kind.TypeArray || node.kind == parser.Kind.TypeTuple {
+            return Option.Some(node.span);
+        }
+        child = node.first;
+    }
+    return Option.None();
+}
+
+fn wit_annotation_matches(input: Text, tree: &parser.Tree, node: usize, ty: WitType) -> bool {
+    const actual = match wit_annotation(tree, node) {
+        Option.Some(span) => spelling(input, span),
+        Option.None => return ty.shape == WitShape.Void,
+    };
+    if ty.shape == WitShape.Text || ty.shape == WitShape.Bytes {
+        const prefix = separator(ty.zeo, b'<');
+        return same(actual, fragment(ty.zeo, 0, prefix)) ||
+            (length(actual) > prefix && core.text.bytes(actual)[prefix] == b'<' &&
+             same(fragment(actual, 0, prefix), fragment(ty.zeo, 0, prefix)));
+    }
+    if ty.shape == WitShape.Result {
+        return core.bytes.starts_with(core.text.bytes(actual), b"Result<");
+    }
+    if ty.shape == WitShape.Optional { return core.bytes.starts_with(core.text.bytes(actual), b"Option<"); }
+    if ty.shape == WitShape.List || ty.shape == WitShape.Map { return core.bytes.starts_with(core.text.bytes(actual), b"VectorStorage<"); }
+    if ty.shape == WitShape.Record || ty.shape == WitShape.Variant || ty.shape == WitShape.Resource {
+        return same(actual, ty.zeo) || (core.bytes.starts_with(core.text.bytes(actual), b"wit.") &&
+            same(fragment(actual, 4, length(actual) - 4), ty.zeo));
+    }
+    if ty.shape == WitShape.Borrow {
+        return core.bytes.starts_with(core.text.bytes(actual), b"&") && ends(actual, core.text.bytes(ty.zeo));
+    }
+    return same(actual, ty.zeo);
+}
+
+fn wit_signature_matches(heap: &HeapAllocator, text: Text, declaration: usize, world: &WitWorld, index: usize, edge: WitFunction) -> Result<bool, Error> {
+    const tree = try parser.parse(text, heap).map_err(wit_parse_storage);
+    defer parser.release(move tree);
+    const definition = spelling(text, tree.node(declaration).span);
+    var scanner = lexer.Scanner.new(definition);
+    _ = next_token(&mut scanner);
+    const modifier = next_token(&mut scanner);
+    if same(spelling(definition, modifier.span), "async") != edge.asynchronous { return Result.Ok(false); }
+    if !wit_annotation_matches(text, &tree, declaration, world.result(index)) { return Result.Ok(false); }
+    var child = declaration;
+    while child != tree.node(declaration).first {
+        const node = tree.node(child - 1);
+        if node.kind == parser.Kind.Parameters {
+            var remaining = edge.parameter_count;
+            var parameter = child - 1;
+            while parameter != node.first {
+                if remaining == 0 { return Result.Ok(false); }
+                remaining -= 1;
+                if !wit_annotation_matches(text, &tree, parameter - 1, world.parameter(index, remaining)) {
+                    return Result.Ok(false);
+                }
+                parameter = tree.node(parameter - 1).first;
+            }
+            return Result.Ok(remaining == 0);
+        }
+        child = node.first;
+    }
+    return Result.Ok(false);
+}
+
+fn wit_parse_storage(_: parser.Error) -> Error { return Error.Storage; }
+
+fn wit_signature_error(heap: &HeapAllocator, format: diagnostic.Format, world: &WitWorld, index: usize, edge: WitFunction) -> Result<Error, Error> {
+    var message = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move message);
+    if edge.operation == WitResourceOp.Destructor {
+        try strings.append(&mut message, "exported WIT resource requires public fn ").map_err(storage);
+        try strings.append(&mut message, edge.name).map_err(storage);
+        const contract = *vectors.get::<WitEdge>(&(*world).functions, index);
+        return Result.Ok(wit_report(heap, format, world, contract.offset, try strings.view(&message).map_err(text_error)));
+    }
+    try strings.append(&mut message, "WIT export `").map_err(storage);
+    try strings.append(&mut message, edge.name).map_err(storage);
+    try strings.append(&mut message, if edge.asynchronous { "` expects a public async fn " } else { "` expects a public fn " }).map_err(storage);
+    try strings.append(&mut message, edge.name).map_err(storage);
+    try strings.append(&mut message, "(").map_err(storage);
+    for param in 0..edge.parameter_count {
+        if param != 0 { try strings.append(&mut message, ", ").map_err(storage); }
+        try wit_zeo_type(&mut message, world, index, Option.Some(param), world.parameter(index, param));
+    }
+    try strings.append(&mut message, ") -> ").map_err(storage);
+    try wit_zeo_type(&mut message, world, index, Option.None(), world.result(index));
+    try strings.append(&mut message, " (WIT contract declared here)").map_err(storage);
+    const contract = *vectors.get::<WitEdge>(&(*world).functions, index);
+    return Result.Ok(wit_report(heap, format, world, contract.offset, try strings.view(&message).map_err(text_error)));
+}
+
+fn wit_pascal(out: &mut strings.StringBuilder, name: Text) -> Result<void, Error> {
+    const data = core.text.bytes(name);
+    var upper = true;
+    for index in 0..length(name) {
+        const byte = data[index];
+        if byte == b'-' || byte == b'_' { upper = true; continue; }
+        if upper && byte >= b'a' && byte <= b'z' {
+            const capital = [byte - 32];
+            try strings.append(out, try core.text.validate(core.mem.slice_from_array(&capital)).map_err(text_error)).map_err(storage);
+        } else { try strings.append(out, fragment(name, index, 1)).map_err(storage); }
+        upper = false;
+    }
+    return Result.Ok();
+}
+
+fn wit_write_index(out: &mut strings.StringBuilder, index: usize) -> Result<void, Error> {
+    try strings.append(out, "p").map_err(storage);
+    return strings.append_usize(out, index).map_err(binding_format_error);
+}
+
+fn wit_zeo_parameters(world: &WitWorld, index: usize, count: usize, out: &mut strings.StringBuilder, typed: bool, raw: bool) -> Result<void, Error> {
+    for parameter in 0..count {
+        if parameter != 0 { try strings.append(out, ", ").map_err(storage); }
+        const ty = world.parameter(index, parameter);
+        const raw_handle = ty.shape == WitShape.Stream || (world.function(index).asynchronous && ty.shape == WitShape.Resource);
+        if !typed && raw_handle {
+            try strings.append(out, "handle").map_err(storage);
+            try strings.append_usize(out, parameter).map_err(binding_format_error);
+        } else {
+            if !typed && wit_moved_parameter(world, index, parameter, ty) {
+                try strings.append(out, "move ").map_err(storage);
+            } else {}
+            try wit_write_index(out, parameter);
+        }
+        if typed {
+            try strings.append(out, ": ").map_err(storage);
+            if raw && raw_handle {
+                try strings.append(out, if ty.shape == WitShape.Stream { "u32" } else { "i32" }).map_err(storage);
+            } else { try wit_zeo_type(out, world, index, Option.Some(parameter), ty); }
+        }
+    }
+    return Result.Ok();
+}
+
+fn wit_moved_parameter(world: &WitWorld, index: usize, parameter: usize, ty: WitType) -> bool {
+    if ty.shape == WitShape.List || ty.shape == WitShape.Map || ty.shape == WitShape.Resource { return true; }
+    if wit_record_has_resource(world, ty, 0) { return true; }
+    if ty.shape == WitShape.Result || ty.shape == WitShape.Optional {
+        return wit_record_has_resource(world, world.payload(index, Option.Some(parameter), false), 0) ||
+            (ty.shape == WitShape.Result && wit_record_has_resource(world, world.payload(index, Option.Some(parameter), true), 0));
+    }
+    return false;
+}
+
+fn wit_zeo_type(out: &mut strings.StringBuilder, world: &WitWorld, index: usize, param: Option<usize>, ty: WitType) -> Result<void, Error> {
+    if ty.shape == WitShape.List {
+        try strings.append(out, "VectorStorage<").map_err(storage);
+        try strings.append(out, world.payload(index, param, false).zeo).map_err(storage);
+        return strings.append(out, ">").map_err(storage);
+    }
+    if ty.shape == WitShape.Borrow { try strings.append(out, "&").map_err(storage); }
+    if ty.shape != WitShape.Result && ty.shape != WitShape.Optional { return strings.append(out, ty.zeo).map_err(storage); }
+    try strings.append(out, if ty.shape == WitShape.Result { "Result<" } else { "Option<" }).map_err(storage);
+    try strings.append(out, world.payload(index, param, false).zeo).map_err(storage);
+    if ty.shape == WitShape.Result {
+        try strings.append(out, ", ").map_err(storage);
+        try strings.append(out, world.payload(index, param, true).zeo).map_err(storage);
+    }
+    return strings.append(out, ">").map_err(storage);
+}
+
+fn wit_scalar_sum(world: &WitWorld, index: usize, param: Option<usize>, ty: WitType) -> bool {
+    if ty.shape != WitShape.Result && ty.shape != WitShape.Optional { return false; }
+    const left = world.payload(index, param, false);
+    const right = world.payload(index, param, true);
+    return (wit_list_element(left) || left.shape == WitShape.Resource) &&
+        (ty.shape == WitShape.Optional || wit_list_element(right) || right.shape == WitShape.Resource);
+}
+
+fn wit_zeo_aggregate(ty: WitType) -> bool {
+    return ty.shape == WitShape.Record || ty.shape == WitShape.Variant || ty.shape == WitShape.List || ty.shape == WitShape.Map;
+}
+
+fn wit_zeo_imports(world: &WitWorld, out: &mut strings.StringBuilder) -> Result<void, Error> {
+    try strings.append(out, "use intrinsic;\n").map_err(storage);
+    try wit_zeo_waitables(world, out);
+    try wit_zeo_nominals(world, out);
+    var async_resource = false;
+    for index in 0..world.function_count() {
+        const edge = world.function(index);
+        async_resource = async_resource || (edge.imported && edge.asynchronous && world.result(index).shape == WitShape.Resource);
+    }
+    if async_resource { try strings.append(out, "pub enum WitAsyncError { Cancelled }\n").map_err(storage); }
+    for index in 0..world.function_count() {
+        const function = world.function(index);
+        if !function.imported { continue; }
+        const result = world.result(index);
+        const async_owned = function.asynchronous && result.shape == WitShape.Resource;
+        const returns_handle = result.shape == WitShape.Future || result.shape == WitShape.FutureResult || result.shape == WitShape.Stream;
+        var supported = result.shape == WitShape.Scalar || result.shape == WitShape.Void || result.shape == WitShape.Resource ||
+            wit_scalar_sum(world, index, Option.None(), result) || (!function.asynchronous &&
+            (returns_handle || result.shape == WitShape.Text || result.shape == WitShape.Bytes || wit_zeo_aggregate(result)));
+        var borrowed = false;
+        for parameter in 0..function.parameter_count {
+            const ty = world.parameter(index, parameter);
+            borrowed = borrowed || ty.shape == WitShape.Text || ty.shape == WitShape.Bytes;
+            supported = supported && (ty.shape == WitShape.Scalar || ty.shape == WitShape.Resource || (!function.asynchronous &&
+                (ty.shape == WitShape.Borrow || ty.shape == WitShape.Stream || ty.shape == WitShape.Text || ty.shape == WitShape.Bytes || wit_zeo_aggregate(ty) ||
+                wit_scalar_sum(world, index, Option.Some(parameter), ty))));
+        }
+        if !supported { continue; }
+
+        try strings.append(out, "extern C fn ").map_err(storage);
+        try strings.append(out, if function.asynchronous { "zdev_wit_start_" } else { "zdev_wit_call_" }).map_err(storage);
+        try strings.append(out, function.c_name).map_err(storage);
+        if borrowed { try strings.append(out, "<'a>").map_err(storage); }
+        try strings.append(out, "(").map_err(storage);
+        try wit_zeo_parameters(world, index, function.parameter_count, out, true, true);
+        try strings.append(out, ") -> ").map_err(storage);
+        if function.asynchronous || returns_handle {
+            try strings.append(out, if function.asynchronous { "RawPointer" } else { "u32" }).map_err(storage);
+        } else { try wit_zeo_type(out, world, index, Option.None(), result); }
+        try strings.append(out, ";\n").map_err(storage);
+
+        if function.asynchronous {
+            try strings.append(out, "extern C fn zdev_wit_release_").map_err(storage);
+            try strings.append(out, function.c_name).map_err(storage);
+            try strings.append(out, "(call: RawPointer) -> ").map_err(storage);
+            try wit_zeo_result(out, world, index, result, async_owned);
+            try strings.append(out, ";\n").map_err(storage);
+        }
+        try strings.append(out, if function.asynchronous { "pub async fn " } else { "pub fn " }).map_err(storage);
+        try strings.append(out, function.name).map_err(storage);
+        if borrowed { try strings.append(out, "<'a>").map_err(storage); }
+        try strings.append(out, "(").map_err(storage);
+        try wit_zeo_parameters(world, index, function.parameter_count, out, true, false);
+        try strings.append(out, ") -> ").map_err(storage);
+        try wit_zeo_result(out, world, index, result, async_owned);
+        try strings.append(out, " { unsafe { ").map_err(storage);
+        for parameter in 0..function.parameter_count {
+            const ty = world.parameter(index, parameter);
+            if ty.shape != WitShape.Stream && !(function.asynchronous && ty.shape == WitShape.Resource) { continue; }
+            try strings.append(out, "const handle").map_err(storage);
+            try strings.append_usize(out, parameter).map_err(binding_format_error);
+            try strings.append(out, " = ").map_err(storage);
+            try wit_write_index(out, parameter);
+            try strings.append(out, ".handle; intrinsic.ownership.assume_released(move ").map_err(storage);
+            try wit_write_index(out, parameter);
+            try strings.append(out, "); ").map_err(storage);
+        }
+        if function.asynchronous {
+            try strings.append(out, "const call = zdev_wit_start_").map_err(storage);
+        } else {
+            if returns_handle {
+                try strings.append(out, "return ").map_err(storage);
+                try strings.append(out, result.zeo).map_err(storage);
+                try strings.append(out, " { handle: ").map_err(storage);
+            } else if result.shape != WitShape.Void { try strings.append(out, "return ").map_err(storage); }
+            try strings.append(out, "zdev_wit_call_").map_err(storage);
+        }
+        try strings.append(out, function.c_name).map_err(storage);
+        try strings.append(out, "(").map_err(storage);
+        try wit_zeo_parameters(world, index, function.parameter_count, out, false, true);
+        if function.asynchronous {
+            try strings.append(out, "); while !wit_call_ready(call) { await intrinsic.task.suspend(); } ").map_err(storage);
+            if result.shape != WitShape.Void { try strings.append(out, "return ").map_err(storage); } else {}
+            try strings.append(out, "zdev_wit_release_").map_err(storage);
+            try strings.append(out, function.c_name).map_err(storage);
+            try strings.append(out, "(call); } }\n").map_err(storage);
+        } else { try strings.append(out, if returns_handle { ") }; } }\n" } else { "); } }\n" }).map_err(storage); }
+    }
+    if wit_has_async_imports(world) {
+        try strings.append(out, "extern C fn zdev_wit_call_ready(call: RawPointer) -> bool;\nfn wit_call_ready(call: RawPointer) -> bool { unsafe { return zdev_wit_call_ready(call); } }\n").map_err(storage);
+    }
+    return Result.Ok();
+}
+
+fn wit_zeo_result(out: &mut strings.StringBuilder, world: &WitWorld, index: usize, result: WitType, async_owned: bool) -> Result<void, Error> {
+    if !async_owned { return wit_zeo_type(out, world, index, Option.None(), result); }
+    try strings.append(out, "Result<").map_err(storage);
+    try strings.append(out, result.zeo).map_err(storage);
+    return strings.append(out, ", WitAsyncError>").map_err(storage);
+}
+
+pub fn wit_has_async_imports(world: &WitWorld) -> bool {
+    for index in 0..world.function_count() {
+        const function = world.function(index);
+        if function.imported && function.asynchronous { return true; }
+    }
+    return false;
+}
+
+impl Program {
+    pub fn wasi_import_source(self: &Self, file_index: usize) -> bool {
+        const file = *vectors.get::<Source>(&(*self).modules.files, file_index);
+        const module = *vectors.get::<Module>(&(*self).modules.modules, file.module);
+        return module.package == 0 && same(get(&(*self).pool, module.name), "wit") &&
+            generated_present(&(*self).graph, &(*self).pool, 0, wit_exports_key());
+    }
+
+    pub fn wasi_custom_component(self: &Self) -> bool {
+        return match self.wasi_target() {
+            Option.Some(target) => !same(target.world, "wasi:cli/command@0.3.0") && !same(target.world, "wasi:cli/command@0.3.1"),
+            Option.None => false,
+        };
+    }
+
+    pub fn wasi_export_source(self: &Self, file_index: usize, name: Text) -> bool {
+        const id = match generated_module(&(*self).graph, &(*self).pool, 0, wit_exports_key()) {
+            Option.Some(value) => value,
+            Option.None => return false,
+        };
+        const file = *vectors.get::<Source>(&(*self).modules.files, file_index);
+        const module = *vectors.get::<Module>(&(*self).modules.modules, file.module);
+        if module.package != 0 || self.target_count() != 1 { return false; }
+        const target = *vectors.get::<Target>(&(*self).selected, 0);
+        if !same(get(&(*self).pool, module.name), get(&(*self).pool, target.root)) { return false; }
+        const text = get(&(*self).pool, id);
+        const data = core.text.bytes(text);
+        var start: usize = 0;
+        for index in 0..length(text) {
+            if data[index] != b'\n' { continue; }
+            if same(name, fragment(text, start, index - start)) { return true; }
+            start = index + 1;
+        }
+        return false;
+    }
 }

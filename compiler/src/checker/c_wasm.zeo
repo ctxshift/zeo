@@ -54,6 +54,12 @@ fn validate_library_exports(
     if (output == WasmOutput.None && !emission_library(input)) || output == WasmOutput.Command {
         return Result.Ok();
     }
+    if output == WasmOutput.None && (*state).target.platform == Platform.Wasi {
+        match input.program {
+            Option.Some(program) if program.wasi_custom_component() => return Result.Ok(),
+            _ => {},
+        }
+    }
     var has_exports = false;
     for i in 0..(*state).checked.function_count() {
         const item = try c_function(input, tree, state, i);

@@ -53,6 +53,10 @@ fn collect_checked_type(
         Shape.OwnedView(view_ty) => return collect_checked_type(s, tree, view_ty, state),
         Shape.View(mutable, contract, assoc) => return collect_view_layout(s, tree, ty, mutable, contract, assoc, state),
         Shape.Optional(inner) => return collect_checked_type(s, tree, inner, state),
+        Shape.MemoryOwner(owner) => return match owner {
+            MemoryOwner.VectorStorage(inner) => collect_checked_type(s, tree, inner, state),
+            _ => Result.Ok(),
+        },
         Shape.RawPtr(inner) => return collect_checked_type(s, tree, inner, state),
         Shape.TypedSlice(_, inner) => return collect_checked_type(s, tree, inner, state),
         Shape.Reference(_, inner) => return collect_checked_type(s, tree, inner, state),

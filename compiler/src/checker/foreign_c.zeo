@@ -167,6 +167,7 @@ fn validate_c_boundary(
         }
         prior = next_child(s, tree, root, prior);
     }
+    if wasi_generated_import(s, tree, &*state, node) { return Result.Ok(); }
     const params = child_kind(s, tree, node, parser.Kind.Parameters);
     var parameter = first_child(s, tree, params);
     while parameter != params {
@@ -181,6 +182,18 @@ fn validate_c_boundary(
         return Result.Err(at_node(s, tree, name, ProblemKind.CBoundaryType));
     }
     return Result.Ok();
+}
+
+fn wasi_generated_import(s: Text, tree: &parser.Tree, state: &State, node: usize) -> bool {
+    if (*state).target.platform != Platform.Wasi || !c_import(s, tree, node) { return false; }
+    const file = match tree.file_of_node(node) {
+        Option.Some(value) => value,
+        Option.None => return false,
+    };
+    return match (*state).program {
+        Option.Some(program) => program.wasi_import_source(file),
+        Option.None => false,
+    };
 }
 
 fn raw_operation(name: Text) -> RawOperation {

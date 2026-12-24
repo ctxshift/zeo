@@ -1,0 +1,301 @@
+use core.string_builder as strings;
+use core.vector as vectors;
+use diagnostic;
+use parser;
+
+struct WitNominal {
+    name: usize,
+    zeo: TextId,
+    c: TextId,
+    scope: WitRange,
+    body: WitRange,
+    shape: WitShape,
+}
+
+pub struct WitNominalView<'a> {
+    pub index: usize,
+    pub shape: WitShape,
+    pub zeo: Text<'a>,
+}
+
+pub struct WitMember<'a> {
+    pub name: Text<'a>,
+    pub ty: WitType<'a>,
+}
+
+fn wit_nominals(heap: &HeapAllocator, world: &mut WitWorld, format: diagnostic.Format) -> Result<void, Error> {
+    var scratch = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move scratch);
+    const count = vectors.len::<WitToken>(&(*world).tokens);
+    var cursor: usize = 0;
+    while cursor < count {
+        if wit_at(&*world, cursor, "interface") && wit_at(&*world, cursor + 2, "{") {
+            const close = wit_close(&*world, cursor + 2, "{", "}");
+            const scope = WitRange { start: cursor + 3, end: close };
+            try wit_nominal_scope(world, cursor + 1, scope, &mut scratch);
+            cursor = close + 1;
+        } else { cursor += 1; }
+    }
+    for index in 0..world.nominal_count() {
+        const nominal = *vectors.get::<WitNominal>(&(*world).nominals, index);
+        if nominal.shape != WitShape.Record { continue; }
+        const token = *vectors.get::<WitToken>(&(*world).tokens, nominal.name);
+        var field: usize = 0;
+        while true {
+            const value = match world.nominal_member(index, field) {
+                Option.Some(value) => value,
+                Option.None => break,
+            };
+            if value.ty.shape == WitShape.Borrow {
+                return Result.Err(wit_report(heap, format, &*world, token.start, "borrowed WIT resource fields are unsupported"));
+            }
+            if value.ty.shape == WitShape.Record && wit_record_has_resource(&*world, value.ty, 0) {
+                return Result.Err(wit_report(heap, format, &*world, token.start, "nested WIT resource records are unsupported"));
+            }
+            field += 1;
+        }
+    }
+    return Result.Ok();
+}
+
+fn wit_nominal_scope(world: &mut WitWorld, label: usize, scope: WitRange, scratch: &mut strings.StringBuilder) -> Result<void, Error> {
+    var cursor = scope.start;
+    while cursor < scope.end {
+        const shape = if wit_at(&*world, cursor, "record") { WitShape.Record }
+            else if wit_at(&*world, cursor, "variant") { WitShape.Variant }
+            else if wit_at(&*world, cursor, "resource") { WitShape.Resource }
+            else { WitShape.Other };
+        if shape == WitShape.Other {
+            cursor = if wit_at(&*world, cursor, "{") { wit_close(&*world, cursor, "{", "}") + 1 } else { cursor + 1 };
+            continue;
+        }
+        const name = cursor + 1;
+        const open = cursor + 2;
+        const body = if wit_at(&*world, open, "{") {
+            WitRange { start: open + 1, end: wit_close(&*world, open, "{", "}") }
+        } else { WitRange { start: open, end: open } };
+        const key = wit_token(&*world, name);
+        strings.clear(scratch);
+        try wit_pascal(scratch, wit_token(&*world, label));
+        try wit_pascal(scratch, key);
+        const zeo = try put(&mut (*world).names, try strings.view(&*scratch).map_err(text_error));
+        strings.clear(scratch);
+        try append_wit_c_name(scratch, wit_token(&*world, name));
+        const c = try put(&mut (*world).names, try strings.view(&*scratch).map_err(text_error));
+        try append::<WitNominal>(&mut (*world).nominals, WitNominal { name, zeo, c, shape, scope, body });
+        cursor = body.end + 1;
+    }
+    return Result.Ok();
+}
+
+fn wit_lookup_nominal(world: &WitWorld, index: usize, name: Text) -> Option<WitNominal> {
+    var found: Option<WitNominal> = Option.None();
+    var matches: usize = 0;
+    for cursor in 0..world.nominal_count() {
+        const nominal = *vectors.get::<WitNominal>(&(*world).nominals, cursor);
+        if !wit_at(world, nominal.name, name) { continue; }
+        if index >= nominal.scope.start && index < nominal.scope.end { return Option.Some(nominal); }
+        found = Option.Some(nominal);
+        matches += 1;
+    }
+    return if matches == 1 { found } else { Option.None() };
+}
+
+fn wit_resource_type<'a>(world: &'a WitWorld, resource_entry: usize, borrowed: bool) -> WitType<'a> {
+    const item = *vectors.get::<WitNominal>(&(*world).nominals, resource_entry);
+    return WitType { zeo: get(&(*world).names, item.zeo), c: get(&(*world).names, item.c),
+        shape: if borrowed { WitShape.Borrow } else { WitShape.Resource } };
+}
+
+fn wit_resource_edges(world: &mut WitWorld, cursor: usize, limit: usize, context: WitEdgeContext, scratch: &mut strings.StringBuilder) -> Result<usize, Error> {
+    const name = cursor + 1;
+    var resource_entry: usize = 0;
+    while resource_entry < world.nominal_count() {
+        const entry = *vectors.get::<WitNominal>(&(*world).nominals, resource_entry);
+        if entry.name == name { break; }
+        resource_entry += 1;
+    }
+    if resource_entry == world.nominal_count() { return Result.Err(Error.Manifest); }
+    const open = cursor + 2;
+    const end = if wit_at(&*world, open, "{") { wit_close(&*world, open, "{", "}") } else { open };
+    if end > limit { return Result.Err(Error.Manifest); }
+    const close_op = if context.imported { WitResourceOp.Drop } else { WitResourceOp.Destructor };
+    try wit_add_resource_edge(world, context, resource_entry, name, open, WitRange { start: open, end: open }, false, close_op, scratch);
+    var method = open + 1;
+    while method < end {
+        const ctor = wit_at(&*world, method, "constructor");
+        const function = if ctor { method } else { method + 2 };
+        const asynchronous = wit_at(&*world, function, "async");
+        const params = function + if asynchronous { 2 } else { 1 };
+        if !wit_at(&*world, params, "(") { return Result.Err(Error.Manifest); }
+        const close = wit_close(&*world, params, "(", ")");
+        const result = if wit_at(&*world, close + 1, "->") { close + 2 } else { close + 1 };
+        try wit_add_resource_edge(world, context, resource_entry, method, result, WitRange { start: params + 1, end: close },
+            asynchronous, if ctor { WitResourceOp.New } else { WitResourceOp.Method }, scratch);
+        method = if result != close + 1 { wit_type_end(&*world, result, end) + 1 } else { result + 1 };
+    }
+    return Result.Ok(end + 1);
+}
+
+fn wit_add_resource_edge(
+    world: &mut WitWorld, context: WitEdgeContext, resource_entry: usize, method: usize, result: usize,
+    parameters: WitRange, asynchronous: bool, operation: WitResourceOp, scratch: &mut strings.StringBuilder,
+) -> Result<void, Error> {
+    const entry = *vectors.get::<WitNominal>(&(*world).nominals, resource_entry);
+    strings.clear(scratch);
+    try append_wit_c_name(scratch, context.label);
+    try strings.append(scratch, "_").map_err(storage);
+    try append_wit_c_name(scratch, wit_token(&*world, entry.name));
+    try strings.append(scratch, "_").map_err(storage);
+    if operation == WitResourceOp.Method {
+        try append_wit_c_name(scratch, wit_token(&*world, method));
+    } else {
+        const action = if operation == WitResourceOp.New { "new" } else if operation == WitResourceOp.Drop { "drop" } else { "destructor" };
+        try strings.append(scratch, action).map_err(storage);
+    }
+    const name = try put(&mut (*world).names, try strings.view(&*scratch).map_err(text_error));
+    strings.clear(scratch);
+    try append_wit_c_name(scratch, context.c_prefix);
+    const c_types = try put(&mut (*world).names, try strings.view(&*scratch).map_err(text_error));
+    try strings.append(scratch, if operation == WitResourceOp.New { "_constructor_" }
+        else if operation == WitResourceOp.Method { "_method_" } else { "_" }).map_err(storage);
+    try append_wit_c_name(scratch, wit_token(&*world, entry.name));
+    if operation == WitResourceOp.Method {
+        try strings.append(scratch, "_").map_err(storage);
+        try append_wit_c_name(scratch, wit_token(&*world, method));
+    } else if operation == WitResourceOp.Drop {
+        try strings.append(scratch, "_drop_own").map_err(storage);
+    } else if operation == WitResourceOp.Destructor {
+        try strings.append(scratch, "_destructor").map_err(storage);
+    } else {}
+    const c_name = try put(&mut (*world).names, try strings.view(&*scratch).map_err(text_error));
+    const result_end = if operation == WitResourceOp.Method && !wit_at(&*world, result, ";") {
+        wit_type_end(&*world, result, vectors.len::<WitToken>(&(*world).tokens))
+    } else { result };
+    return append::<WitEdge>(&mut (*world).functions, WitEdge {
+        name, c_name, c_types, parameters, result: WitRange { start: result, end: result_end },
+        imported: context.imported, asynchronous, offset: (*vectors.get::<WitToken>(&(*world).tokens, entry.name)).start,
+        resource_entry, operation,
+    });
+}
+
+fn wit_member<'a>(world: &'a WitWorld, nominal: usize, index: usize) -> Option<WitMember<'a>> {
+    const entry = *vectors.get::<WitNominal>(&(*world).nominals, nominal);
+    var cursor = entry.body.start;
+    for member in 0..index + 1 {
+        if cursor >= entry.body.end { return Option.None(); }
+        const name = wit_token(world, cursor);
+        const data = cursor + 1;
+        const record = entry.shape == WitShape.Record;
+        const payload = record || wit_at(world, data, "(");
+        if member == index {
+            const ty = if payload { wit_type(world, data + 1, false) }
+                else { WitType { zeo: "void", c: "void", shape: WitShape.Void } };
+            return Option.Some(WitMember { name, ty });
+        }
+        cursor = if record { wit_type_end(world, data + 1, entry.body.end) + 1 }
+            else if payload { wit_close(world, data, "(", ")") + 2 }
+            else { data + 1 };
+    }
+    return Option.None();
+}
+
+fn wit_record_has_resource(world: &WitWorld, ty: WitType, depth: usize) -> bool {
+    if ty.shape == WitShape.Resource || ty.shape == WitShape.Borrow { return true; }
+    if (ty.shape != WitShape.Record && ty.shape != WitShape.Variant) || depth == 16 { return depth == 16; }
+    const nominal = match world.nominal(ty.zeo) {
+        Option.Some(value) => value,
+        Option.None => return false,
+    };
+    var index: usize = 0;
+    while true {
+        const member = match world.nominal_member(nominal.index, index) {
+            Option.Some(value) => value,
+            Option.None => return false,
+        };
+        if wit_record_has_resource(world, member.ty, depth + 1) { return true; }
+        index += 1;
+    }
+    return false;
+}
+
+fn wit_list_element(ty: WitType) -> bool {
+    return ty.shape == WitShape.Scalar || ty.shape == WitShape.Record;
+}
+
+fn wit_zeo_nominals(world: &WitWorld, out: &mut strings.StringBuilder) -> Result<void, Error> {
+    if world.uses(WitShape.Map, false) || world.uses(WitShape.Map, true) {
+        try strings.append(out, "pub struct WitMapU32U32Entry { pub key: u32, pub value: u32 }\n").map_err(storage);
+    }
+    for index in 0..world.nominal_count() {
+        const item = world.nominal_at(index);
+        if item.shape == WitShape.Resource {
+            try strings.append(out, "pub resource struct ").map_err(storage);
+            try strings.append(out, item.zeo).map_err(storage);
+            try strings.append(out, " { handle: i32 }\n").map_err(storage);
+            continue;
+        }
+        const record = item.shape == WitShape.Record;
+        try strings.append(out, if record { "pub struct " } else { "pub enum " }).map_err(storage);
+        try strings.append(out, item.zeo).map_err(storage);
+        try strings.append(out, " { ").map_err(storage);
+        var field: usize = 0;
+        while true {
+            const value = match world.nominal_member(index, field) {
+                Option.Some(value) => value,
+                Option.None => break,
+            };
+            if field != 0 { try strings.append(out, ", ").map_err(storage); }
+            if record {
+                try strings.append(out, "pub ").map_err(storage);
+                try append_wit_c_name(out, value.name);
+                try strings.append(out, ": ").map_err(storage);
+                try strings.append(out, value.ty.zeo).map_err(storage);
+            } else {
+                try wit_pascal(out, value.name);
+                if value.ty.shape != WitShape.Void {
+                    try strings.append(out, "(").map_err(storage);
+                    try strings.append(out, value.ty.zeo).map_err(storage);
+                    try strings.append(out, ")").map_err(storage);
+                } else {}
+            }
+            field += 1;
+        }
+        try strings.append(out, " }\n").map_err(storage);
+    }
+    return Result.Ok();
+}
+
+fn wit_validate_resource_types(
+    heap: &HeapAllocator, format: diagnostic.Format, world: &WitWorld, state: &Modules, pool: &TextPool, module: usize,
+) -> Result<void, Error> {
+    var exported = false;
+    for index in 0..world.function_count() {
+        exported = exported || world.function(index).operation == WitResourceOp.Destructor;
+    }
+    if !exported { return Result.Ok(); }
+    var message = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move message);
+    for index in 0..world.nominal_count() {
+        const item = world.nominal_at(index);
+        const entry = *vectors.get::<WitNominal>(&(*world).nominals, index);
+        const ty = WitType { zeo: item.zeo, c: "", shape: item.shape };
+        if !wit_record_has_resource(world, ty, 0) { continue; }
+        const kind = if item.shape == WitShape.Variant { parser.Kind.Enum } else { parser.Kind.Struct };
+        var exists = false;
+        for declaration in 0..vectors.len::<Declaration>(&(*state).declarations) {
+            const found = *vectors.get::<Declaration>(&(*state).declarations, declaration);
+            if found.kind != kind || found.visibility != Visibility.Public || !same(get(pool, found.name), item.zeo) { continue; }
+            if (*vectors.get::<Source>(&(*state).files, found.file)).module == module { exists = true; break; }
+        }
+        if exists { continue; }
+        try strings.append(&mut message, "WIT type containing an exported resource requires root-module `").map_err(storage);
+        const annotation = if item.shape == WitShape.Variant { "pub enum " } else if item.shape == WitShape.Resource { "pub resource struct " } else { "pub struct " };
+        try strings.append(&mut message, annotation).map_err(storage);
+        try strings.append(&mut message, item.zeo).map_err(storage);
+        try strings.append(&mut message, "`").map_err(storage);
+        const token = *vectors.get::<WitToken>(&(*world).tokens, entry.name);
+        return Result.Err(wit_report(heap, format, world, token.start, try strings.view(&message).map_err(text_error)));
+    }
+    return Result.Ok();
+}

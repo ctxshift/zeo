@@ -736,7 +736,7 @@ fn resolve_graph<'a>(
     try copy_overlays(&mut state.overlays, overlays);
     var selected = try vectors.heap::<Target>(heap, 0).map_err(storage);
     errdefer vectors.release::<Target>(move selected);
-    try resolve_targets(request, visibility, &graph, &mut pool, heap, &mut state, &mut selected, units_only, allow_missing, restrict_unit_module, unit_module);
+    try resolve_targets(request, visibility, &mut graph, &mut pool, heap, &mut state, &mut selected, units_only, allow_missing, restrict_unit_module, unit_module);
     const mode = request.mode;
     return Result.Ok(Program {
         pool: move pool,
@@ -961,6 +961,7 @@ impl Program {
     pub fn wasi_c_boundary(self: &Self, file_index: usize, exported: bool) -> bool {
         const file = *vectors.get::<Source>(&(*self).modules.files, file_index);
         const module = *vectors.get::<Module>(&(*self).modules.modules, file.module);
+        if self.wasi_import_source(file_index) { return true; }
         const package = *vectors.get::<Package>(&(*self).graph.entries, module.package);
         if package.wasi_backend { return true; }
         if exported {

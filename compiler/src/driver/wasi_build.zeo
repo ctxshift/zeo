@@ -18,13 +18,19 @@ fn wasi_command_world(world: Text) -> bool {
     return equals(world, "wasi:cli/command@0.3.0") || equals(world, "wasi:cli/command@0.3.1");
 }
 
+fn wasi_emit_artifact(program: Option<&resolver.Program>) -> checker.CArtifact {
+    return match program {
+        Option.Some(value) if value.wasi_custom_component() => checker.CArtifact.SharedLibrary,
+        _ => checker.CArtifact.Executable,
+    };
+}
+
 fn wasi_build(
     heap: &HeapAllocator, request: BuildRequest, format: diagnostic.Format,
     program: &resolver.Program, target: resolver.WasiTarget, arguments: Arguments,
     timings: &mut NativeTimings,
 ) -> Result<Exit, NativeError> {
     const command_world = wasi_command_world(target.world);
-    if !command_world && !equals(target.bindings, "native") { return Result.Err(NativeError.Wasi(WasiError.World)); }
     if request.mode == BuildMode.Serve && !wasi_http_world(target.world) { return Result.Err(NativeError.Wasi(WasiError.World)); }
     if request.mode == BuildMode.Run && !command_world { return Result.Err(NativeError.Wasi(WasiError.World)); }
     const assets = try program.native_inputs_for_wasm(heap).map_err(resolver_message);
@@ -68,6 +74,14 @@ fn wasi_build(
     ).map_err(checker_message);
     if !accepted { return Result.Ok(Exit.Failure); }
     if request.list_tests { return Result.Ok(Exit.Success); }
+    if !command_world && !wasi_http_world(target.world) && !equals(target.bindings, "native") {
+        var wit = try strings.heap(heap, 0).map_err(native_alloc);
+        defer strings.release(move wit);
+        const directory = try wasi_local_wit(request.path, &mut wit);
+        const world = try resolver.load_wit_world(heap, directory, target.world, true, format).map_err(resolver_message);
+        defer resolver.release_wit_world(move world);
+        try wasi_wit_bridge(heap, stage, &world);
+    }
 
     var runtime_data = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move runtime_data);
@@ -167,17 +181,16 @@ fn wasi_build(
     if !wasi_cache_hit {
         var bindings_data = try strings.heap(heap, 0).map_err(native_alloc);
         defer strings.release(move bindings_data);
+        var wit_data = try strings.heap(heap, 0).map_err(native_alloc);
+        defer strings.release(move wit_data);
+        const wit = if command_world { "" } else {
+            try wasi_bindings_input(heap, request.path, runtime, stage, target.world, format, &mut wit_data)
+        };
         const bindings = if command_world { "" } else {
-            try wasi_bindings_directory(heap, request, &selected, runtime, stage, target.world, &mut bindings_data)
+            try wasi_bindings_directory(heap, wit, &selected, stage, target.world, !wasi_http_world(target.world) && !equals(target.bindings, "native"), &mut bindings_data)
         };
         try wasi_link(heap, request, &selected, target.world, stage, runtime, image, &assets, bindings);
         try wasi_check_component(heap, &selected, image, verified_world).map_err(wasi_error);
-        if equals(verified_world, "") {
-            var wit = try strings.heap(heap, 0).map_err(native_alloc);
-            defer strings.release(move wit);
-            const source = try wasi_local_wit(request.path, &mut wit);
-            try wasi_check_local_world(&selected, source, image, target.world).map_err(wasi_error);
-        }
         if request.cache && !equals(wasm_cached, "") {
             const out_sum = try native_digest(image, &mut wasm_io);
             const out_sha = try native_digest_text(&out_sum);

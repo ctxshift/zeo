@@ -251,6 +251,10 @@ fn c_symbol(
     if !is_zeo {
         return w.put(node_text(input.text(), tree, name_node(input.text(), tree, item.declaration)));
     }
+    if item.arguments == END && wasi_export_declaration(input.text(), tree, state, item.declaration) {
+        try w.put("zdev_wit_export_");
+        return w.put(node_text(input.text(), tree, name_node(input.text(), tree, item.declaration)));
+    }
     if (*w).public_units && node_kind(input.text(), tree, item.declaration) == parser.Kind.Function {
         const file_idx = match tree.file_of_node(item.declaration) {
             Option.Some(idx) => idx,
@@ -276,6 +280,18 @@ fn c_symbol(
         }
     }
     return w.ids("zeo_fn_@_@", item.declaration, item.arguments, 0, 0);
+}
+
+fn wasi_export_declaration(s: Text, tree: &parser.Tree, state: &State, declaration: usize) -> bool {
+    if (*state).target.platform != Platform.Wasi { return false; }
+    const file = match tree.file_of_node(declaration) {
+        Option.Some(value) => value,
+        Option.None => return false,
+    };
+    return match (*state).program {
+        Option.Some(program) => program.wasi_export_source(file, node_text(s, tree, name_node(s, tree, declaration))),
+        Option.None => false,
+    };
 }
 
 derive(Eq) enum CSignature { Prototype, Definition, InlinedPrototype, InlinedDefinition }
@@ -839,6 +855,7 @@ fn emit_checked_c(
     try c_layouts(&mut w, input, tree, state, heap);
     for i in 0..count {
         const item = try c_function(input, tree, state, i);
+        try c_wit_edge_types(&mut w, input, tree, state, item);
         if tree.file_count() == 0 && c_loose_entry(input, tree, state, item) {
             entry = item.declaration;
         }
@@ -1453,6 +1470,36 @@ fn c_emit_public_unit(
         }
     }
     return c_save_unit(w, path, output.directory, unit_name, Option.None());
+}
+
+fn c_wit_edge_types(w: &mut CWriter, input: CheckInput, tree: &parser.Tree, state: &State, item: CheckedFunction) -> Result<void, Problem> {
+    const s = input.text();
+    if !wasi_generated_import(s, tree, state, item.declaration) && !wasi_export_declaration(s, tree, state, item.declaration) {
+        return Result.Ok();
+    }
+    try w.put("#define ZDEV_WIT_HAS_");
+    try c_symbol(w, input, tree, state, item);
+    try w.put(" 1\n");
+    if item.result != VOID {
+        try w.put("typedef ");
+        try c_type(w, input, tree, state, item.result);
+        try w.put(" ");
+        try c_symbol(w, input, tree, state, item);
+        try w.put("_result_t;\n");
+    }
+    var param = c_optional(item.parameters.first);
+    var index: usize = 0;
+    while param != NO_NODE {
+        const node = try c_node(input, tree, state, param);
+        try w.put("typedef ");
+        try c_type(w, input, tree, state, node.ty);
+        try w.put(" ");
+        try c_symbol(w, input, tree, state, item);
+        try w.ids("_p@_t;\n", index, 0, 0, 0);
+        index += 1;
+        param = c_next(input, tree, state, param);
+    }
+    return Result.Ok();
 }
 
 fn c_async_dispatch_cases(

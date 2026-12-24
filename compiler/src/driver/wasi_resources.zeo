@@ -1,0 +1,143 @@
+use core.string_builder as strings;
+use resolver;
+
+fn wasi_wit_is_resource(ty: resolver.WitType) -> bool {
+    return ty.shape == resolver.WitShape.Resource || ty.shape == resolver.WitShape.Borrow;
+}
+
+fn wasi_wit_resource_wrappers(
+    out: &mut strings.StringBuilder, world: &resolver.WitWorld, index: usize,
+) -> Result<void, NativeError> {
+    const edge = world.function(index);
+    const resource_entry = world.resource_entry(index);
+    const spellings = WasiBridgeNames { world: edge.c_types, upper: resource_entry.c, binder: edge.c_name, zeo: edge.name };
+    try wasi_bridge_template(out, "struct @_^_t { zdev_wit_export_$_p0_t value; bool transferred; };\n", spellings);
+    try wasi_bridge_template(out, "void ~(@_^_t *rep) { if (!rep) abort(); if (!rep->transferred) zdev_wit_export_$(rep->value); free(rep); }\n", spellings);
+    try wasi_bridge_template(out, "static zdev_wit_export_$_p0_t @_^_zeo_take(@_own_^_t handle) {\n", spellings);
+    try wasi_bridge_template(out, "  @_^_t *rep = @_^_rep(handle); if (!rep) abort();\n", spellings);
+    try wasi_bridge_template(out, "  zdev_wit_export_$_p0_t value = rep->value; rep->transferred = true; @_^_drop_own(handle); return value;\n}\n", spellings);
+    try wasi_bridge_template(out, "static @_own_^_t @_^_zeo_give(zdev_wit_export_$_p0_t value) {\n", spellings);
+    return wasi_bridge_template(out, "  @_^_t *rep = malloc(sizeof(*rep)); if (!rep) abort(); rep->value = value; rep->transferred = false; return @_^_new(rep);\n}\n", spellings);
+}
+
+fn wasi_wit_record_resources(
+    out: &mut strings.StringBuilder, world: &resolver.WitWorld, edge: resolver.WitFunction,
+    ty: resolver.WitType, names: WasiBridgeNames, into_zeo: bool,
+) -> Result<bool, NativeError> {
+    if !wasi_wit_exported_resource_member(world, ty) { return Result.Ok(false); }
+    const record = match world.nominal(ty.zeo) {
+        Option.Some(value) => value,
+        Option.None => return Result.Ok(false),
+    };
+    var index: usize = 0;
+    while true {
+        const field = match world.nominal_member(record.index, index) {
+            Option.Some(value) => value,
+            Option.None => break,
+        };
+        const spellings = WasiBridgeNames { world: names.world, upper: names.upper, binder: edge.c_types, zeo: field.ty.c };
+        if into_zeo {
+            try wasi_bridge_template(out, "  ^.f", spellings);
+            try wasi_bridge_index(out, index);
+            if field.ty.shape == resolver.WitShape.Resource {
+                try wasi_bridge_template(out, " = ~_$_zeo_take(@.", spellings);
+                try resolver.append_wit_c_name(out, field.name).map_err(resolver_message);
+                try wasi_bridge_text(out, ");\n");
+            } else {
+                try wasi_bridge_template(out, " = @.", spellings);
+                try resolver.append_wit_c_name(out, field.name).map_err(resolver_message);
+                try wasi_bridge_text(out, ";\n");
+            }
+        } else {
+            try wasi_bridge_template(out, "  @.", spellings);
+            try resolver.append_wit_c_name(out, field.name).map_err(resolver_message);
+            try wasi_bridge_template(out, if field.ty.shape == resolver.WitShape.Resource { " = ~_$_zeo_give(^.f" } else { " = ^.f" }, spellings);
+            try wasi_bridge_index(out, index);
+            try wasi_bridge_text(out, if field.ty.shape == resolver.WitShape.Resource { ");\n" } else { ";\n" });
+        }
+        index += 1;
+    }
+    return Result.Ok(true);
+}
+
+fn wasi_wit_exported_resource_member(world: &resolver.WitWorld, ty: resolver.WitType) -> bool {
+    const record = match world.nominal(ty.zeo) {
+        Option.Some(value) => value,
+        Option.None => return false,
+    };
+    var index: usize = 0;
+    while true {
+        const field = match world.nominal_member(record.index, index) {
+            Option.Some(value) => value,
+            Option.None => return false,
+        };
+        if field.ty.shape == resolver.WitShape.Resource { return true; }
+        index += 1;
+    }
+    return false;
+}
+
+fn wasi_wit_variant_resource(
+    out: &mut strings.StringBuilder, edge: resolver.WitFunction, names: WasiBridgeNames,
+    item: resolver.WitMember, index: usize, into_zeo: bool,
+) -> Result<void, NativeError> {
+    const spellings = WasiBridgeNames { world: names.world, upper: names.upper, binder: edge.c_types, zeo: item.ty.c };
+    if into_zeo {
+        try wasi_bridge_template(out, "^.payload.v", spellings);
+        try wasi_bridge_index(out, index);
+        try wasi_bridge_template(out, ".f0 = ~_$_zeo_take(@.val.", spellings);
+        try resolver.append_wit_c_name(out, item.name).map_err(resolver_message);
+    } else {
+        try wasi_bridge_template(out, "@.val.", spellings);
+        try resolver.append_wit_c_name(out, item.name).map_err(resolver_message);
+        try wasi_bridge_template(out, " = ~_$_zeo_give(^.payload.v", spellings);
+        try wasi_bridge_index(out, index);
+        try wasi_bridge_text(out, ".f0");
+    }
+    return wasi_bridge_text(out, "); ");
+}
+
+fn wasi_wit_result_resources(
+    out: &mut strings.StringBuilder, world: &resolver.WitWorld, index: usize, param: Option<usize>,
+    names: WasiBridgeNames, into_zeo: bool,
+) -> Result<bool, NativeError> {
+    const ok = world.payload(index, param, false);
+    const err = world.payload(index, param, true);
+    if ok.shape != resolver.WitShape.Resource && err.shape != resolver.WitShape.Resource { return Result.Ok(false); }
+    try wasi_bridge_template(out, if into_zeo { "  ^.tag = @.is_err;\n" } else { "  if (^.tag > 1) abort(); @.is_err = ^.tag;\n" }, names);
+    const edge = world.function(index);
+    for arm in 0..2 {
+        const resource_entry = if arm == 0 { ok } else { err };
+        const spellings = WasiBridgeNames { world: names.world, upper: names.upper, binder: edge.c_types, zeo: resource_entry.c };
+        const c_field = if arm == 0 { "@.val.ok" } else { "@.val.err" };
+        const z_field = if arm == 0 { "^.payload.v0.f0" } else { "^.payload.v1.f0" };
+        try wasi_bridge_template(out, if arm == 0 { "  if (!@.is_err) { " } else { "  else { " }, spellings);
+        if into_zeo {
+            try wasi_bridge_template(out, z_field, spellings);
+            try wasi_bridge_template(out, if resource_entry.shape == resolver.WitShape.Resource { " = ~_$_zeo_take(" } else { " = " }, spellings);
+            try wasi_bridge_template(out, c_field, spellings);
+        } else {
+            try wasi_bridge_template(out, c_field, spellings);
+            try wasi_bridge_template(out, if resource_entry.shape == resolver.WitShape.Resource { " = ~_$_zeo_give(" } else { " = " }, spellings);
+            try wasi_bridge_template(out, z_field, spellings);
+        }
+        try wasi_bridge_text(out, if resource_entry.shape == resolver.WitShape.Resource { "); }\n" } else { "; }\n" });
+    }
+    return Result.Ok(true);
+}
+
+fn wasi_wit_resource_value(
+    out: &mut strings.StringBuilder, edge: resolver.WitFunction, ty: resolver.WitType,
+    native: Text, zeo: Text, into_zeo: bool,
+) -> Result<void, NativeError> {
+    const names = WasiBridgeNames { world: native, upper: zeo, binder: edge.c_types, zeo: ty.c };
+    if edge.imported {
+        if into_zeo { return wasi_bridge_template(out, "  ^.f0 = @.__handle;\n", names); }
+        return wasi_bridge_template(out, if ty.shape == resolver.WitShape.Borrow { "  @.__handle = ^->f0;\n" } else { "  @.__handle = ^.f0;\n" }, names);
+    }
+    if into_zeo {
+        return wasi_bridge_template(out, if ty.shape == resolver.WitShape.Borrow { "  if (!@) abort(); ^ = &@->value;\n" }
+            else { "  ^ = ~_$_zeo_take(@);\n" }, names);
+    }
+    return wasi_bridge_template(out, "  @ = ~_$_zeo_give(^);\n", names);
+}

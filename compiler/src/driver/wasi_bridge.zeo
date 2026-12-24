@@ -1,0 +1,467 @@
+use core;
+use core.string_builder as strings;
+use resolver;
+use std.file;
+
+struct WasiBridgeNames<'a> {
+    world: Text<'a>,
+    upper: Text<'a>,
+    binder: Text<'a>,
+    zeo: Text<'a>,
+}
+
+fn wasi_bridge_text(out: &mut strings.StringBuilder, text: Text) -> Result<void, NativeError> {
+    return strings.append(out, text).map_err(native_alloc);
+}
+
+fn wasi_bridge_template(out: &mut strings.StringBuilder, template: Text, names: WasiBridgeNames) -> Result<void, NativeError> {
+    const data = core.text.bytes(template);
+    var start: usize = 0;
+    for index in 0..native_length(template) {
+        const byte = data[index];
+        if byte != b'@' && byte != b'^' && byte != b'~' && byte != b'$' { continue; }
+        try wasi_bridge_text(out, native_part(template, start, index));
+        const replacement = if byte == b'@' { names.world } else if byte == b'^' { names.upper } else if byte == b'~' { names.binder } else { names.zeo };
+        try wasi_bridge_text(out, replacement);
+        start = index + 1;
+    }
+    return wasi_bridge_text(out, native_part(template, start, native_length(template)));
+}
+
+fn wasi_wit_bridge(
+    heap: &HeapAllocator, stage: Text, world: &resolver.WitWorld,
+) -> Result<void, NativeError> {
+    var spelling = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move spelling);
+    try resolver.append_wit_c_name(&mut spelling, world.name()).map_err(resolver_message);
+    const world_name = try strings.view(&spelling).map_err(native_text);
+    var caps = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move caps);
+    const world_bytes = core.text.bytes(world_name);
+    for index in 0..native_length(world_name) {
+        const byte = world_bytes[index];
+        if byte >= b'a' && byte <= b'z' {
+            const capital = [byte - 32];
+            const text = try core.text.validate(core.mem.slice_from_array(&capital)).map_err(native_text);
+            try wasi_bridge_text(&mut caps, text);
+        } else { try wasi_bridge_text(&mut caps, native_part(world_name, index, index + 1)); }
+    }
+    const upper = try strings.view(&caps).map_err(native_text);
+    const names = WasiBridgeNames { world: world_name, upper, binder: "", zeo: "" };
+    var out = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move out);
+    try wasi_bridge_text(&mut out, "\n#line 1 \"<zeo-wit-bridge>\"\n#include <stdlib.h>\n#include \"");
+    try wasi_bridge_text(&mut out, world_name);
+    try wasi_bridge_text(&mut out, ".h\"\n");
+    const digest = world.digest();
+    try wasi_bridge_text(&mut out, "/* WIT input: ");
+    try wasi_bridge_text(&mut out, try native_digest_text(&digest));
+    try wasi_bridge_text(&mut out, " */\n");
+    if wasi_wit_async(world) { try wasi_bridge_runtime(&mut out, names); }
+    try wasi_bridge_waitables(&mut out, world, names);
+    for index in 0..world.function_count() {
+        if world.function(index).operation == resolver.WitResourceOp.Destructor {
+            try wasi_wit_resource_wrappers(&mut out, world, index);
+        }
+    }
+    for index in 0..world.function_count() {
+        const edge = world.function(index);
+        if edge.operation == resolver.WitResourceOp.Destructor { continue; }
+        const binding = WasiBridgeNames { world: world_name, upper, binder: edge.c_name, zeo: edge.name };
+        if edge.imported {
+            if edge.asynchronous {
+                try wasi_bridge_async_import(&mut out, world, index, binding);
+            } else {
+                try wasi_bridge_sync_import(heap, &mut out, world, index, binding);
+            }
+        } else {
+            try wasi_bridge_export(heap, &mut out, world, index, binding);
+        }
+    }
+    var path = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move path);
+    try wasi_bridge_text(&mut path, stage);
+    try wasi_bridge_text(&mut path, "/program.c");
+    var program = try file.open(try strings.view(&path).map_err(native_text), file.Mode.Append).map_err(native_file_error);
+    defer { _ = file.close(move program); }
+    const data = try strings.view(&out).map_err(native_text);
+    return file.write_all(&mut program, core.text.bytes(data)).map_err(native_file_error);
+}
+
+fn wasi_bridge_sync_import(heap: &HeapAllocator, out: &mut strings.StringBuilder, world: &resolver.WitWorld, index: usize, names: WasiBridgeNames) -> Result<void, NativeError> {
+    const result = world.result(index);
+    if !wasi_wit_value(world, index, Option.None(), result) &&
+        result.shape != resolver.WitShape.Future && result.shape != resolver.WitShape.FutureResult && result.shape != resolver.WitShape.Stream {
+        return Result.Err(NativeError.Wasi(WasiError.World));
+    }
+    for parameter in 0..world.function(index).parameter_count {
+        const ty = world.parameter(index, parameter);
+        if !wasi_wit_value(world, index, Option.Some(parameter), ty) && ty.shape != resolver.WitShape.Stream {
+            return Result.Err(NativeError.Wasi(WasiError.World));
+        }
+    }
+    try wasi_bridge_template(out, "#ifdef ZDEV_WIT_HAS_zdev_wit_call_~\n", names);
+    try wasi_wit_zeo_value(out, result, names, true, Option.None());
+    try wasi_bridge_template(out, " zdev_wit_call_~(", names);
+    try wasi_bridge_parameters(out, world, index, names, true, false);
+    try wasi_bridge_text(out, ") {\n");
+    try wasi_bridge_adapt_parameters(heap, out, world, index, names, true);
+    const indirect = wasi_wit_indirect(result);
+    const converted = wasi_wit_converted(result);
+    if indirect {
+        try wasi_wit_c_value(out, world, index, Option.None(), names, result);
+        try wasi_bridge_text(out, " value = {0};\n");
+    } else if result.shape != resolver.WitShape.Void {
+        try wasi_wit_c_value(out, world, index, Option.None(), names, result);
+        try wasi_bridge_text(out, " value = ");
+    }
+    try wasi_bridge_template(out, "~(", names);
+    try wasi_bridge_arguments(out, world, index, false, true);
+    if indirect {
+        if world.function(index).parameter_count != 0 { try wasi_bridge_text(out, ", "); }
+        try wasi_bridge_text(out, "&value");
+    }
+    try wasi_bridge_text(out, ");\n");
+    for parameter in 0..world.function(index).parameter_count {
+        if !wasi_wit_vector(world.parameter(index, parameter)) { continue; }
+        try wasi_bridge_text(out, "free(z");
+        try wasi_bridge_index(out, parameter);
+        try wasi_bridge_text(out, ".ptr);\n");
+    }
+    if converted {
+        try wasi_wit_zeo_value(out, result, names, true, Option.None());
+        try wasi_bridge_text(out, " converted = {0};\n");
+        try wasi_wit_from_c(out, world, index, Option.None(), result, "value", "converted", true);
+        try wasi_bridge_text(out, "return converted;\n");
+    } else if result.shape != resolver.WitShape.Void {
+        try wasi_bridge_text(out, "return value;\n");
+    }
+    return wasi_bridge_text(out, "}\n#endif\n");
+}
+
+fn wasi_wit_async(world: &resolver.WitWorld) -> bool {
+    for index in 0..world.function_count() {
+        if world.function(index).asynchronous { return true; }
+    }
+    return false;
+}
+
+fn wasi_bridge_index(out: &mut strings.StringBuilder, index: usize) -> Result<void, NativeError> {
+    return strings.append_usize(out, index).map_err(native_format_error);
+}
+
+fn wasi_bridge_parameters(out: &mut strings.StringBuilder, world: &resolver.WitWorld, index: usize, names: WasiBridgeNames, raw: bool, return_pointer: bool) -> Result<void, NativeError> {
+    const edge = world.function(index);
+    if edge.parameter_count == 0 && !return_pointer { return wasi_bridge_text(out, "void"); }
+    for parameter in 0..edge.parameter_count {
+        if parameter != 0 { try wasi_bridge_text(out, ", "); }
+        const ty = world.parameter(index, parameter);
+        if raw {
+            if edge.asynchronous && ty.shape == resolver.WitShape.Resource {
+                try wasi_bridge_text(out, "int32_t");
+            } else { try wasi_wit_zeo_value(out, ty, names, true, Option.Some(parameter)); }
+        } else {
+            try wasi_wit_c_value(out, world, index, Option.Some(parameter), names, ty);
+            if wasi_wit_indirect(ty) { try wasi_bridge_text(out, " *"); } else {}
+        }
+        try wasi_bridge_text(out, " p");
+        try wasi_bridge_index(out, parameter);
+    }
+    if return_pointer {
+        if edge.parameter_count != 0 { try wasi_bridge_text(out, ", "); }
+        try wasi_wit_c_value(out, world, index, Option.None(), names, world.result(index));
+        try wasi_bridge_text(out, " *ret");
+    }
+    return Result.Ok();
+}
+
+fn wasi_bridge_arguments(out: &mut strings.StringBuilder, world: &resolver.WitWorld, index: usize, preceded: bool, imported: bool) -> Result<void, NativeError> {
+    for parameter in 0..world.function(index).parameter_count {
+        if preceded || parameter != 0 { try wasi_bridge_text(out, ", "); }
+        const ty = world.parameter(index, parameter);
+        if wasi_wit_converted(ty) {
+            try wasi_bridge_text(out, if imported && wasi_wit_indirect(ty) { "&z" } else { "z" });
+        } else { try wasi_bridge_text(out, "p"); }
+        try wasi_bridge_index(out, parameter);
+    }
+    return Result.Ok();
+}
+
+fn wasi_bridge_adapt_parameters(heap: &HeapAllocator, out: &mut strings.StringBuilder, world: &resolver.WitWorld, index: usize, names: WasiBridgeNames, imported: bool) -> Result<void, NativeError> {
+    var source = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move source);
+    var target = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move target);
+    for parameter in 0..world.function(index).parameter_count {
+        const ty = world.parameter(index, parameter);
+        if !wasi_wit_converted(ty) { continue; }
+        const pointer = !imported && wasi_wit_indirect(ty);
+        strings.clear(&mut source);
+        strings.clear(&mut target);
+        try wasi_bridge_text(&mut source, if pointer { "(*p" } else { "p" });
+        try wasi_bridge_index(&mut source, parameter);
+        if pointer { try wasi_bridge_text(&mut source, ")"); }
+        try wasi_bridge_text(&mut target, "z");
+        try wasi_bridge_index(&mut target, parameter);
+        const p = try strings.view(&source).map_err(native_text);
+        const z = try strings.view(&target).map_err(native_text);
+        try wasi_bridge_text(out, "  ");
+        if imported {
+            try wasi_wit_c_value(out, world, index, Option.Some(parameter), names, ty);
+        } else { try wasi_wit_zeo_value(out, ty, names, false, Option.Some(parameter)); }
+        try wasi_bridge_text(out, " ");
+        try wasi_bridge_text(out, z);
+        try wasi_bridge_text(out, " = {0};\n");
+        if imported {
+            try wasi_wit_to_c(out, world, index, Option.Some(parameter), ty, z, p);
+        } else {
+            try wasi_wit_from_c(out, world, index, Option.Some(parameter), ty, p, z, false);
+        }
+    }
+    return Result.Ok();
+}
+
+fn wasi_bridge_export(heap: &HeapAllocator, out: &mut strings.StringBuilder, world: &resolver.WitWorld, index: usize, names: WasiBridgeNames) -> Result<void, NativeError> {
+    const edge = world.function(index);
+    const result = world.result(index);
+    if !wasi_wit_value(world, index, Option.None(), result) { return Result.Err(NativeError.Wasi(WasiError.World)); }
+    for parameter in 0..edge.parameter_count {
+        const ty = world.parameter(index, parameter);
+        if !wasi_wit_value(world, index, Option.Some(parameter), ty) {
+            return Result.Err(NativeError.Wasi(WasiError.World));
+        }
+    }
+    if !edge.asynchronous {
+        const indirect = wasi_wit_indirect(result);
+        const converted = wasi_wit_converted(result);
+        if indirect {
+            try wasi_bridge_text(out, "void");
+        } else { try wasi_wit_c_value(out, world, index, Option.None(), names, result); }
+        try wasi_bridge_template(out, " ~(", names);
+        try wasi_bridge_parameters(out, world, index, names, false, indirect);
+        try wasi_bridge_text(out, ") {\n");
+        try wasi_bridge_adapt_parameters(heap, out, world, index, names, false);
+        if converted {
+            try wasi_wit_zeo_value(out, result, names, false, Option.None());
+            try wasi_bridge_text(out, " value = ");
+        } else if result.shape != resolver.WitShape.Void { try wasi_bridge_text(out, "  return "); }
+        try wasi_bridge_template(out, "zdev_wit_export_$(", names);
+        try wasi_bridge_arguments(out, world, index, false, false);
+        try wasi_bridge_text(out, ");\n");
+        if indirect {
+            try wasi_wit_to_c(out, world, index, Option.None(), result, "(*ret)", "value");
+        } else if converted {
+            try wasi_wit_c_value(out, world, index, Option.None(), names, result);
+            try wasi_bridge_text(out, " ret = {0};\n");
+            try wasi_wit_to_c(out, world, index, Option.None(), result, "ret", "value");
+            try wasi_bridge_text(out, "return ret;\n");
+        } else {}
+        return wasi_bridge_text(out, "}\n");
+    }
+    try wasi_bridge_template(out, "typedef struct { @_waitable_set_t set; wasip3_subtask_t timer; bool cancelled; zdev_wit_export_$_frame frame; } ~_state;\n", names);
+    try wasi_bridge_template(out, "static _Thread_local ~_state *~_current;\n", names);
+    try wasi_bridge_template(out, "static @_callback_code_t ~_poll(~_state *entry) {\n", names);
+    try wasi_bridge_template(out, "  zeo_wit_current_set = &entry->set; bool ready = zdev_wit_export_$_poll(&entry->frame); zeo_wit_current_set = NULL;\n", names);
+    try wasi_bridge_template(out, "  if (!ready) return zeo_wit_wait(&entry->set, &entry->timer);\n", names);
+    try wasi_bridge_template(out, "  if (entry->cancelled) @_task_cancel(); else {\n", names);
+    if wasi_wit_converted(result) {
+        try wasi_wit_c_value(out, world, index, Option.None(), names, result);
+        try wasi_bridge_text(out, " result = {0};\n");
+        try wasi_wit_to_c(out, world, index, Option.None(), result, "result", "entry->frame.result");
+    }
+    try wasi_bridge_template(out, "  ~_return(", names);
+    if result.shape != resolver.WitShape.Void {
+        try wasi_bridge_text(out, if wasi_wit_converted(result) { "result" } else { "entry->frame.result" });
+    }
+    try wasi_bridge_template(out, ");\n  }\n  ~_current = NULL; @_waitable_set_drop(entry->set); free(entry); return ^_CALLBACK_CODE_EXIT;\n}\n", names);
+    try wasi_bridge_template(out, "@_callback_code_t ~(", names);
+    try wasi_bridge_parameters(out, world, index, names, false, false);
+    try wasi_bridge_template(out, ") {\n  if (~_current) abort(); ~_state *entry = calloc(1, sizeof(*entry)); if (!entry) abort();\n", names);
+    try wasi_bridge_template(out, "  entry->set = @_waitable_set_new(); ~_current = entry;\n", names);
+    try wasi_bridge_adapt_parameters(heap, out, world, index, names, false);
+    try wasi_bridge_template(out, "  entry->frame = (zdev_wit_export_$_frame){0", names);
+    try wasi_bridge_arguments(out, world, index, true, false);
+    try wasi_bridge_template(out, "}; return ~_poll(entry);\n}\n", names);
+    try wasi_bridge_template(out, "@_callback_code_t ~_callback(@_event_t *event) {\n", names);
+    try wasi_bridge_template(out, "  ~_state *entry = ~_current; if (!entry) abort();\n", names);
+    try wasi_bridge_template(out, "  if (!zeo_wit_event(&entry->set, &entry->timer, &entry->cancelled, event)) return ^_CALLBACK_CODE_WAIT(entry->set);\n", names);
+    return wasi_bridge_template(out, "  return ~_poll(entry);\n}\n", names);
+}
+
+fn wasi_bridge_async_import(out: &mut strings.StringBuilder, world: &resolver.WitWorld, index: usize, names: WasiBridgeNames) -> Result<void, NativeError> {
+    const result = world.result(index);
+    const edge = world.function(index);
+    if !wasi_wit_value(world, index, Option.None(), result) || wasi_wit_sequence(result) { return Result.Err(NativeError.Wasi(WasiError.World)); }
+    var owns = false;
+    for parameter in 0..edge.parameter_count {
+        const ty = world.parameter(index, parameter);
+        if ty.shape != resolver.WitShape.Scalar && ty.shape != resolver.WitShape.Resource { return Result.Err(NativeError.Wasi(WasiError.World)); }
+        owns = owns || ty.shape == resolver.WitShape.Resource;
+    }
+    try wasi_bridge_template(out, "#ifdef ZDEV_WIT_HAS_zdev_wit_start_~\n", names);
+    if owns { try wasi_bridge_async_owned(out, world, index, names); }
+    try wasi_bridge_template(out, "uint8_t *zdev_wit_start_~(", names);
+    try wasi_bridge_parameters(out, world, index, names, true, false);
+    try wasi_bridge_text(out, ") {\n");
+    if owns {
+        try wasi_bridge_template(out, "  ~_owned *owner = calloc(1, sizeof(*owner)); if (!owner) abort();\n  zeo_wit_call *call = &owner->call; call->drop_unsent = ~_drop_unsent;\n", names);
+        for parameter in 0..edge.parameter_count {
+            const ty = world.parameter(index, parameter);
+            if ty.shape != resolver.WitShape.Resource { continue; }
+            try wasi_wit_c_value(out, world, index, Option.Some(parameter), names, ty);
+            try wasi_bridge_text(out, " z");
+            try wasi_bridge_index(out, parameter);
+            try wasi_bridge_text(out, " = {p");
+            try wasi_bridge_index(out, parameter);
+            try wasi_bridge_text(out, "}; owner->p");
+            try wasi_bridge_index(out, parameter);
+            try wasi_bridge_text(out, " = z");
+            try wasi_bridge_index(out, parameter);
+            try wasi_bridge_text(out, ";\n");
+        }
+    } else { try wasi_bridge_text(out, "  zeo_wit_call *call = calloc(1, sizeof(*call)); if (!call) abort();\n"); }
+    try wasi_bridge_template(out, "  zeo_wit_started(call, ~(", names);
+    try wasi_bridge_arguments(out, world, index, false, false);
+    if result.shape != resolver.WitShape.Void {
+        if edge.parameter_count != 0 { try wasi_bridge_text(out, ", "); }
+        try wasi_bridge_text(out, "(void *)&call->value");
+    }
+    try wasi_bridge_text(out, ")); return (uint8_t *)call;\n}\n");
+    if wasi_wit_sum(result) || result.shape == resolver.WitShape.Resource {
+        try wasi_bridge_template(out, "zdev_wit_release_~_result_t", names);
+    } else { try wasi_bridge_text(out, result.c); }
+    try wasi_bridge_template(out, " zdev_wit_release_~(uint8_t *raw) {\n  zeo_wit_call *call = (void *)raw; zeo_wit_release(call);\n", names);
+    if result.shape == resolver.WitShape.Resource {
+        try wasi_bridge_template(out, "zdev_wit_release_~_result_t value = {0};\n", names);
+        try wasi_bridge_text(out, "if (!call->returned) { value.tag = 1; } else {\n");
+        try wasi_wit_c_value(out, world, index, Option.None(), names, result);
+        try wasi_bridge_text(out, " native; memcpy(&native, &call->value, sizeof(native)); value.payload.v0.f0.f0 = native.__handle;\n}\n");
+        try wasi_bridge_text(out, "free(call); return value;\n");
+    } else if wasi_wit_sum(result) {
+        try wasi_wit_c_value(out, world, index, Option.None(), names, result);
+        try wasi_bridge_text(out, " native; _Static_assert(sizeof(native) <= sizeof(call->value), \"async WIT result storage\");\n");
+        try wasi_bridge_text(out, " memcpy(&native, &call->value, sizeof(native));\n");
+        try wasi_bridge_template(out, "zdev_wit_release_~_result_t value = {0};\n", names);
+        try wasi_wit_from_c(out, world, index, Option.None(), result, "native", "value", false);
+        try wasi_bridge_text(out, " free(call); return value;\n");
+    } else if result.shape != resolver.WitShape.Void {
+        try wasi_bridge_text(out, "  ");
+        try wasi_bridge_text(out, result.c);
+        try wasi_bridge_text(out, " value; memcpy(&value, &call->value, sizeof(value)); free(call); return value;\n");
+    } else { try wasi_bridge_text(out, "  free(call);\n"); }
+    return wasi_bridge_text(out, "}\n#endif\n");
+}
+
+fn wasi_bridge_async_owned(out: &mut strings.StringBuilder, world: &resolver.WitWorld, index: usize, names: WasiBridgeNames) -> Result<void, NativeError> {
+    const edge = world.function(index);
+    try wasi_bridge_template(out, "typedef struct { zeo_wit_call call;\n", names);
+    for parameter in 0..edge.parameter_count {
+        const ty = world.parameter(index, parameter);
+        if ty.shape != resolver.WitShape.Resource { continue; }
+        try wasi_wit_c_value(out, world, index, Option.Some(parameter), names, ty);
+        try wasi_bridge_text(out, " p");
+        try wasi_bridge_index(out, parameter);
+        try wasi_bridge_text(out, ";\n");
+    }
+    try wasi_bridge_template(out, "} ~_owned;\nstatic void ~_drop_unsent(zeo_wit_call *call) { ~_owned *owner = (~_owned *)call;\n", names);
+    for parameter in 0..edge.parameter_count {
+        const ty = world.parameter(index, parameter);
+        if ty.shape != resolver.WitShape.Resource { continue; }
+        try wasi_bridge_text(out, edge.c_types);
+        try wasi_bridge_text(out, "_");
+        try wasi_bridge_text(out, ty.c);
+        try wasi_bridge_text(out, "_drop_own(owner->p");
+        try wasi_bridge_index(out, parameter);
+        try wasi_bridge_text(out, ");\n");
+    }
+    return wasi_bridge_text(out, "}\n");
+}
+
+fn wasi_bridge_runtime(out: &mut strings.StringBuilder, names: WasiBridgeNames) -> Result<void, NativeError> {
+    try wasi_bridge_text(out, "#include <wasi/__generated_wasip3.h>\n");
+    try wasi_bridge_text(out, "typedef struct zeo_wit_wait_entry {\n");
+    try wasi_bridge_text(out, "  struct zeo_wit_wait_entry *next; uint32_t handle, event, *set;\n");
+    try wasi_bridge_text(out, "  void (*complete)(void *, uint32_t); void (*cancel)(void *); void *context;\n");
+    try wasi_bridge_text(out, "  bool pending, cancelling;\n");
+    try wasi_bridge_text(out, "} zeo_wit_wait_entry;\n");
+    try wasi_bridge_text(out, "static zeo_wit_wait_entry *zeo_wit_waits;\n");
+    try wasi_bridge_text(out, "static uint32_t *zeo_wit_current_set;\n");
+    try wasi_bridge_text(out, "static zeo_wit_wait_entry **zeo_wit_find(uint32_t handle) {\n");
+    try wasi_bridge_text(out, "  zeo_wit_wait_entry **slot = &zeo_wit_waits; while (*slot && (*slot)->handle != handle) slot = &(*slot)->next; return slot;\n");
+    try wasi_bridge_text(out, "}\n");
+    try wasi_bridge_text(out, "bool zeo_wit_register_waitable(uint32_t handle, uint32_t event, void (*complete)(void *, uint32_t), void (*cancel)(void *), void *context) {\n");
+    try wasi_bridge_text(out, "  if (!zeo_wit_current_set) return false;\n");
+    try wasi_bridge_text(out, "  if (event < WASIP3_EVENT_SUBTASK || event > WASIP3_EVENT_FUTURE_WRITE || *zeo_wit_find(handle)) abort();\n");
+    try wasi_bridge_text(out, "  zeo_wit_wait_entry *wait = calloc(1, sizeof(*wait)); if (!wait) abort();\n");
+    try wasi_bridge_text(out, "  *wait = (zeo_wit_wait_entry){zeo_wit_waits, handle, event, zeo_wit_current_set, complete, cancel, context, true, false};\n");
+    try wasi_bridge_text(out, "  zeo_wit_waits = wait; wasip3_waitable_join(handle, *wait->set); return true;\n");
+    try wasi_bridge_text(out, "}\n");
+    try wasi_bridge_text(out, "void zeo_wit_unregister_waitable(uint32_t handle) {\n");
+    try wasi_bridge_text(out, "  zeo_wit_wait_entry **slot = zeo_wit_find(handle); if (!*slot) abort();\n");
+    try wasi_bridge_text(out, "  zeo_wit_wait_entry *wait = *slot; *slot = wait->next; free(wait);\n");
+    try wasi_bridge_text(out, "}\n");
+    try wasi_bridge_text(out, "void zeo_wit_detach_waitable(uint32_t handle) {\n");
+    try wasi_bridge_text(out, "  zeo_wit_wait_entry *wait = *zeo_wit_find(handle); if (!wait || !wait->pending) abort(); wasip3_waitable_join(handle, 0);\n");
+    try wasi_bridge_text(out, "}\n");
+    try wasi_bridge_text(out, "void zeo_wit_rejoin_waitable(uint32_t handle) {\n");
+    try wasi_bridge_text(out, "  zeo_wit_wait_entry *wait = *zeo_wit_find(handle); if (!wait) abort();\n");
+    try wasi_bridge_text(out, "  wait->pending = true; wasip3_waitable_join(handle, *wait->set);\n");
+    try wasi_bridge_text(out, "}\n");
+    try wasi_bridge_text(out, "static bool zeo_wit_pending(uint32_t *set) {\n");
+    try wasi_bridge_text(out, "  for (zeo_wit_wait_entry *wait = zeo_wit_waits; wait; wait = wait->next) if (wait->set == set && wait->pending) return true;\n");
+    try wasi_bridge_text(out, "  return false;\n");
+    try wasi_bridge_text(out, "}\n");
+    try wasi_bridge_text(out, "static void zeo_wit_cancel(uint32_t *set) {\n");
+    try wasi_bridge_text(out, "  for (zeo_wit_wait_entry *wait = zeo_wit_waits, *next; wait; wait = next) {\n");
+    try wasi_bridge_text(out, "    next = wait->next; if (wait->set == set && wait->pending && wait->cancel && !wait->cancelling) {\n");
+    try wasi_bridge_text(out, "      wait->cancelling = true; wait->cancel(wait->context);\n");
+    try wasi_bridge_text(out, "    }\n");
+    try wasi_bridge_text(out, "  }\n");
+    try wasi_bridge_text(out, "}\n");
+    try wasi_bridge_template(out, "static @_callback_code_t zeo_wit_wait(uint32_t *set, wasip3_subtask_t *timer) {\n", names);
+    try wasi_bridge_template(out, "  if (*timer || zeo_wit_pending(set)) return ^_CALLBACK_CODE_WAIT(*set);\n", names);
+    try wasi_bridge_template(out, "  wasip3_subtask_status_t status = monotonic_clock_wait_for(1000000);\n", names);
+    try wasi_bridge_template(out, "  if (WASIP3_SUBTASK_STATE(status) == WASIP3_SUBTASK_RETURNED) return ^_CALLBACK_CODE_YIELD;\n", names);
+    try wasi_bridge_template(out, "  if (WASIP3_SUBTASK_STATE(status) != WASIP3_SUBTASK_STARTED) abort();\n", names);
+    try wasi_bridge_template(out, "  *timer = WASIP3_SUBTASK_HANDLE(status); @_waitable_join(*timer, *set); return ^_CALLBACK_CODE_WAIT(*set);\n", names);
+    try wasi_bridge_template(out, "}\n", names);
+    try wasi_bridge_template(out, "static bool zeo_wit_event(uint32_t *set, wasip3_subtask_t *timer, bool *cancelled, @_event_t *event) {\n", names);
+    try wasi_bridge_template(out, "  if (event->event == ^_EVENT_CANCEL) {\n", names);
+    try wasi_bridge_template(out, "    *cancelled = true; zeo_wit_cancel(set); return !*timer && !zeo_wit_pending(set);\n", names);
+    try wasi_bridge_template(out, "  }\n", names);
+    try wasi_bridge_template(out, "  if (event->event == ^_EVENT_NONE) return !*timer;\n", names);
+    try wasi_bridge_template(out, "  if (event->event == ^_EVENT_SUBTASK && *timer == event->waitable) {\n", names);
+    try wasi_bridge_template(out, "    @_subtask_drop(*timer); *timer = 0; return true;\n", names);
+    try wasi_bridge_template(out, "  }\n", names);
+    try wasi_bridge_template(out, "  zeo_wit_wait_entry *wait = *zeo_wit_find(event->waitable);\n", names);
+    try wasi_bridge_template(out, "  if (!wait || wait->set != set || wait->event != event->event || !wait->pending) abort();\n", names);
+    try wasi_bridge_template(out, "  wait->pending = false; wait->complete(wait->context, event->code); return true;\n", names);
+    try wasi_bridge_template(out, "}\n", names);
+    try wasi_bridge_text(out, "typedef struct zeo_wit_call { uint64_t value[2]; uint32_t handle; bool ready, starting, returned; void (*drop_unsent)(struct zeo_wit_call *); } zeo_wit_call;\n");
+    try wasi_bridge_text(out, "static void zeo_wit_call_finish(zeo_wit_call *call) {\n");
+    try wasi_bridge_text(out, "  zeo_wit_unregister_waitable(call->handle); wasip3_subtask_drop(call->handle); call->ready = true;\n");
+    try wasi_bridge_text(out, "}\n");
+    try wasi_bridge_text(out, "static void zeo_wit_call_complete(void *raw, uint32_t code) {\n");
+    try wasi_bridge_text(out, "  zeo_wit_call *call = raw;\n");
+    try wasi_bridge_text(out, "  if (code == WASIP3_SUBTASK_STARTED) { call->starting = false; zeo_wit_rejoin_waitable(call->handle); }\n");
+    try wasi_bridge_text(out, "  else { call->returned = code == WASIP3_SUBTASK_RETURNED; zeo_wit_call_finish(call); }\n");
+    try wasi_bridge_text(out, "}\n");
+    try wasi_bridge_text(out, "static void zeo_wit_call_cancel(void *raw) {\n");
+    try wasi_bridge_text(out, "  zeo_wit_call *call = raw; zeo_wit_detach_waitable(call->handle);\n");
+    try wasi_bridge_text(out, "  uint32_t status = WASIP3_SUBTASK_STATE(wasip3_subtask_cancel(call->handle));\n");
+    try wasi_bridge_text(out, "  call->returned = status == WASIP3_SUBTASK_RETURNED;\n");
+    try wasi_bridge_text(out, "  if (call->returned || status == WASIP3_SUBTASK_RETURNED_CANCELLED ||\n");
+    try wasi_bridge_text(out, "      (status == WASIP3_SUBTASK_STARTED_CANCELLED && call->starting)) zeo_wit_call_finish(call);\n");
+    try wasi_bridge_text(out, "  else if (status == WASIP3_SUBTASK_STARTED_CANCELLED) zeo_wit_rejoin_waitable(call->handle);\n");
+    try wasi_bridge_text(out, "  else abort();\n");
+    try wasi_bridge_text(out, "}\n");
+    try wasi_bridge_text(out, "static void zeo_wit_started(zeo_wit_call *call, wasip3_subtask_status_t status) {\n");
+    try wasi_bridge_text(out, "  uint32_t state = WASIP3_SUBTASK_STATE(status);\n");
+    try wasi_bridge_text(out, "  if (state == WASIP3_SUBTASK_RETURNED) { call->returned = call->ready = true; return; }\n");
+    try wasi_bridge_text(out, "  if (state != WASIP3_SUBTASK_STARTING && state != WASIP3_SUBTASK_STARTED) abort();\n");
+    try wasi_bridge_text(out, "  call->starting = state == WASIP3_SUBTASK_STARTING; call->handle = WASIP3_SUBTASK_HANDLE(status);\n");
+    try wasi_bridge_text(out, "  if (!zeo_wit_register_waitable(call->handle, WASIP3_EVENT_SUBTASK, zeo_wit_call_complete, zeo_wit_call_cancel, call)) abort();\n");
+    try wasi_bridge_text(out, "}\n");
+    try wasi_bridge_text(out, "bool zdev_wit_call_ready(uint8_t *raw) { return ((zeo_wit_call *)raw)->ready; }\n");
+    return wasi_bridge_text(out, "static void zeo_wit_release(zeo_wit_call *call) { if (!call->ready) abort(); if (!call->returned && call->starting && call->drop_unsent) call->drop_unsent(call); }\n");
+}

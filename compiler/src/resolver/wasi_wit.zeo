@@ -1,0 +1,669 @@
+use core;
+use core.string_builder as strings;
+use core.vector as vectors;
+use diagnostic;
+use source;
+use std.file;
+
+pub derive(Eq) enum WitShape { Scalar, Void, Text, Bytes, Result, Optional, Future, FutureResult, Stream, Record, Variant, Resource, Borrow, List, Map, Other }
+
+pub struct WitType<'a> {
+    pub zeo: Text<'a>,
+    pub c: Text<'a>,
+    pub shape: WitShape,
+}
+
+struct WitToken { start: usize, size: usize }
+struct WitSource { path: TextId, start: usize, end: usize }
+struct WitRange { start: usize, end: usize }
+pub derive(Eq) enum WitResourceOp { None, New, Method, Drop, Destructor }
+
+struct WitEdge {
+    name: TextId,
+    c_name: TextId,
+    c_types: TextId,
+    parameters: WitRange,
+    result: WitRange,
+    imported: bool,
+    asynchronous: bool,
+    offset: usize,
+    resource_entry: usize,
+    operation: WitResourceOp,
+}
+
+pub resource struct WitWorld<'a> {
+    input: strings.StringBuilder,
+    tokens: vectors.Vec<WitToken>,
+    files: vectors.Vec<WitSource>,
+    names: TextPool,
+    functions: vectors.Vec<WitEdge>,
+    nominals: vectors.Vec<WitNominal>,
+    exports: vectors.Vec<TextId>,
+    world: TextId,
+}
+
+pub struct WitFunction<'a> {
+    pub name: Text<'a>,
+    pub c_name: Text<'a>,
+    pub c_types: Text<'a>,
+    pub parameter_count: usize,
+    pub imported: bool,
+    pub asynchronous: bool,
+    pub operation: WitResourceOp,
+}
+
+impl WitWorld {
+    pub fn export_count(self: &Self) -> usize {
+        return vectors.len::<TextId>(&(*self).exports);
+    }
+
+    pub fn export_name<'a>(self: &'a Self, index: usize) -> Text<'a> {
+        return get(&(*self).names, *vectors.get::<TextId>(&(*self).exports, index));
+    }
+
+    pub fn imports_wasi(self: &Self) -> bool {
+        for index in 0..vectors.len::<WitToken>(&(*self).tokens) {
+            if wit_at(self, index, "wasi") && wit_at(self, index + 1, ":") && wit_at(self, index + 3, "/") {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    pub fn digest(self: &Self) -> [u8; SHA256_HEX] {
+        return native_text_digest(wit_input(self));
+    }
+
+    pub fn name<'a>(self: &'a Self) -> Text<'a> {
+        return get(&(*self).names, (*self).world);
+    }
+
+    pub fn function_count(self: &Self) -> usize {
+        return vectors.len::<WitEdge>(&(*self).functions);
+    }
+
+    pub fn function<'a>(self: &'a Self, index: usize) -> WitFunction<'a> {
+        const edge = *vectors.get::<WitEdge>(&(*self).functions, index);
+        return WitFunction {
+            name: get(&(*self).names, edge.name),
+            c_name: get(&(*self).names, edge.c_name),
+            c_types: get(&(*self).names, edge.c_types),
+            parameter_count: wit_parameter_count(self, edge.parameters) + wit_implicit_parameters(edge.operation),
+            imported: edge.imported,
+            asynchronous: edge.asynchronous,
+            operation: edge.operation,
+        };
+    }
+
+    pub fn parameter<'a>(self: &'a Self, function: usize, index: usize) -> WitType<'a> {
+        const edge = *vectors.get::<WitEdge>(&(*self).functions, function);
+        if index == 0 && wit_implicit_parameters(edge.operation) != 0 {
+            return wit_resource_type(self, edge.resource_entry, edge.operation == WitResourceOp.Method);
+        }
+        return wit_type(self, wit_parameter_index(self, function, index - wit_implicit_parameters(edge.operation)), false);
+    }
+
+    pub fn payload<'a>(self: &'a Self, function: usize, parameter: Option<usize>, right: bool) -> WitType<'a> {
+        const edge = *vectors.get::<WitEdge>(&(*self).functions, function);
+        const index = match parameter {
+            Option.Some(value) => wit_parameter_index(self, function, value - wit_implicit_parameters(edge.operation)),
+            Option.None => edge.result.start,
+        };
+        return wit_type(self, index + if right { 4 } else { 2 }, true);
+    }
+
+    pub fn resource_entry<'a>(self: &'a Self, function: usize) -> WitType<'a> {
+        const edge = *vectors.get::<WitEdge>(&(*self).functions, function);
+        return wit_resource_type(self, edge.resource_entry, false);
+    }
+
+    pub fn nominal<'a>(self: &'a Self, name: Text) -> Option<WitNominalView<'a>> {
+        for index in 0..vectors.len::<WitNominal>(&(*self).nominals) {
+            const entry = *vectors.get::<WitNominal>(&(*self).nominals, index);
+            if same(get(&(*self).names, entry.zeo), name) {
+                return Option.Some(WitNominalView { index, shape: entry.shape, zeo: get(&(*self).names, entry.zeo) });
+            }
+        }
+        return Option.None();
+    }
+
+    pub fn nominal_count(self: &Self) -> usize {
+        return vectors.len::<WitNominal>(&(*self).nominals);
+    }
+
+    pub fn nominal_at<'a>(self: &'a Self, index: usize) -> WitNominalView<'a> {
+        const entry = *vectors.get::<WitNominal>(&(*self).nominals, index);
+        return WitNominalView { index, shape: entry.shape, zeo: get(&(*self).names, entry.zeo) };
+    }
+
+    pub fn nominal_member<'a>(self: &'a Self, nominal: usize, index: usize) -> Option<WitMember<'a>> {
+        return wit_member(self, nominal, index);
+    }
+
+    pub fn result<'a>(self: &'a Self, function: usize) -> WitType<'a> {
+        const edge = *vectors.get::<WitEdge>(&(*self).functions, function);
+        if edge.operation == WitResourceOp.New { return wit_resource_type(self, edge.resource_entry, false); }
+        return if edge.result.start == edge.result.end {
+            WitType { zeo: "void", c: "void", shape: WitShape.Void }
+        } else { wit_type(self, edge.result.start, true) };
+    }
+
+    pub fn uses(self: &Self, shape: WitShape, parameter: bool) -> bool {
+        for index in 0..self.function_count() {
+            const edge = self.function(index);
+            if !edge.imported { continue; }
+            if parameter {
+                for pos in 0..edge.parameter_count {
+                    if self.parameter(index, pos).shape == shape { return true; }
+                }
+            } else if self.result(index).shape == shape { return true; }
+        }
+        return false;
+    }
+}
+
+fn wit_implicit_parameters(operation: WitResourceOp) -> usize {
+    return if operation == WitResourceOp.Method || operation == WitResourceOp.Drop || operation == WitResourceOp.Destructor { 1 } else { 0 };
+}
+
+fn wit_parameter_index(world: &WitWorld, function: usize, index: usize) -> usize {
+    const edge = *vectors.get::<WitEdge>(&(*world).functions, function);
+    var cursor = edge.parameters.start;
+    for item in 0..index {
+        cursor = wit_type_end(world, cursor + 2, edge.parameters.end) + 1;
+    }
+    return cursor + 2;
+}
+
+pub fn release_wit_world(world: WitWorld) -> void {
+    vectors.release::<TextId>(move world.exports);
+    vectors.release::<WitNominal>(move world.nominals);
+    vectors.release::<WitEdge>(move world.functions);
+    release_text_pool(move world.names);
+    vectors.release::<WitSource>(move world.files);
+    vectors.release::<WitToken>(move world.tokens);
+    strings.release(move world.input);
+}
+
+fn wit_world_storage<'a>(heap: &'a HeapAllocator) -> Result<WitWorld<'a>, Error> {
+    var input = try strings.heap(heap, 0).map_err(storage);
+    errdefer strings.release(move input);
+    var tokens = try vectors.heap::<WitToken>(heap, 0).map_err(storage);
+    errdefer vectors.release::<WitToken>(move tokens);
+    var files = try vectors.heap::<WitSource>(heap, 0).map_err(storage);
+    errdefer vectors.release::<WitSource>(move files);
+    var names = try text_pool(heap);
+    errdefer release_text_pool(move names);
+    var functions = try vectors.heap::<WitEdge>(heap, 0).map_err(storage);
+    errdefer vectors.release::<WitEdge>(move functions);
+    var nominals = try vectors.heap::<WitNominal>(heap, 0).map_err(storage);
+    errdefer vectors.release::<WitNominal>(move nominals);
+    const exports = try vectors.heap::<TextId>(heap, 0).map_err(storage);
+    return Result.Ok(WitWorld {
+        input: move input, tokens: move tokens, files: move files, names: move names,
+        functions: move functions, nominals: move nominals, exports: move exports, world: TextId { start: 0, len: 0 },
+    });
+}
+
+fn wit_identifier_byte(byte: u8) -> bool {
+    return (byte >= b'a' && byte <= b'z') || (byte >= b'A' && byte <= b'Z') ||
+        (byte >= b'0' && byte <= b'9') || byte == b'_' || byte == b'-' || byte == b'%';
+}
+
+fn wit_tokenize(input: Text, offset: usize, tokens: &mut vectors.Vec<WitToken>) -> Result<void, Error> {
+    const data = core.text.bytes(input);
+    const size = length(input);
+    var cursor: usize = 0;
+    while cursor < size {
+        const byte = data[cursor];
+        const start = cursor;
+        cursor += 1;
+        if byte == b' ' || byte == b'\t' || byte == b'\r' || byte == b'\n' { continue; }
+        if byte == b'/' && cursor < size && data[cursor] == b'/' {
+            while cursor < size && data[cursor] != b'\n' { cursor += 1; }
+            continue;
+        }
+        if byte == b'/' && cursor < size && data[cursor] == b'*' {
+            cursor += 1;
+            var depth: usize = 1;
+            while cursor + 1 < size && depth != 0 {
+                if data[cursor] == b'/' && data[cursor + 1] == b'*' {
+                    depth += 1;
+                    cursor += 2;
+                } else if data[cursor] == b'*' && data[cursor + 1] == b'/' {
+                    depth -= 1;
+                    cursor += 2;
+                } else { cursor += 1; }
+            }
+            if depth != 0 { return Result.Err(Error.Manifest); }
+            continue;
+        }
+        if byte == b'"' {
+            while cursor < size && data[cursor] != b'"' {
+                if data[cursor] == b'\\' && cursor + 1 < size { cursor += 1; }
+                cursor += 1;
+            }
+            if cursor == size { return Result.Err(Error.Manifest); }
+            cursor += 1;
+        } else if byte == b'-' && cursor < size && data[cursor] == b'>' {
+            cursor += 1;
+        } else if wit_identifier_byte(byte) {
+            while cursor < size && wit_identifier_byte(data[cursor]) {
+                if data[cursor] == b'-' && cursor + 1 < size && data[cursor + 1] == b'>' { break; }
+                cursor += 1;
+            }
+        } else {}
+        try append::<WitToken>(tokens, WitToken { start: offset + start, size: cursor - start });
+    }
+    return Result.Ok();
+}
+
+fn wit_source(heap: &HeapAllocator, path: Text, world: &mut WitWorld) -> Result<void, Error> {
+    const data = try file.read_whole(path, heap, 4194304).map_err(read_error);
+    defer file.release_contents(move data);
+    const text = try core.text.validate(file.contents_view(&data)).map_err(text_error);
+    const start = strings.len(&(*world).input);
+    try wit_tokenize(text, start, &mut (*world).tokens);
+    try strings.append(&mut (*world).input, text).map_err(storage);
+    const path_id = try put(&mut (*world).names, path);
+    try append::<WitSource>(&mut (*world).files, WitSource { path: path_id, start, end: start + length(text) });
+    return strings.append(&mut (*world).input, "\n").map_err(storage);
+}
+
+fn wit_sources(heap: &HeapAllocator, root: Text, world: &mut WitWorld) -> Result<void, Error> {
+    var directory = try file.open_directory(root).map_err(read_error);
+    defer file.close_directory(move directory);
+    var entry = try core.mem.allocate_heap(heap, ENTRY_CAPACITY, 0).map_err(storage);
+    defer core.mem.release(move entry);
+    var path = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move path);
+    var names = try text_pool(heap);
+    defer release_text_pool(move names);
+    var paths = try vectors.heap::<TextId>(heap, 0).map_err(storage);
+    defer vectors.release::<TextId>(move paths);
+    while true {
+        const name = match try file.next_entry(&mut directory, &mut entry).map_err(read_error) {
+            Option.Some(value) => value,
+            Option.None => break,
+        };
+        if !ends(name, b".wit") { continue; }
+        const id = try put(&mut names, name);
+        try insert_name(&mut paths, &names, id);
+    }
+    for index in 0..vectors.len::<TextId>(&paths) {
+        const name = get(&names, *vectors.get::<TextId>(&paths, index));
+        strings.clear(&mut path);
+        try strings.append(&mut path, root).map_err(storage);
+        try strings.append(&mut path, "/").map_err(storage);
+        try strings.append(&mut path, name).map_err(storage);
+        try wit_source(heap, try strings.view(&path).map_err(text_error), world);
+    }
+    return Result.Ok();
+}
+
+fn wit_token<'a>(world: &'a WitWorld, index: usize) -> Text<'a> {
+    if index >= vectors.len::<WitToken>(&(*world).tokens) { return ""; }
+    const token = *vectors.get::<WitToken>(&(*world).tokens, index);
+    return fragment(wit_input(world), token.start, token.size);
+}
+
+fn wit_input<'a>(world: &'a WitWorld) -> Text<'a> {
+    return match strings.view(&(*world).input) {
+        Result.Ok(value) => value,
+        Result.Err(_) => "",
+    };
+}
+
+fn wit_at(world: &WitWorld, index: usize, expected: Text) -> bool {
+    return same(wit_token(world, index), expected);
+}
+
+fn wit_close(world: &WitWorld, open: usize, left: Text, right: Text) -> usize {
+    const count = vectors.len::<WitToken>(&(*world).tokens);
+    var depth: usize = 1;
+    for cursor in open + 1..count {
+        if wit_at(world, cursor, left) {
+            depth += 1;
+        } else if wit_at(world, cursor, right) {
+            depth -= 1;
+            if depth == 0 { return cursor; }
+        } else {}
+    }
+    return count;
+}
+
+fn wit_type_end(world: &WitWorld, start: usize, limit: usize) -> usize {
+    if start >= limit { return limit; }
+    if wit_at(world, start + 1, "<") { return wit_close(world, start + 1, "<", ">") + 1; }
+    return start + 1;
+}
+
+fn wit_parameter_count(world: &WitWorld, span: WitRange) -> usize {
+    var cursor = span.start;
+    var count: usize = 0;
+    while cursor < span.end {
+        count += 1;
+        cursor = wit_type_end(world, cursor + 2, span.end) + 1;
+    }
+    return count;
+}
+
+fn wit_type<'a>(world: &'a WitWorld, index: usize, result: bool) -> WitType<'a> {
+    const name = wit_token(world, index);
+    const wit = ["bool", "s8", "s16", "s32", "s64", "u8", "u16", "u32", "u64", "f32", "f64"];
+    const zeo = ["bool", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64"];
+    const c = ["bool", "int8_t", "int16_t", "int32_t", "int64_t", "uint8_t", "uint16_t", "uint32_t", "uint64_t", "float", "double"];
+    for cursor in 0..11 {
+        if same(name, wit[cursor]) { return WitType { zeo: zeo[cursor], c: c[cursor], shape: WitShape.Scalar }; }
+    }
+    if same(name, "string") {
+        return WitType { zeo: if result { "OwnedString<'static>" } else { "Text<'a>" }, c: "", shape: WitShape.Text };
+    }
+    if same(name, "list") && wit_at(world, index + 2, "u8") {
+        return WitType { zeo: if result { "Buffer<'static>" } else { "Slice<'a>" }, c: "", shape: WitShape.Bytes };
+    }
+    if same(name, "list") {
+        return WitType { zeo: "", c: "", shape: WitShape.List };
+    }
+    if same(name, "map") && wit_at(world, index + 2, "u32") && wit_at(world, index + 4, "u32") {
+        return WitType { zeo: "VectorStorage<WitMapU32U32Entry>", c: "", shape: WitShape.Map };
+    }
+    if same(name, "result") {
+        return WitType { zeo: "", c: "", shape: WitShape.Result };
+    }
+    if same(name, "option") {
+        return WitType { zeo: "", c: "", shape: WitShape.Optional };
+    }
+    if same(name, "future") && wit_at(world, index + 2, "u32") {
+        return WitType { zeo: "WitFutureU32", c: "uint32_t", shape: WitShape.Future };
+    }
+    if same(name, "future") && wit_at(world, index + 2, "result") && wit_at(world, index + 4, "u32") && wit_at(world, index + 6, "u32") {
+        return WitType { zeo: "WitFutureResultU32", c: "uint32_t", shape: WitShape.FutureResult };
+    }
+    if same(name, "stream") && wit_at(world, index + 2, "u8") {
+        return WitType { zeo: "WitByteStream", c: "uint32_t", shape: WitShape.Stream };
+    }
+    const nominal = wit_lookup_nominal(world, index, if same(name, "borrow") || same(name, "own") { wit_token(world, index + 2) } else { name });
+    return match nominal {
+        Option.Some(value) => WitType {
+            zeo: get(&(*world).names, value.zeo), c: get(&(*world).names, value.c),
+            shape: if same(name, "borrow") { WitShape.Borrow } else { value.shape },
+        },
+        Option.None => WitType { zeo: name, c: "", shape: WitShape.Other },
+    };
+}
+
+pub fn append_wit_c_name(out: &mut strings.StringBuilder, name: Text) -> Result<void, Error> {
+    const data = core.text.bytes(name);
+    for index in 0..length(name) {
+        const byte = data[index];
+        if byte == b'-' || byte == b':' || byte == b'/' {
+            try strings.append(out, "_").map_err(storage);
+        } else if byte != b'%' {
+            try strings.append(out, fragment(name, index, 1)).map_err(storage);
+        } else {}
+    }
+    return Result.Ok();
+}
+
+fn wit_find_body(world: &WitWorld, kind: Text, name: Text) -> Option<WitRange> {
+    const count = vectors.len::<WitToken>(&(*world).tokens);
+    var pos: usize = 0;
+    while pos < count {
+        if wit_at(world, pos, kind) && wit_at(world, pos + 1, name) && wit_at(world, pos + 2, "{") {
+            const end = wit_close(world, pos + 2, "{", "}");
+            if end == count { return Option.None(); }
+            return Option.Some(WitRange { start: pos + 3, end });
+        }
+        pos = if wit_at(world, pos, "{") { wit_close(world, pos, "{", "}") + 1 } else { pos + 1 };
+    }
+    return Option.None();
+}
+
+fn wit_package_matches(world: &WitWorld, full: Text) -> bool {
+    const slash = separator(full, b'/');
+    const at = separator(full, b'@');
+    const count = vectors.len::<WitToken>(&(*world).tokens);
+    const package = fragment(full, 0, slash);
+    const colon = separator(package, b':');
+    if at >= length(full) || slash >= at || colon >= slash { return false; }
+    for cursor in 0..count {
+        if !wit_at(world, cursor, "package") || !wit_at(world, cursor + 1, fragment(package, 0, colon)) ||
+            !wit_at(world, cursor + 2, ":") || !wit_at(world, cursor + 3, fragment(package, colon + 1, slash - colon - 1)) ||
+            !wit_at(world, cursor + 4, "@") { continue; }
+        const start = (*vectors.get::<WitToken>(&(*world).tokens, cursor + 4)).start + 1;
+        var semicolon = cursor + 5;
+        while semicolon < count && !wit_at(world, semicolon, ";") { semicolon += 1; }
+        if semicolon < count {
+            const finish = (*vectors.get::<WitToken>(&(*world).tokens, semicolon)).start;
+            const version = fragment(wit_input(world), start, finish - start);
+            if same(version, fragment(full, at + 1, length(full) - at - 1)) { return true; }
+        }
+    }
+    return false;
+}
+
+fn wit_report(heap: &HeapAllocator, format: diagnostic.Format, world: &WitWorld, offset: usize, message: Text) -> Error {
+    for index in 0..vectors.len::<WitSource>(&(*world).files) {
+        const file = *vectors.get::<WitSource>(&(*world).files, index);
+        if offset < file.start || offset >= file.end { continue; }
+        const text = fragment(wit_input(world), file.start, file.end - file.start);
+        const path = get(&(*world).names, file.path);
+        const view = source.from_text(source.SourceId.new(path), text);
+        match source.span(view, offset - file.start, offset - file.start) {
+            Result.Ok(span) => {
+                diagnostic.report(heap, diagnostic.at_span(span, "E9000", message), format);
+                return Error.Reported;
+            },
+            Result.Err(_) => {},
+        }
+    }
+    diagnostic.report(heap, diagnostic.plain(message), format);
+    return Error.Reported;
+}
+
+pub fn load_wit_world<'a>(heap: &'a HeapAllocator, root: Text, full: Text, bindings: bool, format: diagnostic.Format) -> Result<WitWorld<'a>, Error> {
+    var world = try wit_world_storage(heap);
+    errdefer release_wit_world(move world);
+    const slash = separator(full, b'/');
+    const at = separator(full, b'@');
+    if slash >= at || at >= length(full) { return Result.Err(Error.Manifest); }
+    const name = fragment(full, slash + 1, at - slash - 1);
+    world.world = try put(&mut world.names, name);
+    match wit_sources(heap, root, &mut world) {
+        Result.Ok => {},
+        Result.Err(problem) if problem == Error.Read && vectors.len::<WitSource>(&world.files) == 0 => {},
+        Result.Err(problem) => return Result.Err(problem),
+    }
+    if !wit_package_matches(&world, full) {
+        var message = try strings.heap(heap, 0).map_err(storage);
+        defer strings.release(move message);
+        try strings.append(&mut message, "WIT package ").map_err(storage);
+        try strings.append(&mut message, fragment(full, 0, slash)).map_err(storage);
+        try strings.append(&mut message, fragment(full, at, length(full) - at)).map_err(storage);
+        try strings.append(&mut message, " is missing").map_err(storage);
+        return Result.Err(wit_report(heap, format, &world, 0, try strings.view(&message).map_err(text_error)));
+    }
+    const body = match wit_find_body(&world, "world", name) {
+        Option.Some(value) => value,
+        Option.None => return Result.Err(wit_report(heap, format, &world, 0, "selected WIT world is missing from its package")),
+    };
+    try wit_world_exports(heap, &mut world, body, full);
+    if bindings {
+        try wit_nominals(heap, &mut world, format);
+        try wit_world_edges(heap, &mut world, body, full, name, format);
+    }
+    return Result.Ok(move world);
+}
+
+fn wit_world_exports(heap: &HeapAllocator, world: &mut WitWorld, body: WitRange, full: Text) -> Result<void, Error> {
+    var scratch = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move scratch);
+    var cursor = body.start;
+    while cursor < body.end {
+        if wit_at(&*world, cursor, "{") {
+            cursor = wit_close(&*world, cursor, "{", "}") + 1;
+            continue;
+        }
+        if !wit_at(&*world, cursor, "export") { cursor += 1; continue; }
+        strings.clear(&mut scratch);
+        const name = wit_token(&*world, cursor + 1);
+        if wit_at(&*world, cursor + 2, ";") {
+            try strings.append(&mut scratch, fragment(full, 0, separator(full, b'/') + 1)).map_err(storage);
+            try strings.append(&mut scratch, name).map_err(storage);
+            const at = separator(full, b'@');
+            try strings.append(&mut scratch, fragment(full, at, length(full) - at)).map_err(storage);
+        } else if wit_at(&*world, cursor + 4, "/") {
+            var item = cursor + 1;
+            while item < body.end && !wit_at(&*world, item, ";") {
+                try strings.append(&mut scratch, wit_token(&*world, item)).map_err(storage);
+                item += 1;
+            }
+        } else {
+            try strings.append(&mut scratch, name).map_err(storage);
+            try strings.append(&mut scratch, ":").map_err(storage);
+        }
+        const entry = try put(&mut (*world).names, try strings.view(&scratch).map_err(text_error));
+        try append::<TextId>(&mut (*world).exports, entry);
+        cursor += 1;
+    }
+    return Result.Ok();
+}
+
+struct WitEdgeContext<'a> {
+    label: Text<'a>,
+    c_prefix: Text<'a>,
+    type_prefix: Text<'a>,
+    imported: bool,
+}
+
+fn wit_add_edge(
+    world: &mut WitWorld, name_index: usize, function: usize, limit: usize,
+    context: WitEdgeContext, scratch: &mut strings.StringBuilder,
+) -> Result<usize, Error> {
+    const asynchronous = wit_at(&*world, function, "async");
+    const open = function + if asynchronous { 2 } else { 1 };
+    if !wit_at(&*world, open, "(") { return Result.Err(Error.Manifest); }
+    const close = wit_close(&*world, open, "(", ")");
+    if close >= limit { return Result.Err(Error.Manifest); }
+    const result = if wit_at(&*world, close + 1, "->") {
+        WitRange { start: close + 2, end: wit_type_end(&*world, close + 2, limit) }
+    } else { WitRange { start: close + 1, end: close + 1 } };
+    const offset = (*vectors.get::<WitToken>(&(*world).tokens, name_index)).start;
+    if !wit_at(&*world, result.end, ";") { return Result.Err(Error.Manifest); }
+
+    strings.clear(scratch);
+    if length(context.label) != 0 {
+        try append_wit_c_name(scratch, context.label);
+        try strings.append(scratch, "_").map_err(storage);
+    }
+    try append_wit_c_name(scratch, wit_token(&*world, name_index));
+    const name = try put(&mut (*world).names, try strings.view(&*scratch).map_err(text_error));
+    strings.clear(scratch);
+    try append_wit_c_name(scratch, context.c_prefix);
+    try strings.append(scratch, "_").map_err(storage);
+    try append_wit_c_name(scratch, wit_token(&*world, name_index));
+    const c_name = try put(&mut (*world).names, try strings.view(&*scratch).map_err(text_error));
+    strings.clear(scratch);
+    try append_wit_c_name(scratch, context.type_prefix);
+    const c_types = try put(&mut (*world).names, try strings.view(&*scratch).map_err(text_error));
+    try append::<WitEdge>(&mut (*world).functions, WitEdge {
+        name, c_name, c_types, parameters: WitRange { start: open + 1, end: close }, result,
+        imported: context.imported, asynchronous, offset, resource_entry: 0, operation: WitResourceOp.None,
+    });
+    return Result.Ok(result.end + 1);
+}
+
+fn wit_copy_word(world: &WitWorld, index: usize, out: &mut strings.StringBuilder) -> Result<void, Error> {
+    strings.clear(out);
+    return strings.append(out, wit_token(world, index)).map_err(storage);
+}
+
+fn wit_interface_edges(world: &mut WitWorld, body: WitRange, context: WitEdgeContext, scratch: &mut strings.StringBuilder) -> Result<void, Error> {
+    var cursor = body.start;
+    while cursor < body.end {
+        if wit_at(&*world, cursor, "resource") {
+            cursor = try wit_resource_edges(world, cursor, body.end, context, scratch);
+        } else if wit_at(&*world, cursor + 1, ":") && (wit_at(&*world, cursor + 2, "func") || wit_at(&*world, cursor + 2, "async")) {
+            cursor = try wit_add_edge(world, cursor, cursor + 2, body.end, context, scratch);
+        } else if wit_at(&*world, cursor, "{") {
+            cursor = wit_close(&*world, cursor, "{", "}") + 1;
+        } else { cursor += 1; }
+    }
+    return Result.Ok();
+}
+
+fn wit_world_edges(
+    heap: &HeapAllocator, world: &mut WitWorld, body: WitRange, full: Text, name: Text, format: diagnostic.Format,
+) -> Result<void, Error> {
+    var scratch = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move scratch);
+    var label = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move label);
+    var prefix = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move prefix);
+    var cursor = body.start;
+    while cursor < body.end {
+        const imported = wit_at(&*world, cursor, "import");
+        if !imported && !wit_at(&*world, cursor, "export") {
+            cursor += 1;
+            continue;
+        }
+        const label_index = cursor + 1;
+        const named = wit_at(&*world, cursor + 2, ":");
+        const item = if named { cursor + 3 } else { label_index };
+        strings.clear(&mut prefix);
+        if named && (wit_at(&*world, item, "func") || wit_at(&*world, item, "async")) {
+            if !imported { try strings.append(&mut prefix, "exports_").map_err(storage); }
+            try strings.append(&mut prefix, name).map_err(storage);
+            const c_prefix = try strings.view(&prefix).map_err(text_error);
+            cursor = try wit_add_edge(world, label_index, item, body.end, WitEdgeContext { label: "", c_prefix, type_prefix: name, imported }, &mut scratch);
+            continue;
+        }
+
+        try wit_copy_word(&*world, label_index, &mut label);
+        const edge_label = try strings.view(&label).map_err(text_error);
+        if named && wit_at(&*world, item, "interface") && wit_at(&*world, item + 1, "{") {
+            const end = wit_close(&*world, item + 1, "{", "}");
+            try wit_interface_edges(world, WitRange { start: item + 2, end }, WitEdgeContext { label: edge_label, c_prefix: edge_label, type_prefix: edge_label, imported }, &mut scratch);
+            cursor = end + 1;
+            continue;
+        }
+        const local = wit_at(&*world, item + 1, ";");
+        if local {
+            const token = wit_token(&*world, item);
+            match wit_find_body(&*world, "interface", token) {
+                Option.Some(range) => {
+                    if !named {
+                        if !imported { try strings.append(&mut prefix, "exports_").map_err(storage); } else {}
+                        try strings.append(&mut prefix, fragment(full, 0, separator(full, b'/'))).map_err(storage);
+                        try strings.append(&mut prefix, "_").map_err(storage);
+                    } else {}
+                    try strings.append(&mut prefix, edge_label).map_err(storage);
+                    const c_prefix = try strings.view(&prefix).map_err(text_error);
+                    try wit_interface_edges(world, range, WitEdgeContext { label: edge_label, c_prefix, type_prefix: c_prefix, imported }, &mut scratch);
+                },
+                Option.None => {},
+            }
+        }
+        cursor = item + 1;
+        while cursor < body.end && !wit_at(&*world, cursor, ";") { cursor += 1; }
+        cursor += 1;
+    }
+
+    for index in 0..world.function_count() {
+        const edge = *vectors.get::<WitEdge>(&(*world).functions, index);
+        var parameter = edge.parameters.start;
+        while parameter < edge.parameters.end {
+            if wit_at(&*world, parameter + 2, "list") &&
+                !wit_list_element(wit_type(&*world, parameter + 4, false)) {
+                return Result.Err(wit_report(heap, format, &*world, edge.offset, "WIT lists currently require scalar or record elements"));
+            }
+            if edge.asynchronous && wit_at(&*world, parameter + 2, "result") {
+                return Result.Err(wit_report(heap, format, &*world, edge.offset, "async WIT bindings require a freestanding scalar signature"));
+            }
+            parameter = wit_type_end(&*world, parameter + 2, edge.parameters.end) + 1;
+        }
+    }
+    return Result.Ok();
+}

@@ -237,7 +237,7 @@ fn validate_output(request: BuildRequest, input: ManifestInput) -> Result<void, 
     if selection.backend == OutputBackend.DirectWasm && (mode != BuildMode.Build || target.platform != checker.Platform.Freestanding || request.kind != NativeKind.Shared) {
         return Result.Err(OutputTargetError.DirectTarget);
     }
-    if target.platform == checker.Platform.Wasi {
+    if target.platform == checker.Platform.Wasi && !(mode == BuildMode.EmitC && input == ManifestInput.Package) {
         return Result.Err(if input == ManifestInput.Loose {
             OutputTargetError.MissingWorld
         } else {

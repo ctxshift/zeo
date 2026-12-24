@@ -1,0 +1,72 @@
+use core.string_builder as strings;
+
+fn wit_zeo_waitables(world: &WitWorld, out: &mut strings.StringBuilder) -> Result<void, Error> {
+    if world.uses(WitShape.Future, false) {
+        try strings.append(out, "pub resource struct WitFutureU32 { handle: u32 }\n").map_err(storage);
+        try strings.append(out, "pub enum WitFutureError { Dropped, Cancelled }\n").map_err(storage);
+        try strings.append(out, "repr(C) struct WitFutureOutcome { status: u32, value: u32 }\n").map_err(storage);
+        try strings.append(out, "const FUTURE_COMPLETED: u32 = 0;\n").map_err(storage);
+        try strings.append(out, "const FUTURE_DROPPED: u32 = 1;\n").map_err(storage);
+        try strings.append(out, "extern C fn zdev_wit_future_u32_drop(handle: u32) -> void;\n").map_err(storage);
+        try strings.append(out, "extern C fn zdev_wit_future_u32_start(handle: u32) -> RawPointer;\n").map_err(storage);
+        try strings.append(out, "extern C fn zdev_wit_future_u32_ready(call: RawPointer) -> bool;\n").map_err(storage);
+        try strings.append(out, "extern C fn zdev_wit_future_u32_release(call: RawPointer) -> WitFutureOutcome;\n").map_err(storage);
+        try strings.append(out, "fn future_start(handle: u32) -> RawPointer { unsafe { return zdev_wit_future_u32_start(handle); } }\n").map_err(storage);
+        try strings.append(out, "fn future_ready(call: RawPointer) -> bool { unsafe { return zdev_wit_future_u32_ready(call); } }\n").map_err(storage);
+        try strings.append(out, "fn future_release(call: RawPointer) -> WitFutureOutcome { unsafe { return zdev_wit_future_u32_release(call); } }\n").map_err(storage);
+        try strings.append(out, "pub fn future_u32_drop(value: WitFutureU32) -> void { const handle = value.handle; unsafe { intrinsic.ownership.assume_released(move value); zdev_wit_future_u32_drop(handle); } }\n").map_err(storage);
+        try strings.append(out, "pub async fn future_u32_read(value: WitFutureU32) -> Result<u32, WitFutureError> { const handle = value.handle; unsafe { intrinsic.ownership.assume_released(move value); } const call = future_start(handle); while !future_ready(call) { await intrinsic.task.suspend(); } const outcome = future_release(call); if outcome.status == FUTURE_COMPLETED { return Result.Ok(outcome.value); } if outcome.status == FUTURE_DROPPED { return Result.Err(WitFutureError.Dropped); } return Result.Err(WitFutureError.Cancelled); }\n").map_err(storage);
+    }
+    if world.uses(WitShape.FutureResult, false) {
+        try strings.append(out, "pub resource struct WitFutureResultU32 { handle: u32 }\n").map_err(storage);
+        try strings.append(out, "pub enum WitFutureResultError { Dropped, Cancelled }\n").map_err(storage);
+        try strings.append(out, "repr(C) struct WitFutureResultOutcome { status: u32, is_err: bool, value: u32 }\n").map_err(storage);
+        try strings.append(out, "const FUTURE_RESULT_COMPLETED: u32 = 0;\n").map_err(storage);
+        try strings.append(out, "const FUTURE_RESULT_DROPPED: u32 = 1;\n").map_err(storage);
+        try strings.append(out, "extern C fn zdev_wit_future_result_u32_drop(handle: u32) -> void;\n").map_err(storage);
+        try strings.append(out, "extern C fn zdev_wit_future_result_u32_start(handle: u32) -> RawPointer;\n").map_err(storage);
+        try strings.append(out, "extern C fn zdev_wit_future_result_u32_ready(call: RawPointer) -> bool;\n").map_err(storage);
+        try strings.append(out, "extern C fn zdev_wit_future_result_u32_release(call: RawPointer) -> WitFutureResultOutcome;\n").map_err(storage);
+        try strings.append(out, "fn future_result_start(handle: u32) -> RawPointer { unsafe { return zdev_wit_future_result_u32_start(handle); } }\n").map_err(storage);
+        try strings.append(out, "fn future_result_ready(call: RawPointer) -> bool { unsafe { return zdev_wit_future_result_u32_ready(call); } }\n").map_err(storage);
+        try strings.append(out, "fn future_result_release(call: RawPointer) -> WitFutureResultOutcome { unsafe { return zdev_wit_future_result_u32_release(call); } }\n").map_err(storage);
+        try strings.append(out, "pub fn future_result_u32_drop(value: WitFutureResultU32) -> void { const handle = value.handle; unsafe { intrinsic.ownership.assume_released(move value); zdev_wit_future_result_u32_drop(handle); } }\n").map_err(storage);
+        try strings.append(out, "pub async fn future_result_u32_read(value: WitFutureResultU32) -> Result<Result<u32, u32>, WitFutureResultError> { const handle = value.handle; unsafe { intrinsic.ownership.assume_released(move value); } const call = future_result_start(handle); while !future_result_ready(call) { await intrinsic.task.suspend(); } const outcome = future_result_release(call); if outcome.status == FUTURE_RESULT_COMPLETED { if outcome.is_err { return Result.Ok(Result.Err(outcome.value)); } return Result.Ok(Result.Ok(outcome.value)); } if outcome.status == FUTURE_RESULT_DROPPED { return Result.Err(WitFutureResultError.Dropped); } return Result.Err(WitFutureResultError.Cancelled); }\n").map_err(storage);
+    }
+    if world.uses(WitShape.Stream, false) || world.uses(WitShape.Stream, true) {
+        try strings.append(out, "pub resource struct WitByteStream { handle: u32 }\n").map_err(storage);
+        try strings.append(out, "pub enum WitStreamError { Cancelled }\n").map_err(storage);
+        try strings.append(out, "pub struct WitStreamRead { pub count: usize, pub eof: bool }\n").map_err(storage);
+        try strings.append(out, "repr(C) struct WitStreamOutcome { status: u32, count: usize }\n").map_err(storage);
+        try strings.append(out, "const STREAM_COMPLETED: u32 = 0;\n").map_err(storage);
+        try strings.append(out, "const STREAM_DROPPED: u32 = 1;\n").map_err(storage);
+        try strings.append(out, "extern C fn zdev_wit_stream_u8_drop(handle: u32) -> void;\n").map_err(storage);
+        try strings.append(out, "extern C fn zdev_wit_stream_u8_start(handle: u32, output: RawPointer, capacity: usize) -> RawPointer;\n").map_err(storage);
+        try strings.append(out, "extern C fn zdev_wit_stream_u8_ready(call: RawPointer) -> bool;\n").map_err(storage);
+        try strings.append(out, "extern C fn zdev_wit_stream_u8_release(call: RawPointer) -> WitStreamOutcome;\n").map_err(storage);
+        try strings.append(out, "fn stream_start(handle: u32, output: &SliceMut) -> RawPointer { const capacity = intrinsic.mem.len(*output); unsafe { return zdev_wit_stream_u8_start(handle, intrinsic.mem.raw_slice_mut(output), capacity); } }\n").map_err(storage);
+        try strings.append(out, "fn stream_ready(call: RawPointer) -> bool { unsafe { return zdev_wit_stream_u8_ready(call); } }\n").map_err(storage);
+        try strings.append(out, "fn stream_release(call: RawPointer) -> WitStreamOutcome { unsafe { return zdev_wit_stream_u8_release(call); } }\n").map_err(storage);
+        try strings.append(out, "pub fn stream_u8_drop(value: WitByteStream) -> void { const handle = value.handle; unsafe { intrinsic.ownership.assume_released(move value); zdev_wit_stream_u8_drop(handle); } }\n").map_err(storage);
+        try strings.append(out, "pub async fn stream_u8_read(value: &WitByteStream, output: SliceMut) -> Result<WitStreamRead, WitStreamError> { const call = stream_start((*value).handle, &output); while !stream_ready(call) { await intrinsic.task.suspend(); } const outcome = stream_release(call); _ = intrinsic.mem.len(output); if outcome.status == STREAM_COMPLETED { return Result.Ok(WitStreamRead { count: outcome.count, eof: false }); } if outcome.status == STREAM_DROPPED { return Result.Ok(WitStreamRead { count: outcome.count, eof: true }); } return Result.Err(WitStreamError.Cancelled); }\n").map_err(storage);
+    }
+    if world.uses(WitShape.Stream, true) {
+        try strings.append(out, "pub resource struct WitByteStreamWriter { handle: u32, reader: u32, reader_taken: bool }\n").map_err(storage);
+        try strings.append(out, "pub enum WitStreamWriteError { Closed, Cancelled, ReaderTaken }\n").map_err(storage);
+        try strings.append(out, "repr(C) struct WitByteStreamHandles { reader: u32, writer: u32 }\n").map_err(storage);
+        try strings.append(out, "extern C fn zdev_wit_stream_u8_new() -> WitByteStreamHandles;\n").map_err(storage);
+        try strings.append(out, "extern C fn zdev_wit_stream_u8_drop_writer(handle: u32) -> void;\n").map_err(storage);
+        try strings.append(out, "extern C fn zdev_wit_stream_u8_write_start<'a>(handle: u32, input: Slice<'a>) -> RawPointer;\n").map_err(storage);
+        try strings.append(out, "extern C fn zdev_wit_stream_u8_write_ready(call: RawPointer) -> bool;\n").map_err(storage);
+        try strings.append(out, "extern C fn zdev_wit_stream_u8_write_release(call: RawPointer) -> WitStreamOutcome;\n").map_err(storage);
+        try strings.append(out, "fn stream_new() -> WitByteStreamHandles { unsafe { return zdev_wit_stream_u8_new(); } }\n").map_err(storage);
+        try strings.append(out, "fn stream_write_start<'a>(handle: u32, input: Slice<'a>) -> RawPointer { unsafe { return zdev_wit_stream_u8_write_start(handle, input); } }\n").map_err(storage);
+        try strings.append(out, "fn stream_write_ready(call: RawPointer) -> bool { unsafe { return zdev_wit_stream_u8_write_ready(call); } }\n").map_err(storage);
+        try strings.append(out, "fn stream_write_release(call: RawPointer) -> WitStreamOutcome { unsafe { return zdev_wit_stream_u8_write_release(call); } }\n").map_err(storage);
+        try strings.append(out, "pub fn stream_u8_new() -> WitByteStreamWriter { const handles = stream_new(); return WitByteStreamWriter { handle: handles.writer, reader: handles.reader, reader_taken: false }; }\n").map_err(storage);
+        try strings.append(out, "pub fn stream_u8_take_reader(value: &mut WitByteStreamWriter) -> Result<WitByteStream, WitStreamWriteError> { if (*value).reader_taken { return Result.Err(WitStreamWriteError.ReaderTaken); } (*value).reader_taken = true; return Result.Ok(WitByteStream { handle: (*value).reader }); }\n").map_err(storage);
+        try strings.append(out, "pub fn stream_u8_drop_writer(value: WitByteStreamWriter) -> void { const handle = value.handle; const reader = value.reader; const reader_taken = value.reader_taken; unsafe { intrinsic.ownership.assume_released(move value); if !reader_taken { zdev_wit_stream_u8_drop(reader); } zdev_wit_stream_u8_drop_writer(handle); } }\n").map_err(storage);
+        try strings.append(out, "pub async fn stream_u8_write<'a>(value: &WitByteStreamWriter, input: Slice<'a>) -> Result<usize, WitStreamWriteError> { const call = stream_write_start((*value).handle, input); while !stream_write_ready(call) { await intrinsic.task.suspend(); } const outcome = stream_write_release(call); _ = intrinsic.mem.len(input); if outcome.status == STREAM_COMPLETED { return Result.Ok(outcome.count); } if outcome.status == STREAM_DROPPED { return Result.Err(WitStreamWriteError.Closed); } return Result.Err(WitStreamWriteError.Cancelled); }\n").map_err(storage);
+    }
+    return Result.Ok();
+}

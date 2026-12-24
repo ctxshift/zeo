@@ -1632,7 +1632,7 @@ fn native_emit(
         artifact: match request.kind {
             NativeKind.Static => checker.CArtifact.StaticLibrary,
             NativeKind.Shared => checker.CArtifact.SharedLibrary,
-            _ => checker.CArtifact.Executable,
+            _ => wasi_emit_artifact(program),
         },
         destination,
         native_target: request.cross != CrossTarget.Host || request.mode != BuildMode.EmitC,

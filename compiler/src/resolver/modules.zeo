@@ -237,7 +237,7 @@ fn supports_test_checks(pool: &TextPool, target: Target) -> bool {
 fn resolve_targets(
     request: Request,
     visibility: HiddenFunctions,
-    graph: &Packages,
+    graph: &mut Packages,
     pool: &mut TextPool,
     heap: &HeapAllocator,
     state: &mut Modules,
@@ -255,20 +255,28 @@ fn resolve_targets(
         const root = try put(pool, "");
         var visited = try vectors.heap::<TextId>(heap, 0).map_err(storage);
         defer vectors.release::<TextId>(move visited);
-        try discover_units(graph, heap, selection, root, 0, &mut visited, &mut *state, pool);
+        try discover_units(&*graph, heap, selection, root, 0, &mut visited, &mut *state, pool);
         try flush_diagnostics(state);
         if vectors.len::<Source>(&(*state).files) == 0 {
             return Result.Err(Error.NoTests);
         }
-        return bind_references(graph, state, &*pool, visibility, allow_missing, heap);
+        return bind_references(&*graph, state, &*pool, visibility, allow_missing, heap);
     }
-    var selection = try select_targets(request, graph, &*pool, &mut *selected);
+    var selection = try select_targets(request, &*graph, &*pool, &mut *selected);
+    if vectors.len::<Target>(&*selected) == 1 {
+        const target = *vectors.get::<Target>(&*selected, 0);
+        const format = match (*state).diagnostics {
+            Option.Some(value) => value,
+            Option.None => diagnostic.Format.Human,
+        };
+        try prepare_wasi_target(heap, &mut *graph, pool, target, format);
+    }
     if restrict_unit_module {
         selection.restrict_unit_module = true;
         selection.unit_module = unit_module;
         const target_mod = try put(pool, unit_module);
         _ = try load_module(
-            graph,
+            &*graph,
             heap,
             selection,
             ModuleRequest {
@@ -284,7 +292,7 @@ fn resolve_targets(
         if request.mode == Mode.Test && !has_tests(&*state, &*selected) {
             return Result.Err(Error.NoTests);
         }
-        return bind_references(graph, state, &*pool, visibility, allow_missing, heap);
+        return bind_references(&*graph, state, &*pool, visibility, allow_missing, heap);
     }
     if request.mode == Mode.CheckProduction && length(request.target) == 0 {
         for index in 0..vectors.len::<Target>(&(*graph).targets) {
@@ -301,7 +309,7 @@ fn resolve_targets(
         if request.mode == Mode.Test && length(request.target) == 0 && !target.integration &&
             same(get(&*pool, target.kind), "executable") { continue; }
         const loaded = try load_module(
-            graph,
+            &*graph,
             heap,
             selection,
             ModuleRequest {
@@ -313,6 +321,9 @@ fn resolve_targets(
             &mut *state,
             pool,
         );
+        if request.mode != Mode.Component && vectors.len::<Target>(&*selected) == 1 {
+            try validate_wasi_exports(heap, &*graph, &*pool, &*state, target, loaded);
+        }
         const kind = get(&*pool, target.kind);
         if (request.mode == Mode.Check || request.mode == Mode.CheckProduction) &&
             same(get(&*pool, target.platform), "host") && (same(kind, "static-library") || same(kind, "shared-library")) &&
@@ -324,7 +335,7 @@ fn resolve_targets(
         const root = try put(pool, "");
         var visited = try vectors.heap::<TextId>(heap, 0).map_err(storage);
         defer vectors.release::<TextId>(move visited);
-        try discover_units(graph, heap, selection, root, 0, &mut visited, &mut *state, pool);
+        try discover_units(&*graph, heap, selection, root, 0, &mut visited, &mut *state, pool);
     }
     try flush_diagnostics(state);
     if request.mode == Mode.Test && !has_tests(&*state, &*selected) {
@@ -333,7 +344,7 @@ fn resolve_targets(
     if request.mode == Mode.Law && !has_law(&*state, 0, vectors.len::<Source>(&(*state).files)) {
         return Result.Err(Error.NoLaws);
     }
-    return bind_references(graph, state, &*pool, visibility, allow_missing, heap);
+    return bind_references(&*graph, state, &*pool, visibility, allow_missing, heap);
 }
 
 fn discovery(
