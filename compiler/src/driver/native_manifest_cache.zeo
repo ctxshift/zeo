@@ -511,10 +511,25 @@ fn manifest_hex_decode(hex: Text, out: &mut buffers.ByteBuffer) -> bool {
     return true;
 }
 
+fn native_atomic_tmp_path<'a>(
+    out: &'a mut strings.StringBuilder, dst: Text, stage_base: Text,
+) -> Result<Text<'a>, NativeError> {
+    const dst_len = native_length(dst);
+    const base_len = native_length(native_basename(dst));
+    const parent = native_part(dst, 0, dst_len - base_len);
+    const sb_len = native_length(stage_base);
+    const suffix = if sb_len > 16 {
+        native_part(stage_base, sb_len - 16, sb_len)
+    } else {
+        stage_base
+    };
+    return native_join::<comptime 4>(out, [parent, ".t-", suffix, ".tmp"]);
+}
+
 fn manifest_write_atomic(heap: &HeapAllocator, path: Text, stage_base: Text, content: Text) -> Result<void, NativeError> {
     var tmp_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move tmp_buf);
-    const tmp = try native_join::<comptime 4>(&mut tmp_buf, [path, ".", stage_base, ".tmp"]);
+    const tmp = try native_atomic_tmp_path(&mut tmp_buf, path, stage_base);
     defer { _ = file.remove_file(tmp); }
     {
         var out = try file.open(tmp, file.Mode.Write).map_err(native_file_error);

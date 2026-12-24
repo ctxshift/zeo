@@ -80,12 +80,12 @@ pub fn write(input: Text, tree: &parser.Tree, heap: &HeapAllocator, output: &mut
         }
         if !whitespace(gap) {
             try comment_gap(output, gap, depth);
-        } else if !(bytes.equal(previous, b"{") && bytes.equal(spelling, b"}")) {
+        } else if !(bytes.equal(previous, b"{") && bytes.equal(spelling, b"}") && core.mem.slice(&blocks)[before.token.span.start] != EMPTY_ARM) {
             const declaration = core.mem.slice(&boundaries)[current.token.span.start] != 0;
             const after_statement = bytes.equal(previous, b";") && continuation != Continuation.Inline && continuation != Continuation.List;
             const after_item = bytes.equal(previous, b",") && (continuation == Continuation.List || continuation == Continuation.Block) &&
                 core.mem.slice(&operators)[before.token.span.start] != CPP_TOKEN;
-            const after_block = before.closes && bytes.equal(previous, b"}") && !joins_block(spelling);
+            const after_block = (before.closes || core.mem.slice(&blocks)[before.token.span.start] == INLINE_ARM) && bytes.equal(previous, b"}") && !joins_block(spelling);
             if declaration || before.opens || current.closes || after_statement || after_item || after_block {
                 try strings.append(output, newline).map_err(storage);
                 if has_blank_line(gap) || (declaration && bytes.equal(spelling, b"test") && bytes.equal(previous, b";")) {
@@ -144,6 +144,7 @@ fn append_trailing_comment(output: &mut strings.StringBuilder, suffix: Slice, ne
 const CPP_TOKEN: u8 = 2;
 const LIST_END: u8 = 2;
 const INLINE_ARM: u8 = 3;
+const EMPTY_ARM: u8 = 4;
 const LINE_WIDTH: usize = 100;
 const RECORD_WIDTH: usize = 76;
 const SHORT_ARM: usize = 40;
@@ -196,10 +197,15 @@ fn mark_syntax(data: Slice, tree: &parser.Tree, blocks: &mut Buffer, operators: 
             }
             if node.kind == parser.Kind.Arm && index >= 2 {
                 const body = tree.node(index - 1);
-                if body.kind == parser.Kind.Block && body.span.end - body.span.start <= SHORT_ARM &&
-                    body.first < index - 1 && tree.node(index - 2).first == body.first &&
-                    !contains(body.span.bytes(data), b"\n") {
-                    block_flags[body.span.start] = INLINE_ARM;
+                if body.kind == parser.Kind.Block && body.span.end > body.span.start && body.span.end <= size {
+                    if body.first == index - 1 {
+                        block_flags[body.span.start] = EMPTY_ARM;
+                    } else if body.span.end - body.span.start <= SHORT_ARM &&
+                        body.first < index - 1 && tree.node(index - 2).first == body.first &&
+                        !contains(body.span.bytes(data), b"\n") {
+                        block_flags[body.span.start] = INLINE_ARM;
+                        block_flags[body.span.end - 1] = INLINE_ARM;
+                    }
                 }
             }
         }
@@ -246,6 +252,7 @@ fn collect(input: Text, blocks: Slice, tokens: &mut vectors.Vec<LayoutToken>, st
             const first_end = if anchor + 1 < index { following.token.span.start } else { token.span.start };
             const gap = core.mem.subslice(data, open.token.span.end, first_end - open.token.span.end);
             closes = blocks[open.token.span.start] == 1 ||
+                blocks[open.token.span.start] == EMPTY_ARM ||
                 (blocks[token.span.start] == LIST_END && anchor + 1 < index) ||
                 ((anchor + 1 < index || !whitespace(gap)) && contains(gap, b"\n"));
             (*vectors.get_mut::<LayoutToken>(&mut *tokens, anchor)).opens = closes;

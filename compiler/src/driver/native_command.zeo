@@ -1518,7 +1518,7 @@ fn native_output_inner(
             }
         }
         const check_start = time.now().ticks_ns;
-        const emitted = try native_emit(heap, request, report, stage, output, program, emission);
+        const emitted = try native_emit_for_driver(heap, request, report, stage, output, program, emission, prefix.driver() == NativeDriver.Zig);
         const check_end = time.now().ticks_ns;
         (*timings).check_ns = check_end - check_start;
         (*timings).has_check = true;
@@ -1800,15 +1800,22 @@ fn native_emit(
     heap: &HeapAllocator, request: BuildRequest, format: diagnostic.Format, directory: Text, destination: Text,
     program: Option<&resolver.Program>, wasm: checker.WasmOutput,
 ) -> Result<Exit, NativeError> {
+    return native_emit_for_driver(heap, request, format, directory, destination, program, wasm, false);
+}
+
+fn native_emit_for_driver(
+    heap: &HeapAllocator, request: BuildRequest, format: diagnostic.Format, directory: Text, destination: Text,
+    program: Option<&resolver.Program>, wasm: checker.WasmOutput, zig_driver: bool,
+) -> Result<Exit, NativeError> {
     const layout = if request.mode == BuildMode.EmitC && !manifest_path(request.path) && !native_is_directory(request.path) {
         checker.CLayout.SingleFile
     } else {
         match program {
             Option.None if request.mode == BuildMode.EmitC => checker.CLayout.SingleFile,
-            Option.None if (request.mode == BuildMode.Build || request.mode == BuildMode.Run) && request.cross == CrossTarget.Host && !request.selection.is_wasm() && equals(request.test_name, "") => checker.CLayout.PublicUnits,
+            Option.None if !zig_driver && (request.mode == BuildMode.Build || request.mode == BuildMode.Run) && request.cross == CrossTarget.Host && !request.selection.is_wasm() && equals(request.test_name, "") => checker.CLayout.PublicUnits,
             Option.Some(_) if request.mode == BuildMode.EmitC && (request.kind == NativeKind.Static || request.kind == NativeKind.Shared) => checker.CLayout.SingleFile,
             Option.Some(_) if request.mode == BuildMode.EmitC => checker.CLayout.PublicUnits,
-            Option.Some(_) if (request.mode == BuildMode.Build || request.mode == BuildMode.Run) && request.cross == CrossTarget.Host && !request.selection.is_wasm() && equals(request.test_name, "") => checker.CLayout.PublicUnits,
+            Option.Some(_) if !zig_driver && (request.mode == BuildMode.Build || request.mode == BuildMode.Run) && request.cross == CrossTarget.Host && !request.selection.is_wasm() && equals(request.test_name, "") => checker.CLayout.PublicUnits,
             _ => checker.CLayout.Units,
         }
     };

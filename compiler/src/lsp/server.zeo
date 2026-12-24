@@ -387,6 +387,7 @@ fn handle(heap: &HeapAllocator, state: &mut Server, value: &json.Value, root: us
         return cancel(heap, state, value, params);
     }
     if !rpc.request && equal(method, "workspace/didChangeWatchedFiles") {
+        checker.clear_foreign_header_cache();
         try refresh_projects(heap, state);
         mark_diagnostics_pending(state);
         for index in 0..vectors.len::<Document>(&(*state).documents) {

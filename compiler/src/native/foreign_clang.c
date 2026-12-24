@@ -15,7 +15,11 @@ typedef HMODULE Library;
 #define SYMBOL GetProcAddress
 #define CLOSE FreeLibrary
 #else
+#include <dirent.h>
 #include <dlfcn.h>
+#include <errno.h>
+#include <sys/stat.h>
+#include <time.h>
 typedef void *Library;
 #define SYMBOL dlsym
 #define CLOSE dlclose
@@ -215,8 +219,911 @@ typedef struct {
     size_t completion_count;
     char **catch_types;
     size_t catch_count;
+    uint64_t cache_epoch;
     int cpp;
 } Header;
+
+/* Process-wide libclang handle and read-only TU, preamble, and validation caches. */
+#define TU_CACHE_CAPACITY 64
+#define PREAMBLE_CACHE_CAPACITY 16
+#define RESULT_CACHE_CAPACITY 64
+#define MAX_CACHE_SEARCH_DIRS 4096
+#define MAX_CACHE_SEARCH_ENTRIES 131072
+#define SMALL_DEP_HASH_LIMIT (256u * 1024u)
+#define RECENT_DEP_WINDOW_NS (5000000000ULL)
+#define PREAMBLE_VALIDATION 1
+#define PREAMBLE_CATCH 2
+#define RESULT_CATCH 1
+#define RESULT_OWNER 2
+#define RESULT_VALUE_TRAITS 3
+
+typedef struct {
+    uint64_t lo;
+    uint64_t hi;
+} Hash128;
+
+typedef struct {
+    char *path;
+    uint64_t size;
+    uint64_t mtime_ns;
+    int has_hash;
+    uint64_t content_hash;
+} DepStamp;
+
+typedef struct {
+    int active;
+    int detached;
+    int is_primary;
+    uint64_t epoch;
+    uint64_t last_used;
+    unsigned pin_count;
+    char *key;
+    size_t key_len;
+    Unit unit;
+    DepStamp *deps;
+    size_t dep_count;
+    Hash128 dir_hash;
+    char **search_roots;
+    size_t search_root_count;
+} TuCacheEntry;
+
+typedef struct {
+    int active;
+    uint64_t epoch;
+    uint64_t last_used;
+    int kind;
+    Unit unit;
+} PreambleCacheEntry;
+
+typedef struct {
+    int active;
+    uint64_t epoch;
+    uint64_t last_used;
+    int kind;
+    char *key;
+    size_t key_len;
+    int value;
+} ResultCacheEntry;
+
+typedef struct {
+    int loaded;
+    char *libclang_path;
+    Library library;
+    Api api;
+    Index index;
+} GlobalClang;
+
+static GlobalClang g_clang;
+static TuCacheEntry g_tu_cache[TU_CACHE_CAPACITY];
+static PreambleCacheEntry g_preamble_cache[PREAMBLE_CACHE_CAPACITY];
+static ResultCacheEntry g_result_cache[RESULT_CACHE_CAPACITY];
+static uint64_t g_next_epoch = 1;
+static uint64_t g_cache_clock = 1;
+
+static uint64_t fnv1a_init(uint64_t seed) {
+    return seed;
+}
+
+static uint64_t fnv1a_update(uint64_t hash, const void *data, size_t len) {
+    const unsigned char *bytes = (const unsigned char *)data;
+    for (size_t i = 0; i < len; ++i) {
+        hash ^= (uint64_t)bytes[i];
+        hash *= 1099511628211ULL;
+    }
+    return hash;
+}
+
+static Hash128 hash128_init(void) {
+    Hash128 h = { 14695981039346656037ULL, 1099511628211ULL ^ 0x9e3779b97f4a7c15ULL };
+    return h;
+}
+
+static void hash128_update(Hash128 *h, const void *data, size_t len) {
+    h->lo = fnv1a_update(h->lo, data, len);
+    const unsigned char *bytes = (const unsigned char *)data;
+    for (size_t i = 0; i < len; ++i) {
+        h->hi ^= (uint64_t)bytes[i] + 0x9e3779b97f4a7c15ULL + (h->hi << 6) + (h->hi >> 2);
+        h->hi *= 14029467366897019727ULL;
+    }
+}
+
+static void hash128_byte(Hash128 *h, unsigned char b) {
+    hash128_update(h, &b, 1);
+}
+
+static void hash128_str(Hash128 *h, const char *s) {
+    size_t len = s ? strlen(s) : 0;
+    hash128_update(h, &len, sizeof len);
+    if (len) hash128_update(h, s, len);
+}
+
+static void hash128_u64(Hash128 *h, uint64_t v) {
+    hash128_update(h, &v, sizeof v);
+}
+
+static char *dup_bytes(const char *data, size_t len) {
+    char *copy = malloc(len + 1);
+    if (!copy) return NULL;
+    if (len) memcpy(copy, data, len);
+    copy[len] = 0;
+    return copy;
+}
+
+static void free_deps(DepStamp *deps, size_t count) {
+    for (size_t i = 0; i < count; ++i) free(deps[i].path);
+    free(deps);
+}
+
+static void free_str_list(char **items, size_t count) {
+    for (size_t i = 0; i < count; ++i) free(items[i]);
+    free(items);
+}
+
+static void free_tu_slot(TuCacheEntry *entry) {
+    if (entry->unit && g_clang.loaded && g_clang.api.disposeTranslationUnit)
+        g_clang.api.disposeTranslationUnit(entry->unit);
+    free(entry->key);
+    free_deps(entry->deps, entry->dep_count);
+    free_str_list(entry->search_roots, entry->search_root_count);
+    memset(entry, 0, sizeof *entry);
+}
+
+static void evict_epoch(uint64_t epoch) {
+    if (!epoch) return;
+    for (size_t i = 0; i < TU_CACHE_CAPACITY; ++i) {
+        if (g_tu_cache[i].active && g_tu_cache[i].epoch == epoch) {
+            if (g_tu_cache[i].pin_count == 0) free_tu_slot(&g_tu_cache[i]);
+            else g_tu_cache[i].detached = 1;
+        }
+    }
+    for (size_t i = 0; i < PREAMBLE_CACHE_CAPACITY; ++i) {
+        if (g_preamble_cache[i].active && g_preamble_cache[i].epoch == epoch) {
+            if (g_preamble_cache[i].unit && g_clang.loaded && g_clang.api.disposeTranslationUnit)
+                g_clang.api.disposeTranslationUnit(g_preamble_cache[i].unit);
+            memset(&g_preamble_cache[i], 0, sizeof g_preamble_cache[i]);
+        }
+    }
+    for (size_t i = 0; i < RESULT_CACHE_CAPACITY; ++i) {
+        if (g_result_cache[i].active && g_result_cache[i].epoch == epoch) {
+            free(g_result_cache[i].key);
+            memset(&g_result_cache[i], 0, sizeof g_result_cache[i]);
+        }
+    }
+}
+
+void zdev_foreign_clear_cache(void) {
+    for (size_t i = 0; i < TU_CACHE_CAPACITY; ++i) {
+        if (!g_tu_cache[i].active) continue;
+        if (g_tu_cache[i].pin_count == 0) free_tu_slot(&g_tu_cache[i]);
+        else g_tu_cache[i].detached = 1;
+    }
+    for (size_t i = 0; i < PREAMBLE_CACHE_CAPACITY; ++i) {
+        if (!g_preamble_cache[i].active) continue;
+        if (g_preamble_cache[i].unit && g_clang.loaded && g_clang.api.disposeTranslationUnit)
+            g_clang.api.disposeTranslationUnit(g_preamble_cache[i].unit);
+        memset(&g_preamble_cache[i], 0, sizeof g_preamble_cache[i]);
+    }
+    for (size_t i = 0; i < RESULT_CACHE_CAPACITY; ++i) {
+        if (!g_result_cache[i].active) continue;
+        free(g_result_cache[i].key);
+        memset(&g_result_cache[i], 0, sizeof g_result_cache[i]);
+    }
+    ++g_next_epoch;
+}
+
+static void release_unit(const Api *api, Unit unit) {
+    if (!unit) return;
+    for (size_t i = 0; i < TU_CACHE_CAPACITY; ++i) {
+        if (g_tu_cache[i].active && g_tu_cache[i].unit == unit) {
+            if (g_tu_cache[i].pin_count > 0) --g_tu_cache[i].pin_count;
+            if (g_tu_cache[i].detached && g_tu_cache[i].pin_count == 0)
+                free_tu_slot(&g_tu_cache[i]);
+            return;
+        }
+    }
+    api->disposeTranslationUnit(unit);
+}
+
+static int path_eq_ci(const char *a, const char *b) {
+#ifdef _WIN32
+    return _stricmp(a, b) == 0;
+#else
+    return strcmp(a, b) == 0;
+#endif
+}
+
+static int cmp_str_ptr(const void *a, const void *b) {
+    const char *sa = *(const char *const *)a;
+    const char *sb = *(const char *const *)b;
+    return strcmp(sa, sb);
+}
+
+static char *parent_dir_copy(const char *path) {
+    if (!path || !*path) return dup_bytes(".", 1);
+    size_t len = strlen(path);
+    size_t cut = len;
+    while (cut > 0 && path[cut - 1] != '/' && path[cut - 1] != '\\') --cut;
+    if (cut == 0) return dup_bytes(".", 1);
+    if (cut == 1) return dup_bytes(path, 1);
+#ifdef _WIN32
+    if (cut == 3 && path[1] == ':') return dup_bytes(path, 3);
+#endif
+    while (cut > 1 && (path[cut - 1] == '/' || path[cut - 1] == '\\')) --cut;
+    return dup_bytes(path, cut);
+}
+
+static uint64_t current_time_ns(void) {
+#ifdef _WIN32
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    ULARGE_INTEGER ui;
+    ui.LowPart = ft.dwLowDateTime;
+    ui.HighPart = ft.dwHighDateTime;
+    return ui.QuadPart * 100ULL;
+#else
+    struct timespec ts;
+    if (clock_gettime(CLOCK_REALTIME, &ts) == 0)
+        return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+    return (uint64_t)time(NULL) * 1000000000ULL;
+#endif
+}
+
+static int stat_file_stamp(const char *path, uint64_t *size_out, uint64_t *mtime_out) {
+#ifdef _WIN32
+    int wlen = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
+    if (wlen <= 0) return 0;
+    wchar_t *wpath = malloc((size_t)wlen * sizeof *wpath);
+    if (!wpath) return 0;
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wpath, wlen)) {
+        free(wpath);
+        return 0;
+    }
+    WIN32_FILE_ATTRIBUTE_DATA data;
+    int ok = GetFileAttributesExW(wpath, GetFileExInfoStandard, &data) != 0
+        && !(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY);
+    free(wpath);
+    if (!ok) return 0;
+    ULARGE_INTEGER sz, mt;
+    sz.LowPart = data.nFileSizeLow;
+    sz.HighPart = data.nFileSizeHigh;
+    mt.LowPart = data.ftLastWriteTime.dwLowDateTime;
+    mt.HighPart = data.ftLastWriteTime.dwHighDateTime;
+    *size_out = sz.QuadPart;
+    *mtime_out = mt.QuadPart * 100ULL;
+    return 1;
+#else
+    struct stat st;
+    if (stat(path, &st) != 0 || S_ISDIR(st.st_mode)) return 0;
+    *size_out = (uint64_t)st.st_size;
+#ifdef __APPLE__
+    *mtime_out = (uint64_t)st.st_mtimespec.tv_sec * 1000000000ULL + (uint64_t)st.st_mtimespec.tv_nsec;
+#else
+    *mtime_out = (uint64_t)st.st_mtim.tv_sec * 1000000000ULL + (uint64_t)st.st_mtim.tv_nsec;
+#endif
+    return 1;
+#endif
+}
+
+static int hash_file_contents(const char *path, uint64_t *hash_out) {
+#ifdef _WIN32
+    int wlen = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
+    if (wlen <= 0) return 0;
+    wchar_t *wpath = malloc((size_t)wlen * sizeof *wpath);
+    if (!wpath) return 0;
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wpath, wlen)) {
+        free(wpath);
+        return 0;
+    }
+    HANDLE h = CreateFileW(wpath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    free(wpath);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    unsigned char buf[16384];
+    uint64_t hash = fnv1a_init(14695981039346656037ULL);
+    DWORD read = 0;
+    int ok = 1;
+    for (;;) {
+        if (!ReadFile(h, buf, sizeof buf, &read, NULL)) { ok = 0; break; }
+        if (read == 0) break;
+        hash = fnv1a_update(hash, buf, (size_t)read);
+    }
+    CloseHandle(h);
+    if (ok) *hash_out = hash;
+    return ok;
+#else
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    unsigned char buf[16384];
+    uint64_t hash = fnv1a_init(14695981039346656037ULL);
+    size_t n;
+    while ((n = fread(buf, 1, sizeof buf, f)) > 0)
+        hash = fnv1a_update(hash, buf, n);
+    int ok = !ferror(f);
+    fclose(f);
+    if (ok) *hash_out = hash;
+    return ok;
+#endif
+}
+
+static int capture_dep_stamp(const char *path, uint64_t now_ns, DepStamp *out) {
+    uint64_t size = 0, mtime_ns = 0;
+    if (!stat_file_stamp(path, &size, &mtime_ns)) return 0;
+    char *copy = dup_bytes(path, strlen(path));
+    if (!copy) return 0;
+    int need_hash = (size <= SMALL_DEP_HASH_LIMIT) || (now_ns >= mtime_ns && now_ns - mtime_ns <= RECENT_DEP_WINDOW_NS) || (mtime_ns > now_ns);
+    uint64_t hash = 0;
+    if (need_hash && !hash_file_contents(path, &hash)) {
+        free(copy);
+        return 0;
+    }
+    out->path = copy;
+    out->size = size;
+    out->mtime_ns = mtime_ns;
+    out->has_hash = need_hash;
+    out->content_hash = hash;
+    return 1;
+}
+
+static int dep_stamp_valid(const DepStamp *dep, uint64_t now_ns) {
+    uint64_t size = 0, mtime_ns = 0;
+    if (!stat_file_stamp(dep->path, &size, &mtime_ns)) return 0;
+    if (size != dep->size || mtime_ns != dep->mtime_ns) return 0;
+    if (dep->has_hash || (now_ns >= mtime_ns && now_ns - mtime_ns <= RECENT_DEP_WINDOW_NS) || (mtime_ns > now_ns)) {
+        if (!dep->has_hash) return 0;
+        uint64_t hash = 0;
+        if (!hash_file_contents(dep->path, &hash) || hash != dep->content_hash) return 0;
+    }
+    return 1;
+}
+
+static int str_list_contains_ci(char *const *list, size_t count, const char *value) {
+    for (size_t i = 0; i < count; ++i)
+        if (path_eq_ci(list[i], value)) return 1;
+    return 0;
+}
+
+static int str_list_push(char ***list, size_t *count, size_t *cap, char *owned) {
+    if (*count == *cap) {
+        size_t ncap = *cap ? *cap * 2 : 16;
+        char **next = realloc(*list, ncap * sizeof *next);
+        if (!next) { free(owned); return 0; }
+        *list = next;
+        *cap = ncap;
+    }
+    (*list)[(*count)++] = owned;
+    return 1;
+}
+
+typedef struct {
+    char *line;
+    char *child_dir;
+} DirEntryRec;
+
+static int cmp_dir_entry_rec(const void *a, const void *b) {
+    return strcmp(((const DirEntryRec *)a)->line, ((const DirEntryRec *)b)->line);
+}
+
+#ifdef _WIN32
+static wchar_t *utf8_to_wide(const char *text) {
+    int size = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, -1, NULL, 0);
+    if (size <= 0) return NULL;
+    wchar_t *out = malloc((size_t)size * sizeof *out);
+    if (!out) return NULL;
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, -1, out, size)) {
+        free(out);
+        return NULL;
+    }
+    return out;
+}
+
+static char *wide_to_utf8(const wchar_t *text) {
+    int size = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text, -1, NULL, 0, NULL, NULL);
+    if (size <= 0) return NULL;
+    char *out = malloc((size_t)size);
+    if (!out) return NULL;
+    if (!WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text, -1, out, size, NULL, NULL)) {
+        free(out);
+        return NULL;
+    }
+    for (char *p = out; *p; ++p) if (*p == '\\') *p = '/';
+    if (!strncmp(out, "//?/UNC/", 8)) memmove(out + 2, out + 8, strlen(out + 8) + 1);
+    else if (!strncmp(out, "//?/", 4)) memmove(out, out + 4, strlen(out + 4) + 1);
+    return out;
+}
+
+static char *resolve_dir_or_link_win(const wchar_t *wpath, int *is_dir_out) {
+    HANDLE h = CreateFileW(wpath, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (h == INVALID_HANDLE_VALUE) return NULL;
+    DWORD attr = GetFileAttributesW(wpath);
+    DWORD len = GetFinalPathNameByHandleW(h, NULL, 0, FILE_NAME_NORMALIZED);
+    wchar_t *buf = len ? malloc((size_t)len * sizeof *buf) : NULL;
+    DWORD written = buf ? GetFinalPathNameByHandleW(h, buf, len, FILE_NAME_NORMALIZED) : 0;
+    BY_HANDLE_FILE_INFORMATION info;
+    int got_info = GetFileInformationByHandle(h, &info) != 0;
+    CloseHandle(h);
+    if (!buf || !written || written >= len) { free(buf); return NULL; }
+    *is_dir_out = got_info ? ((info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
+                           : (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0);
+    char *utf8 = wide_to_utf8(buf);
+    free(buf);
+    return utf8;
+}
+#endif
+
+static int compute_search_dirs_hash(char *const *roots, size_t root_count, Hash128 *out_hash) {
+    char **pending = NULL, **visited = NULL, **traversed = NULL;
+    size_t pending_len = 0, pending_cap = 0, visited_len = 0, visited_cap = 0, traversed_len = 0, traversed_cap = 0;
+    size_t entries_seen = 0;
+    int ok = 1;
+    Hash128 h = hash128_init();
+
+    char **sorted_roots = root_count ? malloc(root_count * sizeof *sorted_roots) : NULL;
+    if (root_count && !sorted_roots) return 0;
+    for (size_t i = 0; i < root_count; ++i) sorted_roots[i] = roots[i];
+    if (root_count > 1) qsort(sorted_roots, root_count, sizeof *sorted_roots, cmp_str_ptr);
+    for (size_t i = 0; i < root_count; ++i) {
+        if (!str_list_contains_ci(pending, pending_len, sorted_roots[i])) {
+            char *copy = dup_bytes(sorted_roots[i], strlen(sorted_roots[i]));
+            if (!copy || !str_list_push(&pending, &pending_len, &pending_cap, copy)) { ok = 0; break; }
+        }
+    }
+    free(sorted_roots);
+
+    while (ok && pending_len > 0) {
+        char *dir = pending[--pending_len];
+        if (str_list_contains_ci(visited, visited_len, dir)) { free(dir); continue; }
+        if (visited_len >= MAX_CACHE_SEARCH_DIRS) { free(dir); ok = 0; break; }
+        if (!str_list_push(&visited, &visited_len, &visited_cap, dir)) { ok = 0; break; }
+        hash128_byte(&h, 'D');
+        hash128_str(&h, dir);
+
+#ifdef _WIN32
+        wchar_t *wdir = utf8_to_wide(dir);
+        if (!wdir) { ok = 0; break; }
+        DWORD attr = GetFileAttributesW(wdir);
+        if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+            free(wdir);
+            hash128_byte(&h, 'N');
+            continue;
+        }
+        int resolved_is_dir = 1;
+        char *resolved = resolve_dir_or_link_win(wdir, &resolved_is_dir);
+        if (!resolved || !resolved_is_dir) { free(wdir); free(resolved); hash128_byte(&h, 'N'); continue; }
+        hash128_byte(&h, 'R');
+        hash128_str(&h, resolved);
+        int descend = !str_list_contains_ci(traversed, traversed_len, resolved);
+        if (descend) {
+            if (!str_list_push(&traversed, &traversed_len, &traversed_cap, resolved)) { free(wdir); ok = 0; break; }
+        } else {
+            free(resolved);
+        }
+        size_t wlen = wcslen(wdir);
+        wchar_t *pattern = malloc((wlen + 3) * sizeof *pattern);
+        if (!pattern) { free(wdir); ok = 0; break; }
+        wcscpy(pattern, wdir);
+        if (wlen && pattern[wlen - 1] != L'\\' && pattern[wlen - 1] != L'/') pattern[wlen++] = L'\\';
+        pattern[wlen++] = L'*';
+        pattern[wlen] = 0;
+        WIN32_FIND_DATAW fd;
+        HANDLE find = FindFirstFileW(pattern, &fd);
+        free(pattern);
+        free(wdir);
+        if (find == INVALID_HANDLE_VALUE) {
+            DWORD err = GetLastError();
+            if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) { hash128_byte(&h, 'E'); continue; }
+            ok = 0; break;
+        }
+        DirEntryRec *recs = NULL;
+        size_t rec_len = 0, rec_cap = 0;
+        do {
+            if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
+            if (++entries_seen > MAX_CACHE_SEARCH_ENTRIES) { ok = 0; break; }
+            char *name = wide_to_utf8(fd.cFileName);
+            if (!name) { ok = 0; break; }
+            size_t dlen = strlen(dir), nlen = strlen(name);
+            char *child = malloc(dlen + nlen + 2);
+            if (!child) { free(name); ok = 0; break; }
+            memcpy(child, dir, dlen);
+            size_t pos = dlen;
+            if (pos && child[pos - 1] != '/' && child[pos - 1] != '\\') child[pos++] = '/';
+            memcpy(child + pos, name, nlen + 1);
+            char kind = 'O';
+            char *target = NULL;
+            char *child_dir = NULL;
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
+                wchar_t *wchild = utf8_to_wide(child);
+                int tdir = 0;
+                target = wchild ? resolve_dir_or_link_win(wchild, &tdir) : NULL;
+                free(wchild);
+                if (!target) kind = 'X';
+                else if (tdir) { kind = 'l'; if (descend) child_dir = dup_bytes(child, strlen(child)); }
+                else kind = 'L';
+            } else if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+                kind = 'd';
+                if (descend) child_dir = dup_bytes(child, strlen(child));
+            } else {
+                kind = 'f';
+            }
+            free(child);
+            size_t llen = nlen + (target ? strlen(target) : 0) + 4;
+            char *line = malloc(llen);
+            if (!line) { free(name); free(target); free(child_dir); ok = 0; break; }
+            snprintf(line, llen, "%c:%s%s%s", kind, name, target ? ">" : "", target ? target : "");
+            free(name);
+            free(target);
+            if (rec_len == rec_cap) {
+                size_t ncap = rec_cap ? rec_cap * 2 : 32;
+                DirEntryRec *next = realloc(recs, ncap * sizeof *next);
+                if (!next) { free(line); free(child_dir); ok = 0; break; }
+                recs = next; rec_cap = ncap;
+            }
+            recs[rec_len++] = (DirEntryRec){ line, child_dir };
+        } while (FindNextFileW(find, &fd));
+        FindClose(find);
+        if (ok && rec_len > 1) qsort(recs, rec_len, sizeof *recs, cmp_dir_entry_rec);
+        for (size_t i = 0; i < rec_len; ++i) {
+            if (ok) {
+                hash128_str(&h, recs[i].line);
+                if (recs[i].child_dir) {
+                    if (!str_list_push(&pending, &pending_len, &pending_cap, recs[i].child_dir)) ok = 0;
+                    recs[i].child_dir = NULL;
+                }
+            }
+            free(recs[i].line);
+            free(recs[i].child_dir);
+        }
+        free(recs);
+#else
+        struct stat dst;
+        if (stat(dir, &dst) != 0 || !S_ISDIR(dst.st_mode)) {
+            if (errno == ENOENT || errno == ENOTDIR || (stat(dir, &dst) == 0 && !S_ISDIR(dst.st_mode))) {
+                hash128_byte(&h, 'N');
+                continue;
+            }
+            ok = 0; break;
+        }
+        char *resolved = realpath(dir, NULL);
+        if (!resolved) { hash128_byte(&h, 'N'); continue; }
+        hash128_byte(&h, 'R');
+        hash128_str(&h, resolved);
+        int descend = !str_list_contains_ci(traversed, traversed_len, resolved);
+        if (descend) {
+            if (!str_list_push(&traversed, &traversed_len, &traversed_cap, resolved)) { ok = 0; break; }
+        } else {
+            free(resolved);
+        }
+        DIR *dp = opendir(dir);
+        if (!dp) {
+            if (errno == ENOENT || errno == ENOTDIR) { hash128_byte(&h, 'N'); continue; }
+            ok = 0; break;
+        }
+        DirEntryRec *recs = NULL;
+        size_t rec_len = 0, rec_cap = 0;
+        struct dirent *de;
+        while ((de = readdir(dp)) != NULL) {
+            if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
+            if (++entries_seen > MAX_CACHE_SEARCH_ENTRIES) { ok = 0; break; }
+            size_t dlen = strlen(dir), nlen = strlen(de->d_name);
+            char *child = malloc(dlen + nlen + 2);
+            if (!child) { ok = 0; break; }
+            snprintf(child, dlen + nlen + 2, "%s/%s", dir, de->d_name);
+            struct stat lst;
+            if (lstat(child, &lst) != 0) { free(child); ok = 0; break; }
+            char kind = 'O';
+            char *target = NULL;
+            char *child_dir = NULL;
+            if (S_ISLNK(lst.st_mode)) {
+                target = realpath(child, NULL);
+                struct stat tst;
+                if (!target || stat(target, &tst) != 0) { free(target); target = NULL; kind = 'X'; }
+                else if (S_ISDIR(tst.st_mode)) { kind = 'l'; if (descend) child_dir = dup_bytes(child, strlen(child)); }
+                else kind = 'L';
+            } else if (S_ISDIR(lst.st_mode)) {
+                kind = 'd';
+                if (descend) child_dir = dup_bytes(child, strlen(child));
+            } else if (S_ISREG(lst.st_mode)) {
+                kind = 'f';
+            }
+            free(child);
+            size_t llen = nlen + (target ? strlen(target) : 0) + 4;
+            char *line = malloc(llen);
+            if (!line) { free(target); free(child_dir); ok = 0; break; }
+            snprintf(line, llen, "%c:%s%s%s", kind, de->d_name, target ? ">" : "", target ? target : "");
+            free(target);
+            if (rec_len == rec_cap) {
+                size_t ncap = rec_cap ? rec_cap * 2 : 32;
+                DirEntryRec *next = realloc(recs, ncap * sizeof *next);
+                if (!next) { free(line); free(child_dir); ok = 0; break; }
+                recs = next; rec_cap = ncap;
+            }
+            recs[rec_len++] = (DirEntryRec){ line, child_dir };
+        }
+        closedir(dp);
+        if (ok && rec_len > 1) qsort(recs, rec_len, sizeof *recs, cmp_dir_entry_rec);
+        for (size_t i = 0; i < rec_len; ++i) {
+            if (ok) {
+                hash128_str(&h, recs[i].line);
+                if (recs[i].child_dir) {
+                    if (!str_list_push(&pending, &pending_len, &pending_cap, recs[i].child_dir)) ok = 0;
+                    recs[i].child_dir = NULL;
+                }
+            }
+            free(recs[i].line);
+            free(recs[i].child_dir);
+        }
+        free(recs);
+#endif
+    }
+
+    free_str_list(pending, pending_len);
+    free_str_list(visited, visited_len);
+    free_str_list(traversed, traversed_len);
+    if (ok) *out_hash = h;
+    return ok;
+}
+
+typedef struct {
+    const Api *api;
+    char **paths;
+    size_t count;
+    size_t cap;
+    int failed;
+} CacheDepList;
+
+static char *absolute_path(const char *text);
+
+static void collect_cache_dep(void *file, SourceLocation *stack, unsigned count, void *opaque) {
+    (void)stack; (void)count;
+    CacheDepList *list = opaque;
+    if (list->failed) return;
+    String s = list->api->getFileName(file);
+    const char *raw = list->api->getCString(s);
+    if (raw && *raw) {
+        char *abs = absolute_path(raw);
+        if (abs) {
+            if (!str_list_contains_ci(list->paths, list->count, abs)) {
+                if (!str_list_push(&list->paths, &list->count, &list->cap, abs)) list->failed = 1;
+            } else {
+                free(abs);
+            }
+        }
+    }
+    list->api->disposeString(s);
+}
+
+static char *build_primary_key(const char *path, const char *const *args, int argc, size_t *len_out) {
+    size_t cap = strlen(path) + 32;
+    for (int i = 0; i < argc; ++i) cap += strlen(args[i] ? args[i] : "") + 2;
+    char *buf = malloc(cap);
+    if (!buf) return NULL;
+    size_t pos = 0;
+    buf[pos++] = 'P';
+    size_t plen = strlen(path);
+    memcpy(buf + pos, path, plen + 1);
+    pos += plen + 1;
+    for (int i = 0; i < argc; ++i) {
+        const char *a = args[i] ? args[i] : "";
+        size_t alen = strlen(a);
+        memcpy(buf + pos, a, alen + 1);
+        pos += alen + 1;
+    }
+    *len_out = pos;
+    return buf;
+}
+
+static char *build_probe_key(uint64_t epoch, unsigned flags, const char *filename, const char *contents, size_t contents_len, size_t *len_out) {
+    size_t flen = strlen(filename ? filename : "");
+    size_t total = 1 + sizeof epoch + sizeof flags + flen + 1 + contents_len;
+    char *buf = malloc(total + 1);
+    if (!buf) return NULL;
+    size_t pos = 0;
+    buf[pos++] = 'U';
+    memcpy(buf + pos, &epoch, sizeof epoch); pos += sizeof epoch;
+    memcpy(buf + pos, &flags, sizeof flags); pos += sizeof flags;
+    if (flen) memcpy(buf + pos, filename, flen);
+    pos += flen;
+    buf[pos++] = 0;
+    if (contents_len) memcpy(buf + pos, contents, contents_len);
+    pos += contents_len;
+    buf[pos] = 0;
+    *len_out = pos;
+    return buf;
+}
+
+static size_t pick_tu_slot(void) {
+    for (size_t i = 0; i < TU_CACHE_CAPACITY; ++i)
+        if (!g_tu_cache[i].active) return i;
+    size_t best = TU_CACHE_CAPACITY;
+    for (size_t i = 0; i < TU_CACHE_CAPACITY; ++i) {
+        if (g_tu_cache[i].pin_count != 0) continue;
+        if (best == TU_CACHE_CAPACITY || g_tu_cache[i].last_used < g_tu_cache[best].last_used)
+            best = i;
+    }
+    if (best != TU_CACHE_CAPACITY) {
+        uint64_t epoch = g_tu_cache[best].is_primary ? g_tu_cache[best].epoch : 0;
+        free_tu_slot(&g_tu_cache[best]);
+        if (epoch) evict_epoch(epoch);
+    }
+    return best;
+}
+
+static TuCacheEntry *find_tu_slot(const char *key, size_t key_len) {
+    for (size_t i = 0; i < TU_CACHE_CAPACITY; ++i) {
+        if (g_tu_cache[i].active && !g_tu_cache[i].detached &&
+            g_tu_cache[i].key_len == key_len && !memcmp(g_tu_cache[i].key, key, key_len))
+            return &g_tu_cache[i];
+    }
+    return NULL;
+}
+
+static int primary_entry_valid(const TuCacheEntry *entry) {
+    uint64_t now_ns = current_time_ns();
+    for (size_t i = 0; i < entry->dep_count; ++i)
+        if (!dep_stamp_valid(&entry->deps[i], now_ns)) return 0;
+    Hash128 dir_hash;
+    if (!compute_search_dirs_hash(entry->search_roots, entry->search_root_count, &dir_hash)) return 0;
+    return dir_hash.lo == entry->dir_hash.lo && dir_hash.hi == entry->dir_hash.hi;
+}
+
+static uint64_t cache_primary_tu(Header *header, char *key, size_t key_len) {
+    size_t slot = pick_tu_slot();
+    if (slot == TU_CACHE_CAPACITY) { free(key); return 0; }
+    CacheDepList dep_paths = { &header->api, NULL, 0, 0, 0 };
+    char *self = dup_bytes(header->path, strlen(header->path));
+    if (!self || !str_list_push(&dep_paths.paths, &dep_paths.count, &dep_paths.cap, self)) {
+        free_str_list(dep_paths.paths, dep_paths.count);
+        free(key);
+        return 0;
+    }
+    header->api.getInclusions(header->unit, collect_cache_dep, &dep_paths);
+    if (dep_paths.failed) {
+        free_str_list(dep_paths.paths, dep_paths.count);
+        free(key);
+        return 0;
+    }
+    DepStamp *deps = dep_paths.count ? calloc(dep_paths.count, sizeof *deps) : NULL;
+    char **roots = NULL;
+    size_t root_count = 0, root_cap = 0;
+    uint64_t now_ns = current_time_ns();
+    int ok = deps != NULL || dep_paths.count == 0;
+    for (size_t i = 0; ok && i < dep_paths.count; ++i) {
+        if (!capture_dep_stamp(dep_paths.paths[i], now_ns, &deps[i])) { ok = 0; break; }
+        char *parent = parent_dir_copy(dep_paths.paths[i]);
+        if (!parent) { ok = 0; break; }
+        if (!str_list_contains_ci(roots, root_count, parent)) {
+            if (!str_list_push(&roots, &root_count, &root_cap, parent)) ok = 0;
+        } else {
+            free(parent);
+        }
+    }
+    for (int i = 0; ok && i + 1 < header->argc; ++i) {
+        if (!strcmp(header->args[i], "-I")) {
+            const char *inc = header->args[i + 1];
+            char *copy = dup_bytes((inc && *inc) ? inc : ".", (inc && *inc) ? strlen(inc) : 1);
+            if (!copy) { ok = 0; break; }
+            if (!str_list_contains_ci(roots, root_count, copy)) {
+                if (!str_list_push(&roots, &root_count, &root_cap, copy)) ok = 0;
+            } else {
+                free(copy);
+            }
+            ++i;
+        }
+    }
+    Hash128 dir_hash = {0, 0};
+    if (ok && !compute_search_dirs_hash(roots, root_count, &dir_hash)) ok = 0;
+    free_str_list(dep_paths.paths, dep_paths.count);
+    if (!ok) {
+        free_deps(deps, dep_paths.count);
+        free_str_list(roots, root_count);
+        free(key);
+        return 0;
+    }
+    uint64_t epoch = ++g_next_epoch;
+    g_tu_cache[slot] = (TuCacheEntry){
+        .active = 1, .detached = 0, .is_primary = 1, .epoch = epoch, .last_used = ++g_cache_clock,
+        .pin_count = 1, .key = key, .key_len = key_len, .unit = header->unit,
+        .deps = deps, .dep_count = dep_paths.count, .dir_hash = dir_hash,
+        .search_roots = roots, .search_root_count = root_count,
+    };
+    return epoch;
+}
+
+static Unit take_preamble_unit(uint64_t epoch, int kind) {
+    if (!epoch) return NULL;
+    for (size_t i = 0; i < PREAMBLE_CACHE_CAPACITY; ++i) {
+        if (g_preamble_cache[i].active && g_preamble_cache[i].epoch == epoch && g_preamble_cache[i].kind == kind) {
+            Unit u = g_preamble_cache[i].unit;
+            memset(&g_preamble_cache[i], 0, sizeof g_preamble_cache[i]);
+            return u;
+        }
+    }
+    return NULL;
+}
+
+static void return_preamble_unit(const Api *api, uint64_t epoch, int kind, Unit unit) {
+    if (!unit) return;
+    if (!epoch) { api->disposeTranslationUnit(unit); return; }
+    size_t slot = PREAMBLE_CACHE_CAPACITY;
+    for (size_t i = 0; i < PREAMBLE_CACHE_CAPACITY; ++i) {
+        if (!g_preamble_cache[i].active) { slot = i; break; }
+    }
+    if (slot == PREAMBLE_CACHE_CAPACITY) {
+        slot = 0;
+        for (size_t i = 1; i < PREAMBLE_CACHE_CAPACITY; ++i)
+            if (g_preamble_cache[i].last_used < g_preamble_cache[slot].last_used) slot = i;
+        if (g_preamble_cache[slot].unit) api->disposeTranslationUnit(g_preamble_cache[slot].unit);
+    }
+    g_preamble_cache[slot] = (PreambleCacheEntry){ 1, epoch, ++g_cache_clock, kind, unit };
+}
+
+static int lookup_result_cache(uint64_t epoch, int kind, const char *key, size_t key_len, int *out_value) {
+    if (!epoch) return 0;
+    for (size_t i = 0; i < RESULT_CACHE_CAPACITY; ++i) {
+        if (g_result_cache[i].active && g_result_cache[i].epoch == epoch && g_result_cache[i].kind == kind &&
+            g_result_cache[i].key_len == key_len && !memcmp(g_result_cache[i].key, key, key_len)) {
+            g_result_cache[i].last_used = ++g_cache_clock;
+            *out_value = g_result_cache[i].value;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void store_result_cache(uint64_t epoch, int kind, const char *key, size_t key_len, int value) {
+    if (!epoch) return;
+    size_t slot = RESULT_CACHE_CAPACITY;
+    for (size_t i = 0; i < RESULT_CACHE_CAPACITY; ++i) {
+        if (!g_result_cache[i].active) { slot = i; break; }
+    }
+    if (slot == RESULT_CACHE_CAPACITY) {
+        slot = 0;
+        for (size_t i = 1; i < RESULT_CACHE_CAPACITY; ++i)
+            if (g_result_cache[i].last_used < g_result_cache[slot].last_used) slot = i;
+        free(g_result_cache[slot].key);
+    }
+    char *copy = dup_bytes(key, key_len);
+    if (!copy) { memset(&g_result_cache[slot], 0, sizeof g_result_cache[slot]); return; }
+    g_result_cache[slot] = (ResultCacheEntry){ 1, epoch, ++g_cache_clock, kind, copy, key_len, value };
+}
+
+static Unit parse_cached_probe_tu(Header *header, const char *filename, const char *contents, size_t contents_len, unsigned flags) {
+    const Api *api = &header->api;
+    UnsavedFile unsaved = { filename, contents, (unsigned long)contents_len };
+    char *key = NULL;
+    size_t key_len = 0;
+    if (header->cache_epoch) {
+        key = build_probe_key(header->cache_epoch, flags, filename, contents, contents_len, &key_len);
+        if (key) {
+            TuCacheEntry *hit = find_tu_slot(key, key_len);
+            if (hit) {
+                hit->last_used = ++g_cache_clock;
+                ++hit->pin_count;
+                free(key);
+                return hit->unit;
+            }
+        }
+    }
+    Unit unit = NULL;
+    if (api->parseTranslationUnit2(header->index, filename, header->args, header->argc,
+            contents ? &unsaved : NULL, contents ? 1 : 0, flags, &unit)) {
+        free(key);
+        return NULL;
+    }
+    if (header->cache_epoch && key) {
+        size_t slot = pick_tu_slot();
+        if (slot < TU_CACHE_CAPACITY) {
+            g_tu_cache[slot] = (TuCacheEntry){
+                .active = 1, .detached = 0, .is_primary = 0, .epoch = header->cache_epoch,
+                .last_used = ++g_cache_clock, .pin_count = 1, .key = key, .key_len = key_len,
+                .unit = unit,
+            };
+            key = NULL;
+        }
+    }
+    free(key);
+    return unit;
+}
 
 #ifdef _WIN32
 static char *absolute_path(const char *text) {
@@ -311,19 +1218,43 @@ static Library open_library(void) {
 #endif
 
 static int load_api(Header *header) {
-    header->library = open_library();
-    if (!header->library) return 0;
+    const char *env_path = getenv("LIBCLANG_PATH");
+    const char *key = env_path ? env_path : "";
+    if (g_clang.loaded && g_clang.libclang_path && !strcmp(g_clang.libclang_path, key)) {
+        header->library = g_clang.library;
+        header->api = g_clang.api;
+        header->index = g_clang.index;
+        return 1;
+    }
+    if (g_clang.loaded) {
+        zdev_foreign_clear_cache();
+        if (g_clang.index && g_clang.api.disposeIndex) g_clang.api.disposeIndex(g_clang.index);
+        if (g_clang.library) CLOSE(g_clang.library);
+        free(g_clang.libclang_path);
+        memset(&g_clang, 0, sizeof g_clang);
+    }
+    Library library = open_library();
+    if (!library) return 0;
+    Api api = {0};
 #define LOAD(result, name, args) do { \
         result (*symbol) args; \
-        void (*address)(void) = (void (*)(void))SYMBOL(header->library, "clang_" #name); \
-        if (!address) return 0; \
+        void (*address)(void) = (void (*)(void))SYMBOL(library, "clang_" #name); \
+        if (!address) { CLOSE(library); return 0; } \
         memcpy(&symbol, &address, sizeof symbol); \
-        header->api.name = symbol; \
+        api.name = symbol; \
     } while (0);
     CLANG_FUNCTIONS(LOAD)
 #undef LOAD
-    void (*methods)(void) = (void (*)(void))SYMBOL(header->library, "clang_visitCXXMethods");
-    memcpy(&header->api.visitCXXMethods, &methods, sizeof header->api.visitCXXMethods);
+    void (*methods)(void) = (void (*)(void))SYMBOL(library, "clang_visitCXXMethods");
+    memcpy(&api.visitCXXMethods, &methods, sizeof api.visitCXXMethods);
+    Index index = api.createIndex(0, 0);
+    if (!index) { CLOSE(library); return 0; }
+    char *copy = dup_bytes(key, strlen(key));
+    if (!copy) { api.disposeIndex(index); CLOSE(library); return 0; }
+    g_clang = (GlobalClang){ 1, copy, library, api, index };
+    header->library = library;
+    header->api = api;
+    header->index = index;
     return 1;
 }
 
@@ -332,12 +1263,12 @@ void zdev_foreign_close(uint8_t *opaque) {
     for (size_t i = 0; i < header->record_count; ++i) {
         free(header->records[i].fields);
         free(header->records[i].name);
-        if (header->records[i].specialization) header->api.disposeTranslationUnit(header->records[i].specialization);
+        if (header->records[i].specialization) release_unit(&header->api, header->records[i].specialization);
     }
     free(header->records);
     for (size_t i = 0; i < header->class_count; ++i) {
-        if (header->classes[i].specialization) header->api.disposeTranslationUnit(header->classes[i].specialization);
-        if (header->classes[i].method_probe) header->api.disposeTranslationUnit(header->classes[i].method_probe);
+        if (header->classes[i].specialization) release_unit(&header->api, header->classes[i].specialization);
+        if (header->classes[i].method_probe) release_unit(&header->api, header->classes[i].method_probe);
         free(header->classes[i].method_requests);
         free(header->classes[i].name);
     }
@@ -345,13 +1276,11 @@ void zdev_foreign_close(uint8_t *opaque) {
     free(header->completion_items);
     for (size_t i = 0; i < header->catch_count; ++i) free(header->catch_types[i]);
     free(header->catch_types);
-    if (header->completion_unit) header->api.disposeTranslationUnit(header->completion_unit);
-    if (header->catch_validation) header->api.disposeTranslationUnit(header->catch_validation);
-    if (header->validation) header->api.disposeTranslationUnit(header->validation);
-    if (header->probe) header->api.disposeTranslationUnit(header->probe);
-    if (header->unit) header->api.disposeTranslationUnit(header->unit);
-    if (header->index) header->api.disposeIndex(header->index);
-    if (header->library) CLOSE(header->library);
+    if (header->completion_unit) release_unit(&header->api, header->completion_unit);
+    if (header->catch_validation) return_preamble_unit(&header->api, header->cache_epoch, PREAMBLE_CATCH, header->catch_validation);
+    if (header->validation) return_preamble_unit(&header->api, header->cache_epoch, PREAMBLE_VALIDATION, header->validation);
+    if (header->probe) release_unit(&header->api, header->probe);
+    if (header->unit) release_unit(&header->api, header->unit);
     free(header->path);
     free(header->constant_string);
     free(header->specialization_name);
@@ -440,9 +1369,33 @@ static int parse_header(Header *header, const uint8_t *origin, size_t origin_len
         status = LIBRARY;
         if (load_api(header)) {
             status = HEADER;
-            header->index = header->api.createIndex(0, 0);
+            size_t key_len = 0;
+            char *key = build_primary_key(header->path, args, argc, &key_len);
+            if (key) {
+                TuCacheEntry *hit = find_tu_slot(key, key_len);
+                if (hit && hit->is_primary) {
+                    if (primary_entry_valid(hit)) {
+                        hit->last_used = ++g_cache_clock;
+                        ++hit->pin_count;
+                        header->unit = hit->unit;
+                        header->cache_epoch = hit->epoch;
+                        free(key);
+                        return OK;
+                    }
+                    evict_epoch(hit->epoch);
+                }
+            }
             if (header->index && !header->api.parseTranslationUnit2(header->index, header->path,
-                args, argc, NULL, 0, 0, &header->unit)) status = OK;
+                args, argc, NULL, 0, 0, &header->unit)) {
+                if (!has_errors(&header->api, header->unit)) {
+                    if (key) {
+                        header->cache_epoch = cache_primary_tu(header, key, key_len);
+                        key = NULL;
+                    }
+                    status = OK;
+                }
+            }
+            free(key);
         }
     }
     return status;
@@ -1652,7 +2605,7 @@ uint32_t zdev_foreign_select_record(uint8_t *opaque, uint8_t *name, uintptr_t le
     size_t record = find_value_record(header, lookup.found);
     if (!record) {
         if (length >= sizeof header->record_error) {
-            if (specialization) api->disposeTranslationUnit(specialization);
+            if (specialization) release_unit(api, specialization);
             return TYPE;
         }
         char spelling[sizeof header->record_error];
@@ -1660,12 +2613,12 @@ uint32_t zdev_foreign_select_record(uint8_t *opaque, uint8_t *name, uintptr_t le
         spelling[length] = 0;
         record = add_value_record(header, lookup.found, spelling);
         if (!record) {
-            if (specialization) api->disposeTranslationUnit(specialization);
+            if (specialization) release_unit(api, specialization);
             return ALLOCATION;
         }
         header->records[record - 1].specialization = specialization;
     } else if (specialization) {
-        api->disposeTranslationUnit(specialization);
+        release_unit(api, specialization);
     }
     header->records[record - 1].selected = 1;
     header->declaration = header->records[record - 1].cursor;
@@ -1791,6 +2744,9 @@ static int cpp_value_traits(Header *header, const char *name) {
     if (path_len > 32768 || name_len > 32768 || strpbrk(header->path, "\"\r\n")) return 0;
     for (size_t i = 0; i < name_len; ++i)
         if (!word_byte(name[i]) && !strchr(":<>, +-*&", name[i])) return 0;
+    int cached = 0;
+    if (lookup_result_cache(header->cache_epoch, RESULT_VALUE_TRAITS, name, name_len, &cached))
+        return cached;
     char *path = malloc(path_len + sizeof suffix);
     size_t capacity = path_len + name_len + 256;
     char *source = malloc(capacity);
@@ -1805,11 +2761,12 @@ static int cpp_value_traits(Header *header, const char *name) {
         "#include \"%s\"\nnamespace { using zdev_value = ::%s; "
         "static_assert(__is_class(zdev_value) && __is_trivially_copyable(zdev_value) && __is_standard_layout(zdev_value)); }\n",
         header->path, name);
-    UnsavedFile unsaved = {path, source, (unsigned long)used};
-    Unit unit = NULL;
-    int valid = !api->parseTranslationUnit2(header->index, path, header->args, header->argc, &unsaved, 1, 0, &unit)
-        && !has_errors(api, unit);
-    if (unit) api->disposeTranslationUnit(unit);
+    Unit unit = parse_cached_probe_tu(header, path, source, (size_t)used, 0);
+    int valid = unit && !has_errors(api, unit);
+    if (unit) {
+        release_unit(api, unit);
+        store_result_cache(header->cache_epoch, RESULT_VALUE_TRAITS, name, name_len, valid);
+    }
     free(source);
     free(path);
     return valid;
@@ -2284,8 +3241,8 @@ static int inspect_paste_context(Header *header, const MacroProbe *probe, const 
     api->visitChildren(api->getTranslationUnitCursor(altered), find_macro_probe, &changed);
     status = expansion_status(&changed);
 done:
-    if (altered) api->disposeTranslationUnit(altered);
-    if (lookup) api->disposeTranslationUnit(lookup);
+    if (altered) release_unit(api, altered);
+    if (lookup) release_unit(api, lookup);
     free(buffer);
     free(active);
     free(pastes.items);
@@ -2378,7 +3335,7 @@ uint32_t zdev_foreign_constant(uint8_t *opaque, uint8_t *text, uintptr_t length,
     free(header->constant_string);
     header->constant_string = NULL;
     if (header->probe) {
-        api->disposeTranslationUnit(header->probe);
+        release_unit(api, header->probe);
         header->probe = NULL;
     }
     *negative = 0;
@@ -2489,22 +3446,26 @@ typedef struct {
     Cursor function;
 } SpecializationLookup;
 
-static Unit parse_cpp_source(const Header *header, UnsavedFile *file, Unit *reusable) {
+static Unit parse_cpp_source(Header *header, UnsavedFile *file, Unit *reusable, int preamble_kind) {
     enum { PRECOMPILED_PREAMBLE = 4, CREATE_PREAMBLE_ON_FIRST_PARSE = 256 };
     const Api *api = &header->api;
-    if (reusable && *reusable) {
+    if (!reusable)
+        return parse_cached_probe_tu(header, file->filename, file->contents, (size_t)file->length, 0);
+    if (!*reusable && header->cache_epoch && preamble_kind)
+        *reusable = take_preamble_unit(header->cache_epoch, preamble_kind);
+    if (*reusable) {
         if (!api->reparseTranslationUnit(*reusable, 1, file, 0)) return *reusable;
         api->disposeTranslationUnit(*reusable);
         *reusable = NULL;
     }
     Unit unit = NULL;
-    const unsigned flags = reusable ? PRECOMPILED_PREAMBLE | CREATE_PREAMBLE_ON_FIRST_PARSE : 0;
+    const unsigned flags = PRECOMPILED_PREAMBLE | CREATE_PREAMBLE_ON_FIRST_PARSE;
     if (api->parseTranslationUnit2(header->index, file->filename, header->args, header->argc, file, 1, flags, &unit)) return NULL;
-    if (reusable) *reusable = unit;
+    *reusable = unit;
     return unit;
 }
 
-static Unit parse_cpp_probe(const Header *header, const char *body, Unit *reusable) {
+static Unit parse_cpp_probe(Header *header, const char *body, Unit *reusable) {
     static const char suffix[] = ".zeo-cpp-probe.cpp";
     size_t length = strlen(header->path);
     if (strpbrk(header->path, "\"\r\n")) return NULL;
@@ -2517,7 +3478,7 @@ static Unit parse_cpp_probe(const Header *header, const char *body, Unit *reusab
         memcpy(path + length, suffix, sizeof suffix);
         int used = snprintf(source, capacity, "#include \"%s\"\n%s", header->path, body);
         UnsavedFile file = {path, source, (unsigned long)used};
-        unit = parse_cpp_source(header, &file, reusable);
+        unit = parse_cpp_source(header, &file, reusable, reusable ? PREAMBLE_VALIDATION : 0);
     }
     free(path);
     free(source);
@@ -2562,8 +3523,17 @@ uint32_t zdev_foreign_cpp_validate_owner(uint8_t *opaque, uintptr_t id, uint8_t 
     }
     const char *qualifier = length >= 2 && name[0] == ':' && name[1] == ':' ? "" : "::";
     const size_t capacity = length + 192;
+    char *owner_key = malloc(length + 4);
+    if (owner_key) {
+        snprintf(owner_key, length + 4, "%c:%.*s", default_constructor ? 'C' : 'D', (int)length, name);
+        int cached = 0;
+        if (lookup_result_cache(header->cache_epoch, RESULT_OWNER, owner_key, strlen(owner_key), &cached) && cached) {
+            free(owner_key);
+            return OK;
+        }
+    }
     char *body = malloc(capacity);
-    if (!body) return ALLOCATION;
+    if (!body) { free(owner_key); return ALLOCATION; }
     if (default_constructor)
         snprintf(body, capacity, "void zdev_probe_owner() { (void)new %s%.*s(); }\n", qualifier, (int)length, name);
     else
@@ -2572,7 +3542,12 @@ uint32_t zdev_foreign_cpp_validate_owner(uint8_t *opaque, uintptr_t id, uint8_t 
     Unit unit = parse_cpp_probe(header, body, &header->validation);
     free(body);
     int ok = unit && !has_errors(api, unit);
-    if (ok) return OK;
+    if (ok) {
+        if (owner_key) store_result_cache(header->cache_epoch, RESULT_OWNER, owner_key, strlen(owner_key), 1);
+        free(owner_key);
+        return OK;
+    }
+    free(owner_key);
     snprintf(header->record_error, sizeof header->record_error,
              "C++ class member '%.*s::%s' must be public and available%s", (int)length, name,
              default_constructor ? "new" : "~", default_constructor ? "" : " and non-throwing");
@@ -2629,7 +3604,7 @@ static Cursor parse_cpp_record_type(Header *header, const uint8_t *name, size_t 
     } else {
         cpp_probe_diagnostic(header, unit);
     }
-    api->disposeTranslationUnit(unit);
+    release_unit(api, unit);
     return api->getNullCursor();
 }
 
@@ -2701,28 +3676,28 @@ uint32_t zdev_foreign_cpp_class(uint8_t *opaque, uint8_t *name, uintptr_t length
     if (lookup.status == OK && infer_name == 2 && !api->visitChildren(lookup.found, find_instance_method, (void *)api))
         lookup.status = MISSING;
     if (lookup.status != OK) {
-        if (specialization) api->disposeTranslationUnit(specialization);
+        if (specialization) release_unit(api, specialization);
         return lookup.status;
     }
     uint8_t qualified[32768];
     if (lookup.infer_name) {
         length = qualified_name(api, lookup.found, qualified, sizeof qualified);
         if (length == SIZE_MAX) {
-            if (specialization) api->disposeTranslationUnit(specialization);
+            if (specialization) release_unit(api, specialization);
             return TYPE;
         }
         name = qualified;
     }
     char *saved = malloc(length + 1);
     if (!saved) {
-        if (specialization) api->disposeTranslationUnit(specialization);
+        if (specialization) release_unit(api, specialization);
         return ALLOCATION;
     }
     memcpy(saved, name, length);
     saved[length] = 0;
     CppClass *classes = realloc(header->classes, (header->class_count + 1) * sizeof(*classes));
     if (!classes) {
-        if (specialization) api->disposeTranslationUnit(specialization);
+        if (specialization) release_unit(api, specialization);
         free(saved);
         return ALLOCATION;
     }
@@ -2843,7 +3818,7 @@ static unsigned find_probe_member_body(Cursor cursor, Cursor parent, void *opaqu
     return BREAK;
 }
 
-static Unit probe_cpp_template_pointer(const Header *header, const CppClass *owner, const MemberLookup *member, int count, size_t capacity) {
+static Unit probe_cpp_template_pointer(Header *header, const CppClass *owner, const MemberLookup *member, int count, size_t capacity) {
     const Api *api = &header->api;
     const Lookup *lookup = &member->selection;
     capacity += 512;
@@ -2866,7 +3841,7 @@ static Unit probe_cpp_template_pointer(const Header *header, const CppClass *own
     Unit unit = parse_cpp_probe(header, body, NULL);
     free(body);
     if (unit && has_errors(api, unit)) {
-        api->disposeTranslationUnit(unit);
+        release_unit(api, unit);
         return NULL;
     }
     return unit;
@@ -2885,7 +3860,7 @@ static unsigned find_template_result(Cursor cursor, Cursor parent, void *opaque)
     return BREAK;
 }
 
-static Unit probe_cpp_explicit_member_pointer(const Header *header, const CppClass *owner, const MemberLookup *member, int count, size_t capacity) {
+static Unit probe_cpp_explicit_member_pointer(Header *header, const CppClass *owner, const MemberLookup *member, int count, size_t capacity) {
     const Api *api = &header->api;
     const Lookup *lookup = &member->selection;
     const uint8_t *open = memchr(lookup->name, '<', lookup->name_len);
@@ -2923,7 +3898,7 @@ static Unit probe_cpp_explicit_member_pointer(const Header *header, const CppCla
                          owner->name, (int)lookup->name_len, lookup->name);
                 unit = parse_cpp_probe(header, body, NULL);
                 if (unit && !has_errors(api, unit)) break;
-                if (unit) api->disposeTranslationUnit(unit);
+                if (unit) release_unit(api, unit);
                 unit = NULL;
             }
             free(body);
@@ -2954,7 +3929,7 @@ static int read_cpp_member_probe(const Header *header, MemberLookup *member, Uni
 static int select_cpp_member_probe(Header *header, MemberLookup *member, Unit unit, int exact_arity) {
     const Api *api = &header->api;
     if (has_errors(api, unit) || !read_cpp_member_probe(header, member, unit, "zdev_probe_member", exact_arity)) return 0;
-    if (header->probe) api->disposeTranslationUnit(header->probe);
+    if (header->probe) release_unit(api, header->probe);
     header->probe = unit;
     return 1;
 }
@@ -2997,7 +3972,7 @@ void zdev_foreign_cpp_prepare_template_methods(uint8_t *opaque, uintptr_t id, ui
             return;
         }
     }
-    header->api.disposeTranslationUnit(unit);
+    release_unit(&header->api, unit);
 }
 
 static int find_prepared_cpp_method(const Header *header, const CppClass *owner, MemberLookup *member) {
@@ -3090,16 +4065,16 @@ static void probe_cpp_member_template(Header *header, const CppClass *owner, Mem
     if (cpp_template_may_match_arity(header, owner, lookup, count)) {
         Unit pointer = probe_cpp_template_pointer(header, owner, member, count, capacity);
         if (pointer && !select_cpp_member_probe(header, member, pointer, 0)) {
-            api->disposeTranslationUnit(pointer);
+            release_unit(api, pointer);
             pointer = NULL;
         }
         if (!pointer) {
             pointer = probe_cpp_explicit_member_pointer(header, owner, member, count, capacity);
-            if (pointer && !select_cpp_member_probe(header, member, pointer, 0)) api->disposeTranslationUnit(pointer);
+            if (pointer && !select_cpp_member_probe(header, member, pointer, 0)) release_unit(api, pointer);
         }
     }
     if (lookup->status != OK && count != 0) call = parse_cpp_probe(header, body, NULL);
-    if (call && (lookup->status == OK || !select_cpp_member_probe(header, member, call, 0))) api->disposeTranslationUnit(call);
+    if (call && (lookup->status == OK || !select_cpp_member_probe(header, member, call, 0))) release_unit(api, call);
     free(body);
 }
 
@@ -3214,7 +4189,7 @@ static void probe_cpp_constructor(Header *header, const CppClass *owner, Lookup 
         Type function = api->getCursorType(probe.cursor);
         int arity = signature_arity(api, function, lookup);
         if (arity == count && supports_cpp_arity(api, probe.cursor, arity, api->getNumArgTypes(function))) {
-            if (header->probe) api->disposeTranslationUnit(header->probe);
+            if (header->probe) release_unit(api, header->probe);
             header->probe = unit;
             lookup->cursor = probe.cursor;
             lookup->arity = arity;
@@ -3222,7 +4197,7 @@ static void probe_cpp_constructor(Header *header, const CppClass *owner, Lookup 
             return;
         }
     }
-    api->disposeTranslationUnit(unit);
+    release_unit(api, unit);
 }
 
 uint32_t zdev_foreign_cpp_member(uint8_t *opaque, uintptr_t id, uint8_t *name, uintptr_t length,
@@ -3496,23 +4471,25 @@ static uint32_t select_cpp_specialization(Header *header, Lookup *selection) {
             header->path, (int)parameters.length, parameters.data, name)
         : snprintf(source, capacity, "#include \"%s\"\nnamespace { auto zdev_specialization = &::%s; }\n",
             header->path, name);
-    UnsavedFile unsaved = {path, source, (unsigned long)used};
-    if (header->probe) api->disposeTranslationUnit(header->probe);
+    if (header->probe) release_unit(api, header->probe);
     header->probe = NULL;
     uint32_t status = MISSING;
-    if (!api->parseTranslationUnit2(header->index, path, header->args, header->argc, &unsaved, 1, 0, &header->probe)
-        && !has_errors(api, header->probe)) {
-        SpecializationLookup lookup = {api, api->getFile(header->probe, path), api->getNullCursor()};
-        api->visitChildren(api->getTranslationUnitCursor(header->probe), find_specialized_function, &lookup);
-        Type type = api->getCursorType(lookup.function);
-        int arity = signature_arity(api, type, selection);
-        if (!cursor_missing(api, lookup.function) && arity >= 0
-            && supports_cpp_arity(api, lookup.function, arity, api->getNumArgTypes(type))) {
-            selection->cursor = lookup.function;
-            selection->arity = arity;
-            header->specialization_name = name;
-            name = NULL;
-            status = OK;
+    Unit spec_unit = parse_cached_probe_tu(header, path, source, (size_t)used, 0);
+    if (spec_unit) {
+        header->probe = spec_unit;
+        if (!has_errors(api, spec_unit)) {
+            SpecializationLookup lookup = {api, api->getFile(spec_unit, path), api->getNullCursor()};
+            api->visitChildren(api->getTranslationUnitCursor(spec_unit), find_specialized_function, &lookup);
+            Type type = api->getCursorType(lookup.function);
+            int arity = signature_arity(api, type, selection);
+            if (!cursor_missing(api, lookup.function) && arity >= 0
+                && supports_cpp_arity(api, lookup.function, arity, api->getNumArgTypes(type))) {
+                selection->cursor = lookup.function;
+                selection->arity = arity;
+                header->specialization_name = name;
+                name = NULL;
+                status = OK;
+            }
         }
     }
     free(path);
@@ -3587,23 +4564,30 @@ uint32_t zdev_foreign_validate_catch(uint8_t *opaque, uint8_t *text, uintptr_t l
             "\"exception type is already caught by an earlier mapping\");\n",
             strchr(header->catch_types[i], ':') ? "::" : "", header->catch_types[i]);
     memcpy(source + used, "}\n", 3);
-    UnsavedFile unsaved = {path, source, (unsigned long)(used + 2)};
-    Unit unit = parse_cpp_source(header, &unsaved, &header->catch_validation);
+    size_t source_len = used + 2;
     uint32_t status = RECORD_INVALID;
-    snprintf(header->record_error, sizeof header->record_error, "expected a C++ exception class");
-    if (unit) {
+    int cached = 0;
+    if (lookup_result_cache(header->cache_epoch, RESULT_CATCH, source, source_len, &cached) && cached) {
         status = OK;
-        for (unsigned i = 0; i < api->getNumDiagnostics(unit); ++i) {
-            Diagnostic diagnostic = api->getDiagnostic(unit, i);
-            if (api->getDiagnosticSeverity(diagnostic) >= ERROR_DIAGNOSTIC) {
-                String spelling = api->getDiagnosticSpelling(diagnostic);
-                const char *message = api->getCString(spelling);
-                if (message) snprintf(header->record_error, sizeof header->record_error, "%s", message);
-                api->disposeString(spelling);
-                status = RECORD_INVALID;
+    } else {
+        UnsavedFile unsaved = {path, source, (unsigned long)source_len};
+        Unit unit = parse_cpp_source(header, &unsaved, &header->catch_validation, PREAMBLE_CATCH);
+        snprintf(header->record_error, sizeof header->record_error, "expected a C++ exception class");
+        if (unit) {
+            status = OK;
+            for (unsigned i = 0; i < api->getNumDiagnostics(unit); ++i) {
+                Diagnostic diagnostic = api->getDiagnostic(unit, i);
+                if (api->getDiagnosticSeverity(diagnostic) >= ERROR_DIAGNOSTIC) {
+                    String spelling = api->getDiagnosticSpelling(diagnostic);
+                    const char *message = api->getCString(spelling);
+                    if (message) snprintf(header->record_error, sizeof header->record_error, "%s", message);
+                    api->disposeString(spelling);
+                    status = RECORD_INVALID;
+                }
+                api->disposeDiagnostic(diagnostic);
+                if (status != OK) break;
             }
-            api->disposeDiagnostic(diagnostic);
-            if (status != OK) break;
+            if (status == OK) store_result_cache(header->cache_epoch, RESULT_CATCH, source, source_len, 1);
         }
     }
     if (status == OK) {
@@ -3871,8 +4855,8 @@ uintptr_t zdev_foreign_completion(uint8_t *opaque, uint8_t *prefix, uintptr_t le
     Header *header = (Header *)opaque;
     const Api *api = &header->api;
     if (header->completion_unit) return header->completion_count;
-    if (api->parseTranslationUnit2(header->index, header->path, header->args, header->argc,
-            NULL, 0, DETAILED_PREPROCESSING, &header->completion_unit)) return 0;
+    header->completion_unit = parse_cached_probe_tu(header, header->path, NULL, 0, DETAILED_PREPROCESSING);
+    if (!header->completion_unit) return 0;
     CompletionLookup lookup = { .header = header, .file = api->getFile(header->completion_unit, header->path),
                                 .prefix = prefix, .length = length, .filter = filter };
     api->visitChildren(api->getTranslationUnitCursor(header->completion_unit), collect_completion_item, &lookup);

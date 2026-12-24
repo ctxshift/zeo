@@ -391,14 +391,14 @@ fn native_record_contents(input: &mut file.File, output: &mut file.File, hash: &
 }
 
 fn native_read_object_record(
-    heap: &HeapAllocator, cache_dir: Text, key: Text, object: Text, bytes: &mut Buffer,
+    heap: &HeapAllocator, cache_dir: Text, bucket: Text, key: Text, object: Text, bytes: &mut Buffer,
 ) -> Result<bool, NativeError> {
     var obj_path_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move obj_path_buf);
     var sha_path_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move sha_path_buf);
-    const obj_path = try native_join::<comptime 4>(&mut obj_path_buf, [cache_dir, "/objects/", key, ".obj"]);
-    const sha_path = try native_join::<comptime 4>(&mut sha_path_buf, [cache_dir, "/objects/", key, ".sha256"]);
+    const obj_path = try native_join::<comptime 4>(&mut obj_path_buf, [cache_dir, bucket, key, ".obj"]);
+    const sha_path = try native_join::<comptime 4>(&mut sha_path_buf, [cache_dir, bucket, key, ".sha256"]);
     if !native_exists(obj_path) || !native_exists(sha_path) {
         return Result.Ok(false);
     }
@@ -434,7 +434,7 @@ fn native_read_object_record(
 }
 
 fn native_write_object_record(
-    heap: &HeapAllocator, cache_dir: Text, stage_base: Text, key: Text, object: Text, bytes: &mut Buffer,
+    heap: &HeapAllocator, cache_dir: Text, bucket: Text, stage_base: Text, key: Text, object: Text, bytes: &mut Buffer,
 ) -> Result<void, NativeError> {
     const hash = try native_digest(object, bytes);
     const hash_text = try native_digest_text(&hash);
@@ -444,8 +444,8 @@ fn native_write_object_record(
     defer strings.release(move sha_path_buf);
     var tmp_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move tmp_buf);
-    const obj_path = try native_join::<comptime 4>(&mut obj_path_buf, [cache_dir, "/objects/", key, ".obj"]);
-    const obj_tmp = try native_join::<comptime 4>(&mut tmp_buf, [obj_path, ".", stage_base, ".tmp"]);
+    const obj_path = try native_join::<comptime 4>(&mut obj_path_buf, [cache_dir, bucket, key, ".obj"]);
+    const obj_tmp = try native_atomic_tmp_path(&mut tmp_buf, obj_path, stage_base);
     {
         defer { _ = file.remove_file(obj_tmp); }
         try native_copy_file(heap, object, obj_tmp);
@@ -457,8 +457,8 @@ fn native_write_object_record(
     try strings.append(&mut meta, "\n").map_err(native_alloc);
     try strings.append(&mut meta, hash_text).map_err(native_alloc);
     try strings.append(&mut meta, "\n").map_err(native_alloc);
-    const sha_path = try native_join::<comptime 4>(&mut sha_path_buf, [cache_dir, "/objects/", key, ".sha256"]);
-    const sha_tmp = try native_join::<comptime 4>(&mut tmp_buf, [sha_path, ".", stage_base, ".tmp"]);
+    const sha_path = try native_join::<comptime 4>(&mut sha_path_buf, [cache_dir, bucket, key, ".sha256"]);
+    const sha_tmp = try native_atomic_tmp_path(&mut tmp_buf, sha_path, stage_base);
     {
         defer { _ = file.remove_file(sha_tmp); }
         {
@@ -474,7 +474,7 @@ fn native_write_object_record(
     if !native_exists(obs_path) {
         var obs_tmp_buf = try strings.heap(heap, 0).map_err(native_alloc);
         defer strings.release(move obs_tmp_buf);
-        const obs_tmp = try native_join::<comptime 4>(&mut obs_tmp_buf, [obs_path, ".", stage_base, ".tmp"]);
+        const obs_tmp = try native_atomic_tmp_path(&mut obs_tmp_buf, obs_path, stage_base);
         defer { _ = file.remove_file(obs_tmp); }
         {
             var out = try file.open(obs_tmp, file.Mode.Write).map_err(native_file_error);

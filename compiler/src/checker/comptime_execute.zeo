@@ -9,6 +9,21 @@ enum EvalFlow {
     Continue,
 }
 
+fn node_in_unsafe_block(tree: &parser.Tree, node: usize) -> bool {
+    var parent = node;
+    while parent + 1 < tree.len() {
+        parent += 1;
+        const entry = tree.node(parent);
+        if entry.first > node { continue; }
+        if entry.kind == parser.Kind.Unsafe { return true; }
+        if entry.kind == parser.Kind.Function || entry.kind == parser.Kind.Closure
+            || entry.kind == parser.Kind.Static || entry.kind == parser.Kind.Constant {
+            return false;
+        }
+    }
+    return false;
+}
+
 fn execute_call(
     s: Text,
     tree: &parser.Tree,
@@ -29,6 +44,9 @@ fn execute_call(
     }
     const body = child_kind(s, tree, function, parser.Kind.Block);
     if foreign_function(s, tree, function) || body == function {
+        if c_import(s, tree, function) && !node_in_unsafe_block(tree, node) {
+            return Result.Err(at_anchor(s, tree, node, ProblemKind.CCallUnsafe));
+        }
         return Result.Err(at_anchor(s, tree, node, ProblemKind.ComptimeForeign));
     }
     const depth = (*state).evaluation_depth;

@@ -388,6 +388,7 @@ fn load_matching_build_target<'a>(
         const span = *vectors.get::<lexer.Span>(&targets, index);
         var candidate = request;
         candidate.target = try part(view.text(), span.start, span.end);
+        candidate.mode = resolver.Mode.Check;
         const capture = open_capture();
         defer close_capture(capture);
         const format = diagnostic.Format.Captured(capture);
@@ -401,7 +402,23 @@ fn load_matching_build_target<'a>(
                 if program_contains_path(&program, path) { return Result.Ok(Option.Some(move program)); }
                 resolver.release_program(move program);
             },
-            Result.Err(_) => {},
+            Result.Err(err) => {
+                if err == resolver.Error.LibraryExports {
+                    candidate.mode = request.mode;
+                    const fallback = if allow_missing {
+                        resolver.analyze_completion_overlays(candidate, format, overlays, heap)
+                    } else {
+                        resolver.analyze_overlays(candidate, format, overlays, heap)
+                    };
+                    match move fallback {
+                        Result.Ok(program) => {
+                            if program_contains_path(&program, path) { return Result.Ok(Option.Some(move program)); }
+                            resolver.release_program(move program);
+                        },
+                        Result.Err(_) => {},
+                    }
+                } else {}
+            },
         }
     }
     return Result.Ok(Option.None());
@@ -503,6 +520,26 @@ fn load_program_for_doc_mode<'a>(
     }
     if try_units {
         match resolver.analyze_package_units_overlays(tests, format, overlays, allow_missing, heap) {
+            Result.Ok(value) => {
+                if program_contains_path(&value, path) {
+                    strings.clear(&mut *project_error);
+                    return Result.Ok(Option.Some(move value));
+                } else {
+                    resolver.release_program(move value);
+                }
+            },
+            Result.Err(_) => {},
+        }
+    } else {}
+    if automatic && core.bytes.ends_with(core.text.bytes(path), b"_law.zeo") {
+        var laws = config;
+        laws.mode = resolver.Mode.Law;
+        const law_res = if allow_missing {
+            resolver.analyze_completion_overlays(laws, format, overlays, heap)
+        } else {
+            resolver.analyze_overlays(laws, format, overlays, heap)
+        };
+        match move law_res {
             Result.Ok(value) => {
                 if program_contains_path(&value, path) {
                     strings.clear(&mut *project_error);

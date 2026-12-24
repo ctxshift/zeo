@@ -74,8 +74,8 @@ fn wasi_bridge_waitables(out: &mut strings.StringBuilder, world: &resolver.WitWo
         try wasi_bridge_template(out, "  uint32_t state = ^_WAITABLE_STATE(read->code);\n", names);
         try wasi_bridge_text(out, "  zeo_wit_future_result_outcome result = { state, false, 0 };\n");
         try wasi_bridge_template(out, "  if (state == ^_WAITABLE_COMPLETED) {\n", names);
-        try wasi_bridge_text(out, "    result.f1 = read->value.is_err;\n");
-        try wasi_bridge_text(out, "    result.f2 = result.f1 ? read->value.val.err : read->value.val.ok;\n");
+        try wasi_bridge_text(out, "    result.is_err = read->value.is_err;\n");
+        try wasi_bridge_text(out, "    result.value = result.is_err ? read->value.val.err : read->value.val.ok;\n");
         try wasi_bridge_text(out, "  }\n");
         try wasi_bridge_template(out, "  @_future_result_u32_u32_drop_readable(read->handle);\n", names);
         try wasi_bridge_text(out, "  free(read);\n");
@@ -86,7 +86,7 @@ fn wasi_bridge_waitables(out: &mut strings.StringBuilder, world: &resolver.WitWo
     if world.uses(resolver.WitShape.Stream, false) || world.uses(resolver.WitShape.Stream, true) {
         try wasi_bridge_text(out, "#if defined(ZDEV_WIT_HAS_zdev_wit_stream_u8_release)\ntypedef zdev_wit_stream_u8_release_result_t zeo_wit_stream_outcome;\n");
         try wasi_bridge_text(out, "#elif defined(ZDEV_WIT_HAS_zdev_wit_stream_u8_write_release)\ntypedef zdev_wit_stream_u8_write_release_result_t zeo_wit_stream_outcome;\n");
-        try wasi_bridge_text(out, "#else\ntypedef struct { uint32_t f0; uintptr_t f1; } zeo_wit_stream_outcome;\n#endif\n");
+        try wasi_bridge_text(out, "#else\ntypedef struct { uint32_t status; uintptr_t count; } zeo_wit_stream_outcome;\n#endif\n");
         try wasi_bridge_text(out, "typedef struct { uint32_t handle; uintptr_t capacity; uint32_t code; bool ready; bool registered; } zeo_wit_stream_read;\n");
         try wasi_bridge_text(out, "static void zeo_wit_stream_complete(void *raw, uint32_t code) { zeo_wit_stream_read *read = (void *)raw; read->code = code; read->ready = true; }\n");
         try wasi_bridge_text(out, "static void zeo_wit_stream_cancel(void *raw) {\n");
@@ -117,7 +117,7 @@ fn wasi_bridge_waitables(out: &mut strings.StringBuilder, world: &resolver.WitWo
         try wasi_bridge_text(out, "  if (!read || !read->ready) abort();\n");
         try wasi_bridge_text(out, "  if (read->registered) { wasip3_waitable_join(read->handle, 0); zeo_wit_unregister_waitable(read->handle); }\n");
         try wasi_bridge_template(out, "  zeo_wit_stream_outcome result = { ^_WAITABLE_STATE(read->code), ^_WAITABLE_COUNT(read->code) };\n", names);
-        try wasi_bridge_text(out, "  if (result.f1 > read->capacity) abort();\n");
+        try wasi_bridge_text(out, "  if (result.count > read->capacity) abort();\n");
         try wasi_bridge_text(out, "  free(read);\n");
         try wasi_bridge_text(out, "  return result;\n");
         try wasi_bridge_text(out, "}\n");
@@ -161,7 +161,7 @@ fn wasi_bridge_waitables(out: &mut strings.StringBuilder, world: &resolver.WitWo
         try wasi_bridge_text(out, "  if (!write || !write->ready) abort();\n");
         try wasi_bridge_text(out, "  if (write->registered) { wasip3_waitable_join(write->handle, 0); zeo_wit_unregister_waitable(write->handle); }\n");
         try wasi_bridge_template(out, "  zeo_wit_stream_outcome result = { ^_WAITABLE_STATE(write->code), ^_WAITABLE_COUNT(write->code) };\n", names);
-        try wasi_bridge_text(out, "  if (result.f1 > write->capacity) abort();\n");
+        try wasi_bridge_text(out, "  if (result.count > write->capacity) abort();\n");
         try wasi_bridge_text(out, "  free(write);\n");
         try wasi_bridge_text(out, "  return result;\n");
         try wasi_bridge_text(out, "}\n");

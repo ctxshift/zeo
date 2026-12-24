@@ -1579,7 +1579,7 @@ fn native_write_link_meta(
     const img_sum = try native_digest(image, bytes);
     const img_sha = try native_digest_text(&img_sum);
     const img_path = try native_join::<comptime 4>(&mut path_buf, [cache, "/links/", link_key, ".img"]);
-    const img_tmp = try native_join::<comptime 4>(&mut tmp_buf, [img_path, ".", stage_base, ".tmp"]);
+    const img_tmp = try native_atomic_tmp_path(&mut tmp_buf, img_path, stage_base);
     {
         defer { _ = file.remove_file(img_tmp); }
         try native_copy_file(heap, image, img_tmp);
@@ -1592,7 +1592,7 @@ fn native_write_link_meta(
         const pdb_sum = try native_digest(stage_pdb, bytes);
         try strings.append(&mut pdb_sha_buf, try native_digest_text(&pdb_sum)).map_err(native_alloc);
         const pdb_path = try native_join::<comptime 4>(&mut path_buf, [cache, "/links/", link_key, ".pdb"]);
-        const pdb_tmp = try native_join::<comptime 4>(&mut tmp_buf, [pdb_path, ".", stage_base, ".tmp"]);
+        const pdb_tmp = try native_atomic_tmp_path(&mut tmp_buf, pdb_path, stage_base);
         defer { _ = file.remove_file(pdb_tmp); }
         try native_copy_file(heap, stage_pdb, pdb_tmp);
         try file.rename(pdb_tmp, pdb_path).map_err(native_file_error);
@@ -1600,14 +1600,14 @@ fn native_write_link_meta(
     }
     if shared && native_exists(stage_implib) {
         const imp_path = try native_join::<comptime 4>(&mut path_buf, [cache, "/links/", link_key, ".implib"]);
-        const imp_tmp = try native_join::<comptime 4>(&mut tmp_buf, [imp_path, ".", stage_base, ".tmp"]);
+        const imp_tmp = try native_atomic_tmp_path(&mut tmp_buf, imp_path, stage_base);
         defer { _ = file.remove_file(imp_tmp); }
         try native_copy_file(heap, stage_implib, imp_tmp);
         try file.rename(imp_tmp, imp_path).map_err(native_file_error);
     }
     if !archive {
         const libs_path = try native_join::<comptime 4>(&mut path_buf, [cache, "/links/", link_key, ".libs"]);
-        const libs_tmp = try native_join::<comptime 4>(&mut tmp_buf, [libs_path, ".", stage_base, ".tmp"]);
+        const libs_tmp = try native_atomic_tmp_path(&mut tmp_buf, libs_path, stage_base);
         const verbose_text = match core.text.validate(buffers.view(verbose_raw)) {
             Result.Ok(value) => value,
             Result.Err(_) => "",
@@ -2007,7 +2007,7 @@ fn native_link(
         if want_pdb && native_exists(slot_pdb_local) {
             var pdb_tmp_buf = try strings.heap(heap, 0).map_err(native_alloc);
             defer strings.release(move pdb_tmp_buf);
-            const pdb_tmp = try native_join::<comptime 4>(&mut pdb_tmp_buf, [slot_pdb_cache, ".", native_basename(stage), ".tmp"]);
+            const pdb_tmp = try native_atomic_tmp_path(&mut pdb_tmp_buf, slot_pdb_cache, native_basename(stage));
             defer { _ = file.remove_file(pdb_tmp); }
             try native_copy_file(heap, slot_pdb_local, pdb_tmp);
             try file.rename(pdb_tmp, slot_pdb_cache).map_err(native_file_error);
@@ -2065,7 +2065,7 @@ fn native_link(
                 var lp_tmp_buf = try strings.heap(heap, 0).map_err(native_alloc);
                 defer strings.release(move lp_tmp_buf);
                 const lp_dst = try native_join::<comptime 4>(&mut lp_buf, [cache, "/links/lld-", lld_pdb_key, ".pdb"]);
-                const lp_tmp = try native_join::<comptime 4>(&mut lp_tmp_buf, [lp_dst, ".", native_basename(stage), ".tmp"]);
+                const lp_tmp = try native_atomic_tmp_path(&mut lp_tmp_buf, lp_dst, native_basename(stage));
                 defer { _ = file.remove_file(lp_tmp); }
                 try native_copy_file(heap, stage_pdb, lp_tmp);
                 try file.rename(lp_tmp, lp_dst).map_err(native_file_error);
@@ -2405,9 +2405,10 @@ fn native_object(
         resolver.native_text_digest(inputs)
     } else { [0; 64] };
     const key = try native_digest_text(&key_data);
+    const bucket = if native_cpp_unit(source) { "/cpp-objects/" } else { "/objects/" };
     if build.request.cache && !build.reuse_disabled && !build.force_recompile {
         const int_start = time.now().ticks_ns;
-        match native_read_object_record(heap, build.cache.directory, key, absolute, &mut *bytes) {
+        match native_read_object_record(heap, build.cache.directory, bucket, key, absolute, &mut *bytes) {
             Result.Ok(hit) => {
                 if hit {
                     (*link_state).object_integrity_ns += time.now().ticks_ns - int_start;
@@ -2416,9 +2417,9 @@ fn native_object(
                     (*link_state).integrity_content_files += 1;
                     (*link_state).integrity_sidecar_files += 1;
                     (*link_state).reused_object_digests += 1;
-                    const obj_path_s = try native_join::<comptime 4>(&mut scratch, [build.cache.directory, "/objects/", key, ".obj"]);
+                    const obj_path_s = try native_join::<comptime 4>(&mut scratch, [build.cache.directory, bucket, key, ".obj"]);
                     (*link_state).integrity_content_bytes += native_file_size(obj_path_s);
-                    const sha_path_s = try native_join::<comptime 4>(&mut scratch, [build.cache.directory, "/objects/", key, ".sha256"]);
+                    const sha_path_s = try native_join::<comptime 4>(&mut scratch, [build.cache.directory, bucket, key, ".sha256"]);
                     (*link_state).integrity_sidecar_bytes += native_file_size(sha_path_s);
                     const obs_start = time.now().ticks_ns;
                     const obs_path_s = try native_join::<comptime 4>(&mut scratch, [build.cache.directory, "/observed/", key, ".obs"]);
@@ -2496,7 +2497,7 @@ fn native_object(
     (*link_state).native_compile_ns += time.now().ticks_ns - nc_start;
     (*link_state).has_native_compile = true;
     if build.request.cache && !build.reuse_disabled && !build.force_recompile {
-        _ = native_write_object_record(heap, build.cache.directory, native_basename(build.stage), key, absolute, bytes);
+        _ = native_write_object_record(heap, build.cache.directory, bucket, native_basename(build.stage), key, absolute, bytes);
         (*link_state).static_dependency_captures += 1;
         (*link_state).static_dependency_validations += 1;
         (*link_state).has_native_dependency_validation = true;
@@ -2696,7 +2697,7 @@ fn native_stage_slot_objects(
         const prev_sha = native_manifest_lookup_sha(old_text, slot_name);
         if !native_exists(dst) || !equals(prev_sha, obj_sha) {
             const src = try native_join::<comptime 3>(&mut src_buf, [stage, "/", stage_obj]);
-            const tmp = try native_join::<comptime 4>(&mut tmp_buf, [dst, ".", stage_base, ".tmp"]);
+            const tmp = try native_atomic_tmp_path(&mut tmp_buf, dst, stage_base);
             defer { _ = file.remove_file(tmp); }
             try native_copy_file(heap, src, tmp);
             try file.rename(tmp, dst).map_err(native_file_error);
@@ -2980,7 +2981,7 @@ fn native_source_unit(
             var tmp_buf = try strings.heap(heap, 0).map_err(native_alloc);
             defer strings.release(move tmp_buf);
             const stage_base = native_basename(build.stage);
-            const obj_tmp = try native_join::<comptime 4>(&mut tmp_buf, [cache_obj, ".", stage_base, ".tmp"]);
+            const obj_tmp = try native_atomic_tmp_path(&mut tmp_buf, cache_obj, stage_base);
             {
                 defer { _ = file.remove_file(obj_tmp); }
                 try native_copy_file(heap, absolute, obj_tmp);

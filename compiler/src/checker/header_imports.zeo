@@ -23,6 +23,7 @@ extern C fn zdev_foreign_open(
 ) -> RawPointer;
 
 extern C fn zdev_foreign_close(header: RawPointer) -> void;
+extern C fn zdev_foreign_clear_cache() -> void;
 extern C fn zdev_foreign_c_adapter_cpp(header: RawPointer) -> u32;
 
 extern C fn zdev_foreign_include_paths(
@@ -244,6 +245,10 @@ resource struct HeaderBindings {
     fields: vectors.Vec<HeaderField>,
     protected_files: vectors.Vec<resolver.FileIdentity>,
     text: strings.StringBuilder,
+}
+
+pub fn clear_foreign_header_cache() -> void {
+    unsafe { zdev_foreign_clear_cache(); }
 }
 
 resource struct ParsedHeader {
