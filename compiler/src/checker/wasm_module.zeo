@@ -10,6 +10,11 @@ struct WasmContext<'a> {
     statics: Option<&'a WasmStatics>,
     live: Slice<'a>,
     addressed: Slice<'a>,
+    modified: Slice<'a>,
+    scalar_borrows: Slice<'a>,
+    types: Slice<'a>,
+    table_entries: usize,
+    table64: bool,
     bits: u32,
     functions: usize,
     imports: usize,
@@ -102,9 +107,11 @@ fn wasm_type(state: &State, cx: WasmContext, ty: usize, span: lexer.Span) -> Res
         Shape.Integer(_, bits) if bits <= 32 => Result.Ok(WASM_I32),
         Shape.Integer(_, bits) if bits == 64 => Result.Ok(WASM_I64),
         Shape.Word(_) => Result.Ok(wasm_pointer_type(cx)),
+        Shape.MemoryOwner(owner) if owner == MemoryOwner.HeapAllocator => Result.Ok(wasm_pointer_type(cx)),
         Shape.Reference(_, _) => Result.Ok(wasm_pointer_type(cx)),
         Shape.RawPointer => Result.Ok(wasm_pointer_type(cx)),
         Shape.RawPtr(_) => Result.Ok(wasm_pointer_type(cx)),
+        Shape.Function(_, _) => Result.Ok(wasm_pointer_type(cx)),
         Shape.Lease => Result.Ok(WASM_I32),
         Shape.LeaseMut => Result.Ok(WASM_I32),
         Shape.Ordering => Result.Ok(WASM_I32),
@@ -164,6 +171,7 @@ fn emit_checked_wasm(
     state: &State,
     heap: &HeapAllocator,
     output: COutput,
+    filename: Text,
 ) -> Result<void, Problem> {
     var module = try binary.heap(heap, 0).map_err(storage);
     defer binary.release(move module);
@@ -178,43 +186,58 @@ fn emit_checked_wasm(
     try wasm_reach_functions(input, tree, state, heap, &mut reach);
     var addressed = try core.mem.allocate_heap(heap, tree.len(), 0).map_err(storage);
     defer core.mem.release(move addressed);
-    try wasm_mark_addressed(input, tree, state, &mut addressed);
+    var modified = try core.mem.allocate_heap(heap, tree.len(), 0).map_err(storage);
+    defer core.mem.release(move modified);
+    var scalar_borrows = try core.mem.allocate_heap(heap, (*state).checked.node_count(), 0).map_err(storage);
+    defer core.mem.release(move scalar_borrows);
+    try wasm_mark_scalar_borrows(input, tree, state, &mut scalar_borrows);
+    try wasm_mark_bindings(input, tree, state, &mut addressed, &mut modified, core.mem.slice(&scalar_borrows));
     var statics = try wasm_new_statics(heap);
     defer vectors.release::<WasmStatic>(move statics.entries);
     defer binary.release(move statics.data);
     try wasm_collect_statics(input, tree, state, core.mem.slice(&reach.statics), &mut statics);
+    try wasm_heap_metadata(input, tree, state, &mut statics);
+    var selected = try core.mem.allocate_heap(heap, count, 0).map_err(storage);
+    defer core.mem.release(move selected);
     var cx = WasmContext {
         input,
         statics: Option.Some(&statics),
         live: core.mem.slice(&reach.functions),
         addressed: core.mem.slice(&addressed),
+        modified: core.mem.slice(&modified),
+        scalar_borrows: core.mem.slice(&scalar_borrows),
+        types: core.mem.slice(&reach.types),
+        table_entries: 0,
+        table64: output.wasm == WasmOutput.DirectTable64Object,
         bits: (*state).target.bits,
         functions: 0,
         imports: 0,
-        object: output.wasm == WasmOutput.DirectObject,
-        atomics: output.wasm == WasmOutput.DirectObject && try wasm_module_atomics(input, tree, state),
+        object: output.wasm == WasmOutput.DirectObject || output.wasm == WasmOutput.DirectTable64Object,
+        atomics: (output.wasm == WasmOutput.DirectObject || output.wasm == WasmOutput.DirectTable64Object) && try wasm_module_atomics(input, tree, state),
         checks: output.checks,
     };
+    const original_counts = try wasm_function_counts(tree, state, cx, count);
+    cx.functions = original_counts.0;
+    cx.imports = original_counts.1;
+    try wasm_select_functions(tree, state, cx, heap, &mut selected, count);
+    cx.live = core.mem.slice(&selected);
+    const selected_counts = try wasm_function_counts(tree, state, cx, count);
+    cx.functions = selected_counts.0;
+    cx.imports = selected_counts.1;
     var exports: usize = 0;
-    for index in 0..count {
-        if cx.live[index] != 0 {
-            cx.functions += 1;
-        }
-    }
-    try wasm_uleb(&mut section, cx.functions);
+    const callbacks = wasm_callback_count(state, cx);
+    try wasm_uleb(&mut section, cx.functions + callbacks);
     for index in 0..count {
         if cx.live[index] == 0 {
             continue;
         }
         const item = try wasm_function(tree, state, cx, index);
-        if wasm_import(item) {
-            cx.imports += 1;
-        }
         if wasm_export(item) {
             exports += 1;
         }
         try wasm_signature(tree, state, cx, item, &mut section);
     }
+    try wasm_callback_types(tree, state, cx, &mut section);
     try wasm_bytes(&mut module, b"\x00asm\x01\x00\x00\x00");
     try wasm_section(&mut module, WASM_TYPES, &section);
     binary.clear(&mut section);
@@ -237,6 +260,9 @@ fn emit_checked_wasm(
         const frame = try wasm_body(tree, state, cx, heap, item, body, &mut code, &mut relocations);
         uses_stack = uses_stack || frame;
     }
+    var table = try core.mem.allocate_heap(heap, cx.functions, 0).map_err(storage);
+    defer core.mem.release(move table);
+    cx.table_entries = wasm_collect_callbacks(&relocations, core.mem.slice_mut(&mut table));
     try wasm_import_section(tree, state, cx, &mut module, &mut section, count);
     binary.clear(&mut section);
     try wasm_uleb(&mut section, cx.functions - cx.imports);
@@ -253,6 +279,12 @@ fn emit_checked_wasm(
     try wasm_section(&mut module, WASM_FUNCTIONS, &section);
     binary.clear(&mut section);
     if !cx.object {
+        if cx.table_entries != 0 || callbacks != 0 {
+            try wasm_uleb(&mut section, 1);
+            try wasm_callback_table(&mut section, cx.functions + 1, false);
+            try wasm_section(&mut module, 4, &section);
+            binary.clear(&mut section);
+        }
         try wasm_uleb(&mut section, 1);
         const has_statics = wasm_data_count(cx) != 0 || statics.bss_size != 0;
         const pages = if has_statics || uses_stack { (wasm_bss_start(cx) + statics.bss_size + 65535) / 65536 } else { 1 };
@@ -271,6 +303,8 @@ fn emit_checked_wasm(
         try wasm_export_section(tree, state, cx, &mut module, &mut section, count, exports);
         binary.clear(&mut section);
     }
+    try wasm_callback_elements(cx, &mut module, &mut section, core.mem.slice(&table));
+    binary.clear(&mut section);
     const data_count = wasm_data_count(cx);
     if cx.object && data_count != 0 {
         try wasm_uleb(&mut section, data_count);
@@ -311,7 +345,7 @@ fn emit_checked_wasm(
     var path = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move path);
     try add(&mut path, output.directory);
-    try add(&mut path, "/image.wasm");
+    try add(&mut path, filename);
     try wasm_save(&module, try strings.view(&path).map_err(package_text_storage));
     if cx.object {
         binary.clear(&mut section);
@@ -362,8 +396,9 @@ fn wasm_import_section(
     section: &mut binary.ByteBuffer,
     count: usize,
 ) -> Result<void, Problem> {
+    const has_table = cx.object && (cx.table_entries != 0 || wasm_callback_count(state, cx) != 0);
     const memory_count: usize = if cx.object {
-        2
+        if has_table { 3 } else { 2 }
     } else {
         0
     };
@@ -378,6 +413,12 @@ fn wasm_import_section(
         try wasm_byte(&mut *section, 3); // Global import.
         try wasm_byte(&mut *section, wasm_pointer_type(cx));
         try wasm_byte(&mut *section, 1);
+    }
+    if has_table {
+        try wasm_name(&mut *section, "env");
+        try wasm_name(&mut *section, "__indirect_function_table");
+        try wasm_byte(&mut *section, 1);
+        try wasm_callback_table(&mut *section, cx.table_entries, cx.table64);
     }
     var type_index: usize = 0;
     for index in 0..count {
@@ -539,7 +580,8 @@ fn wasm_relocations(
         return Result.Ok();
     }
     try wasm_name(&mut *section, "reloc.CODE");
-    try wasm_uleb(&mut *section, if wasm_data_count(cx) == 0 { 3 } else { 4 });
+    const elements: usize = if cx.table_entries == 0 { 0 } else { 1 };
+    try wasm_uleb(&mut *section, elements + if wasm_data_count(cx) == 0 { 3 } else { 4 });
     try wasm_uleb(&mut *section, count);
     for i in 0..count {
         const relocation = *vectors.get::<WasmRelocation>(relocations, i);

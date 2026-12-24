@@ -10,7 +10,7 @@ use std.file;
 pub derive(Eq) enum CLayout { Units, PublicUnits, SingleFile }
 pub derive(Eq) enum CArtifact { Executable, StaticLibrary, SharedLibrary }
 
-pub derive(Eq) enum WasmOutput { None, Command, Library, DirectModule, DirectObject, NativeImports }
+pub derive(Eq) enum WasmOutput { None, Command, Library, DirectModule, DirectObject, DirectTable64Object, CachedDirectModule, CachedDirectObject, NativeImports }
 
 pub struct COutput<'a> {
     pub directory: Text<'a>,

@@ -1,0 +1,181 @@
+use core;
+use core.buffer as binary;
+use core.vector as vectors;
+use parser;
+use lexer;
+
+const WASM_TABLE_INDEX: u8 = 1;
+const WASM_TYPE_INDEX: u8 = 6;
+const WASM_TABLE_INDEX64: u8 = 18;
+
+fn wasm_callback_count(state: &State, cx: WasmContext) -> usize {
+    var count: usize = 0;
+    for ty in 0..core.mem.len(cx.types) {
+        if cx.types[ty] != 0 {
+            match (*state).shape(ty) {
+                Shape.Function(_, _) => count += 1,
+                _ => {},
+            }
+        }
+    }
+    return count;
+}
+
+fn wasm_callback_types(
+    tree: &parser.Tree, state: &State, cx: WasmContext, section: &mut binary.ByteBuffer,
+) -> Result<void, Problem> {
+    for ty in 0..core.mem.len(cx.types) {
+        if cx.types[ty] != 0 {
+            match (*state).shape(ty) {
+                Shape.Function(parameters, result) => try wasm_callback_type(state, cx, section, parameters, result, tree.node(0).span),
+                _ => {},
+            }
+        }
+    }
+    return Result.Ok();
+}
+
+fn wasm_callback_type(
+    state: &State, cx: WasmContext, section: &mut binary.ByteBuffer,
+    parameters: usize, result: usize, span: lexer.Span,
+) -> Result<void, Problem> {
+    try wasm_byte(&mut *section, 0x60);
+    try wasm_uleb(&mut *section, type_count(state, parameters));
+    var rest = parameters;
+    while rest != END {
+        match (*state).shape(rest) {
+            Shape.Pair(ty, next) => {
+                try wasm_byte(&mut *section, try wasm_type(state, cx, ty, span));
+                rest = next;
+            },
+            _ => return Result.Err(checked_invariant()),
+        }
+    }
+    if result == VOID {
+        return wasm_byte(section, 0);
+    }
+    try wasm_byte(&mut *section, 1);
+    return wasm_byte(section, try wasm_type(state, cx, result, span));
+}
+
+fn wasm_callback_type_index(state: &State, cx: WasmContext, ty: usize) -> usize {
+    var index = cx.functions;
+    for candidate in 0..ty {
+        if cx.types[candidate] != 0 {
+            match (*state).shape(candidate) {
+                Shape.Function(_, _) => index += 1,
+                _ => {},
+            }
+        }
+    }
+    return index;
+}
+
+fn wasm_callback(
+    tree: &parser.Tree, state: &State, cx: WasmContext, code: &mut binary.ByteBuffer,
+    relocations: &mut vectors.Vec<WasmRelocation>, declaration: usize,
+) -> Result<void, Problem> {
+    const symbol = try wasm_function_index(tree, state, cx, declaration, END);
+    const width = wasm_pointer_type(cx);
+    if cx.object {
+        try wasm_byte(&mut *code, if width == WASM_I64 { WASM_I64_CONST } else { WASM_I32_CONST });
+    }
+    try vectors.push::<WasmRelocation>(relocations, WasmRelocation {
+        offset: binary.len(&*code), symbol,
+        kind: if width == WASM_I64 { WASM_TABLE_INDEX64 } else { WASM_TABLE_INDEX },
+        addend: Option.None(),
+    }).map_err(wasm_relocation_storage);
+    if cx.object {
+        return wasm_padded_unsigned(code, 0, if width == WASM_I64 { 10 } else { 5 });
+    }
+    return wasm_integer(code, width, core.num.assert_exact(u64, symbol + 1));
+}
+
+fn wasm_indirect_call(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, node: CheckedNode, callee: usize, args: CheckedSequence,
+) -> Result<void, Problem> {
+    const callable = try wasm_node(tree, state, cx, callee);
+    const width = wasm_pointer_type(cx);
+    const slot = try wasm_declare(&mut *body, Option.None(), width);
+    try wasm_expression(tree, state, cx, &mut *body, &mut *relocations, callee);
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, slot);
+    var arg = c_optional(args.first);
+    while arg != NO_NODE {
+        try wasm_expression(tree, state, cx, &mut *body, &mut *relocations, arg);
+        arg = c_next(cx.input, tree, state, arg);
+    }
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, slot);
+    if width == WASM_I64 && !cx.table64 {
+        if !cx.object {
+            try wasm_integer(&mut (*body).code, WASM_I64, 0xffff_ffff);
+            try wasm_byte(&mut (*body).code, 0x56); // i64.gt_u
+            try wasm_trap_if(&mut (*body).code);
+            try wasm_local(&mut (*body).code, WASM_GET_LOCAL, slot);
+        }
+        try wasm_byte(&mut (*body).code, 0xa7); // i32.wrap_i64
+    }
+    const ty = wasm_callback_type_index(state, cx, callable.ty);
+    try wasm_byte(&mut (*body).code, 0x11); // call_indirect
+    if cx.object {
+        try vectors.push::<WasmRelocation>(relocations, WasmRelocation {
+            offset: binary.len(&(*body).code), symbol: ty, kind: WASM_TYPE_INDEX, addend: Option.None(),
+        }).map_err(wasm_relocation_storage);
+        try wasm_padded_index(&mut (*body).code, ty);
+    } else {
+        try wasm_uleb(&mut (*body).code, ty);
+    }
+    try wasm_byte(&mut (*body).code, 0); // Table index.
+    return wasm_normalize_abi(state, &mut (*body).code, node.ty);
+}
+
+fn wasm_collect_callbacks(relocations: &vectors.Vec<WasmRelocation>, table: SliceMut) -> usize {
+    var count: usize = 0;
+    for i in 0..vectors.len::<WasmRelocation>(relocations) {
+        const item = *vectors.get::<WasmRelocation>(relocations, i);
+        if (item.kind == WASM_TABLE_INDEX || item.kind == WASM_TABLE_INDEX64) && table[item.symbol] == 0 {
+            table[item.symbol] = 1;
+            count += 1;
+        }
+    }
+    return count;
+}
+
+fn wasm_callback_table(section: &mut binary.ByteBuffer, size: usize, wide: bool) -> Result<void, Problem> {
+    try wasm_byte(&mut *section, 0x70); // funcref
+    try wasm_byte(&mut *section, if wide { 4 } else { 0 });
+    return wasm_uleb(section, size);
+}
+
+fn wasm_callback_elements(
+    cx: WasmContext, module: &mut binary.ByteBuffer, section: &mut binary.ByteBuffer, table: Slice,
+) -> Result<void, Problem> {
+    if cx.table_entries == 0 {
+        return Result.Ok();
+    }
+    if cx.object {
+        try wasm_uleb(&mut *section, 1);
+        try wasm_callback_element(&mut *section, 1, cx.table_entries, cx.table64);
+        for function in 0..cx.functions {
+            if table[function] != 0 {
+                try wasm_uleb(&mut *section, function);
+            }
+        }
+    } else {
+        try wasm_uleb(&mut *section, cx.table_entries);
+        for function in 0..cx.functions {
+            if table[function] != 0 {
+                try wasm_callback_element(&mut *section, function + 1, 1, false);
+                try wasm_uleb(&mut *section, function);
+            }
+        }
+    }
+    return wasm_section(module, 9, &*section);
+}
+
+fn wasm_callback_element(section: &mut binary.ByteBuffer, start: usize, count: usize, wide: bool) -> Result<void, Problem> {
+    try wasm_byte(&mut *section, 0); // Active element segment for table zero.
+    try wasm_integer(&mut *section, if wide { WASM_I64 } else { WASM_I32 }, core.num.assert_exact(u64, start));
+    try wasm_byte(&mut *section, WASM_END);
+    return wasm_uleb(section, count);
+}

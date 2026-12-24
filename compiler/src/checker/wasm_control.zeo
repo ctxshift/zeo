@@ -70,16 +70,23 @@ fn wasm_range(
     const width = try wasm_type(state, cx, node.ty, node.span);
     const layout = try wasm_integer_layout(state, cx, node);
     const first = try wasm_declare(&mut *body, Option.Some(binding), width);
-    const last = try wasm_declare(&mut *body, Option.None(), width);
+    const limit = try wasm_constant(tree, state, cx, &*body, upper);
     try wasm_expression(tree, state, cx, &mut *body, &mut *relocations, lower);
     try wasm_local(&mut (*body).code, WASM_SET_LOCAL, first);
-    try wasm_expression(tree, state, cx, &mut *body, &mut *relocations, upper);
-    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, last);
+    const last = match limit {
+        Option.Some(_) => NO_NODE,
+        Option.None => {
+            const slot = try wasm_declare(&mut *body, Option.None(), width);
+            try wasm_expression(tree, state, cx, &mut *body, &mut *relocations, upper);
+            try wasm_local(&mut (*body).code, WASM_SET_LOCAL, slot);
+            slot
+        },
+    };
     const inclusive = match end { RangeEnd.Inclusive => true, RangeEnd.Exclusive => false };
     const exceeds = if inclusive { CheckedOperator.Greater } else { CheckedOperator.AtLeast };
     try wasm_open(&mut *body, WASM_BLOCK);
     try wasm_open(&mut *body, WASM_LOOP);
-    try wasm_range_compare(&mut *body, node, width, layout, first, last, exceeds, 1);
+    try wasm_range_compare(&mut *body, node, width, layout, first, last, limit, exceeds, 1);
     try wasm_open(&mut *body, WASM_BLOCK);
     const depth = (*body).depth;
     try vectors.push::<WasmLoop>(&mut (*body).loops, WasmLoop {
@@ -90,7 +97,7 @@ fn wasm_range(
     try wasm_close(&mut *body);
     if inclusive {
         // The last iteration must not increment past the type's maximum.
-        try wasm_range_compare(&mut *body, node, width, layout, first, last, CheckedOperator.Equal, 1);
+        try wasm_range_compare(&mut *body, node, width, layout, first, last, limit, CheckedOperator.Equal, 1);
     }
     try wasm_local(&mut (*body).code, WASM_GET_LOCAL, first);
     try wasm_integer(&mut (*body).code, width, 1);
@@ -103,10 +110,13 @@ fn wasm_range(
 
 fn wasm_range_compare(
     body: &mut WasmBody, node: CheckedNode, width: u8, layout: WasmInteger,
-    first: usize, last: usize, op: CheckedOperator, branch: usize,
+    first: usize, last: usize, limit: Option<FoldInteger>, op: CheckedOperator, branch: usize,
 ) -> Result<void, Problem> {
     try wasm_local(&mut (*body).code, WASM_GET_LOCAL, first);
-    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, last);
+    match limit {
+        Option.Some(value) => try wasm_integer(&mut (*body).code, width, core.num.truncate(u64, integer_bits(value))),
+        Option.None => try wasm_local(&mut (*body).code, WASM_GET_LOCAL, last),
+    }
     try wasm_byte(&mut (*body).code, try wasm_integer_opcode(op, width, layout, node));
     return wasm_local(&mut (*body).code, WASM_BRANCH_IF, branch);
 }
@@ -183,7 +193,7 @@ fn wasm_cleanups(
                                 Shape.Result(_, _) => 1,
                                 _ => return Result.Err(direct_unsupported(node.span)),
                             };
-                            try wasm_local(&mut (*body).code, WASM_GET_LOCAL, 0);
+                            try wasm_local(&mut (*body).code, WASM_GET_LOCAL, (*body).return_place);
                             try wasm_read_tag(&mut (*body).code);
                             try wasm_integer(&mut (*body).code, WASM_I32, core.num.assert_exact(u64, tag));
                             try wasm_byte(&mut (*body).code, 0x46);

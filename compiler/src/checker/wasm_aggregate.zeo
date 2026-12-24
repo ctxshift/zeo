@@ -19,7 +19,11 @@ fn wasm_aggregate_type(state: &State, ty: usize) -> bool {
         Shape.AllocError => true,
         Shape.Interior(_) => true,
         Shape.Sync(kind) => match kind { SyncKind.SpinLock(_) => true, _ => false },
-        Shape.MemoryOwner(owner) => owner == MemoryOwner.FixedAllocator || owner == MemoryOwner.Buffer || owner == MemoryOwner.UninitBuffer,
+        Shape.MemoryOwner(owner) => match owner {
+            MemoryOwner.VectorStorage(_) => true,
+            MemoryOwner.OwnerStorage(_) => true,
+            _ => owner == MemoryOwner.FixedAllocator || owner == MemoryOwner.Buffer || owner == MemoryOwner.UninitBuffer,
+        },
         _ => false,
     };
 }
@@ -100,7 +104,7 @@ fn wasm_zero_memory(output: &mut binary.ByteBuffer, cx: WasmContext, count: usiz
 fn wasm_temporary_address(body: &mut WasmBody, cx: WasmContext, layout: WasmLayout) -> Result<usize, Problem> {
     const destination = try wasm_declare(&mut *body, Option.None(), wasm_pointer_type(cx));
     const place = try wasm_allocate_frame(&mut *body, cx, layout);
-    try wasm_frame_address(&mut *body);
+    try wasm_frame_address(&mut *body, cx);
     try wasm_address_offset(&mut (*body).code, cx, place.offset);
     try wasm_local(&mut (*body).code, WASM_SET_LOCAL, destination);
     return Result.Ok(destination);

@@ -1,0 +1,285 @@
+use core;
+use core.buffer as binary;
+use core.vector as vectors;
+use parser;
+
+const WASM_HEAP_HEADER: u64 = 32;
+const WASM_HEAP_EMPTY: u64 = 16;
+const WASM_HEAP_BUFFER: u64 = 0;
+
+fn wasm_heap_metadata(input: CheckInput, tree: &parser.Tree, state: &State, statics: &mut WasmStatics) -> Result<void, Problem> {
+    for i in 0..(*state).checked.node_count() {
+        const item = try c_node(input, tree, state, i);
+        const needs_heap = match item.operation {
+            CheckedOperation.Intrinsic(op, _) => op == BootstrapIntrinsic.HeapAllocate || op == BootstrapIntrinsic.HeapAllocateOrPanic || op == BootstrapIntrinsic.Resize,
+            CheckedOperation.Vector(op, _, _) => op == VectorOperation.Heap || op == VectorOperation.Grow,
+            _ => false,
+        };
+        if needs_heap {
+            const offset = wasm_align((*statics).bss_size, 8);
+            (*statics).heap_offset = Option.Some(offset);
+            (*statics).bss_size = offset + 8;
+            return Result.Ok();
+        }
+    }
+    return Result.Ok();
+}
+
+fn wasm_heap_head(
+    body: &mut WasmBody, cx: WasmContext, relocations: &mut vectors.Vec<WasmRelocation>,
+) -> Result<usize, Problem> {
+    const statics = try wasm_statics(cx);
+    const offset = c_optional((*statics).heap_offset);
+    if offset == NO_NODE {
+        return Result.Err(checked_invariant());
+    }
+    const slot = try wasm_declare(&mut *body, Option.None(), wasm_pointer_type(cx));
+    if cx.object {
+        const symbol = cx.functions + 1 + if binary.len(&(*statics).data) != 0 { 1 } else { 0 };
+        try wasm_data_address(&mut (*body).code, cx, relocations, symbol, offset);
+    } else {
+        try wasm_integer(&mut (*body).code, wasm_pointer_type(cx), core.num.assert_exact(u64, wasm_bss_start(cx) + offset));
+    }
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, slot);
+    return Result.Ok(slot);
+}
+
+fn wasm_heap_local(body: &mut WasmBody, cx: WasmContext, value: u64) -> Result<usize, Problem> {
+    const width = wasm_pointer_type(cx);
+    const slot = try wasm_declare(&mut *body, Option.None(), width);
+    try wasm_integer(&mut (*body).code, width, value);
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, slot);
+    return Result.Ok(slot);
+}
+
+fn wasm_heap_slots(code: &mut binary.ByteBuffer, left: usize, right: usize, opcode: u8) -> Result<void, Problem> {
+    try wasm_local(&mut *code, WASM_GET_LOCAL, left);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, right);
+    return wasm_byte(code, opcode);
+}
+
+// A list of private page runs keeps allocator metadata separate from memory
+// appended by a host or another allocator. A failed grow leaves the list intact.
+fn wasm_heap_acquire(
+    body: &mut WasmBody, cx: WasmContext, relocations: &mut vectors.Vec<WasmRelocation>, length: usize, empty: usize,
+) -> Result<usize, Problem> {
+    const width = wasm_pointer_type(cx);
+    const wide = width == WASM_I64;
+    const word = wasm_word_size(cx);
+    const eqz: u8 = if wide { 0x50 } else { 0x45 };
+    const ge: u8 = if wide { 0x5a } else { 0x4f };
+    const gt: u8 = if wide { 0x56 } else { 0x4b };
+    const head = try wasm_heap_head(&mut *body, cx, relocations);
+    const block = try wasm_declare(&mut *body, Option.None(), width);
+    const first = try wasm_declare(&mut *body, Option.None(), width);
+    const capacity = try wasm_declare(&mut *body, Option.None(), width);
+    const best = try wasm_heap_local(&mut *body, cx, 0);
+    const best_capacity = try wasm_heap_local(&mut *body, cx, 0xffff_ffff_ffff_ffff);
+    const data = try wasm_heap_local(&mut *body, cx, 0);
+
+    try wasm_open(&mut *body, WASM_BLOCK);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, length);
+    try wasm_byte(&mut (*body).code, eqz);
+    try wasm_open(&mut *body, WASM_IF);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, empty);
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, data);
+    try wasm_local(&mut (*body).code, WASM_BRANCH, 1);
+    try wasm_close(&mut *body);
+    const max: u64 = if wide { 0x7fff_ffff_ffff_ffff } else { 0x7fff_ffff };
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, length);
+    try wasm_integer(&mut (*body).code, width, max - WASM_HEAP_HEADER);
+    try wasm_byte(&mut (*body).code, gt);
+    try wasm_local(&mut (*body).code, WASM_BRANCH_IF, 0);
+
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, head);
+    try wasm_word_memory(&mut (*body).code, cx, 0, false);
+    try wasm_local(&mut (*body).code, WASM_TEE_LOCAL, first);
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, block);
+    try wasm_open(&mut *body, WASM_BLOCK);
+    try wasm_open(&mut *body, WASM_LOOP);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, block);
+    try wasm_byte(&mut (*body).code, eqz);
+    try wasm_local(&mut (*body).code, WASM_BRANCH_IF, 1);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, block);
+    try wasm_word_memory(&mut (*body).code, cx, 0, false);
+    try wasm_local(&mut (*body).code, WASM_TEE_LOCAL, capacity);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, length);
+    try wasm_byte(&mut (*body).code, ge);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, block);
+    try wasm_word_memory(&mut (*body).code, cx, word, false);
+    try wasm_byte(&mut (*body).code, eqz);
+    try wasm_byte(&mut (*body).code, 0x71); // i32.and
+    try wasm_heap_slots(&mut (*body).code, best_capacity, capacity, gt);
+    try wasm_byte(&mut (*body).code, 0x71);
+    try wasm_open(&mut *body, WASM_IF);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, block);
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, best);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, capacity);
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, best_capacity);
+    try wasm_close(&mut *body);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, block);
+    try wasm_word_memory(&mut (*body).code, cx, word * 2, false);
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, block);
+    try wasm_local(&mut (*body).code, WASM_BRANCH, 0);
+    try wasm_close(&mut *body);
+    try wasm_close(&mut *body);
+
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, best);
+    try wasm_integer(&mut (*body).code, width, 0);
+    try wasm_byte(&mut (*body).code, if wide { 0x52 } else { 0x47 });
+    try wasm_open(&mut *body, WASM_IF);
+    try wasm_heap_occupy(&mut *body, cx, best, data);
+    try wasm_local(&mut (*body).code, WASM_BRANCH, 1);
+    try wasm_close(&mut *body);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, length);
+    try wasm_address_offset(&mut (*body).code, cx, 32 + 65535);
+    try wasm_integer(&mut (*body).code, width, 16);
+    try wasm_byte(&mut (*body).code, if wide { 0x88 } else { 0x76 });
+    try wasm_bytes(&mut (*body).code, b"\x40\x00"); // memory.grow
+    try wasm_local(&mut (*body).code, WASM_TEE_LOCAL, block);
+    try wasm_integer(&mut (*body).code, width, 0xffff_ffff_ffff_ffff);
+    try wasm_byte(&mut (*body).code, if wide { 0x51 } else { 0x46 });
+    try wasm_local(&mut (*body).code, WASM_BRANCH_IF, 0);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, block);
+    try wasm_integer(&mut (*body).code, width, 16);
+    try wasm_byte(&mut (*body).code, if wide { 0x86 } else { 0x74 });
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, block);
+    try wasm_buffer_field(&mut (*body).code, cx, block, length, 0);
+    try wasm_buffer_field(&mut (*body).code, cx, block, first, word * 2);
+    try wasm_buffer_field(&mut (*body).code, cx, head, block, 0);
+    try wasm_heap_occupy(&mut *body, cx, block, data);
+    try wasm_close(&mut *body);
+    return Result.Ok(data);
+}
+
+fn wasm_heap_occupy(body: &mut WasmBody, cx: WasmContext, header: usize, data: usize) -> Result<void, Problem> {
+    const width = wasm_pointer_type(cx);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, header);
+    try wasm_integer(&mut (*body).code, width, 1);
+    try wasm_word_memory(&mut (*body).code, cx, wasm_word_size(cx), true);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, header);
+    try wasm_address_offset(&mut (*body).code, cx, 32);
+    return wasm_local(&mut (*body).code, WASM_SET_LOCAL, data);
+}
+
+fn wasm_heap_free(body: &mut WasmBody, cx: WasmContext, data: usize) -> Result<void, Problem> {
+    const width = wasm_pointer_type(cx);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, data);
+    try wasm_integer(&mut (*body).code, width, WASM_HEAP_EMPTY);
+    try wasm_byte(&mut (*body).code, if width == WASM_I64 { 0x56 } else { 0x4b });
+    try wasm_open(&mut *body, WASM_IF);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, data);
+    try wasm_integer(&mut (*body).code, width, WASM_HEAP_HEADER);
+    try wasm_byte(&mut (*body).code, if width == WASM_I64 { 0x7d } else { 0x6b });
+    try wasm_integer(&mut (*body).code, width, 0);
+    try wasm_word_memory(&mut (*body).code, cx, wasm_word_size(cx), true);
+    return wasm_close(body);
+}
+
+fn wasm_heap_allocate(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, node: CheckedNode, first: usize, panic: bool,
+) -> Result<void, Problem> {
+    const width = wasm_pointer_type(cx);
+    const word = wasm_word_size(cx);
+    try wasm_discard(tree, state, cx, &mut *body, &mut *relocations, first);
+    const second = c_next(cx.input, tree, state, first);
+    const length = try wasm_declare(&mut *body, Option.None(), width);
+    const fill = try wasm_declare(&mut *body, Option.None(), WASM_I32);
+    try wasm_expression(tree, state, cx, &mut *body, &mut *relocations, second);
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, length);
+    try wasm_expression(tree, state, cx, &mut *body, &mut *relocations, c_next(cx.input, tree, state, second));
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, fill);
+    const empty = try wasm_heap_local(&mut *body, cx, WASM_HEAP_EMPTY);
+    const data = try wasm_heap_acquire(&mut *body, cx, &mut *relocations, length, empty);
+    const layout = try wasm_storage_layout(cx.input, tree, state, node.ty, node.span);
+    const result = try wasm_temporary_address(&mut *body, cx, layout);
+    if !panic {
+        try wasm_local(&mut (*body).code, WASM_GET_LOCAL, result);
+        try wasm_zero_memory(&mut (*body).code, cx, layout.size);
+    }
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, data);
+    try wasm_byte(&mut (*body).code, if width == WASM_I64 { 0x50 } else { 0x45 });
+    try wasm_open(&mut *body, WASM_IF);
+    if panic {
+        try wasm_byte(&mut (*body).code, WASM_UNREACHABLE);
+    } else {
+        try wasm_store_tag(&mut (*body).code, result, 1);
+    }
+    try wasm_byte(&mut (*body).code, WASM_ELSE);
+    const offset: usize = if panic { 0 } else { (try wasm_payload_field(cx.input, tree, state, node.ty, 0, 0, node.span)).offset };
+    const owner = try wasm_heap_local(&mut *body, cx, WASM_HEAP_BUFFER);
+    try wasm_buffer_field(&mut (*body).code, cx, result, owner, offset);
+    try wasm_buffer_field(&mut (*body).code, cx, result, data, offset + word);
+    try wasm_buffer_field(&mut (*body).code, cx, result, length, offset + word * 2);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, data);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, fill);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, length);
+    try wasm_bytes(&mut (*body).code, b"\xfc\x0b\x00"); // memory.fill
+    try wasm_close(&mut *body);
+    return wasm_local(&mut (*body).code, WASM_GET_LOCAL, result);
+}
+
+fn wasm_heap_resize(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, node: CheckedNode, first: usize,
+) -> Result<void, Problem> {
+    const width = wasm_pointer_type(cx);
+    const word = wasm_word_size(cx);
+    const plus: u8 = if width == WASM_I64 { 0x7c } else { 0x6a };
+    const minus: u8 = if width == WASM_I64 { 0x7d } else { 0x6b };
+    const gt: u8 = if width == WASM_I64 { 0x56 } else { 0x4b };
+    const buffer = try wasm_declare(&mut *body, Option.None(), width);
+    const length = try wasm_declare(&mut *body, Option.None(), width);
+    const old_data = try wasm_declare(&mut *body, Option.None(), width);
+    const old_length = try wasm_declare(&mut *body, Option.None(), width);
+    const fill = try wasm_declare(&mut *body, Option.None(), WASM_I32);
+    const second = c_next(cx.input, tree, state, first);
+    try wasm_expression(tree, state, cx, &mut *body, &mut *relocations, first);
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, buffer);
+    try wasm_expression(tree, state, cx, &mut *body, &mut *relocations, second);
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, length);
+    try wasm_expression(tree, state, cx, &mut *body, &mut *relocations, c_next(cx.input, tree, state, second));
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, fill);
+    const layout = try wasm_storage_layout(cx.input, tree, state, node.ty, node.span);
+    const result = try wasm_temporary_address(&mut *body, cx, layout);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, result);
+    try wasm_zero_memory(&mut (*body).code, cx, layout.size);
+    try wasm_store_tag(&mut (*body).code, result, 1);
+    try wasm_open(&mut *body, WASM_BLOCK);
+
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, buffer);
+    try wasm_word_memory(&mut (*body).code, cx, 0, false);
+    try wasm_integer(&mut (*body).code, width, WASM_HEAP_BUFFER);
+    try wasm_byte(&mut (*body).code, if width == WASM_I64 { 0x52 } else { 0x47 });
+    try wasm_local(&mut (*body).code, WASM_BRANCH_IF, 0);
+
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, buffer);
+    try wasm_word_memory(&mut (*body).code, cx, word, false);
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, old_data);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, buffer);
+    try wasm_word_memory(&mut (*body).code, cx, word * 2, false);
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, old_length);
+    try wasm_heap_slots(&mut (*body).code, length, old_length, gt);
+    try wasm_open(&mut *body, WASM_IF);
+    const empty = try wasm_heap_local(&mut *body, cx, WASM_HEAP_EMPTY);
+    const data = try wasm_heap_acquire(&mut *body, cx, &mut *relocations, length, empty);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, data);
+    try wasm_byte(&mut (*body).code, if width == WASM_I64 { 0x50 } else { 0x45 });
+    try wasm_local(&mut (*body).code, WASM_BRANCH_IF, 1);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, data);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, old_data);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, old_length);
+    try wasm_bytes(&mut (*body).code, b"\xfc\x0a\x00\x00"); // memory.copy
+    try wasm_heap_slots(&mut (*body).code, data, old_length, plus);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, fill);
+    try wasm_heap_slots(&mut (*body).code, length, old_length, minus);
+    try wasm_bytes(&mut (*body).code, b"\xfc\x0b\x00"); // memory.fill
+    try wasm_heap_free(&mut *body, cx, old_data);
+    try wasm_buffer_field(&mut (*body).code, cx, buffer, data, word);
+    try wasm_close(&mut *body);
+    try wasm_buffer_field(&mut (*body).code, cx, buffer, length, word * 2);
+    try wasm_store_tag(&mut (*body).code, result, 0);
+    try wasm_close(&mut *body);
+    return wasm_local(&mut (*body).code, WASM_GET_LOCAL, result);
+}

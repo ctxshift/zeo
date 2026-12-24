@@ -231,6 +231,10 @@ fn check_package_closure(
         }
         declaration = next_child(s, tree, root, declaration);
     }
+    const wasm_callbacks = mode == Mode.Checked && emission_wasm_library(input);
+    if wasm_callbacks {
+        try wasm_static_callback_closure(s, tree, &*state, &mut pending);
+    }
     while vectors.len::<Row>(&pending) != 0 {
         const callable = match vectors.pop::<Row>(&mut pending) {
             Option.Some(value) => value,
@@ -304,7 +308,11 @@ fn check_package_closure(
             return Result.Ok(Option.Some(at_node(s, tree, name_node(s, tree, callable.node), ProblemKind.Unsupported)));
         }
         if mode == Mode.Checked {
+            const first = (*state).checked.node_count();
             try lower_package_instance(s, tree, callable.node, callable.ty, state);
+            if wasm_callbacks {
+                try wasm_callback_closure(input, tree, &*state, first, &mut pending);
+            }
         }
         if mode == Mode.Inventory {
             try inventory_site(input, tree, callable.node, "reachable", buffer);
@@ -363,4 +371,51 @@ fn has_instance_edge(
         }
     }
     return Result.Ok(false);
+}
+
+fn wasm_callback_closure(
+    input: CheckInput, tree: &parser.Tree, state: &State, first: usize, pending: &mut vectors.Vec<Row>,
+) -> Result<void, Problem> {
+    for index in first..(*state).checked.node_count() {
+        const node = try c_node(input, tree, state, index);
+        match node.operation {
+            CheckedOperation.Raw(raw, _) => match raw {
+                RawOperation.Callback(declaration) => try closure_push(declaration, END, &mut *pending),
+                _ => {},
+            },
+            _ => {},
+        }
+    }
+    return Result.Ok();
+}
+
+fn wasm_static_callback_closure(
+    s: Text, tree: &parser.Tree, state: &State, pending: &mut vectors.Vec<Row>,
+) -> Result<void, Problem> {
+    var i: usize = 0;
+    while i < vectors.len::<Row>(&(*state).evaluation_jobs) {
+        const job = *vectors.get::<Row>(&(*state).evaluation_jobs, i);
+        i += 1 + job.target;
+        if node_kind(s, tree, job.node) != parser.Kind.Static {
+            continue;
+        }
+        match (*state).shape(job.ty) {
+            Shape.Function(_, _) => try wasm_static_callback_dependency(s, tree, job.node - 1, &mut *pending),
+            _ => {},
+        }
+    }
+    return Result.Ok();
+}
+
+fn wasm_static_callback_dependency(
+    s: Text, tree: &parser.Tree, value: usize, pending: &mut vectors.Vec<Row>,
+) -> Result<void, Problem> {
+    const initializer = ungroup(s, tree, value);
+    if node_kind(s, tree, initializer) == parser.Kind.Name {
+        const target = top_named(s, tree, initializer, parser.Kind.Function, node_text(s, tree, initializer));
+        if target != tree.len() - 1 {
+            try closure_push(target, END, pending);
+        }
+    }
+    return Result.Ok();
 }

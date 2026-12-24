@@ -7,6 +7,9 @@ struct WasmLocal {
     binding: Option<usize>,
     value: u8,
     address: Option<WasmPlace>,
+    constant: Option<FoldInteger>,
+    alias: Option<usize>,
+    referent: Option<usize>,
 }
 
 resource struct WasmBody {
@@ -14,8 +17,12 @@ resource struct WasmBody {
     locals: vectors.Vec<WasmLocal>,
     loops: vectors.Vec<WasmLoop>,
     parameters: usize,
+    inline_stack: vectors.Vec<usize>,
+    return_depth: usize,
+    return_place: usize,
     depth: usize,
     frame: Option<usize>,
+    frame_limit: Option<usize>,
     frame_size: usize,
     result_ty: usize,
 }
@@ -26,9 +33,12 @@ fn wasm_new_body(heap: &HeapAllocator) -> Result<WasmBody, Problem> {
     const locals = try vectors.heap::<WasmLocal>(heap, 0).map_err(storage);
     errdefer vectors.release::<WasmLocal>(move locals);
     const loops = try vectors.heap::<WasmLoop>(heap, 0).map_err(storage);
+    errdefer vectors.release::<WasmLoop>(move loops);
+    const inline_stack = try vectors.heap::<usize>(heap, 0).map_err(storage);
     return Result.Ok(WasmBody {
         code: move code, locals: move locals, loops: move loops, parameters: 0, depth: 0,
-        frame: Option.None(), frame_size: 0, result_ty: VOID,
+        frame: Option.None(), frame_limit: Option.None(), frame_size: 0, result_ty: VOID,
+        inline_stack: move inline_stack, return_depth: 0, return_place: 0,
     });
 }
 
@@ -46,6 +56,8 @@ fn wasm_body(
     defer binary.release(move body.code);
     defer vectors.release::<WasmLocal>(move body.locals);
     defer vectors.release::<WasmLoop>(move body.loops);
+    defer vectors.release::<usize>(move body.inline_stack);
+    try vectors.push::<usize>(&mut body.inline_stack, item.declaration).map_err(wasm_inline_storage);
     body.result_ty = item.result;
     const by_address = wasm_aggregate_type(state, item.result);
     if by_address {
@@ -134,7 +146,7 @@ fn wasm_node(
 
 fn wasm_declare(body: &mut WasmBody, binding: Option<usize>, value: u8) -> Result<usize, Problem> {
     const slot = vectors.len::<WasmLocal>(&(*body).locals);
-    try vectors.push::<WasmLocal>(&mut (*body).locals, WasmLocal { binding, value, address: Option.None() }).map_err(wasm_local_storage);
+    try vectors.push::<WasmLocal>(&mut (*body).locals, WasmLocal { binding, value, address: Option.None(), constant: Option.None(), alias: Option.None(), referent: Option.None() }).map_err(wasm_local_storage);
     return Result.Ok(slot);
 }
 
@@ -151,7 +163,10 @@ fn wasm_binding(body: &WasmBody, id: usize) -> Result<usize, Problem> {
     while i != 0 {
         i -= 1;
         match (*vectors.get::<WasmLocal>(&(*body).locals, i)).binding {
-            Option.Some(binding) if binding == id => return Result.Ok(i),
+            Option.Some(binding) if binding == id => return Result.Ok(match (*vectors.get::<WasmLocal>(&(*body).locals, i)).alias {
+                Option.Some(slot) => slot,
+                Option.None => i,
+            }),
             _ => {
             },
         }
@@ -196,11 +211,20 @@ fn wasm_statement(
                 },
             }
             try wasm_cleanups(tree, state, cx, &mut *body, &mut *relocations, cleanup, outcome);
-            try wasm_local(&mut (*body).code, WASM_BRANCH, (*body).depth);
+            try wasm_local(&mut (*body).code, WASM_BRANCH, (*body).depth - (*body).return_depth);
             return Result.Ok(false);
         },
         CheckedOperation.Unsafe(item) => return wasm_statement(tree, state, cx, body, relocations, item, result),
         CheckedOperation.If(condition, yes, no) => {
+            const test = try wasm_node(tree, state, cx, condition);
+            match test.operation {
+                CheckedOperation.Boolean(value) if value => return wasm_statement(tree, state, cx, body, relocations, yes, result),
+                CheckedOperation.Boolean(_) => return match no {
+                    Option.Some(other) => wasm_statement(tree, state, cx, body, relocations, other, result),
+                    Option.None => Result.Ok(true),
+                },
+                _ => {},
+            }
             try wasm_expression(tree, state, cx, &mut *body, &mut *relocations, condition);
             try wasm_open(&mut *body, WASM_IF);
             const yes_continues = try wasm_statement(tree, state, cx, &mut *body, &mut *relocations, yes, result);
@@ -264,6 +288,10 @@ fn wasm_expression(
     index: usize,
 ) -> Result<void, Problem> {
     const node = try wasm_node(tree, state, cx, index);
+    match try wasm_constant_node(tree, state, cx, &*body, node) {
+        Option.Some(value) => return wasm_integer(&mut (*body).code, try wasm_type(state, cx, node.ty, node.span), core.num.truncate(u64, integer_bits(value))),
+        Option.None => {},
+    }
     match node.operation {
         CheckedOperation.Integer(value) => {
             const width = try wasm_type(state, cx, node.ty, node.span);
@@ -302,7 +330,7 @@ fn wasm_expression(
             const slot = try wasm_binding(&*body, id);
             match (*vectors.get::<WasmLocal>(&(*body).locals, slot)).address {
                 Option.Some(place) => {
-                    try wasm_frame_address(&mut *body);
+                    try wasm_frame_address(&mut *body, cx);
                     return wasm_load_at(tree, state, cx, &mut (*body).code, node.ty, node.span, place);
                 },
                 Option.None => {},
@@ -316,8 +344,20 @@ fn wasm_expression(
         },
         CheckedOperation.Transfer(value) => return wasm_expression(tree, state, cx, body, relocations, value),
         CheckedOperation.Discard(value) => return wasm_discard(tree, state, cx, body, relocations, value),
+        CheckedOperation.Discharge(_, value) => return wasm_discard(tree, state, cx, body, relocations, value),
         CheckedOperation.Assign(place, value) => return wasm_assign(tree, state, cx, body, relocations, place, value),
-        CheckedOperation.Static(_) => return wasm_load(tree, state, cx, body, relocations, index, node),
+        CheckedOperation.Static(declaration) => {
+            match (*state).shape(node.ty) {
+                Shape.Function(_, _) => {
+                    match try wasm_static_callback(tree, state, cx, declaration) {
+                        Option.Some(target) => return wasm_callback(tree, state, cx, &mut (*body).code, relocations, target),
+                        Option.None => {},
+                    }
+                },
+                _ => {},
+            }
+            return wasm_load(tree, state, cx, body, relocations, index, node);
+        },
         CheckedOperation.Dereference(_) => return wasm_load(tree, state, cx, body, relocations, index, node),
         CheckedOperation.Field(_, _) => return wasm_load(tree, state, cx, body, relocations, index, node),
         CheckedOperation.Index(_, _, _) => return wasm_load(tree, state, cx, body, relocations, index, node),
@@ -343,6 +383,7 @@ fn wasm_expression(
             const layout = try wasm_storage_layout(cx.input, tree, state, ty, node.span);
             return wasm_integer(&mut (*body).code, wasm_pointer_type(cx), core.num.assert_exact(u64, layout.align));
         },
+        CheckedOperation.Vector(operation, element, operands) => return wasm_storage_operation(tree, state, cx, body, relocations, node, operation, element, operands),
         CheckedOperation.Raw(operation, operands) => return wasm_raw(tree, state, cx, body, relocations, node, operation, operands),
         CheckedOperation.Intrinsic(operation, operands) => return wasm_intrinsic(tree, state, cx, body, relocations, node, operation, operands),
         CheckedOperation.Try(value, returns, cleanup) => return wasm_try_value(tree, state, cx, body, relocations, node, value, returns, cleanup),
@@ -358,8 +399,17 @@ fn wasm_expression(
         CheckedOperation.ConvertedFloat(mode, ty, converted) => {
             return wasm_folded_conversion(tree, state, cx, body, node, mode, ty, converted.bits, converted.failed);
         },
+        CheckedOperation.IndirectCall(callee, operands) => return wasm_indirect_call(tree, state, cx, body, relocations, node, callee, operands),
         CheckedOperation.Call(declaration, arguments, operands) => {
             const callee = try c_find_function(cx.input, tree, state, declaration, arguments);
+            match callee.body {
+                CheckedBody.Zeo(statement) => {
+                    if wasm_can_inline(tree, state, cx, &*body, callee, statement) {
+                        return wasm_inline(tree, state, cx, body, relocations, callee, statement, operands);
+                    } else {}
+                },
+                _ => {},
+            }
             const result_address = if wasm_aggregate_type(state, callee.result) {
                 const layout = try wasm_storage_layout(cx.input, tree, state, callee.result, node.span);
                 const destination = try wasm_temporary_address(&mut *body, cx, layout);
@@ -389,9 +439,9 @@ fn wasm_call(
 ) -> Result<void, Problem> {
     const function = try wasm_function_index(tree, state, cx, callee.declaration, callee.arguments);
     try wasm_byte(&mut (*body).code, WASM_CALL);
+    const offset = binary.len(&(*body).code);
+    try vectors.push::<WasmRelocation>(relocations, WasmRelocation { offset, symbol: function, kind: 0, addend: Option.None() }).map_err(wasm_relocation_storage);
     if cx.object {
-        const offset = binary.len(&(*body).code);
-        try vectors.push::<WasmRelocation>(relocations, WasmRelocation { offset, symbol: function, kind: 0, addend: Option.None() }).map_err(wasm_relocation_storage);
         try wasm_padded_index(&mut (*body).code, function);
     } else {
         try wasm_uleb(&mut (*body).code, function);
@@ -411,7 +461,7 @@ fn wasm_return_value(
     }
     const item = try wasm_node(tree, state, cx, expression);
     const layout = try wasm_storage_layout(cx.input, tree, state, (*body).result_ty, item.span);
-    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, 0); // Hidden return destination.
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, (*body).return_place);
     try wasm_expression(tree, state, cx, &mut *body, relocations, expression);
     return wasm_copy_bytes(&mut (*body).code, cx, layout.size);
 }

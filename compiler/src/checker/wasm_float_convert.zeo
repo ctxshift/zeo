@@ -1,0 +1,329 @@
+use core;
+use core.buffer as binary;
+use core.vector as vectors;
+use parser;
+
+fn wasm_classify(code: &mut binary.ByteBuffer, width: u8, predicate: FloatPredicate) -> Result<void, Problem> {
+    const wide = width == WASM_F64;
+    const integer = if wide { WASM_I64 } else { WASM_I32 };
+    const sign: u64 = if wide { 0x8000_0000_0000_0000 } else { 0x8000_0000 };
+    try wasm_byte(&mut *code, if wide { 0xbd } else { 0xbc });
+    match predicate {
+        FloatPredicate.SignBit => {
+            try wasm_integer(&mut *code, integer, if wide { 63 } else { 31 });
+            try wasm_byte(&mut *code, if wide { 0x88 } else { 0x76 });
+            return wasm_rewidth(code, integer, WASM_I32, false);
+        },
+        _ => {},
+    }
+    try wasm_integer(&mut *code, integer, sign - 1);
+    try wasm_byte(&mut *code, if wide { 0x83 } else { 0x71 });
+    try wasm_integer(&mut *code, integer, if wide { 0x7ff0_0000_0000_0000 } else { 0x7f80_0000 });
+    return wasm_byte(code, match predicate {
+        FloatPredicate.IsNan => if wide { 0x56 } else { 0x4b },
+        _ => if wide { 0x51 } else { 0x46 },
+    });
+}
+
+fn wasm_bit_operation(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, node: CheckedNode, op: BitOp, first: usize,
+) -> Result<void, Problem> {
+    const item = try wasm_node(tree, state, cx, first);
+    const layout = try wasm_integer_layout(state, cx, item);
+    const width = try wasm_type(state, cx, item.ty, item.span);
+    const bits = core.num.assert_exact(u64, layout.bits);
+    try wasm_expression(tree, state, cx, &mut *body, &mut *relocations, first);
+    try wasm_rewidth(&mut (*body).code, width, WASM_I64, false);
+    if layout.bits < 64 {
+        try wasm_integer(&mut (*body).code, WASM_I64, core.num.assert_exact(u64, bit_mask(layout.bits)));
+        try wasm_byte(&mut (*body).code, 0x83);
+    }
+    match op {
+        BitOp.LeadingZeros => try wasm_bytes(&mut (*body).code, b"\x79"),
+        BitOp.TrailingZeros => try wasm_bit_trailing(&mut *body, bits),
+        BitOp.CountOnes => try wasm_byte(&mut (*body).code, 0x7b),
+        BitOp.ByteSwap => try wasm_bit_swap(&mut *body, bits),
+        BitOp.RotateLeft => try wasm_bit_rotate(tree, state, cx, &mut *body, relocations, first, bits, true),
+        BitOp.RotateRight => try wasm_bit_rotate(tree, state, cx, &mut *body, relocations, first, bits, false),
+    }
+    if op == BitOp.LeadingZeros {
+        try wasm_integer(&mut (*body).code, WASM_I64, 64 - bits);
+        try wasm_byte(&mut (*body).code, 0x7d);
+    }
+    const result = try wasm_type(state, cx, node.ty, node.span);
+    try wasm_rewidth(&mut (*body).code, WASM_I64, result, false);
+    return wasm_normalize(&mut (*body).code, try wasm_integer_layout(state, cx, node));
+}
+
+fn wasm_bit_trailing(body: &mut WasmBody, bits: u64) -> Result<void, Problem> {
+    const input = try wasm_declare(&mut *body, Option.None(), WASM_I64);
+    try wasm_local(&mut (*body).code, WASM_TEE_LOCAL, input);
+    try wasm_byte(&mut (*body).code, 0x7a); // i64.ctz
+    try wasm_integer(&mut (*body).code, WASM_I64, bits);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, input);
+    return wasm_bytes(&mut (*body).code, b"\x50\x45\x1b");
+}
+
+fn wasm_bit_swap(body: &mut WasmBody, bits: u64) -> Result<void, Problem> {
+    const input = try wasm_declare(&mut *body, Option.None(), WASM_I64);
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, input);
+    try wasm_integer(&mut (*body).code, WASM_I64, 0);
+    for i in 0..bits / 8 {
+        try wasm_local(&mut (*body).code, WASM_GET_LOCAL, input);
+        try wasm_integer(&mut (*body).code, WASM_I64, i * 8);
+        try wasm_byte(&mut (*body).code, 0x88);
+        try wasm_integer(&mut (*body).code, WASM_I64, 255);
+        try wasm_byte(&mut (*body).code, 0x83);
+        try wasm_integer(&mut (*body).code, WASM_I64, bits - (i + 1) * 8);
+        try wasm_bytes(&mut (*body).code, b"\x86\x84"); // i64.shl, i64.or
+    }
+    return Result.Ok();
+}
+
+fn wasm_bit_rotate(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, first: usize, bits: u64, left: bool,
+) -> Result<void, Problem> {
+    const second = c_next(cx.input, tree, state, first);
+    const count = try wasm_node(tree, state, cx, second);
+    try wasm_expression(tree, state, cx, &mut *body, relocations, second);
+    try wasm_rewidth(&mut (*body).code, try wasm_type(state, cx, count.ty, count.span), WASM_I64, false);
+    if bits == 64 {
+        return wasm_byte(&mut (*body).code, if left { 0x89 } else { 0x8a });
+    }
+    const shift = try wasm_declare(&mut *body, Option.None(), WASM_I64);
+    const value = try wasm_declare(&mut *body, Option.None(), WASM_I64);
+    try wasm_integer(&mut (*body).code, WASM_I64, bits - 1);
+    try wasm_byte(&mut (*body).code, 0x83);
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, shift);
+    try wasm_local(&mut (*body).code, WASM_TEE_LOCAL, value);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, shift);
+    try wasm_byte(&mut (*body).code, if left { 0x86 } else { 0x88 });
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, value);
+    try wasm_integer(&mut (*body).code, WASM_I64, bits);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, shift);
+    try wasm_byte(&mut (*body).code, 0x7d);
+    try wasm_byte(&mut (*body).code, if left { 0x88 } else { 0x86 });
+    return wasm_byte(&mut (*body).code, 0x84);
+}
+
+fn wasm_float_conversion(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, node: CheckedNode, mode: ConversionMode, ty: usize,
+    value: usize, source: u8, destination: u8,
+) -> Result<void, Problem> {
+    const input = try wasm_node(tree, state, cx, value);
+    const failure = try wasm_declare(&mut *body, Option.None(), WASM_I32);
+    try wasm_integer(&mut (*body).code, WASM_I32, 0);
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, failure);
+    try wasm_expression(tree, state, cx, &mut *body, relocations, value);
+    if source == WASM_F32 || source == WASM_F64 {
+        if destination == WASM_F32 || destination == WASM_F64 {
+            try wasm_float_resize(&mut *body, mode, source, destination, failure);
+        } else {
+            const layout = WasmInteger { bits: folded_bits(state, ty), signed: signed_integer(state, ty) };
+            try wasm_float_to_integer(&mut *body, mode, source, destination, layout, failure);
+        }
+    } else {
+        try wasm_integer_to_float(&mut *body, mode, source, destination, try wasm_integer_layout(state, cx, input), failure);
+    }
+    if mode == ConversionMode.Assert {
+        try wasm_local(&mut (*body).code, WASM_GET_LOCAL, failure);
+        return wasm_trap_if(&mut (*body).code);
+    }
+    const slot = try wasm_declare(&mut *body, Option.None(), destination);
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, slot);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, failure);
+    return wasm_scalar_option(tree, state, cx, body, node, ty, slot);
+}
+
+fn wasm_float_to_integer(
+    body: &mut WasmBody, mode: ConversionMode, source: u8, destination: u8, layout: WasmInteger, failure: usize,
+) -> Result<void, Problem> {
+    if source == WASM_F32 {
+        try wasm_byte(&mut (*body).code, 0xbb); // f64.promote_f32
+    }
+    const original = try wasm_declare(&mut *body, Option.None(), WASM_F64);
+    const rounded = try wasm_declare(&mut *body, Option.None(), WASM_F64);
+    try wasm_local(&mut (*body).code, WASM_TEE_LOCAL, original);
+    const round: u8 = match mode {
+        ConversionMode.RoundTowardPositive => 0x9b,
+        ConversionMode.RoundTowardNegative => 0x9c,
+        ConversionMode.RoundNearestEven => 0x9e,
+        _ => 0x9d,
+    };
+    try wasm_byte(&mut (*body).code, round);
+    try wasm_local(&mut (*body).code, WASM_TEE_LOCAL, rounded);
+    const limit = core.num.assert_exact(u64, 1023 + layout.bits - if layout.signed { 1 } else { 0 }) << 52;
+    try wasm_float_bits(&mut (*body).code, WASM_F64, if layout.signed { limit | 0x8000_0000_0000_0000 } else { 0 });
+    try wasm_byte(&mut (*body).code, 0x66); // f64.ge
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, rounded);
+    try wasm_float_bits(&mut (*body).code, WASM_F64, limit);
+    try wasm_bytes(&mut (*body).code, b"\x63\x71"); // f64.lt, i32.and
+    if mode == ConversionMode.Exact || mode == ConversionMode.Assert {
+        try wasm_local(&mut (*body).code, WASM_GET_LOCAL, original);
+        try wasm_local(&mut (*body).code, WASM_GET_LOCAL, rounded);
+        try wasm_bytes(&mut (*body).code, b"\x61\x71"); // f64.eq, i32.and
+    }
+    try wasm_byte(&mut (*body).code, 0x45);
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, failure);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, rounded);
+    try wasm_byte(&mut (*body).code, 0xfc);
+    const opcode: u8 = if destination == WASM_I64 { 6 } else { 2 };
+    try wasm_byte(&mut (*body).code, opcode + if layout.signed { 0 } else { 1 });
+    return wasm_normalize(&mut (*body).code, layout);
+}
+
+fn wasm_integer_to_float(
+    body: &mut WasmBody, mode: ConversionMode, source: u8, destination: u8, layout: WasmInteger, failure: usize,
+) -> Result<void, Problem> {
+    const narrow = destination == WASM_F32;
+    const precision: u32 = if narrow { 24 } else { 53 };
+    const convert: u8 = if narrow { 0xb4 } else { 0xb9 };
+    try wasm_rewidth(&mut (*body).code, source, WASM_I64, layout.signed);
+    if mode == ConversionMode.RoundNearestEven || layout.bits <= precision {
+        return wasm_byte(&mut (*body).code, convert + if layout.signed { 0 } else { 1 });
+    }
+    const input = try wasm_declare(&mut *body, Option.None(), WASM_I64);
+    const negative = try wasm_declare(&mut *body, Option.None(), WASM_I32);
+    const magnitude = try wasm_declare(&mut *body, Option.None(), WASM_I64);
+    const leading = try wasm_declare(&mut *body, Option.None(), WASM_I64);
+    const shift = try wasm_declare(&mut *body, Option.None(), WASM_I64);
+    const truncated = try wasm_declare(&mut *body, Option.None(), WASM_I64);
+    const lost = try wasm_declare(&mut *body, Option.None(), WASM_I32);
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, input);
+    if layout.signed {
+        try wasm_local(&mut (*body).code, WASM_GET_LOCAL, input);
+        try wasm_integer(&mut (*body).code, WASM_I64, 0);
+        try wasm_byte(&mut (*body).code, 0x53);
+    } else {
+        try wasm_integer(&mut (*body).code, WASM_I32, 0);
+    }
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, negative);
+    try wasm_integer(&mut (*body).code, WASM_I64, 0);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, input);
+    try wasm_byte(&mut (*body).code, 0x7d);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, input);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, negative);
+    try wasm_byte(&mut (*body).code, 0x1b); // select absolute value
+    try wasm_local(&mut (*body).code, WASM_TEE_LOCAL, magnitude);
+    try wasm_byte(&mut (*body).code, 0x79);
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, leading);
+    const adjust = core.num.assert_exact(u64, 64 - precision);
+    try wasm_integer(&mut (*body).code, WASM_I64, adjust);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, leading);
+    try wasm_byte(&mut (*body).code, 0x7d);
+    try wasm_integer(&mut (*body).code, WASM_I64, 0);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, leading);
+    try wasm_integer(&mut (*body).code, WASM_I64, adjust);
+    try wasm_bytes(&mut (*body).code, b"\x54\x1b"); // i64.lt_u, select
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, shift);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, magnitude);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, shift);
+    try wasm_byte(&mut (*body).code, 0x88);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, shift);
+    try wasm_byte(&mut (*body).code, 0x86);
+    try wasm_local(&mut (*body).code, WASM_TEE_LOCAL, truncated);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, magnitude);
+    try wasm_byte(&mut (*body).code, 0x52);
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, lost);
+    if mode == ConversionMode.Exact || mode == ConversionMode.Assert {
+        try wasm_local(&mut (*body).code, WASM_GET_LOCAL, lost);
+        try wasm_local(&mut (*body).code, WASM_SET_LOCAL, failure);
+        try wasm_local(&mut (*body).code, WASM_GET_LOCAL, input);
+        return wasm_byte(&mut (*body).code, convert + if layout.signed { 0 } else { 1 });
+    }
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, truncated);
+    try wasm_byte(&mut (*body).code, convert + 1);
+    if narrow {
+        try wasm_bytes(&mut (*body).code, b"\xbc\xad");
+    } else {
+        try wasm_byte(&mut (*body).code, 0xbd);
+    }
+    if mode == ConversionMode.RoundTowardPositive || mode == ConversionMode.RoundTowardNegative {
+        try wasm_local(&mut (*body).code, WASM_GET_LOCAL, negative);
+        if mode == ConversionMode.RoundTowardPositive {
+            try wasm_byte(&mut (*body).code, 0x45);
+        }
+        try wasm_local(&mut (*body).code, WASM_GET_LOCAL, lost);
+        try wasm_bytes(&mut (*body).code, b"\x71\xad\x7c"); // Add an ulp when rounding away from zero.
+    }
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, negative);
+    try wasm_byte(&mut (*body).code, 0xad);
+    try wasm_integer(&mut (*body).code, WASM_I64, if narrow { 31 } else { 63 });
+    try wasm_bytes(&mut (*body).code, b"\x86\x84");
+    return if narrow { wasm_bytes(&mut (*body).code, b"\xa7\xbe") } else { wasm_byte(&mut (*body).code, 0xbf) };
+}
+
+fn wasm_float_resize(
+    body: &mut WasmBody, mode: ConversionMode, source: u8, destination: u8, failure: usize,
+) -> Result<void, Problem> {
+    const exact = mode == ConversionMode.Exact || mode == ConversionMode.Assert;
+    if source == WASM_F32 {
+        try wasm_byte(&mut (*body).code, 0xbb);
+    }
+    const original = try wasm_declare(&mut *body, Option.None(), WASM_F64);
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, original);
+    if exact {
+        try wasm_local(&mut (*body).code, WASM_GET_LOCAL, original);
+        try wasm_local(&mut (*body).code, WASM_GET_LOCAL, original);
+        try wasm_byte(&mut (*body).code, 0x62); // NaN fails exact conversion.
+        try wasm_local(&mut (*body).code, WASM_SET_LOCAL, failure);
+    }
+    if destination == WASM_F64 || source == WASM_F32 {
+        try wasm_local(&mut (*body).code, WASM_GET_LOCAL, original);
+        if destination == WASM_F32 {
+            return wasm_byte(&mut (*body).code, 0xb6);
+        }
+        return Result.Ok();
+    }
+
+    const magnitude = try wasm_declare(&mut *body, Option.None(), WASM_F64);
+    const rounded = try wasm_declare(&mut *body, Option.None(), WASM_F32);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, original);
+    try wasm_bytes(&mut (*body).code, b"\x99"); // f64.abs
+    try wasm_local(&mut (*body).code, WASM_TEE_LOCAL, magnitude);
+    try wasm_byte(&mut (*body).code, 0xb6);
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, rounded);
+    if exact {
+        try wasm_local(&mut (*body).code, WASM_GET_LOCAL, rounded);
+        try wasm_byte(&mut (*body).code, 0xbb);
+        try wasm_local(&mut (*body).code, WASM_GET_LOCAL, magnitude);
+        try wasm_byte(&mut (*body).code, 0x62);
+        try wasm_local(&mut (*body).code, WASM_SET_LOCAL, failure);
+    }
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, rounded);
+    try wasm_byte(&mut (*body).code, 0xbc);
+    if !exact && mode != ConversionMode.RoundNearestEven {
+        try wasm_local(&mut (*body).code, WASM_GET_LOCAL, original);
+        try wasm_classify(&mut (*body).code, WASM_F64, FloatPredicate.SignBit);
+        if mode == ConversionMode.RoundTowardPositive {
+            try wasm_byte(&mut (*body).code, 0x45);
+        }
+        if mode == ConversionMode.RoundTowardZero {
+            try wasm_byte(&mut (*body).code, WASM_DROP);
+            try wasm_integer(&mut (*body).code, WASM_I32, 0);
+        }
+        try wasm_byte(&mut (*body).code, WASM_IF);
+        try wasm_byte(&mut (*body).code, WASM_I32);
+        try wasm_demote_delta(&mut (*body).code, rounded, magnitude, 0x63);
+        try wasm_byte(&mut (*body).code, WASM_ELSE);
+        try wasm_integer(&mut (*body).code, WASM_I32, 0);
+        try wasm_demote_delta(&mut (*body).code, rounded, magnitude, 0x64);
+        try wasm_byte(&mut (*body).code, 0x6b);
+        try wasm_byte(&mut (*body).code, WASM_END);
+        try wasm_byte(&mut (*body).code, 0x6a);
+    }
+    try wasm_byte(&mut (*body).code, 0xbe);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, original);
+    try wasm_byte(&mut (*body).code, 0xb6);
+    return wasm_byte(&mut (*body).code, 0x98); // f32.copysign
+}
+
+fn wasm_demote_delta(code: &mut binary.ByteBuffer, rounded: usize, magnitude: usize, compare: u8) -> Result<void, Problem> {
+    try wasm_local(&mut *code, WASM_GET_LOCAL, rounded);
+    try wasm_byte(&mut *code, 0xbb);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, magnitude);
+    return wasm_byte(code, compare);
+}

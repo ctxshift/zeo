@@ -6,11 +6,17 @@ use parser;
 const WASM_GLOBAL_GET: u8 = 0x23;
 const WASM_GLOBAL_SET: u8 = 0x24;
 
-fn wasm_mark_addressed(input: CheckInput, tree: &parser.Tree, state: &State, addressed: &mut Buffer) -> Result<void, Problem> {
+fn wasm_mark_bindings(input: CheckInput, tree: &parser.Tree, state: &State, addressed: &mut Buffer, modified: &mut Buffer, scalar_borrows: Slice) -> Result<void, Problem> {
     for index in 0..(*state).checked.node_count() {
         const node = try c_node(input, tree, state, index);
         match node.operation {
+            CheckedOperation.Assign(place, _) => try wasm_mark_modified(input, tree, state, modified, place),
+            CheckedOperation.CompoundAssign(_, place, _) => try wasm_mark_modified(input, tree, state, modified, place),
             CheckedOperation.Borrow(value) => {
+                if scalar_borrows[index] != 0 {
+                    try wasm_mark_modified(input, tree, state, &mut *modified, value);
+                    continue;
+                } else {}
                 const target = try c_node(input, tree, state, value);
                 match (*state).shape(target.ty) {
                     Shape.Sync(kind) if wasm_spin_guard(kind) => continue,
@@ -27,6 +33,19 @@ fn wasm_mark_addressed(input: CheckInput, tree: &parser.Tree, state: &State, add
     return Result.Ok();
 }
 
+fn wasm_mark_modified(input: CheckInput, tree: &parser.Tree, state: &State, modified: &mut Buffer, place: usize) -> Result<void, Problem> {
+    const target = try c_node(input, tree, state, place);
+    match target.operation {
+        CheckedOperation.Local(id) if id < tree.len() => core.mem.slice_mut(&mut *modified)[id] = 1,
+        _ => {},
+    }
+    return Result.Ok();
+}
+
+fn wasm_immutable_binding(cx: WasmContext, binding: usize) -> bool {
+    return binding < core.mem.len(cx.modified) && cx.modified[binding] == 0 && !wasm_local_address_taken(cx, binding);
+}
+
 fn wasm_local_address_taken(cx: WasmContext, binding: usize) -> bool {
     return binding < core.mem.len(cx.addressed) && cx.addressed[binding] != 0;
 }
@@ -35,6 +54,10 @@ fn wasm_allocate_frame(body: &mut WasmBody, cx: WasmContext, layout: WasmLayout)
     if c_optional((*body).frame) == NO_NODE {
         const slot = try wasm_declare(&mut *body, Option.None(), wasm_pointer_type(cx));
         (*body).frame = Option.Some(slot);
+        if !cx.object {
+            const size_slot = try wasm_declare(&mut *body, Option.None(), wasm_pointer_type(cx));
+            (*body).frame_limit = Option.Some(size_slot);
+        }
     }
     const offset = wasm_align((*body).frame_size, layout.align);
     (*body).frame_size = offset + layout.size;
@@ -52,7 +75,7 @@ fn wasm_initialize_local(
         (*vectors.get_mut::<WasmLocal>(&mut (*body).locals, slot)).address = Option.Some(place);
         match value {
             Option.Some(initializer) => {
-                try wasm_frame_address(&mut *body);
+                try wasm_frame_address(&mut *body, cx);
                 if wasm_aggregate_type(state, node.ty) {
                     try wasm_address_offset(&mut (*body).code, cx, place.offset);
                     try wasm_expression(tree, state, cx, &mut *body, relocations, initializer);
@@ -66,6 +89,10 @@ fn wasm_initialize_local(
     }
     match value {
         Option.Some(initializer) => {
+            if wasm_immutable_binding(cx, binding) {
+                const known = try wasm_constant(tree, state, cx, &*body, initializer);
+                (*vectors.get_mut::<WasmLocal>(&mut (*body).locals, slot)).constant = known;
+            } else {}
             try wasm_expression(tree, state, cx, &mut *body, relocations, initializer);
             return wasm_local(&mut (*body).code, WASM_SET_LOCAL, slot);
         },
@@ -80,15 +107,32 @@ fn wasm_spill_parameter(tree: &parser.Tree, state: &State, cx: WasmContext, body
     const layout = try wasm_storage_layout(cx.input, tree, state, node.ty, node.span);
     const place = try wasm_allocate_frame(&mut *body, cx, layout);
     (*vectors.get_mut::<WasmLocal>(&mut (*body).locals, slot)).address = Option.Some(place);
-    try wasm_frame_address(&mut *body);
+    try wasm_frame_address(&mut *body, cx);
     try wasm_local(&mut (*body).code, WASM_GET_LOCAL, slot);
     return wasm_memory_access(tree, state, cx, &mut (*body).code, node.ty, node.span, place, true);
 }
 
-fn wasm_frame_address(body: &mut WasmBody) -> Result<void, Problem> {
+fn wasm_frame_address(body: &mut WasmBody, cx: WasmContext) -> Result<void, Problem> {
     const frame = c_optional((*body).frame);
     if frame == NO_NODE {
         return Result.Err(checked_invariant());
+    }
+    if !cx.object {
+        const width = wasm_pointer_type(cx);
+        const size = c_optional((*body).frame_limit);
+        try wasm_local(&mut (*body).code, WASM_GET_LOCAL, frame);
+        try wasm_byte(&mut (*body).code, if width == WASM_I64 { 0x50 } else { 0x45 });
+        try wasm_open(&mut *body, WASM_IF);
+        try wasm_local(&mut (*body).code, WASM_GLOBAL_GET, 0);
+        try wasm_local(&mut (*body).code, WASM_GET_LOCAL, size);
+        try wasm_byte(&mut (*body).code, if width == WASM_I64 { 0x58 } else { 0x4d }); // sp <= size
+        try wasm_trap_if(&mut (*body).code);
+        try wasm_local(&mut (*body).code, WASM_GLOBAL_GET, 0);
+        try wasm_local(&mut (*body).code, WASM_GET_LOCAL, size);
+        try wasm_byte(&mut (*body).code, if width == WASM_I64 { 0x7d } else { 0x6b });
+        try wasm_local(&mut (*body).code, WASM_TEE_LOCAL, frame);
+        try wasm_local(&mut (*body).code, WASM_GLOBAL_SET, 0);
+        try wasm_close(&mut *body);
     }
     return wasm_local(&mut (*body).code, WASM_GET_LOCAL, frame);
 }
@@ -116,6 +160,10 @@ fn wasm_frame_open(
     }
     const width = wasm_pointer_type(cx);
     const size = core.num.assert_exact(u64, wasm_align((*body).frame_size, 16));
+    if !cx.object {
+        try wasm_integer(&mut *code, width, size);
+        return wasm_local(code, WASM_SET_LOCAL, c_optional((*body).frame_limit));
+    }
     try wasm_stack_global(&mut *code, cx, &mut *relocations, WASM_GLOBAL_GET);
     try wasm_integer(&mut *code, width, size);
     try wasm_byte(&mut *code, if width == WASM_I64 { 0x7d } else { 0x6b });
@@ -129,8 +177,19 @@ fn wasm_frame_close(body: &mut WasmBody, cx: WasmContext, relocations: &mut vect
         return Result.Ok();
     }
     const width = wasm_pointer_type(cx);
-    try wasm_frame_address(&mut *body);
+    const frame = c_optional((*body).frame);
+    if !cx.object {
+        try wasm_local(&mut (*body).code, WASM_GET_LOCAL, frame);
+        try wasm_integer(&mut (*body).code, width, 0);
+        try wasm_byte(&mut (*body).code, if width == WASM_I64 { 0x52 } else { 0x47 });
+        try wasm_open(&mut *body, WASM_IF);
+    }
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, frame);
     try wasm_integer(&mut (*body).code, width, core.num.assert_exact(u64, wasm_align((*body).frame_size, 16)));
     try wasm_byte(&mut (*body).code, if width == WASM_I64 { 0x7c } else { 0x6a });
-    return wasm_stack_global(&mut (*body).code, cx, relocations, WASM_GLOBAL_SET);
+    try wasm_stack_global(&mut (*body).code, cx, relocations, WASM_GLOBAL_SET);
+    if !cx.object {
+        try wasm_close(&mut *body);
+    }
+    return Result.Ok();
 }

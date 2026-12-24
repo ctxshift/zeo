@@ -1099,7 +1099,12 @@ fn c_map_error(
         try w.ids("zv@.payload.v1.f0 = ", result, 0, 0, 0);
     }
     try c_symbol(w, input, tree, state, callee);
-    try w.ids("(zv@.payload.v1.f0);\n", value, 0, 0, 0);
+    const operand_type = (try c_node(input, tree, state, operand)).ty;
+    match (*state).shape(operand_type) {
+        Shape.Result(_, error) if error == VOID => try w.put("();\n"),
+        Shape.Result(_, _) => try w.ids("(zv@.payload.v1.f0);\n", value, 0, 0, 0),
+        _ => return Result.Err(checked_invariant()),
+    }
     try c_restore_float(w, callee);
     try w.put("} else {\n");
     match (*state).shape(ty) {

@@ -11,6 +11,10 @@ fn wasm_match(
     const temporary = try wasm_declare(&mut *body, Option.None(), width);
     try wasm_expression(tree, state, cx, &mut *body, &mut *relocations, subject);
     try wasm_local(&mut (*body).code, WASM_SET_LOCAL, temporary);
+    match try wasm_dense_pattern(tree, state, cx, value, arms) {
+        Option.Some(dense) => return wasm_dense_match(tree, state, cx, body, relocations, temporary, value.ty, arms, result, dense),
+        Option.None => {},
+    }
     try wasm_open(&mut *body, WASM_BLOCK);
     const exit = (*body).depth;
     var index = c_optional(arms.first);
@@ -99,7 +103,7 @@ fn wasm_match_bindings(
                     const layout = try wasm_storage_layout(cx.input, tree, state, node.ty, node.span);
                     const target = try wasm_allocate_frame(&mut *body, cx, layout);
                     (*vectors.get_mut::<WasmLocal>(&mut (*body).locals, slot)).address = Option.Some(target);
-                    try wasm_frame_address(&mut *body);
+                    try wasm_frame_address(&mut *body, cx);
                     try wasm_address_offset(&mut (*body).code, cx, target.offset);
                     try wasm_local(&mut (*body).code, WASM_GET_LOCAL, subject);
                     try wasm_address_offset(&mut (*body).code, cx, place.offset);
@@ -115,4 +119,131 @@ fn wasm_match_bindings(
         index = c_next(cx.input, tree, state, index);
     }
     return Result.Ok();
+}
+
+const WASM_MAX_MATCH_CASES: usize = 64;
+
+struct WasmDensePattern {
+    cases: [usize; WASM_MAX_MATCH_CASES],
+    count: usize,
+    lowest: usize,
+    highest: usize,
+    tags: bool,
+}
+
+fn wasm_dense_pattern(
+    tree: &parser.Tree, state: &State, cx: WasmContext, subject: CheckedNode, arms: CheckedSequence,
+) -> Result<Option<WasmDensePattern>, Problem> {
+    const tags = wasm_aggregate_type(state, subject.ty);
+    if !tags && try wasm_type(state, cx, subject.ty, subject.span) != WASM_I32 {
+        return Result.Ok(Option.None());
+    }
+    var values: [usize; WASM_MAX_MATCH_CASES] = [0; WASM_MAX_MATCH_CASES];
+    var count: usize = 0;
+    var low: usize = 0xffff_ffff;
+    var high: usize = 0;
+    var index = c_optional(arms.first);
+    while index != NO_NODE {
+        const arm = try wasm_node(tree, state, cx, index);
+        const pattern = match arm.operation {
+            CheckedOperation.Arm(value, guard, _) if c_optional(guard) == NO_NODE => value,
+            _ => return Result.Ok(Option.None()),
+        };
+        const key = match pattern.selector {
+            MatchSelector.Tag(value) if tags => value,
+            MatchSelector.Integer(value) if !tags && !value.negative => core.num.assert_exact(usize, value.magnitude),
+            MatchSelector.Any => break,
+            _ => return Result.Ok(Option.None()),
+        };
+        if count == WASM_MAX_MATCH_CASES {
+            return Result.Ok(Option.None());
+        }
+        for i in 0..count {
+            if values[i] == key {
+                return Result.Ok(Option.None());
+            }
+        }
+        values[count] = key;
+        count += 1;
+        low = wasm_min(low, key);
+        high = wasm_max(high, key);
+        index = c_next(cx.input, tree, state, index);
+    }
+    if count < 3 || high - low >= count * 2 {
+        return Result.Ok(Option.None());
+    }
+    return Result.Ok(Option.Some(WasmDensePattern { cases: values, count, lowest: low, highest: high, tags }));
+}
+
+fn wasm_dense_match(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, subject: usize, ty: usize, arms: CheckedSequence,
+    result: Option<usize>, dense: WasmDensePattern,
+) -> Result<bool, Problem> {
+    try wasm_open(&mut *body, WASM_BLOCK);
+    const exit = (*body).depth;
+    for _ in 0..dense.count + 1 {
+        try wasm_open(&mut *body, WASM_BLOCK);
+    }
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, subject);
+    if dense.tags {
+        try wasm_read_tag(&mut (*body).code);
+    }
+    if dense.lowest != 0 {
+        try wasm_integer(&mut (*body).code, WASM_I32, core.num.assert_exact(u64, dense.lowest));
+        try wasm_byte(&mut (*body).code, 0x6b); // i32.sub
+    }
+    try wasm_byte(&mut (*body).code, 0x0e); // br_table
+    try wasm_uleb(&mut (*body).code, dense.highest - dense.lowest + 1);
+    for key in dense.lowest..=dense.highest {
+        var target = dense.count;
+        for i in 0..dense.count {
+            if dense.cases[i] == key {
+                target = i;
+                break;
+            }
+        }
+        try wasm_uleb(&mut (*body).code, target);
+    }
+    try wasm_uleb(&mut (*body).code, dense.count);
+
+    var index = c_optional(arms.first);
+    var continues = false;
+    for i in 0..dense.count {
+        try wasm_close(&mut *body);
+        if try wasm_dense_arm(tree, state, cx, &mut *body, &mut *relocations, index, subject, ty, dense.cases[i], dense.tags, result) {
+            continues = true;
+            try wasm_local(&mut (*body).code, WASM_BRANCH, (*body).depth - exit);
+        }
+        index = c_next(cx.input, tree, state, index);
+    }
+    try wasm_close(&mut *body);
+    if index != NO_NODE {
+        const fallback = try wasm_dense_arm(tree, state, cx, &mut *body, relocations, index, subject, ty, 0, false, result);
+        continues = continues || fallback;
+    } else {
+        try wasm_byte(&mut (*body).code, WASM_UNREACHABLE);
+    }
+    try wasm_close(&mut *body);
+    if !continues {
+        try wasm_byte(&mut (*body).code, WASM_UNREACHABLE);
+    }
+    return Result.Ok(continues);
+}
+
+fn wasm_dense_arm(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, index: usize, subject: usize, ty: usize,
+    tag: usize, tags: bool, result: Option<usize>,
+) -> Result<bool, Problem> {
+    const arm = try wasm_node(tree, state, cx, index);
+    match arm.operation {
+        CheckedOperation.Arm(pattern, _, action) => {
+            if tags {
+                try wasm_match_bindings(tree, state, cx, &mut *body, subject, ty, tag, pattern.bindings);
+            } else {}
+            return wasm_statement(tree, state, cx, body, relocations, action, result);
+        },
+        _ => return Result.Err(checked_invariant()),
+    }
 }

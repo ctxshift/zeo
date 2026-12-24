@@ -33,6 +33,12 @@ fn wasm_numeric(
             };
             return wasm_binary_mode(tree, state, cx, body, relocations, node, op, first, c_next(cx.input, tree, state, first), false, true);
         },
+        RuntimeNumeric.Classify(predicate) => {
+            try wasm_expression(tree, state, cx, &mut *body, relocations, first);
+            return wasm_classify(&mut (*body).code, width, predicate);
+        },
+        RuntimeNumeric.BitOp(op) => return wasm_bit_operation(tree, state, cx, body, relocations, node, op, first),
+        RuntimeNumeric.Fma => return wasm_fma(tree, state, cx, body, relocations, first, width),
         RuntimeNumeric.ToBits => {
             try wasm_expression(tree, state, cx, &mut *body, relocations, first);
             return wasm_byte(&mut (*body).code, if width == WASM_F32 { 0xbc } else { 0xbd });
@@ -115,10 +121,10 @@ fn wasm_convert(
     const input = try wasm_node(tree, state, cx, value);
     const source = try wasm_type(state, cx, input.ty, input.span);
     const destination = try wasm_type(state, cx, ty, node.span);
-    const from_layout = try wasm_integer_layout(state, cx, input);
-    if mode == ConversionMode.RoundNearestEven && (destination == WASM_F32 || destination == WASM_F64) {
-        return wasm_round_integer(tree, state, cx, body, relocations, node, value, source, destination, from_layout.signed);
+    if source == WASM_F32 || source == WASM_F64 || destination == WASM_F32 || destination == WASM_F64 {
+        return wasm_float_conversion(tree, state, cx, body, relocations, node, mode, ty, value, source, destination);
     }
+    const from_layout = try wasm_integer_layout(state, cx, input);
     var converted = node;
     converted.ty = ty;
     const to_layout = try wasm_integer_layout(state, cx, converted);

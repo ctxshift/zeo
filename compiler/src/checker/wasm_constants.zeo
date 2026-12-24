@@ -1,0 +1,129 @@
+use core;
+use core.buffer as binary;
+use core.vector as vectors;
+use parser;
+
+fn wasm_constant(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &WasmBody, index: usize,
+) -> Result<Option<FoldInteger>, Problem> {
+    return wasm_constant_node(tree, state, cx, body, try wasm_node(tree, state, cx, index));
+}
+
+fn wasm_constant_node(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &WasmBody, node: CheckedNode,
+) -> Result<Option<FoldInteger>, Problem> {
+    const bits = folded_bits(state, node.ty);
+    if bits == 0 || bits > 64 {
+        return Result.Ok(Option.None());
+    }
+    match node.operation {
+        CheckedOperation.Integer(value) => return Result.Ok(Option.Some(value)),
+        CheckedOperation.Local(id) if wasm_immutable_binding(cx, id) => {
+            const slot = try wasm_binding(body, id);
+            return Result.Ok((*vectors.get::<WasmLocal>(&(*body).locals, slot)).constant);
+        },
+        CheckedOperation.Unary(op, operand) => {
+            const value = match try wasm_constant(tree, state, cx, body, operand) {
+                Option.Some(item) => item,
+                Option.None => return Result.Ok(Option.None()),
+            };
+            return Result.Ok(match op {
+                CheckedOperator.Complement => Option.Some(from_bits(state, node.ty, ~integer_bits(value))),
+                CheckedOperator.Negate => wasm_fitted_constant(state, node.ty, folded_integer(value.magnitude, !value.negative)),
+                _ => Option.None(),
+            });
+        },
+        CheckedOperation.Binary(op, left, right) => {
+            const operation = match wasm_fold_operator(op) {
+                Option.Some(value) => value,
+                Option.None => return Result.Ok(Option.None()),
+            };
+            const a = match try wasm_constant(tree, state, cx, body, left) {
+                Option.Some(value) => value,
+                Option.None => return Result.Ok(Option.None()),
+            };
+            const b = match try wasm_constant(tree, state, cx, body, right) {
+                Option.Some(value) => value,
+                Option.None => return Result.Ok(Option.None()),
+            };
+            return Result.Ok(match fold_arithmetic(state, node.ty, operation, a, b) {
+                Result.Ok(value) => Option.Some(value),
+                Result.Err(_) => Option.None(),
+            });
+        },
+        CheckedOperation.ConvertedInteger(mode, _, converted) if !converted.failed && mode != ConversionMode.Exact =>
+            return Result.Ok(Option.Some(converted.value)),
+        _ => return Result.Ok(Option.None()),
+    }
+}
+
+fn wasm_fitted_constant(state: &State, ty: usize, value: FoldInteger) -> Option<FoldInteger> {
+    return if integer_fits(state, ty, value) { Option.Some(value) } else { Option.None() };
+}
+
+fn wasm_fold_operator(op: CheckedOperator) -> Option<IntegerOp> {
+    return match op {
+        CheckedOperator.Add => Option.Some(IntegerOp.Add),
+        CheckedOperator.Subtract => Option.Some(IntegerOp.Subtract),
+        CheckedOperator.Multiply => Option.Some(IntegerOp.Multiply),
+        CheckedOperator.Divide => Option.Some(IntegerOp.Divide),
+        CheckedOperator.Remainder => Option.Some(IntegerOp.Remainder),
+        CheckedOperator.ShiftLeft => Option.Some(IntegerOp.LeftShift),
+        CheckedOperator.ShiftRight => Option.Some(IntegerOp.RightShift),
+        CheckedOperator.BitAnd => Option.Some(IntegerOp.And),
+        CheckedOperator.BitOr => Option.Some(IntegerOp.Or),
+        CheckedOperator.BitXor => Option.Some(IntegerOp.Xor),
+        _ => Option.None(),
+    };
+}
+
+fn wasm_product_fits(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &WasmBody,
+    index: usize, layout: WasmInteger, factor: FoldInteger,
+) -> bool {
+    if factor.magnitude == 0 || (factor.magnitude == 1 && !factor.negative) {
+        return true;
+    }
+    const limit = bit_mask(layout.bits - if layout.signed { 1 } else { 0 });
+    return wasm_unsigned_limit(tree, state, cx, body, index) <= limit / factor.magnitude;
+}
+
+fn wasm_unsigned_limit(tree: &parser.Tree, state: &State, cx: WasmContext, body: &WasmBody, index: usize) -> u128 {
+    const node = match wasm_node(tree, state, cx, index) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return ~0,
+    };
+    match node.operation {
+        CheckedOperation.Binary(op, _, right) if match op { CheckedOperator.BitAnd => true, _ => false } => {
+            match wasm_constant(tree, state, cx, body, right) {
+                Result.Ok(known) => match known {
+                    Option.Some(value) if !value.negative => return value.magnitude,
+                    _ => {},
+                },
+                Result.Err(_) => {},
+            }
+        },
+        _ => {},
+    }
+    if folded_bits(state, node.ty) != 0 && !signed_integer(state, node.ty) {
+        return bit_mask(folded_bits(state, node.ty));
+    }
+    return ~0;
+}
+
+fn wasm_multiply_constant(
+    code: &mut binary.ByteBuffer, width: u8, layout: WasmInteger, factor: FoldInteger,
+) -> Result<void, Problem> {
+    const magnitude = core.num.assert_exact(u64, factor.magnitude);
+    if !factor.negative && magnitude != 0 && (magnitude & (magnitude - 1)) == 0 {
+        if magnitude == 1 {
+            return Result.Ok();
+        }
+        try wasm_integer(&mut *code, width, core.num.assert_exact(u64, wasm_log_align(core.num.assert_exact(usize, magnitude))));
+        try wasm_byte(&mut *code, if width == WASM_I64 { 0x86 } else { 0x74 });
+    } else {
+        try wasm_integer(&mut *code, width, core.num.truncate(u64, integer_bits(factor)));
+        try wasm_byte(&mut *code, if width == WASM_I64 { 0x7e } else { 0x6c });
+    }
+    return wasm_normalize(code, layout);
+}

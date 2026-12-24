@@ -19,6 +19,7 @@ resource struct WasmStatics {
     data_align: usize,
     bss_align: usize,
     bss_size: usize,
+    heap_offset: Option<usize>,
 }
 
 fn wasm_static_storage(_: WasmStatic) -> Problem {
@@ -29,7 +30,7 @@ fn wasm_new_statics(heap: &HeapAllocator) -> Result<WasmStatics, Problem> {
     const entries = try vectors.heap::<WasmStatic>(heap, 0).map_err(storage);
     errdefer vectors.release::<WasmStatic>(move entries);
     const data = try binary.heap(heap, 0).map_err(storage);
-    return Result.Ok(WasmStatics { entries: move entries, data: move data, data_align: 16, bss_align: 16, bss_size: 0 });
+    return Result.Ok(WasmStatics { entries: move entries, data: move data, data_align: 16, bss_align: 16, bss_size: 0, heap_offset: Option.None() });
 }
 
 fn wasm_collect_statics(
@@ -39,16 +40,19 @@ fn wasm_collect_statics(
         if live[i] == 0 {
             continue;
         }
-        const row = *vectors.get::<Row>(&(*state).checked.statics, i);
-        const entry = match row.flow {
-            Option.Some(value) => value,
-            Option.None => return Result.Err(checked_invariant()),
-        };
-        const item = match entry {
-            FlowEntry.CheckedStatic(value) => value,
-            _ => return Result.Err(checked_invariant()),
-        };
+        const item = try wasm_checked_static(state, i);
         const initializer = try c_node(input, tree, state, item.initializer);
+        if !item.mutable {
+            match initializer.operation {
+                CheckedOperation.Raw(raw, _) => {
+                    match raw {
+                        RawOperation.Callback(_) => continue,
+                        _ => {},
+                    }
+                },
+                _ => {},
+            }
+        }
         const layout = try wasm_storage_layout(input, tree, state, item.ty, initializer.span);
         const zero = try wasm_static_zero_value(input, tree, state, initializer);
         const data_size = binary.len(&(*statics).data);
@@ -64,6 +68,37 @@ fn wasm_collect_statics(
         try vectors.push::<WasmStatic>(&mut (*statics).entries, WasmStatic { declaration: item.declaration, offset, align: layout.align, zero }).map_err(wasm_static_storage);
     }
     return Result.Ok();
+}
+
+fn wasm_checked_static(state: &State, index: usize) -> Result<CheckedStatic, Problem> {
+    const row = *vectors.get::<Row>(&(*state).checked.statics, index);
+    const entry = match row.flow {
+        Option.Some(value) => value,
+        Option.None => return Result.Err(checked_invariant()),
+    };
+    return match entry {
+        FlowEntry.CheckedStatic(value) => Result.Ok(value),
+        _ => Result.Err(checked_invariant()),
+    };
+}
+
+fn wasm_static_callback(
+    tree: &parser.Tree, state: &State, cx: WasmContext, declaration: usize,
+) -> Result<Option<usize>, Problem> {
+    for i in 0..vectors.len::<Row>(&(*state).checked.statics) {
+        const item = try wasm_checked_static(state, i);
+        if item.declaration == declaration && !item.mutable {
+            const node = try wasm_node(tree, state, cx, item.initializer);
+            return match node.operation {
+                CheckedOperation.Raw(raw, _) => match raw {
+                    RawOperation.Callback(target) => Result.Ok(Option.Some(target)),
+                    _ => Result.Ok(Option.None()),
+                },
+                _ => Result.Ok(Option.None()),
+            };
+        }
+    }
+    return Result.Ok(Option.None());
 }
 
 fn wasm_static_zero(node: CheckedNode) -> bool {

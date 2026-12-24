@@ -92,8 +92,13 @@ fn wasm_slice_element(
 fn wasm_scaled_address(code: &mut binary.ByteBuffer, cx: WasmContext, stride: usize) -> Result<void, Problem> {
     const width = wasm_pointer_type(cx);
     if stride != 1 {
-        try wasm_integer(&mut *code, width, core.num.assert_exact(u64, stride));
-        try wasm_byte(&mut *code, if width == WASM_I64 { 0x7e } else { 0x6c });
+        if (stride & (stride - 1)) == 0 {
+            try wasm_integer(&mut *code, width, core.num.assert_exact(u64, wasm_log_align(stride)));
+            try wasm_byte(&mut *code, if width == WASM_I64 { 0x86 } else { 0x74 });
+        } else {
+            try wasm_integer(&mut *code, width, core.num.assert_exact(u64, stride));
+            try wasm_byte(&mut *code, if width == WASM_I64 { 0x7e } else { 0x6c });
+        }
     }
     return wasm_byte(code, if width == WASM_I64 { 0x7c } else { 0x6a });
 }
@@ -125,6 +130,10 @@ fn wasm_intrinsic(
         BootstrapIntrinsic.SplitAtMut => return wasm_split_slice(tree, state, cx, body, relocations, node, first),
         BootstrapIntrinsic.Copy => return wasm_copy_slice(tree, state, cx, body, relocations, first),
         BootstrapIntrinsic.Fill => return wasm_fill_slice(tree, state, cx, body, relocations, first),
+        BootstrapIntrinsic.Heap => return wasm_integer(&mut (*body).code, wasm_pointer_type(cx), 0),
+        BootstrapIntrinsic.HeapAllocate => return wasm_heap_allocate(tree, state, cx, body, relocations, node, first, false),
+        BootstrapIntrinsic.HeapAllocateOrPanic => return wasm_heap_allocate(tree, state, cx, body, relocations, node, first, true),
+        BootstrapIntrinsic.Resize => return wasm_heap_resize(tree, state, cx, body, relocations, node, first),
         BootstrapIntrinsic.Fixed => return wasm_fixed_allocator(tree, state, cx, body, relocations, first),
         BootstrapIntrinsic.FixedAllocateOrPanic => return wasm_fixed_allocate(tree, state, cx, body, relocations, node, first, true),
         BootstrapIntrinsic.FixedAllocate => return wasm_fixed_allocate(tree, state, cx, body, relocations, node, first, false),

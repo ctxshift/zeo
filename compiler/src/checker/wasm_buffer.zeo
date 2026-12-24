@@ -96,11 +96,23 @@ fn wasm_release_buffer(
     relocations: &mut vectors.Vec<WasmRelocation>, value: usize,
 ) -> Result<void, Problem> {
     const word = wasm_word_size(cx);
-    const allocator = try wasm_declare(&mut *body, Option.None(), wasm_pointer_type(cx));
+    const width = wasm_pointer_type(cx);
+    const allocator = try wasm_declare(&mut *body, Option.None(), width);
+    const buffer = try wasm_declare(&mut *body, Option.None(), width);
     try wasm_expression(tree, state, cx, &mut *body, relocations, value);
+    try wasm_local(&mut (*body).code, WASM_TEE_LOCAL, buffer);
     try wasm_word_memory(&mut (*body).code, cx, 0, false);
-    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, allocator);
-    return wasm_fixed_in_use(&mut (*body).code, allocator, word, false);
+    try wasm_local(&mut (*body).code, WASM_TEE_LOCAL, allocator);
+    try wasm_byte(&mut (*body).code, if width == WASM_I64 { 0x50 } else { 0x45 });
+    try wasm_open(&mut *body, WASM_IF);
+    const data = try wasm_declare(&mut *body, Option.None(), width);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, buffer);
+    try wasm_word_memory(&mut (*body).code, cx, word, false);
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, data);
+    try wasm_heap_free(&mut *body, cx, data);
+    try wasm_byte(&mut (*body).code, WASM_ELSE);
+    try wasm_fixed_in_use(&mut (*body).code, allocator, word, false);
+    return wasm_close(body);
 }
 
 fn wasm_buffer_slice(

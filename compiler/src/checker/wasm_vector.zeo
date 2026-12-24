@@ -1,0 +1,289 @@
+use core;
+use core.buffer as binary;
+use core.vector as vectors;
+use parser;
+
+fn wasm_storage_operation(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, node: CheckedNode, op: VectorOperation, element: usize, args: CheckedSequence,
+) -> Result<void, Problem> {
+    const item = try wasm_storage_layout(cx.input, tree, state, element, node.span);
+    if op == VectorOperation.RegionStorage {
+        const slot = try wasm_temporary_address(&mut *body, cx, item);
+        try wasm_local(&mut (*body).code, WASM_GET_LOCAL, slot);
+        try wasm_zero_memory(&mut (*body).code, cx, item.size);
+        return wasm_local(&mut (*body).code, WASM_GET_LOCAL, slot);
+    }
+    const first = c_optional(args.first);
+    const second = c_next(cx.input, tree, state, first);
+    if op == VectorOperation.Heap || op == VectorOperation.Fixed {
+        return wasm_vector_new(tree, state, cx, body, relocations, node, item, first, second, op == VectorOperation.Heap);
+    }
+    const word = wasm_word_size(cx);
+    const width = wasm_pointer_type(cx);
+    const vector = try wasm_declare(&mut *body, Option.None(), width);
+    try wasm_expression(tree, state, cx, &mut *body, &mut *relocations, first);
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, vector);
+    match op {
+        VectorOperation.Len => return wasm_vector_read(&mut (*body).code, cx, vector, word * 2),
+        VectorOperation.Capacity => return wasm_vector_read(&mut (*body).code, cx, vector, word),
+        VectorOperation.Clear => {
+            const zero = try wasm_heap_local(&mut *body, cx, 0);
+            return wasm_buffer_field(&mut (*body).code, cx, vector, zero, word * 2);
+        },
+        VectorOperation.End => return wasm_vector_end(&mut *body, cx, vector),
+        VectorOperation.Grow => {
+            const capacity = try wasm_vector_argument(tree, state, cx, &mut *body, &mut *relocations, second, width);
+            return wasm_vector_grow(tree, state, cx, body, relocations, node, item, vector, capacity);
+        },
+        VectorOperation.Get => return wasm_vector_get(tree, state, cx, body, relocations, second, item, vector),
+        VectorOperation.GetMut => return wasm_vector_get(tree, state, cx, body, relocations, second, item, vector),
+        VectorOperation.CopyToRaw => {
+            const dest = try wasm_vector_argument(tree, state, cx, &mut *body, &mut *relocations, second, width);
+            try wasm_vector_read(&mut (*body).code, cx, vector, word * 2);
+            try wasm_byte(&mut (*body).code, if width == WASM_I64 { 0x50 } else { 0x45 });
+            try wasm_open(&mut *body, WASM_IF);
+            try wasm_byte(&mut (*body).code, WASM_ELSE);
+            try wasm_local(&mut (*body).code, WASM_GET_LOCAL, dest);
+            try wasm_vector_read(&mut (*body).code, cx, vector, 0);
+            try wasm_vector_count_bytes(&mut (*body).code, cx, vector, word * 2, item.size);
+            try wasm_bytes(&mut (*body).code, b"\xfc\x0a\x00\x00");
+            return wasm_close(body);
+        },
+        VectorOperation.Push => return wasm_vector_update(tree, state, cx, body, relocations, node, element, item, vector, second),
+        VectorOperation.Pop => return wasm_vector_update(tree, state, cx, body, relocations, node, element, item, vector, NO_NODE),
+        _ => return Result.Err(direct_unsupported(node.span)),
+    }
+}
+
+fn wasm_vector_argument(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, value: usize, ty: u8,
+) -> Result<usize, Problem> {
+    const slot = try wasm_declare(&mut *body, Option.None(), ty);
+    try wasm_expression(tree, state, cx, &mut *body, relocations, value);
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, slot);
+    return Result.Ok(slot);
+}
+
+fn wasm_vector_read(code: &mut binary.ByteBuffer, cx: WasmContext, vector: usize, offset: usize) -> Result<void, Problem> {
+    try wasm_local(&mut *code, WASM_GET_LOCAL, vector);
+    return wasm_word_memory(code, cx, offset, false);
+}
+
+fn wasm_vector_count_bytes(code: &mut binary.ByteBuffer, cx: WasmContext, vector: usize, offset: usize, size: usize) -> Result<void, Problem> {
+    const width = wasm_pointer_type(cx);
+    try wasm_vector_read(&mut *code, cx, vector, offset);
+    try wasm_integer(&mut *code, width, core.num.assert_exact(u64, size));
+    return wasm_byte(code, if width == WASM_I64 { 0x7e } else { 0x6c });
+}
+
+fn wasm_vector_result(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody, node: CheckedNode,
+) -> Result<usize, Problem> {
+    const layout = try wasm_storage_layout(cx.input, tree, state, node.ty, node.span);
+    const result = try wasm_temporary_address(&mut *body, cx, layout);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, result);
+    try wasm_zero_memory(&mut (*body).code, cx, layout.size);
+    return Result.Ok(result);
+}
+
+fn wasm_vector_capacity_guard(body: &mut WasmBody, cx: WasmContext, capacity: usize, stride: usize, branch: usize) -> Result<usize, Problem> {
+    const width = wasm_pointer_type(cx);
+    const max: u64 = if width == WASM_I64 { 0x7fff_ffff_ffff_ffff } else { 0x7fff_ffff };
+    const size = core.num.assert_exact(u64, stride);
+    const bytes = try wasm_declare(&mut *body, Option.None(), width);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, capacity);
+    try wasm_integer(&mut (*body).code, width, (max - WASM_HEAP_HEADER) / size);
+    try wasm_byte(&mut (*body).code, if width == WASM_I64 { 0x56 } else { 0x4b });
+    try wasm_local(&mut (*body).code, WASM_BRANCH_IF, branch);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, capacity);
+    try wasm_integer(&mut (*body).code, width, size);
+    try wasm_byte(&mut (*body).code, if width == WASM_I64 { 0x7e } else { 0x6c });
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, bytes);
+    return Result.Ok(bytes);
+}
+
+fn wasm_vector_new(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, node: CheckedNode, item: WasmLayout, first: usize, second: usize, heap: bool,
+) -> Result<void, Problem> {
+    const width = wasm_pointer_type(cx);
+    const word = wasm_word_size(cx);
+    const result = try wasm_vector_result(tree, state, cx, &mut *body, node);
+    if heap {
+        try wasm_discard(tree, state, cx, &mut *body, &mut *relocations, first);
+        const capacity = try wasm_vector_argument(tree, state, cx, &mut *body, &mut *relocations, second, width);
+        try wasm_store_tag(&mut (*body).code, result, 1);
+        try wasm_open(&mut *body, WASM_BLOCK);
+        const bytes = try wasm_vector_capacity_guard(&mut *body, cx, capacity, item.size, 0);
+        const empty = try wasm_heap_local(&mut *body, cx, WASM_HEAP_EMPTY);
+        const data = try wasm_heap_acquire(&mut *body, cx, relocations, bytes, empty);
+        try wasm_local(&mut (*body).code, WASM_GET_LOCAL, data);
+        try wasm_byte(&mut (*body).code, if width == WASM_I64 { 0x50 } else { 0x45 });
+        try wasm_local(&mut (*body).code, WASM_BRANCH_IF, 0);
+        const offset = (try wasm_payload_field(cx.input, tree, state, node.ty, 0, 0, node.span)).offset;
+        const owner = try wasm_heap_local(&mut *body, cx, 1);
+        try wasm_buffer_field(&mut (*body).code, cx, result, data, offset);
+        try wasm_buffer_field(&mut (*body).code, cx, result, capacity, offset + word);
+        try wasm_buffer_field(&mut (*body).code, cx, result, owner, offset + word * 3);
+        try wasm_store_tag(&mut (*body).code, result, 0);
+        try wasm_close(&mut *body);
+    } else {
+        const base = try wasm_node(tree, state, cx, first);
+        const ty = match (*state).shape(base.ty) { Shape.Reference(_, inner) => inner, _ => return Result.Err(checked_invariant()) };
+        const count = match (*state).shape(ty) { Shape.Array(_, n) => n, _ => return Result.Err(checked_invariant()) };
+        const data = try wasm_vector_argument(tree, state, cx, &mut *body, relocations, first, width);
+        const capacity = try wasm_heap_local(&mut *body, cx, core.num.assert_exact(u64, count));
+        try wasm_buffer_field(&mut (*body).code, cx, result, data, 0);
+        try wasm_buffer_field(&mut (*body).code, cx, result, capacity, word);
+    }
+    return wasm_local(&mut (*body).code, WASM_GET_LOCAL, result);
+}
+
+fn wasm_vector_end(body: &mut WasmBody, cx: WasmContext, vector: usize) -> Result<void, Problem> {
+    const width = wasm_pointer_type(cx);
+    const word = wasm_word_size(cx);
+    if cx.checks {
+        try wasm_vector_read(&mut (*body).code, cx, vector, word * 2);
+        try wasm_integer(&mut (*body).code, width, 0);
+        try wasm_byte(&mut (*body).code, if width == WASM_I64 { 0x52 } else { 0x47 });
+        try wasm_trap_if(&mut (*body).code);
+    }
+    try wasm_vector_read(&mut (*body).code, cx, vector, word * 3);
+    try wasm_integer(&mut (*body).code, width, 0);
+    try wasm_byte(&mut (*body).code, if width == WASM_I64 { 0x52 } else { 0x47 });
+    try wasm_open(&mut *body, WASM_IF);
+    const data = try wasm_declare(&mut *body, Option.None(), width);
+    try wasm_vector_read(&mut (*body).code, cx, vector, 0);
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, data);
+    try wasm_heap_free(&mut *body, cx, data);
+    return wasm_close(body);
+}
+
+fn wasm_vector_grow(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, node: CheckedNode, item: WasmLayout, vector: usize, capacity: usize,
+) -> Result<void, Problem> {
+    const width = wasm_pointer_type(cx);
+    const word = wasm_word_size(cx);
+    const eqz: u8 = if width == WASM_I64 { 0x50 } else { 0x45 };
+    const result = try wasm_vector_result(tree, state, cx, &mut *body, node);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, capacity);
+    try wasm_vector_read(&mut (*body).code, cx, vector, word);
+    try wasm_byte(&mut (*body).code, if width == WASM_I64 { 0x56 } else { 0x4b });
+    try wasm_open(&mut *body, WASM_IF);
+    try wasm_store_tag(&mut (*body).code, result, 1);
+    try wasm_vector_read(&mut (*body).code, cx, vector, word * 3);
+    try wasm_byte(&mut (*body).code, eqz);
+    try wasm_local(&mut (*body).code, WASM_BRANCH_IF, 0);
+    const bytes = try wasm_vector_capacity_guard(&mut *body, cx, capacity, item.size, 0);
+    const empty = try wasm_heap_local(&mut *body, cx, WASM_HEAP_EMPTY);
+    const data = try wasm_heap_acquire(&mut *body, cx, relocations, bytes, empty);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, data);
+    try wasm_byte(&mut (*body).code, eqz);
+    try wasm_local(&mut (*body).code, WASM_BRANCH_IF, 0);
+    const old = try wasm_declare(&mut *body, Option.None(), width);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, data);
+    try wasm_vector_read(&mut (*body).code, cx, vector, 0);
+    try wasm_local(&mut (*body).code, WASM_TEE_LOCAL, old);
+    try wasm_vector_count_bytes(&mut (*body).code, cx, vector, word * 2, item.size);
+    try wasm_bytes(&mut (*body).code, b"\xfc\x0a\x00\x00");
+    try wasm_heap_free(&mut *body, cx, old);
+    try wasm_buffer_field(&mut (*body).code, cx, vector, data, 0);
+    try wasm_buffer_field(&mut (*body).code, cx, vector, capacity, word);
+    try wasm_store_tag(&mut (*body).code, result, 0);
+    try wasm_close(&mut *body);
+    return wasm_local(&mut (*body).code, WASM_GET_LOCAL, result);
+}
+
+fn wasm_vector_get(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, second: usize, item: WasmLayout, vector: usize,
+) -> Result<void, Problem> {
+    const width = wasm_pointer_type(cx);
+    const index = try wasm_vector_argument(tree, state, cx, &mut *body, relocations, second, width);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, index);
+    try wasm_vector_read(&mut (*body).code, cx, vector, wasm_word_size(cx) * 2);
+    try wasm_byte(&mut (*body).code, if width == WASM_I64 { 0x5a } else { 0x4f });
+    try wasm_trap_if(&mut (*body).code);
+    return wasm_vector_at(&mut (*body).code, cx, item, vector, index);
+}
+
+fn wasm_vector_at(code: &mut binary.ByteBuffer, cx: WasmContext, item: WasmLayout, vector: usize, index: usize) -> Result<void, Problem> {
+    try wasm_vector_read(&mut *code, cx, vector, 0);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, index);
+    return wasm_scaled_address(code, cx, item.size);
+}
+
+fn wasm_vector_update(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody, relocations: &mut vectors.Vec<WasmRelocation>,
+    node: CheckedNode, element: usize, item: WasmLayout, vector: usize, value: usize,
+) -> Result<void, Problem> {
+    const push = value != NO_NODE;
+    const word = wasm_word_size(cx);
+    const width = wasm_pointer_type(cx);
+    const source = if push {
+        try wasm_vector_argument(tree, state, cx, &mut *body, relocations, value, try wasm_type(state, cx, element, node.span))
+    } else {
+        NO_NODE
+    };
+    const result = try wasm_vector_result(tree, state, cx, &mut *body, node);
+    const length = try wasm_declare(&mut *body, Option.None(), width);
+    try wasm_vector_read(&mut (*body).code, cx, vector, word * 2);
+    try wasm_local(&mut (*body).code, WASM_TEE_LOCAL, length);
+    if push {
+        try wasm_vector_read(&mut (*body).code, cx, vector, word);
+        try wasm_byte(&mut (*body).code, if width == WASM_I64 { 0x51 } else { 0x46 });
+    } else {
+        try wasm_byte(&mut (*body).code, if width == WASM_I64 { 0x50 } else { 0x45 });
+    }
+    try wasm_open(&mut *body, WASM_IF);
+    const payload = try wasm_payload_field(cx.input, tree, state, node.ty, 1, 0, node.span);
+    if push {
+        try wasm_store_tag(&mut (*body).code, result, 1);
+        try wasm_local(&mut (*body).code, WASM_GET_LOCAL, result);
+        try wasm_vector_store(tree, state, cx, &mut *body, node, element, item, payload, source);
+    }
+    try wasm_byte(&mut (*body).code, WASM_ELSE);
+    if push {
+        try wasm_vector_at(&mut (*body).code, cx, item, vector, length);
+        try wasm_vector_store(tree, state, cx, &mut *body, node, element, item, WasmPlace { offset: 0, align: item.align }, source);
+    }
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, vector);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, length);
+    try wasm_integer(&mut (*body).code, width, 1);
+    const opcode: u8 = if width == WASM_I64 { 0x7c } else { 0x6a };
+    try wasm_byte(&mut (*body).code, opcode + if push { 0 } else { 1 });
+    try wasm_local(&mut (*body).code, WASM_TEE_LOCAL, length);
+    try wasm_word_memory(&mut (*body).code, cx, word * 2, true);
+    if !push {
+        try wasm_store_tag(&mut (*body).code, result, 1);
+        try wasm_local(&mut (*body).code, WASM_GET_LOCAL, result);
+        if wasm_aggregate_type(state, element) {
+            try wasm_address_offset(&mut (*body).code, cx, payload.offset);
+        }
+        try wasm_vector_at(&mut (*body).code, cx, item, vector, length);
+        if wasm_aggregate_type(state, element) {
+            try wasm_copy_bytes(&mut (*body).code, cx, item.size);
+        } else {
+            try wasm_memory_access(tree, state, cx, &mut (*body).code, element, node.span, WasmPlace { offset: 0, align: item.align }, false);
+            try wasm_memory_access(tree, state, cx, &mut (*body).code, element, node.span, payload, true);
+        }
+    }
+    try wasm_close(&mut *body);
+    return wasm_local(&mut (*body).code, WASM_GET_LOCAL, result);
+}
+
+fn wasm_vector_store(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody, node: CheckedNode,
+    element: usize, item: WasmLayout, place: WasmPlace, source: usize,
+) -> Result<void, Problem> {
+    if wasm_aggregate_type(state, element) {
+        try wasm_address_offset(&mut (*body).code, cx, place.offset);
+        try wasm_local(&mut (*body).code, WASM_GET_LOCAL, source);
+        return wasm_copy_bytes(&mut (*body).code, cx, item.size);
+    }
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, source);
+    return wasm_memory_access(tree, state, cx, &mut (*body).code, element, node.span, place, true);
+}

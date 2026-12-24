@@ -21,13 +21,14 @@ fn wasm_try_value(
     try wasm_integer(&mut (*body).code, WASM_I32, core.num.assert_exact(u64, error));
     try wasm_byte(&mut (*body).code, 0x46);
     try wasm_open(&mut *body, WASM_IF);
-    try wasm_store_tag(&mut (*body).code, 0, error);
+    const return_place = (*body).return_place;
+    try wasm_store_tag(&mut (*body).code, return_place, error);
     match (*state).shape(returns) {
-        Shape.Result(_, ty) if ty != VOID => try wasm_copy_payload(tree, state, cx, &mut *body, node.span, source, operand.ty, 0, returns, 1, ty),
+        Shape.Result(_, ty) if ty != VOID => try wasm_copy_payload(tree, state, cx, &mut *body, node.span, source, operand.ty, return_place, returns, 1, ty),
         _ => {},
     }
     try wasm_cleanups(tree, state, cx, &mut *body, relocations, cleanup, FlowOutcome.Error);
-    try wasm_local(&mut (*body).code, WASM_BRANCH, (*body).depth);
+    try wasm_local(&mut (*body).code, WASM_BRANCH, (*body).depth - (*body).return_depth);
     try wasm_close(&mut *body);
     if node.ty != VOID {
         const place = try wasm_payload_field(cx.input, tree, state, operand.ty, 1 - error, 0, node.span);
@@ -58,7 +59,11 @@ fn wasm_map_error(
     try wasm_open(&mut *body, WASM_IF);
     try wasm_store_tag(&mut (*body).code, destination, 1);
     const callee = try c_find_function(cx.input, tree, state, mapper, END);
-    const target = try wasm_payload_field(cx.input, tree, state, node.ty, 1, 0, node.span);
+    const target = if callee.result != VOID {
+        try wasm_payload_field(cx.input, tree, state, node.ty, 1, 0, node.span)
+    } else {
+        WasmPlace { offset: 0, align: 1 }
+    };
     if callee.result != VOID {
         try wasm_local(&mut (*body).code, WASM_GET_LOCAL, destination);
         if wasm_aggregate_type(state, callee.result) {

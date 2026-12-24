@@ -22,13 +22,15 @@ fn wasm_checked_option(
     try wasm_expression(tree, state, cx, &mut *body, &mut *relocations, first);
     try wasm_rewidth(&mut (*body).code, width, WASM_I64, layout.signed);
     try wasm_local(&mut (*body).code, WASM_TEE_LOCAL, left);
-    try wasm_expression(tree, state, cx, &mut *body, relocations, c_next(cx.input, tree, state, first));
+    const second = c_next(cx.input, tree, state, first);
+    const factor = if operation == IntegerOp.Multiply { try wasm_constant(tree, state, cx, &*body, second) } else { Option.None() };
+    try wasm_expression(tree, state, cx, &mut *body, relocations, second);
     try wasm_rewidth(&mut (*body).code, width, WASM_I64, layout.signed);
     try wasm_local(&mut (*body).code, WASM_TEE_LOCAL, right);
     try wasm_byte(&mut (*body).code, try wasm_integer_opcode(op, WASM_I64, layout, node));
     try wasm_local(&mut (*body).code, WASM_SET_LOCAL, result);
     if layout.bits == 64 {
-        try wasm_i64_overflow(&mut (*body).code, op, layout, WasmI64Operands { left, right }, result);
+        try wasm_i64_overflow(&mut (*body).code, op, layout, WasmI64Operands { left, right }, result, factor);
     } else {
         try wasm_range_flag(&mut *body, WASM_I64, result, WasmInteger { bits: 64, signed: layout.signed }, layout);
     }
@@ -95,22 +97,6 @@ fn wasm_exact_integer(
     try wasm_local(&mut (*body).code, WASM_SET_LOCAL, result_slot);
     const ty = match (*state).shape(node.ty) { Shape.Optional(ty) => ty, _ => return Result.Err(checked_invariant()) };
     return wasm_scalar_option(tree, state, cx, body, node, ty, result_slot);
-}
-
-fn wasm_round_integer(
-    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
-    relocations: &mut vectors.Vec<WasmRelocation>, node: CheckedNode,
-    operand: usize, source: u8, destination: u8, signed: bool,
-) -> Result<void, Problem> {
-    const base: u8 = if destination == WASM_F32 { 0xb2 } else { 0xb7 };
-    const opcode: u8 = base + (if source == WASM_I64 { 2 } else { 0 }) + (if signed { 0 } else { 1 });
-    const result = try wasm_declare(&mut *body, Option.None(), destination);
-    try wasm_expression(tree, state, cx, &mut *body, relocations, operand);
-    try wasm_byte(&mut (*body).code, opcode);
-    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, result);
-    const ty = match (*state).shape(node.ty) { Shape.Optional(ty) => ty, _ => return Result.Err(checked_invariant()) };
-    try wasm_integer(&mut (*body).code, WASM_I32, 0);
-    return wasm_scalar_option(tree, state, cx, body, node, ty, result);
 }
 
 fn wasm_range_flag(body: &mut WasmBody, width: u8, slot: usize, source: WasmInteger, destination: WasmInteger) -> Result<void, Problem> {

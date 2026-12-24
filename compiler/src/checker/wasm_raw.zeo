@@ -12,6 +12,8 @@ fn wasm_raw(
     const eqz: u8 = if width == WASM_I64 { 0x50 } else { 0x45 };
     match operation {
         RawOperation.Null => return wasm_integer(&mut (*body).code, width, 0),
+        RawOperation.Callback(declaration) => return wasm_callback(tree, state, cx, &mut (*body).code, relocations, declaration),
+        RawOperation.CallbackNull => return wasm_integer(&mut (*body).code, width, 0),
         RawOperation.PtrNull => return wasm_integer(&mut (*body).code, width, 0),
         RawOperation.Address => return wasm_expression(tree, state, cx, body, relocations, first),
         RawOperation.FromAddr => return wasm_expression(tree, state, cx, body, relocations, first),

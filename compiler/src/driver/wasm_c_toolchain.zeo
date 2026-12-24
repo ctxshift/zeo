@@ -1,8 +1,11 @@
 use core.json;
 use core;
+use core.buffer as buffers;
+use core.bytes;
 use core.string_builder as strings;
 use checker;
 use diagnostic;
+use lexer;
 use resolver;
 use std.console;
 use std.file;
@@ -71,6 +74,15 @@ fn wasm_package_output(
     try wasm_read_native_imports(heap, stage, &mut imports);
     const inputs = try resolver.freestanding_native_inputs(program, heap, core.mem.slice(&imports)).map_err(resolver_message);
     defer resolver.release_native_inputs(move inputs);
+    if request.selection.backend == OutputBackend.DirectWasm && !wasm_has_sources(Option.Some(&inputs)) && request.cache && !request.has_comptime_inputs && !wasm_package_has_headers(program) {
+        var cache_path = try strings.heap(heap, 0).map_err(native_alloc);
+        defer strings.release(move cache_path);
+        const cache = try wasm_cache_root(heap, request, output, parent, &mut cache_path);
+        try cross_guard_cache(heap, cache, request, Option.Some(program), Option.Some(&inputs));
+        const lock = native_acquire_cache_lock(heap, cache);
+        defer native_release_cache_lock(lock);
+        return wasm_cached_package(heap, request, format, program, stage, cache, output);
+    }
     return native_output(heap, request, format, name, Option.Some(program), Option.Some(&inputs), prefix, timings);
 }
 
@@ -93,6 +105,9 @@ fn link_freestanding(
     const path = try wasi_receipt_path(heap, &mut receipt_path).map_err(wasm_toolchain_error);
     const receipt = try wasi_read_receipt(heap, path).map_err(wasm_toolchain_error);
     defer json.release(move receipt);
+    if source == WasmLinkInput.DirectObject {
+        return wasm_link_direct(heap, request, stage, runtime, inputs, output, &receipt);
+    }
     const tools = try wasi_selected_freestanding(heap, &receipt).map_err(wasm_toolchain_error);
     const triple = if output_checker_target(request).bits == 64 {
         "--target=wasm64-unknown-unknown"
@@ -108,16 +123,8 @@ fn link_freestanding(
     var scratch = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move scratch);
     try wasm_include_flags(&mut link, &mut scratch, runtime, inputs);
-    if source == WasmLinkInput.GeneratedC {
-        try wasm_args::<comptime 2>(&mut link, ["-Wl,--allow-undefined", "-Wl,--export-dynamic"]);
-        try wasm_generated_inputs(heap, &mut link, stage, &mut scratch);
-    } else {
-        const name = "zeo-direct.o";
-        try wasm_stage_object(heap, stage, name, &mut scratch);
-        try wasm_args::<comptime 4>(
-            &mut link, ["-Wl,--fatal-warnings", "-Wl,--allow-undefined-file=zeo-wasm-imports.txt", "-Wl,--export-memory", name],
-        );
-    }
+    try wasm_args::<comptime 2>(&mut link, ["-Wl,--allow-undefined", "-Wl,--export-dynamic"]);
+    try wasm_generated_inputs(heap, &mut link, stage, &mut scratch);
     match inputs {
         Option.Some(assets) => try wasm_inputs(heap, build, &mut link, &mut scratch, assets),
         Option.None => {},
@@ -243,4 +250,420 @@ fn wasm_native_unit(
     const language = if resolver.wasm_cpp_source(path) { "-std=c++20" } else { "-std=c17" };
     try wasm_args::<comptime 5>(&mut compile, [language, "-c", path, "-o", object]);
     return wasm_tool_status(&compile, NativeError.Compile);
+}
+
+fn wasm_cache_root<'a>(
+    heap: &HeapAllocator, request: BuildRequest, output: Text, parent: Text, path: &'a mut strings.StringBuilder,
+) -> Result<Text<'a>, NativeError> {
+    var cwd_data = try native_buffer(heap);
+    defer core.mem.release(move cwd_data);
+    const cwd = try process.current_directory(&mut cwd_data).map_err(native_process_error);
+    const cache = try native_cache_directory(heap, request.cache_directory, cwd, parent, path);
+    try native_validate_cache(cache, output);
+    try file.create_directory_all(cache).map_err(native_file_error);
+    return Result.Ok(cache);
+}
+
+fn wasm_package_key(
+    heap: &HeapAllocator, request: BuildRequest, program: &resolver.Program, bytes: &mut Buffer,
+) -> Result<[u8; 64], NativeError> {
+    var cwd_data = try native_buffer(heap);
+    defer core.mem.release(move cwd_data);
+    const cwd = try process.current_directory(&mut cwd_data).map_err(native_process_error);
+    var canonical = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move canonical);
+    var key = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move key);
+    try manifest_compute_key(heap, request, cwd, &mut canonical, &mut key);
+    var payload = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move payload);
+    try strings.append(&mut payload, "zeo-wasm-package-v1\n").map_err(native_alloc);
+    try strings.append(&mut payload, try strings.view(&key).map_err(native_text)).map_err(native_alloc);
+    try strings.append(&mut payload, native_profile_tag(request.profile)).map_err(native_alloc);
+    var exe_data = try native_buffer(heap);
+    defer core.mem.release(move exe_data);
+    const exe = try process.current_exe(&mut exe_data).map_err(native_process_error);
+    const compiler = try native_digest(exe, &mut *bytes);
+    try wasm_append_cache_digest(&mut payload, exe, &compiler);
+    for i in 0..program.package_count() {
+        const dir = program.package_directory(i);
+        const manifest = try native_join::<comptime 2>(&mut canonical, [dir, "/package.toml"]);
+        const digest = try native_digest(manifest, &mut *bytes);
+        try wasm_append_cache_digest(&mut payload, manifest, &digest);
+        const lock = try native_join::<comptime 2>(&mut canonical, [dir, "/package.lock"]);
+        if native_exists(lock) {
+            const lock_digest = try native_digest(lock, &mut *bytes);
+            try wasm_append_cache_digest(&mut payload, lock, &lock_digest);
+        }
+    }
+    for i in 0..program.source_count() {
+        const source = program.source_file(i);
+        const digest = resolver.native_text_digest(source.text);
+        try wasm_append_cache_digest(&mut payload, source.logical_path, &digest);
+    }
+    return Result.Ok(resolver.native_text_digest(try strings.view(&payload).map_err(native_text)));
+}
+
+fn wasm_append_cache_digest(
+    payload: &mut strings.StringBuilder, name: Text, digest: &[u8; 64],
+) -> Result<void, NativeError> {
+    try strings.append(&mut *payload, "\n").map_err(native_alloc);
+    try strings.append(&mut *payload, try native_digest_text(digest)).map_err(native_alloc);
+    return strings.append(payload, name).map_err(native_alloc);
+}
+
+fn wasm_cached_package(
+    heap: &HeapAllocator, request: BuildRequest, format: diagnostic.Format, program: &resolver.Program,
+    stage: Text, cache: Text, output: Text,
+) -> Result<Exit, NativeError> {
+    var bytes = try core.mem.allocate_heap(heap, 32 * 1024, 0).map_err(native_alloc);
+    defer core.mem.release(move bytes);
+    const digest = try wasm_package_key(heap, request, program, &mut bytes);
+    const key = try native_digest_text(&digest);
+    var image_path = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move image_path);
+    const image = try native_join::<comptime 2>(&mut image_path, [stage, "/image.wasm"]);
+    var record_path = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move record_path);
+    const record = try native_join::<comptime 4>(&mut record_path, [cache, "/wasm-", key, if request.selection.object { ".object" } else { ".module" }]);
+    const reused = match native_read_record(record, key, image, &mut bytes) {
+        Result.Ok(value) => value,
+        Result.Err(_) => false,
+    };
+    if reused {
+        if request.explain {
+            native_explain_println(format, "check: reused");
+        }
+    } else {
+        const emission = if request.selection.object { checker.WasmOutput.CachedDirectObject } else { checker.WasmOutput.CachedDirectModule };
+        match try native_emit(heap, request, format, stage, output, Option.Some(program), emission) {
+            Exit.Success => {},
+            _ => return Result.Ok(Exit.Failure),
+        }
+        var temp_path = try strings.heap(heap, 0).map_err(native_alloc);
+        defer strings.release(move temp_path);
+        const temp = try native_join::<comptime 2>(&mut temp_path, [stage, "/wasm-record.tmp"]);
+        _ = native_write_record(record, key, image, temp, &mut bytes);
+        try wasm_cache_companion(heap, request, stage, cache, key, temp, &mut bytes);
+    }
+    try file.rename(image, output).map_err(native_file_error);
+    return Result.Ok(Exit.Success);
+}
+
+fn wasm_cache_companion(
+    heap: &HeapAllocator, request: BuildRequest, stage: Text, cache: Text, key: Text, temp: Text, bytes: &mut Buffer,
+) -> Result<void, NativeError> {
+    var companion_path = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move companion_path);
+    const companion = try native_join::<comptime 2>(&mut companion_path, [stage, "/companion.wasm"]);
+    if !native_exists(companion) {
+        return Result.Ok();
+    }
+    var record_path = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move record_path);
+    const record = try native_join::<comptime 4>(&mut record_path, [cache, "/wasm-", key, if request.selection.object { ".module" } else { ".object" }]);
+    _ = native_write_record(record, key, companion, temp, bytes);
+    return Result.Ok();
+}
+
+fn wasm_link_direct(
+    heap: &HeapAllocator, request: BuildRequest, stage: Text, runtime: Text,
+    inputs: Option<&resolver.NativeInputs>, output: Text, receipt: &json.Value,
+) -> Result<void, NativeError> {
+    const selected = try wasi_read_selection(receipt).map_err(wasm_toolchain_error);
+    const host = wasi_host();
+    const managed = equals(selected.origin, "managed");
+    const sdk = selected.tools[WASI_SDK];
+    const validator = selected.tools[WASI_VALIDATOR];
+    var scratch = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move scratch);
+    var linker_path = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move linker_path);
+    const sdk_bin = native_part(sdk.path, 0, native_length(sdk.path) - native_length(native_basename(sdk.path)));
+    const adjacent = try native_join::<comptime 2>(&mut linker_path, [sdk_bin,
+        if core.comptime.is_windows() { "wasm-ld.exe" } else { "wasm-ld" },
+    ]);
+    try wasi_verify_tool(heap, selected.tools[WASI_LINKER], managed, host.archives[0], &mut scratch).map_err(wasm_toolchain_error);
+    try wasi_verify_tool(heap, validator, managed, host.archives[2], &mut scratch).map_err(wasm_toolchain_error);
+    var link = try process.Command.new(adjacent).map_err(native_process_error);
+    defer process.Command.close(move link);
+    try link.working_directory(stage).map_err(native_process_error);
+    const wide = output_checker_target(request).bits == 64;
+    try wasm_args::<comptime 7>(&mut link, [
+        if wide { "-mwasm64" } else { "-mwasm32" }, "--no-entry", "--fatal-warnings",
+        "--allow-undefined-file=zeo-wasm-imports.txt", "--export-memory", "zeo-direct.o", "-o",
+    ]);
+    try wasm_arg(&mut link, "image.wasm");
+    try wasm_stage_object(heap, stage, "zeo-direct.o", &mut scratch);
+    const triple = if wide { "--target=wasm64-unknown-unknown" } else { "--target=wasm32-unknown-unknown" };
+    const build = WasmCBuild { compiler: sdk.path, stage, runtime, triple, profile: request.profile, fast_float: false };
+    var cache_path = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move cache_path);
+    const cache = if request.cache {
+        const parent = native_part(output, 0, native_length(output) - native_length(native_basename(output)));
+        try wasm_cache_root(heap, request, output, parent, &mut cache_path)
+    } else { "" };
+    if !equals(cache, "") {
+        const lock = native_acquire_cache_lock(heap, cache);
+        defer native_release_cache_lock(lock);
+        try wasm_link_native_inputs(heap, build, &mut link, inputs, sdk, managed, cache, request.explain);
+    } else {
+        try wasm_link_native_inputs(heap, build, &mut link, inputs, sdk, managed, cache, request.explain);
+    }
+    try wasm_tool_status(&link, NativeError.Link);
+    const image = try native_join::<comptime 2>(&mut scratch, [stage, "/image.wasm"]);
+    try validate_wasm_image(validator.path, image);
+    return file.rename(image, output).map_err(native_file_error);
+}
+
+fn wasm_link_native_inputs(
+    heap: &HeapAllocator, build: WasmCBuild, link: &mut process.Command,
+    inputs: Option<&resolver.NativeInputs>, sdk: WasiTool, managed: bool, cache: Text, explain: bool,
+) -> Result<void, NativeError> {
+    const assets = match inputs { Option.Some(value) => value, Option.None => return Result.Ok() };
+    var object_name = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move object_name);
+    var checked = false;
+    for i in 0..assets.count() {
+        match assets.kind(i) {
+            resolver.NativeKind.Source => {
+                const path = assets.path(i);
+                const object = try native_index(&mut object_name, "foreign-", i, ".o");
+                try wasm_cache_native_unit(heap, build, assets, sdk, managed, &mut checked, cache, path, object, explain);
+                try wasm_arg(&mut *link, object);
+            },
+            resolver.NativeKind.Include => {},
+            _ => return Result.Err(NativeError.OutputTarget(OutputTargetError.LinkInputs)),
+        }
+    }
+    return Result.Ok();
+}
+
+fn wasm_native_cache_name(
+    build: WasmCBuild, assets: &resolver.NativeInputs, sdk: WasiTool, path: Text, payload: &mut strings.StringBuilder, environment: &mut Buffer,
+) -> Result<[u8; 64], NativeError> {
+    try strings.append(&mut *payload, "zeo-wasm-native-v1\n").map_err(native_alloc);
+    const parts = [path, build.runtime, build.triple, native_profile_tag(build.profile), sdk.path, sdk.digest];
+    for value in 0..6 {
+        try strings.append(&mut *payload, parts[value]).map_err(native_alloc);
+        try strings.append(&mut *payload, "\n").map_err(native_alloc);
+    }
+    for i in 0..assets.count() {
+        if assets.kind(i) == resolver.NativeKind.Include {
+            try strings.append(&mut *payload, assets.path(i)).map_err(native_alloc);
+            try strings.append(&mut *payload, "\n").map_err(native_alloc);
+        }
+    }
+    const variables = ["CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "SDKROOT", "SOURCE_DATE_EPOCH"];
+    for i in 0..5 {
+        const name = variables[i];
+        match try process.environment(name, &mut *environment).map_err(native_process_error) {
+            Option.Some(value) => {
+                try strings.append(&mut *payload, name).map_err(native_alloc);
+                try strings.append(&mut *payload, "=").map_err(native_alloc);
+                try strings.append(&mut *payload, value).map_err(native_alloc);
+                try strings.append(&mut *payload, "\n").map_err(native_alloc);
+            },
+            Option.None => {},
+        }
+    }
+    return Result.Ok(resolver.native_text_digest(try strings.view(&*payload).map_err(native_text)));
+}
+
+fn wasm_cache_native_unit(
+    heap: &HeapAllocator, build: WasmCBuild, assets: &resolver.NativeInputs, sdk: WasiTool,
+    managed: bool, verified: &mut bool, cache: Text, path: Text, object: Text, explain: bool,
+) -> Result<void, NativeError> {
+    var scratch = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move scratch);
+    var record_path = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move record_path);
+    var deps_path = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move deps_path);
+    var dest_path = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move dest_path);
+    var payload = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move payload);
+    var bytes_data = try core.mem.allocate_heap(heap, 32 * 1024, 0).map_err(native_alloc);
+    defer core.mem.release(move bytes_data);
+    const digest = try wasm_native_cache_name(build, assets, sdk, path, &mut payload, &mut bytes_data);
+    const identity = try native_digest_text(&digest);
+    const record = try native_join::<comptime 4>(&mut record_path, [cache, "/wasm-", identity, ".native"]);
+    const deps = try native_join::<comptime 4>(&mut deps_path, [cache, "/wasm-", identity, ".deps"]);
+    const destination = try native_join::<comptime 3>(&mut dest_path, [build.stage, "/", object]);
+    if !equals(cache, "") {
+        match wasm_dep_key(heap, deps, build.stage, path, identity, &mut bytes_data) {
+            Result.Ok(sum) => {
+                match native_read_record(record, try native_digest_text(&sum), destination, &mut bytes_data) {
+                    Result.Ok(reused) if reused => {
+                        if explain { try wasm_explain_c(&mut scratch, path, ": reused"); } else {}
+                        return Result.Ok();
+                    },
+                    _ => {},
+                }
+            },
+            Result.Err(_) => {},
+        }
+    }
+    if !*verified {
+        const host = wasi_host();
+        try wasi_verify_tool(heap, sdk, managed, host.archives[0], &mut scratch).map_err(wasm_toolchain_error);
+        var version = try native_buffer(heap);
+        defer core.mem.release(move version);
+        try wasi_validate_version(sdk, "", &mut version).map_err(wasm_toolchain_error);
+        *verified = true;
+    }
+    if equals(cache, "") {
+        return wasm_native_unit(build, &mut scratch, assets, path, object);
+    }
+    try wasm_compile_cached_unit(heap, build, assets, path, object, destination, deps, record, identity, &mut bytes_data);
+    if explain {
+        try wasm_explain_c(&mut scratch, path, ": compiled");
+    }
+    return Result.Ok();
+}
+
+fn wasm_explain_c(scratch: &mut strings.StringBuilder, path: Text, message: Text) -> Result<void, NativeError> {
+    const text = try native_join::<comptime 3>(scratch, ["C ", path, message]);
+    _ = console.eprintln(text);
+    return Result.Ok();
+}
+
+fn wasm_compile_cached_unit(
+    heap: &HeapAllocator, build: WasmCBuild, assets: &resolver.NativeInputs, path: Text, object: Text,
+    destination: Text, deps: Text, record: Text, identity: Text, bytes_data: &mut Buffer,
+) -> Result<void, NativeError> {
+    var scratch = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move scratch);
+    const language = if resolver.wasm_cpp_source(path) { "-std=c++20" } else { "-std=c17" };
+    {
+        var capture = try process.Command.new(build.compiler).map_err(native_process_error);
+        defer process.Command.close(move capture);
+        try capture.working_directory(build.stage).map_err(native_process_error);
+        try wasm_c_flags(&mut capture, build);
+        try wasm_include_flags(&mut capture, &mut scratch, build.runtime, Option.Some(assets));
+        try wasm_args::<comptime 7>(&mut capture, [language, "-M", "-MF", "wasm-pre.d", "-MT", "zeo-dependencies", path]);
+        try wasm_tool_status(&capture, NativeError.Compile);
+    }
+    const before_path = try native_join::<comptime 2>(&mut scratch, [build.stage, "/wasm-pre.d"]);
+    const before = try wasm_dep_key(heap, before_path, build.stage, path, identity, &mut *bytes_data);
+    {
+        var compile = try process.Command.new(build.compiler).map_err(native_process_error);
+        defer process.Command.close(move compile);
+        try compile.working_directory(build.stage).map_err(native_process_error);
+        try wasm_c_flags(&mut compile, build);
+        try wasm_include_flags(&mut compile, &mut scratch, build.runtime, Option.Some(assets));
+        try wasm_args::<comptime 10>(&mut compile, [
+            language, "-MD", "-MF", "wasm-post.d", "-MT", "zeo-dependencies", "-c", path, "-o", object,
+        ]);
+        try wasm_tool_status(&compile, NativeError.Compile);
+    }
+    const after_path = try native_join::<comptime 2>(&mut scratch, [build.stage, "/wasm-post.d"]);
+    const after = try wasm_dep_key(heap, after_path, build.stage, path, identity, &mut *bytes_data);
+    if !equals(try native_digest_text(&before), try native_digest_text(&after)) {
+        return Result.Err(NativeError.Cross(CrossProblem.DependencyEvidence));
+    }
+    var temp_path = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move temp_path);
+    const temp = try native_join::<comptime 2>(&mut temp_path, [build.stage, "/wasm-unit.tmp"]);
+    _ = native_write_record(record, try native_digest_text(&after), destination, temp, bytes_data);
+    _ = file.rename(after_path, deps);
+    return Result.Ok();
+}
+
+fn wasm_dep_key(
+    heap: &HeapAllocator, path: Text, stage: Text, source_path: Text, identity: Text, bytes_data: &mut Buffer,
+) -> Result<[u8; 64], NativeError> {
+    const invalid = NativeError.Cross(CrossProblem.DependencyEvidence);
+    const size = (try file.metadata(path).map_err(cross_dependency_read)).size;
+    if size > 4 * 1024 * 1024 { return Result.Err(invalid); }
+    const contents = try file.read_whole(path, heap, core.num.assert_exact(usize, size)).map_err(cross_dependency_read);
+    defer file.release_contents(move contents);
+    const data = file.contents_view(&contents);
+    const prefix = b"zeo-dependencies:";
+    if !bytes.starts_with(data, prefix) { return Result.Err(invalid); }
+    var position = core.mem.len(prefix);
+    const end = core.mem.len(data);
+    var token = try buffers.heap(heap, 0).map_err(native_alloc);
+    defer buffers.release(move token);
+    var absolute = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move absolute);
+    const source = try resolver.source_identity(source_path).map_err(cross_dependency_identity);
+    var found_source = false;
+    var payload = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move payload);
+    try strings.append(&mut payload, identity).map_err(native_alloc);
+    while position < end {
+        const skip = cross_dependency_continuation(data, position);
+        if skip != 0 { position += skip; continue; }
+        if data[position] == b'\r' || data[position] == b'\n' { break; }
+        if cross_space(data[position]) { position += 1; continue; }
+        try cross_dependency_token(data, &mut position, &mut token);
+        const decoded = try core.text.validate(buffers.view(&token)).map_err(native_text);
+        const input = try native_absolute(&mut absolute, stage, decoded);
+        if try resolver.source_identity(input).map_err(cross_dependency_identity) == source {
+            found_source = true;
+        }
+        const digest = try native_digest(input, &mut *bytes_data);
+        try wasm_append_cache_digest(&mut payload, input, &digest);
+    }
+    while position < end && cross_space(data[position]) { position += 1; }
+    if !found_source || position != end { return Result.Err(invalid); }
+    return Result.Ok(resolver.native_text_digest(try strings.view(&payload).map_err(native_text)));
+}
+
+fn wasm_mixed_emission(heap: &HeapAllocator, request: BuildRequest) -> Result<checker.WasmOutput, NativeError> {
+    if output_checker_target(request).bits != 64 {
+        return Result.Ok(checker.WasmOutput.DirectObject);
+    }
+    var receipt_path = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move receipt_path);
+    const path = try wasi_receipt_path(heap, &mut receipt_path).map_err(wasm_toolchain_error);
+    const receipt = try wasi_read_receipt(heap, path).map_err(wasm_toolchain_error);
+    defer json.release(move receipt);
+    const selected = try wasi_read_selection(&receipt).map_err(wasm_toolchain_error);
+    const version = core.text.bytes(selected.tools[WASI_SDK].version);
+    const prefix = b"clang version ";
+    const start = match bytes.find(version, prefix) {
+        Option.Some(index) => index + core.mem.len(prefix),
+        Option.None => return Result.Ok(checker.WasmOutput.DirectObject),
+    };
+    var major: usize = 0;
+    var index = start;
+    while index < core.mem.len(version) {
+        const digit = version[index];
+        if digit < b'0' || digit > b'9' { break; }
+        major = major * 10 + core.num.assert_exact(usize, digit - b'0');
+        if major >= 19 {
+            return Result.Ok(checker.WasmOutput.DirectTable64Object);
+        }
+        index += 1;
+    }
+    return Result.Ok(checker.WasmOutput.DirectObject);
+}
+
+fn wasm_package_has_headers(program: &resolver.Program) -> bool {
+    for i in 0..program.source_count() {
+        const source = program.source_file(i).text;
+        var scanner = lexer.Scanner.new(source);
+        var foreign: bool = false;
+        var done: bool = false;
+        while !done {
+            match scanner.next() {
+                lexer.Item.Token(token) => {
+                    if token.kind == lexer.Kind.Eof {
+                        done = true;
+                    } else {
+                        const word = native_part(source, token.span.start, token.span.end);
+                        if foreign && equals(word, "import") {
+                            return true;
+                        } else {}
+                        foreign = equals(word, "c") || equals(word, "cpp");
+                    }
+                },
+                lexer.Item.Error(_) => done = true,
+            }
+        }
+    }
+    return false;
 }

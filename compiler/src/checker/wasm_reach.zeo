@@ -35,6 +35,9 @@ fn wasm_reach_functions(input: CheckInput, tree: &parser.Tree, state: &State, he
             core.mem.slice_mut(&mut (*reach).functions)[index] = 1;
         }
     }
+    const static_count = vectors.len::<Row>(&(*state).checked.statics);
+    var visited_statics = try core.mem.allocate_heap(heap, static_count, 0).map_err(storage);
+    defer core.mem.release(move visited_statics);
     var more = true;
     while more {
         more = false;
@@ -54,6 +57,15 @@ fn wasm_reach_functions(input: CheckInput, tree: &parser.Tree, state: &State, he
             core.mem.slice_mut(&mut visited)[index] = 1;
             more = true;
         }
+        for index in 0..static_count {
+            if core.mem.slice(&(*reach).statics)[index] == 0 || core.mem.slice(&visited_statics)[index] != 0 {
+                continue;
+            }
+            const item = try wasm_checked_static(state, index);
+            try wasm_reach_scan(input, tree, state, &mut *reach, item.initializer);
+            core.mem.slice_mut(&mut visited_statics)[index] = 1;
+            more = true;
+        }
     }
     return Result.Ok();
 }
@@ -69,6 +81,15 @@ fn wasm_reach_statement(input: CheckInput, tree: &parser.Tree, state: &State, re
         CheckedOperation.Block(items, _) => return wasm_reach_sequence(input, tree, state, reach, items),
         CheckedOperation.Unsafe(body) => return wasm_reach_statement(input, tree, state, reach, body),
         CheckedOperation.If(condition, yes, no) => {
+            const test = try c_node(input, tree, state, condition);
+            match test.operation {
+                CheckedOperation.Boolean(value) if value => return wasm_reach_statement(input, tree, state, reach, yes),
+                CheckedOperation.Boolean(_) => return match no {
+                    Option.Some(other) => wasm_reach_statement(input, tree, state, reach, other),
+                    Option.None => Result.Ok(true),
+                },
+                _ => {},
+            }
             try wasm_reach_scan(input, tree, state, &mut *reach, condition);
             const then_continues = try wasm_reach_statement(input, tree, state, &mut *reach, yes);
             const else_continues = match no {

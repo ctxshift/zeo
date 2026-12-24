@@ -63,7 +63,7 @@ fn wasm_unary(
             if cx.checks && layout.bits == 64 {
                 try wasm_integer(&mut (*body).code, WASM_I64, 0);
                 try wasm_expression(tree, state, cx, &mut *body, relocations, value);
-                return wasm_checked_i64(body, CheckedOperator.Subtract, layout, node);
+                return wasm_checked_i64(body, CheckedOperator.Subtract, layout, node, Option.None());
             }
             if cx.checks {
                 try wasm_integer(&mut (*body).code, WASM_I64, 0);
@@ -130,11 +130,44 @@ fn wasm_binary_mode(
         CheckedOperator.Divide if layout.bits < 64 => true,
         _ => false,
     };
-    const widened = checked && arithmetic;
+    var factor: Option<FoldInteger> = Option.None();
+    if match op { CheckedOperator.Multiply => true, _ => false } {
+        factor = try wasm_constant(tree, state, cx, &*body, right);
+        match factor {
+            Option.Some(value) => {
+                if !checked || wasm_product_fits(tree, state, cx, &*body, left, layout, value) {
+                    try wasm_expression(tree, state, cx, &mut *body, relocations, left);
+                    return wasm_multiply_constant(&mut (*body).code, width, layout, value);
+                } else {}
+            },
+            Option.None => {},
+        }
+    }
+    const unnecessary_check = match op {
+        CheckedOperator.Add if !layout.signed => {
+            const limit = bit_mask(layout.bits);
+            const a = wasm_unsigned_limit(tree, state, cx, &*body, left);
+            a <= limit && wasm_unsigned_limit(tree, state, cx, &*body, right) <= limit - a
+        },
+        _ => false,
+    };
+    match op {
+        CheckedOperator.AtLeast if !layout.signed => {
+            match try wasm_constant(tree, state, cx, &*body, right) {
+                Option.Some(value) if !value.negative && wasm_unsigned_limit(tree, state, cx, &*body, left) < value.magnitude => {
+                    try wasm_discard(tree, state, cx, &mut *body, relocations, left);
+                    return wasm_integer(&mut (*body).code, WASM_I32, 0);
+                },
+                _ => {},
+            }
+        },
+        _ => {},
+    }
+    const widened = checked && arithmetic && !unnecessary_check;
     if widened && width == WASM_I64 {
         try wasm_expression(tree, state, cx, &mut *body, &mut *relocations, left);
         try wasm_expression(tree, state, cx, &mut *body, relocations, right);
-        return wasm_checked_i64(body, op, layout, node);
+        return wasm_checked_i64(body, op, layout, node, factor);
     }
     const extension: u8 = if layout.signed {
         0xac
@@ -216,7 +249,7 @@ fn wasm_integer_opcode(
     });
 }
 
-fn wasm_compound_value(state: &State, cx: WasmContext, body: &mut WasmBody, node: CheckedNode, op: CheckedOperator, width: u8, rhs: usize) -> Result<void, Problem> {
+fn wasm_compound_value(state: &State, cx: WasmContext, body: &mut WasmBody, node: CheckedNode, op: CheckedOperator, width: u8, rhs: usize, factor: Option<FoldInteger>) -> Result<void, Problem> {
     if width == WASM_F32 || width == WASM_F64 {
         try wasm_local(&mut (*body).code, WASM_GET_LOCAL, rhs);
         return wasm_byte(&mut (*body).code, try wasm_float_opcode(width, op, node));
@@ -239,9 +272,9 @@ fn wasm_compound_value(state: &State, cx: WasmContext, body: &mut WasmBody, node
         return wasm_check_widened(body, layout);
     }
     match op {
-        CheckedOperator.Add if cx.checks => return wasm_checked_i64(body, op, layout, node),
-        CheckedOperator.Subtract if cx.checks => return wasm_checked_i64(body, op, layout, node),
-        CheckedOperator.Multiply if cx.checks => return wasm_checked_i64(body, op, layout, node),
+        CheckedOperator.Add if cx.checks => return wasm_checked_i64(body, op, layout, node, Option.None()),
+        CheckedOperator.Subtract if cx.checks => return wasm_checked_i64(body, op, layout, node, Option.None()),
+        CheckedOperator.Multiply if cx.checks => return wasm_checked_i64(body, op, layout, node, factor),
         CheckedOperator.Divide if !cx.checks && layout.signed => try wasm_wrapping_division(&mut *body, width, try wasm_integer_opcode(op, width, layout, node)),
         CheckedOperator.ShiftLeft => return Result.Err(direct_unsupported(node.span)),
         CheckedOperator.ShiftRight => return Result.Err(direct_unsupported(node.span)),
@@ -282,23 +315,31 @@ fn wasm_shift(
     try wasm_expression(tree, state, cx, &mut *body, &mut *relocations, left);
     try wasm_local(&mut (*body).code, WASM_SET_LOCAL, value_slot);
     try wasm_expression(tree, state, cx, &mut *body, relocations, right);
-    if check_count {
+    const bounded = wasm_unsigned_limit(tree, state, cx, &*body, right) < core.num.assert_exact(u128, layout.bits);
+    if check_count && !bounded {
         const original = try wasm_declare(&mut *body, Option.None(), count_width);
         try wasm_local(&mut (*body).code, WASM_TEE_LOCAL, original);
         try wasm_integer(&mut (*body).code, count_width, core.num.assert_exact(u64, layout.bits));
         try wasm_byte(&mut (*body).code, if count_width == WASM_I64 { 0x5a } else { 0x4f });
         try wasm_trap_if(&mut (*body).code);
         try wasm_local(&mut (*body).code, WASM_GET_LOCAL, original);
-    } else if layout.bits < 32 {
-        try wasm_integer(&mut (*body).code, count_width, core.num.assert_exact(u64, layout.bits - 1));
-        try wasm_byte(&mut (*body).code, if count_width == WASM_I64 { 0x83 } else { 0x71 });
     }
     try wasm_rewidth(&mut (*body).code, count_width, width, false);
     try wasm_local(&mut (*body).code, WASM_SET_LOCAL, count_slot);
     try wasm_local(&mut (*body).code, WASM_GET_LOCAL, value_slot);
     try wasm_local(&mut (*body).code, WASM_GET_LOCAL, count_slot);
+    if !check_count && !bounded && width == WASM_I32 && !shift_left && layout.signed {
+        try wasm_integer(&mut (*body).code, WASM_I32, 31);
+        try wasm_low_shift_half(&mut (*body).code, count_slot);
+        try wasm_byte(&mut (*body).code, 0x1b); // select
+    }
     const op = if shift_left { CheckedOperator.ShiftLeft } else { CheckedOperator.ShiftRight };
     try wasm_byte(&mut (*body).code, try wasm_integer_opcode(op, width, layout, node));
+    if !check_count && !bounded && width == WASM_I32 && (shift_left || !layout.signed) {
+        try wasm_integer(&mut (*body).code, WASM_I32, 0);
+        try wasm_low_shift_half(&mut (*body).code, count_slot);
+        try wasm_byte(&mut (*body).code, 0x1b); // select
+    }
     if shift_left {
         try wasm_normalize(&mut (*body).code, layout);
         if checked {
@@ -397,4 +438,10 @@ fn wasm_trap_if(output: &mut binary.ByteBuffer) -> Result<void, Problem> {
     try wasm_byte(&mut *output, WASM_EMPTY_BLOCK);
     try wasm_byte(&mut *output, WASM_UNREACHABLE);
     return wasm_byte(output, WASM_END);
+}
+
+fn wasm_low_shift_half(code: &mut binary.ByteBuffer, count: usize) -> Result<void, Problem> {
+    try wasm_local(&mut *code, WASM_GET_LOCAL, count);
+    try wasm_integer(&mut *code, WASM_I32, 32);
+    return wasm_bytes(code, b"\x71\x45"); // i32.and, i32.eqz
 }

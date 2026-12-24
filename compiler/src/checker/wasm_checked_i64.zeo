@@ -1,3 +1,4 @@
+use core;
 use core.buffer as binary;
 
 struct WasmI64Operands {
@@ -10,6 +11,7 @@ fn wasm_checked_i64(
     op: CheckedOperator,
     layout: WasmInteger,
     node: CheckedNode,
+    factor: Option<FoldInteger>,
 ) -> Result<void, Problem> {
     const right = try wasm_declare(&mut *body, Option.None(), WASM_I64);
     const left = try wasm_declare(&mut *body, Option.None(), WASM_I64);
@@ -20,14 +22,17 @@ fn wasm_checked_i64(
     try wasm_local(&mut (*body).code, WASM_GET_LOCAL, right);
     try wasm_byte(&mut (*body).code, try wasm_integer_opcode(op, WASM_I64, layout, node));
     try wasm_local(&mut (*body).code, WASM_SET_LOCAL, result);
-    try wasm_i64_overflow(&mut (*body).code, op, layout, slots, result);
+    try wasm_i64_overflow(&mut (*body).code, op, layout, slots, result, factor);
     try wasm_trap_if(&mut (*body).code);
     return wasm_local(&mut (*body).code, WASM_GET_LOCAL, result);
 }
 
-fn wasm_i64_overflow(output: &mut binary.ByteBuffer, op: CheckedOperator, layout: WasmInteger, slots: WasmI64Operands, result: usize) -> Result<void, Problem> {
+fn wasm_i64_overflow(output: &mut binary.ByteBuffer, op: CheckedOperator, layout: WasmInteger, slots: WasmI64Operands, result: usize, factor: Option<FoldInteger>) -> Result<void, Problem> {
     return match op {
-        CheckedOperator.Multiply => wasm_i64_mul_overflow(output, layout, slots, result),
+        CheckedOperator.Multiply => match factor {
+            Option.Some(value) => wasm_i64_constant_overflow(output, layout, slots.left, value),
+            Option.None => wasm_i64_mul_overflow(output, layout, slots, result),
+        },
         CheckedOperator.Add => wasm_i64_add_overflow(output, layout, slots, result),
         CheckedOperator.Subtract => wasm_i64_sub_overflow(output, layout, slots, result),
         _ => Result.Err(checked_invariant()),
@@ -117,4 +122,30 @@ fn wasm_i64_mul_overflow(
         try wasm_byte(&mut *output, WASM_END);
     }
     return wasm_byte(output, WASM_END);
+}
+
+fn wasm_i64_constant_overflow(
+    code: &mut binary.ByteBuffer, layout: WasmInteger, input: usize, factor: FoldInteger,
+) -> Result<void, Problem> {
+    const n = factor.magnitude;
+    if n == 0 || (n == 1 && !factor.negative) {
+        return wasm_integer(code, WASM_I32, 0);
+    }
+    try wasm_local(&mut *code, WASM_GET_LOCAL, input);
+    if !layout.signed {
+        try wasm_integer(&mut *code, WASM_I64, core.num.assert_exact(u64, 0xffff_ffff_ffff_ffff / n));
+        return wasm_byte(code, 0x56); // i64.gt_u
+    }
+    if n == 1 {
+        try wasm_integer(&mut *code, WASM_I64, 0x8000_0000_0000_0000);
+        return wasm_byte(code, 0x51); // i64.eq
+    }
+    const lower: u128 = if factor.negative { 0x7fff_ffff_ffff_ffff / n } else { 0x8000_0000_0000_0000 / n };
+    const upper: u128 = if factor.negative { 0x8000_0000_0000_0000 / n } else { 0x7fff_ffff_ffff_ffff / n };
+    try wasm_integer(&mut *code, WASM_I64, core.num.wrapping_sub(0, core.num.assert_exact(u64, lower)));
+    try wasm_byte(&mut *code, 0x53); // i64.lt_s
+    try wasm_local(&mut *code, WASM_GET_LOCAL, input);
+    try wasm_integer(&mut *code, WASM_I64, core.num.assert_exact(u64, upper));
+    try wasm_byte(&mut *code, 0x55); // i64.gt_s
+    return wasm_byte(code, 0x72); // i32.or
 }

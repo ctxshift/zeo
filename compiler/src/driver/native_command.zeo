@@ -1361,7 +1361,7 @@ fn native_output_inner(
     defer strings.release(move stage_data);
     const stage = try native_stage(&mut stage_data, parent, heap);
     defer native_cleanup(heap, stage);
-    const emission = if mixed { checker.WasmOutput.DirectObject } else { wasm_output(request) };
+    const emission = if mixed { try wasm_mixed_emission(heap, request) } else { wasm_output(request) };
     const report = match format {
         diagnostic.Format.Human if request.mode == BuildMode.Test => diagnostic.Format.Test,
         _ => format,
