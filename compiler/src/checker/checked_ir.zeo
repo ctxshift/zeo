@@ -103,6 +103,7 @@ fn checked_supported_type(state: &State, ty: usize) -> bool {
         Shape.Text => true,
         Shape.Slice => true,
         Shape.SliceMut => true,
+        Shape.TypedSlice(_, _) => true,
         Shape.Lease => true,
         Shape.LeaseMut => true,
         Shape.RawPointer => true,
@@ -455,7 +456,7 @@ fn tail_arg_outlives_frame(
     }
     match state.shape(node.ty) {
         Shape.Reference(_, inner) => {
-            if state.shape(inner) == Shape.SliceMut {
+            if is_mut_slice_shape(state.shape(inner)) {
                 return Result.Ok(false);
             }
         },
@@ -899,6 +900,7 @@ fn lower_expression(
                 Shape.Array(_, count) => CheckedOperation.Index(array, index, count),
                 Shape.Slice => CheckedOperation.SliceIndex(array, index),
                 Shape.SliceMut => CheckedOperation.SliceIndex(array, index),
+                Shape.TypedSlice(_, _) => CheckedOperation.SliceIndex(array, index),
                 Shape.RawPtr(_) => CheckedOperation.RawPtrIndex(array, index),
                 _ => return Result.Err(at_node(s, tree, node, ProblemKind.LoweringUnsupported)),
             }

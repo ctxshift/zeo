@@ -59,6 +59,7 @@ fn c_type(
         Shape.Text => return w.put("zeo_slice"),
         Shape.Slice => return w.put("zeo_slice"),
         Shape.SliceMut => return w.put("zeo_slice_mut"),
+        Shape.TypedSlice(_, _) => return w.ids("zeo_type_@", ty, 0, 0, 0),
         Shape.Lease => return w.put("zeo_lease"),
         Shape.LeaseMut => return w.put("zeo_lease"),
         Shape.RawPointer => return w.put("uint8_t *"),
@@ -146,6 +147,35 @@ fn c_layout(
         },
         Option.None => Result.Err(checked_invariant()),
     };
+}
+
+fn c_packed(input: CheckInput, tree: &parser.Tree, state: &State, ty: usize) -> bool {
+    if node_kind(
+        input.text(),
+        tree,
+        match (*state).shape(ty) {
+            Shape.Nominal(owner, _) => owner,
+            _ => return false,
+        },
+    ) != parser.Kind.Struct {
+        return false;
+    }
+    for i in 0..vectors.len::<Row>(&(*state).checked.layouts) {
+        const row = *vectors.get::<Row>(&(*state).checked.layouts, i);
+        if row.ty == ty {
+            match c_layout(input, tree, state, i) {
+                Result.Ok(layout) => return match layout {
+                    CheckedLayout.Record(_, _, repr, _, _) => match repr {
+                        CheckedRepresentation.C(packed, _) => packed,
+                        _ => false,
+                    },
+                    _ => false,
+                },
+                Result.Err(_) => return false,
+            }
+        }
+    }
+    return false;
 }
 
 fn c_transparent(input: CheckInput, tree: &parser.Tree, state: &State, ty: usize) -> bool {
@@ -297,6 +327,7 @@ fn c_forward(
         },
         Shape.Reference(_, inner) => return c_forward(w, input, tree, state, inner, emitted),
         Shape.RawPtr(inner) => return c_forward(w, input, tree, state, inner, emitted),
+        Shape.TypedSlice(_, inner) => return c_forward(w, input, tree, state, inner, emitted),
         Shape.View(_, _, assoc) => {
             try c_forward(w, input, tree, state, assoc, &mut *emitted);
             var i: usize = 0;
@@ -1005,6 +1036,22 @@ fn c_define_type(
             try w.put("typedef ");
             try c_type(w, input, tree, state, inner);
             return w.ids(" *zeo_type_@;\n", ty, 0, 0, 0);
+        },
+        Shape.TypedSlice(mutable, inner) => {
+            try c_define_dependency(w, input, tree, state, inner, emitted, emitted_frames);
+            const qual = if mutable { " *" } else { " const *" };
+            try w.put("typedef struct { ");
+            try c_type(w, input, tree, state, inner);
+            try w.put(qual);
+            try w.ids("data; uintptr_t length; } zeo_type_@;\nstatic inline ", ty, 0, 0, 0);
+            try c_type(w, input, tree, state, inner);
+            try w.put(qual);
+            try w.ids("zeo_type_@_empty(void) { static _Alignas(", ty, 0, 0, 0);
+            try c_type(w, input, tree, state, inner);
+            try w.put(") uint8_t z[1]; return (");
+            try c_type(w, input, tree, state, inner);
+            try w.put(qual);
+            return w.put(")(void *)z; }\n");
         },
         Shape.View(mutable, _, _) => return c_define_view_type(w, input, tree, state, ty, mutable, emitted, emitted_frames),
         Shape.OwnedView(view_ty) => {

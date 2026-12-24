@@ -888,7 +888,7 @@ fn method_call(
             return Result.Err(at_node(s, tree, head - 1, ProblemKind.MissingInherentMethod));
         }
         const shape = state.shape(ty);
-        if (shape == Shape.Slice || shape == Shape.SliceMut) && form == MethodForm.Associated {
+        if is_slice_shape(shape) && form == MethodForm.Associated {
             return Result.Err(at_node(s, tree, head, ProblemKind.UnknownCall));
         }
         const kind = match shape {
@@ -1826,6 +1826,10 @@ fn signature_type_key(ty: usize, state: &mut State) -> Result<usize, Problem> {
         Shape.Slice => {
         },
         Shape.SliceMut => {
+        },
+        Shape.TypedSlice(mutable, elem) => {
+            const contents = try signature_type_key(elem, state);
+            return intern_slice(state, contents, mutable);
         },
         Shape.Lease => {
         },

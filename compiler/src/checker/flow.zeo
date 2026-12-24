@@ -351,6 +351,7 @@ fn flow_reference(state: &State, ty: usize) -> bool {
         Shape.Text => true,
         Shape.Slice => true,
         Shape.SliceMut => true,
+        Shape.TypedSlice(_, _) => true,
         Shape.Lease => true,
         Shape.LeaseMut => true,
         Shape.View(_, _, _) => true,
@@ -500,7 +501,7 @@ fn flow_exclusive(state: &State, ty: usize) -> bool {
         Shape.View(mutable, _, _) => mutable,
         _ => false,
     };
-    return view_mut || shape == Shape.SliceMut || shape == Shape.LeaseMut || place_reference(state, ty) == PlaceReference.Mutable;
+    return view_mut || is_mut_slice_shape(shape) || shape == Shape.LeaseMut || place_reference(state, ty) == PlaceReference.Mutable;
 }
 
 fn flow_bind(
@@ -857,6 +858,72 @@ fn flow_unreachable_repetitions(
     return Result.Ok();
 }
 
+fn flow_split_half(flow: &mut Flow, loan: usize, slot_id: usize) -> Result<usize, Problem> {
+    if loan == 0 {
+        return Result.Ok(0);
+    }
+    return match flow_entry_loan(&(*flow).loans, loan) {
+        FlowLoan.Place(origin, _, _, scope) => {
+            var part = origin;
+            part.split_slot = slot_id;
+            flow_loan(flow, FlowLoan.Place(part, true, loan, scope))
+        },
+        FlowLoan.Join(left, right) => {
+            const a = try flow_split_half(flow, left, slot_id);
+            const b = try flow_split_half(flow, right, slot_id);
+            flow_union(flow, a, b)
+        },
+        FlowLoan.Aggregate(inner) => flow_split_half(flow, inner, slot_id),
+        FlowLoan.Slot(_, inner) => flow_split_half(flow, inner, slot_id),
+        FlowLoan.None => Result.Ok(0),
+    };
+}
+
+fn flow_find_slice_base(
+    s: Text,
+    tree: &parser.Tree,
+    place: usize,
+    root: usize,
+    state: &State,
+    floor: usize,
+) -> usize {
+    var cursor = place;
+    while cursor != root {
+        const base = ungroup(s, tree, first_child(s, tree, cursor));
+        if node_kind(s, tree, cursor) == parser.Kind.Index {
+            const base_ty = base_type(state, flow_info(state, floor, base, FlowFactKind.Typed).ty);
+            if is_slice_shape(state.shape(base_ty)) {
+                return base;
+            }
+        }
+        cursor = base;
+    }
+    return NO_NODE;
+}
+
+fn flow_find_raw_ptr_base(
+    s: Text,
+    tree: &parser.Tree,
+    place: usize,
+    root: usize,
+    state: &State,
+    floor: usize,
+) -> usize {
+    var cursor = place;
+    while cursor != root {
+        const base = ungroup(s, tree, first_child(s, tree, cursor));
+        if node_kind(s, tree, cursor) == parser.Kind.Index {
+            const base_ty = base_type(state, flow_info(state, floor, base, FlowFactKind.Typed).ty);
+            match state.shape(base_ty) {
+                Shape.RawPtr(_) => return base,
+                _ => {},
+            }
+        }
+        cursor = base;
+    }
+    return NO_NODE;
+}
+
 fn flow_project_reserved_loan(
     flow: &mut Flow,
     loan: usize,
@@ -874,6 +941,7 @@ fn flow_project_reserved_loan(
                 FlowPath {
                     root: origin.root,
                     region_slot: origin.region_slot,
+                    split_slot: origin.split_slot,
                     field: if origin.opaque { NO_NODE } else if origin.field == NO_NODE { field } else { origin.field },
                     projection: if origin.opaque { NO_NODE } else if origin.field == NO_NODE { projection } else { origin.projection },
                     opaque: origin.opaque,
@@ -921,6 +989,17 @@ fn flow_reserve_assignment_place(
         }
     } else {}
     if root_kind == parser.Kind.Name {
+        const slice_base = flow_find_slice_base(s, tree, place, root, state, (*flow).floor);
+        if slice_base != NO_NODE && slice_base != root {
+            const info = flow_info(state, (*flow).floor, root, FlowFactKind.Typed);
+            if info.binding == NO_NODE {
+                return Result.Ok(0);
+            }
+            return match flow_cell(&*flow, version, info.binding) {
+                Option.Some(cell) => flow_project_place(s, tree, slice_base, root, cell.loan, flow, state),
+                Option.None => Result.Ok(0),
+            };
+        }
         const info = flow_info(state, (*flow).floor, root, FlowFactKind.Typed);
         if info.binding == NO_NODE {
             return Result.Ok(0);
@@ -934,7 +1013,7 @@ fn flow_reserve_assignment_place(
         return flow_loan(
             flow,
             FlowLoan.Place(
-                FlowPath { root: FlowRoot.Local(info.binding), field, projection, region_slot: NO_NODE, opaque: false },
+                FlowPath { root: FlowRoot.Local(info.binding), field, projection, region_slot: NO_NODE, split_slot: NO_NODE, opaque: false },
                 false,
                 0,
                 cx.scope,
@@ -956,7 +1035,7 @@ fn flow_reserve_assignment_place(
         const holder_loan = try flow_loan(
             flow,
             FlowLoan.Place(
-                FlowPath { root: FlowRoot.Local(info.binding), field: NO_NODE, projection: NO_NODE, region_slot: NO_NODE, opaque: false },
+                FlowPath { root: FlowRoot.Local(info.binding), field: NO_NODE, projection: NO_NODE, region_slot: NO_NODE, split_slot: NO_NODE, opaque: false },
                 false,
                 0,
                 cx.scope,
@@ -999,6 +1078,79 @@ fn flow_assignment(
     const lhs_root = place_root(s, tree, place);
     const lhs_root_kind = node_kind(s, tree, lhs_root);
     const lhs_root_ty = flow_info(&*state, (*flow).floor, lhs_root, FlowFactKind.Typed).ty;
+    const lhs_temp_slice = if place != lhs_root && lhs_root_kind != parser.Kind.Name && lhs_root_kind != parser.Kind.Dereference {
+        flow_find_slice_base(s, tree, place, lhs_root, &*state, (*flow).floor)
+    } else {
+        NO_NODE
+    };
+    const lhs_temp_raw = if lhs_temp_slice == NO_NODE && place != lhs_root && lhs_root_kind != parser.Kind.Name && lhs_root_kind != parser.Kind.Dereference {
+        flow_find_raw_ptr_base(s, tree, place, lhs_root, &*state, (*flow).floor)
+    } else {
+        NO_NODE
+    };
+    if lhs_temp_slice != NO_NODE || lhs_temp_raw != NO_NODE {
+        if lhs_temp_raw != NO_NODE && !cx.unsafe_block {
+            return Result.Err(flow_token(s, tree, place, ProblemKind.RawPtrIndexUnsafe));
+        }
+        const eval_base = if lhs_temp_slice != NO_NODE { lhs_temp_slice } else { lhs_temp_raw };
+        const lhs_val = try flow_expression(s, tree, eval_base, FlowUse.Value, cx, version, flow, state);
+        if lhs_val.stop != FlowStop.None {
+            return Result.Ok(lhs_val);
+        }
+        const temp_mark = vectors.len::<Row>(&(*flow).temporary);
+        if lhs_val.loan != 0 {
+            try push_flow_number(&mut (*flow).temporary, lhs_val.loan);
+        }
+        var cur_ver = lhs_val.version;
+        var idx_cursor = place;
+        while idx_cursor != eval_base {
+            const b = ungroup(s, tree, first_child(s, tree, idx_cursor));
+            if node_kind(s, tree, idx_cursor) == parser.Kind.Index {
+                const idx_res = flow_expression(s, tree, idx_cursor - 1, FlowUse.Value, cx, cur_ver, flow, state);
+                const iv = match idx_res {
+                    Result.Ok(v) => v,
+                    Result.Err(e) => {
+                        restore::<Row>(&mut (*flow).temporary, temp_mark);
+                        return Result.Err(e);
+                    },
+                };
+                if iv.stop != FlowStop.None {
+                    restore::<Row>(&mut (*flow).temporary, temp_mark);
+                    return Result.Ok(iv);
+                }
+                cur_ver = iv.version;
+            }
+            idx_cursor = b;
+        }
+        const value_result = flow_expression(s, tree, value_node, FlowUse.Value, cx, cur_ver, flow, state);
+        restore::<Row>(&mut (*flow).temporary, temp_mark);
+        const value = try value_result;
+        if value.stop != FlowStop.None {
+            return Result.Ok(value);
+        }
+        if lhs_temp_slice != NO_NODE {
+            const slice_ty = base_type(&*state, flow_info(&*state, (*flow).floor, lhs_temp_slice, FlowFactKind.Typed).ty);
+            if is_const_slice_shape(state.shape(slice_ty)) {
+                return Result.Err(flow_token(s, tree, place, ProblemKind.SharedMutation));
+            }
+            const write_use = if plain { FlowUse.Write } else { FlowUse.Compound };
+            _ = try flow_referent(
+                s,
+                tree,
+                place,
+                NO_NODE,
+                NO_NODE,
+                lhs_val.loan,
+                lhs_val.loan,
+                write_use,
+                cx,
+                value.version,
+                flow,
+                &*state,
+            );
+        }
+        return Result.Ok(flow_value(value.version));
+    }
     if place != lhs_root && lhs_root_kind != parser.Kind.Name && lhs_root_kind != parser.Kind.Dereference && place_reference(&*state, lhs_root_ty) != PlaceReference.Value {
         const lhs_val = try flow_expression(s, tree, lhs_root, FlowUse.Value, cx, version, flow, state);
         if lhs_val.stop != FlowStop.None {
@@ -1996,6 +2148,7 @@ fn flow_call_operand(
                         field: NO_NODE,
                         projection: NO_NODE,
                         region_slot: NO_NODE,
+                        split_slot: NO_NODE,
                         opaque: false,
                     },
                     expected_ref == PlaceReference.Mutable,
@@ -2181,6 +2334,9 @@ fn flow_call(
                         || op == RawOperation.ReadU64 || op == RawOperation.WriteU64
                         || op == RawOperation.ReadUsize || op == RawOperation.WriteUsize
                         || op == RawOperation.SliceFromRaw
+                        || op == RawOperation.SliceMutFromRaw
+                        || op == RawOperation.BorrowSliceRaw
+                        || op == RawOperation.BorrowSliceRawMut
                         || op == RawOperation.PtrNull || op == RawOperation.PtrIsNull
                         || op == RawOperation.PtrFromAddr || op == RawOperation.PtrAddr
                         || op == RawOperation.PtrRead || op == RawOperation.PtrWrite
@@ -2469,7 +2625,7 @@ fn flow_call(
             loan = try flow_loan(
                 flow,
                 FlowLoan.Place(
-                    FlowPath { root: FlowRoot.Static, field: NO_NODE, projection: NO_NODE, region_slot: NO_NODE, opaque: false },
+                    FlowPath { root: FlowRoot.Static, field: NO_NODE, projection: NO_NODE, region_slot: NO_NODE, split_slot: NO_NODE, opaque: false },
                     false,
                     0,
                     NO_NODE,
@@ -2484,20 +2640,41 @@ fn flow_call(
         },
         Option.None => RawOperation.None,
     };
-    if raw_op == RawOperation.BorrowRaw || raw_op == RawOperation.BorrowRawMut {
+    if raw_op == RawOperation.BorrowRaw || raw_op == RawOperation.BorrowRawMut
+        || raw_op == RawOperation.BorrowSliceRaw || raw_op == RawOperation.BorrowSliceRawMut {
         const raw_loan = try flow_loan(
             flow,
             FlowLoan.Place(
-                FlowPath { root: FlowRoot.Local(node), field: NO_NODE, projection: NO_NODE, region_slot: NO_NODE, opaque: false },
-                raw_op == RawOperation.BorrowRawMut,
+                FlowPath { root: FlowRoot.Local(node), field: NO_NODE, projection: NO_NODE, region_slot: NO_NODE, split_slot: NO_NODE, opaque: false },
+                raw_op == RawOperation.BorrowRawMut || raw_op == RawOperation.BorrowSliceRawMut,
                 0,
                 cx.scope,
             ),
         );
         return Result.Ok(FlowValue { version: current.version, loan: raw_loan, stop: FlowStop.None });
     }
-    if raw_op == RawOperation.RefFromRaw || raw_op == RawOperation.MutFromRaw {
+    if raw_op == RawOperation.RefFromRaw || raw_op == RawOperation.MutFromRaw
+        || raw_op == RawOperation.SliceFromRaw || raw_op == RawOperation.SliceMutFromRaw {
         loan = try flow_opaque_loan(flow, loan);
+    }
+    match intrinsic {
+        Option.Some(op) if op == BootstrapIntrinsic.SplitAt => {
+            const left = try flow_slot(flow, 0, loan);
+            const right = try flow_slot(flow, 1, loan);
+            const pair = try flow_union(flow, left, right);
+            return Result.Ok(FlowValue { version: current.version, loan: try flow_aggregate(flow, pair), stop: FlowStop.None });
+        },
+        Option.Some(op) if op == BootstrapIntrinsic.SplitAtMut => {
+            const left_slot = node * 2 + tree.len() + 1;
+            const right_slot = node * 2 + tree.len() + 2;
+            const left_loan = try flow_split_half(flow, loan, left_slot);
+            const right_loan = try flow_split_half(flow, loan, right_slot);
+            const left = try flow_slot(flow, 0, left_loan);
+            const right = try flow_slot(flow, 1, right_loan);
+            const pair = try flow_union(flow, left, right);
+            return Result.Ok(FlowValue { version: current.version, loan: try flow_aggregate(flow, pair), stop: FlowStop.None });
+        },
+        _ => {},
     }
     match intrinsic {
         Option.Some(op) if op == BootstrapIntrinsic.SyncGuardGet || op == BootstrapIntrinsic.SyncGuardGetMut || op == BootstrapIntrinsic.SyncArcGet => {
@@ -2646,7 +2823,7 @@ fn flow_param_loan(
                 success = try flow_loan(
                     flow,
                     FlowLoan.Place(
-                        FlowPath { root: FlowRoot.Input(name), field: NO_NODE, projection: NO_NODE, region_slot: NO_NODE, opaque: false },
+                        FlowPath { root: FlowRoot.Input(name), field: NO_NODE, projection: NO_NODE, region_slot: NO_NODE, split_slot: NO_NODE, opaque: false },
                         try flow_retains_exclusivity(s, tree, ok_ty, 0, state),
                         0,
                         NO_NODE,
@@ -2658,7 +2835,7 @@ fn flow_param_loan(
                 failure = try flow_loan(
                     flow,
                     FlowLoan.Place(
-                        FlowPath { root: FlowRoot.Input(name), field: NO_NODE, projection: NO_NODE, region_slot: NO_NODE, opaque: false },
+                        FlowPath { root: FlowRoot.Input(name), field: NO_NODE, projection: NO_NODE, region_slot: NO_NODE, split_slot: NO_NODE, opaque: false },
                         try flow_retains_exclusivity(s, tree, err_ty, 0, state),
                         0,
                         NO_NODE,
@@ -2676,7 +2853,7 @@ fn flow_param_loan(
                 const inner = try flow_loan(
                     flow,
                     FlowLoan.Place(
-                        FlowPath { root: FlowRoot.Input(name), field: NO_NODE, projection: NO_NODE, region_slot: NO_NODE, opaque: false },
+                        FlowPath { root: FlowRoot.Input(name), field: NO_NODE, projection: NO_NODE, region_slot: NO_NODE, split_slot: NO_NODE, opaque: false },
                         try flow_retains_exclusivity(s, tree, inner_ty, 0, state),
                         0,
                         NO_NODE,
@@ -2691,7 +2868,7 @@ fn flow_param_loan(
         _ => flow_loan(
             flow,
             FlowLoan.Place(
-                FlowPath { root: FlowRoot.Input(name), field: NO_NODE, projection: NO_NODE, region_slot: NO_NODE, opaque: false },
+                FlowPath { root: FlowRoot.Input(name), field: NO_NODE, projection: NO_NODE, region_slot: NO_NODE, split_slot: NO_NODE, opaque: false },
                 try flow_retains_exclusivity(s, tree, ty, 0, state),
                 0,
                 NO_NODE,
@@ -2881,7 +3058,7 @@ fn flow_error_mapping(
             try flow_loan(
                 flow,
                 FlowLoan.Place(
-                    FlowPath { root: FlowRoot.Static, field: NO_NODE, projection: NO_NODE, region_slot: NO_NODE, opaque: false },
+                    FlowPath { root: FlowRoot.Static, field: NO_NODE, projection: NO_NODE, region_slot: NO_NODE, split_slot: NO_NODE, opaque: false },
                     false,
                     0,
                     NO_NODE,
@@ -3133,6 +3310,7 @@ fn flow_literal(
                     field: NO_NODE,
                     projection: NO_NODE,
                     region_slot: NO_NODE,
+                    split_slot: NO_NODE,
                     opaque: false,
                 },
                 false,
@@ -3222,7 +3400,10 @@ fn flow_index(
 ) -> Result<FlowValue, Problem> {
     const root = place_root(s, tree, node);
     const ty = flow_info(&*state, (*flow).floor, root, FlowFactKind.Typed).ty;
-    if node_kind(s, tree, root) == parser.Kind.Name || node_kind(s, tree, root) == parser.Kind.Dereference || (node_kind(s, tree, root) == parser.Kind.Call && ungroup(s, tree, first) == root && state.shape(ty) == Shape.SliceMut) {
+    if node_kind(s, tree, root) == parser.Kind.Name
+        || node_kind(s, tree, root) == parser.Kind.Dereference
+        || (node_kind(s, tree, root) == parser.Kind.Call && ungroup(s, tree, first) == root && is_mut_slice_shape(state.shape(ty)))
+        || flow_find_slice_base(s, tree, node, root, &*state, (*flow).floor) != NO_NODE {
         return flow_place(s, tree, node, root, use_as, cx, version, flow, state);
     }
     const base = try flow_expression(s, tree, first, FlowUse.Read, cx, version, flow, state);
@@ -3637,7 +3818,7 @@ fn flow_dynamic_call(
         const storage_loan = try flow_loan(
             flow,
             FlowLoan.Place(
-                FlowPath { root: FlowRoot.Local(recv_item.binding), field: NO_NODE, projection: NO_NODE, region_slot: NO_NODE, opaque: false },
+                FlowPath { root: FlowRoot.Local(recv_item.binding), field: NO_NODE, projection: NO_NODE, region_slot: NO_NODE, split_slot: NO_NODE, opaque: false },
                 false,
                 0,
                 cx.scope,

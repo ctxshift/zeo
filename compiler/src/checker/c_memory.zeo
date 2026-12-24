@@ -62,7 +62,7 @@ fn c_intrinsic(
                 Shape.Reference(_, _) => {
                     const slice = w.fresh();
                     try w.ids("zeo_slice zv@", slice, 0, 0, 0);
-                    try c_from_array(w, input, tree, state, args, a, "");
+                    try c_from_array(w, input, tree, state, args, a, VOID, "");
                     slice
                 },
                 _ => a,
@@ -332,11 +332,22 @@ fn c_intrinsic(
                 0,
             );
             try c_site(w, input, tree, state, node);
-            try w.ids(");\nzeo_raw_copy(zv@.data, zv@.data, zv@.length);\n", a, b, b, 0);
+            try w.ids(");\nif (zv@.length) memmove(zv@.data, zv@.data, ", b, a, b, 0);
+            try w.ids("zv@.length * sizeof(*zv@.data));\n", b, b, 0, 0);
             return Result.Ok(CExpression.Void);
         },
         BootstrapIntrinsic.Fill => {
-            try w.ids("zeo_fill_range(zv@, 0, zv@);\n", a, b, 0, 0);
+            const first_arg = try c_node(input, tree, state, c_optional(args.first));
+            match (*state).shape(first_arg.ty) {
+                Shape.SliceMut => {
+                    try w.ids("zeo_fill_range(zv@, 0, zv@);\n", a, b, 0, 0);
+                },
+                _ => {
+                    const loop = w.fresh();
+                    try w.ids("for (uintptr_t zi@ = 0; zi@ < zv@.length; ++zi@) { ", loop, loop, a, loop);
+                    try w.ids("zv@.data[zi@] = zv@; }\n", a, loop, b, 0);
+                },
+            }
             return Result.Ok(CExpression.Void);
         },
         BootstrapIntrinsic.Heap => return Result.Ok(CExpression.Value(try c_zero(w, input, tree, state, node.ty))),
@@ -351,6 +362,8 @@ fn c_intrinsic(
         BootstrapIntrinsic.HeapAllocateOrPanic => return Result.Ok(CExpression.Value(try c_allocate(w, input, tree, state, node, a, true, true))),
         BootstrapIntrinsic.Subslice => return Result.Ok(CExpression.Value(try c_subslice(w, input, tree, state, node, a, b, c))),
         BootstrapIntrinsic.MutableSubslice => return Result.Ok(CExpression.Value(try c_subslice(w, input, tree, state, node, a, b, c))),
+        BootstrapIntrinsic.SplitAt => return Result.Ok(CExpression.Value(try c_split_at(w, input, tree, state, node, a, b))),
+        BootstrapIntrinsic.SplitAtMut => return Result.Ok(CExpression.Value(try c_split_at(w, input, tree, state, node, a, b))),
         _ => {
         },
     }
@@ -368,10 +381,10 @@ fn c_intrinsic(
         BootstrapIntrinsic.MutableBufferSlice => try w.ids(" = {zv@->data, zv@->length};\n", a, a, 0, 0),
         BootstrapIntrinsic.SharedSliceView => try w.ids(" = {zv@->data, zv@->length};\n", a, a, 0, 0),
         BootstrapIntrinsic.MutableSliceView => try w.ids(" = *zv@;\n", a, 0, 0, 0),
-        BootstrapIntrinsic.ArraySlice => try c_from_array(w, input, tree, state, args, a, ""),
-        BootstrapIntrinsic.MutableArraySlice => try c_from_array(w, input, tree, state, args, a, ""),
-        BootstrapIntrinsic.ArenaInit => try c_from_array(w, input, tree, state, args, a, ", 0"),
-        BootstrapIntrinsic.Fixed => try c_from_array(w, input, tree, state, args, a, ", false"),
+        BootstrapIntrinsic.ArraySlice => try c_from_array(w, input, tree, state, args, a, node.ty, ""),
+        BootstrapIntrinsic.MutableArraySlice => try c_from_array(w, input, tree, state, args, a, node.ty, ""),
+        BootstrapIntrinsic.ArenaInit => try c_from_array(w, input, tree, state, args, a, VOID, ", 0"),
+        BootstrapIntrinsic.Fixed => try c_from_array(w, input, tree, state, args, a, VOID, ", false"),
         _ => return Result.Err(checked_invariant()),
     }
     return Result.Ok(CExpression.Value(result));
@@ -384,6 +397,7 @@ fn c_from_array(
     state: &State,
     args: CheckedSequence,
     operand: usize,
+    result_ty: usize,
     trailing: Text,
 ) -> Result<void, Problem> {
     const array = match (*state).shape((try c_node(input, tree, state, c_optional(args.first))).ty) {
@@ -395,12 +409,45 @@ fn c_from_array(
         _ => return Result.Err(checked_invariant()),
     };
     if count == 0 {
-        try w.put(" = {zeo_empty_byte_ptr(), 0");
+        match (*state).shape(result_ty) {
+            Shape.TypedSlice(_, _) => try w.ids(" = {zeo_type_@_empty(), 0", result_ty, 0, 0, 0),
+            _ => try w.put(" = {zeo_empty_byte_ptr(), 0"),
+        }
     } else {
         try w.ids(" = {zv@->items, @", operand, count, 0, 0);
     }
     try w.put(trailing);
     return w.put("};\n");
+}
+
+fn c_split_at(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    node: CheckedNode,
+    a: usize,
+    b: usize,
+) -> Result<usize, Problem> {
+    try w.ids("zdev_require(zv@ <= zv@.length, \"split_at index out of bounds\", ", b, a, 0, 0);
+    try c_site(w, input, tree, state, node);
+    try w.put(");\n");
+    const slice_ty = match (*state).shape(node.ty) {
+        Shape.Tuple(items) => match (*state).shape(items) {
+            Shape.Pair(first, _) => first,
+            _ => return Result.Err(checked_invariant()),
+        },
+        _ => return Result.Err(checked_invariant()),
+    };
+    const result = try c_zero(w, input, tree, state, node.ty);
+    try w.ids("zv@.f0 = (", result, 0, 0, 0);
+    try c_type(w, input, tree, state, slice_ty);
+    try w.ids("){zv@.data, zv@};\n", a, b, 0, 0);
+    try w.ids("zv@.f1 = (", result, 0, 0, 0);
+    try c_type(w, input, tree, state, slice_ty);
+    try w.ids("){zv@ ? (zv@.data + zv@) : zv@.data, ", b, a, b, a);
+    try w.ids("zv@.length - zv@};\n", a, b, 0, 0);
+    return Result.Ok(result);
 }
 
 fn c_subslice(
@@ -626,13 +673,68 @@ fn c_raw(
         try w.ids(")zv@;\n", ptr, 0, 0, 0);
         return Result.Ok(CExpression.Value(result));
     }
-    if op == RawOperation.SliceFromRaw {
-        try w.ids("(void)zv@;\n", a, 0, 0, 0);
-        try w.ids("#if ZDEV_CHECKS\nif (zv@) { zdev_require(zv@ != NULL, \"null data for non-empty slice\", ", a + 2, a + 1, 0, 0);
-        try c_site(w, input, tree, state, node);
-        try w.put("); }\n#endif\n");
+    if op == RawOperation.SliceFromRaw || op == RawOperation.SliceMutFromRaw
+        || op == RawOperation.BorrowSliceRaw || op == RawOperation.BorrowSliceRawMut {
+        const leased = op == RawOperation.SliceFromRaw || op == RawOperation.SliceMutFromRaw;
+        if leased {
+            try w.ids("(void)zv@;\n", a, 0, 0, 0);
+        }
+        const ptr = if leased { a + 1 } else { a };
+        const len = if leased { a + 2 } else { a + 1 };
+        const elem_ty = match (*state).shape(node.ty) {
+            Shape.TypedSlice(_, inner) => inner,
+            _ => END,
+        };
+        const is_mut = is_mut_slice_shape((*state).shape(node.ty));
+        const qual = if is_mut { " *" } else { " const *" };
+        if c_index_checks(input) {
+            try w.ids("if (zv@) {\n", len, 0, 0, 0);
+            try w.ids("zdev_require(zv@ != NULL, \"null data for non-empty slice\", ", ptr, 0, 0, 0);
+            try c_site(w, input, tree, state, node);
+            try w.put(");\n");
+            try w.ids("zdev_require(((uintptr_t)zv@ % _Alignof(", ptr, 0, 0, 0);
+            if elem_ty == END {
+                try w.put("uint8_t");
+            } else {
+                try c_type(w, input, tree, state, elem_ty);
+            }
+            try w.put(")) == 0, \"misaligned data for non-empty slice\", ");
+            try c_site(w, input, tree, state, node);
+            try w.put(");\n");
+            try w.ids("zdev_require(zv@ <= ((uintptr_t)PTRDIFF_MAX / sizeof(", len, 0, 0, 0);
+            if elem_ty == END {
+                try w.put("uint8_t");
+            } else {
+                try c_type(w, input, tree, state, elem_ty);
+            }
+            try w.put(")), \"slice length overflows address space\", ");
+            try c_site(w, input, tree, state, node);
+            try w.put(");\n");
+            try w.ids("zdev_require((uintptr_t)zv@ <= (UINTPTR_MAX - (zv@ * sizeof(", ptr, len, 0, 0);
+            if elem_ty == END {
+                try w.put("uint8_t");
+            } else {
+                try c_type(w, input, tree, state, elem_ty);
+            }
+            try w.put("))), \"slice range overflows address space\", ");
+            try c_site(w, input, tree, state, node);
+            try w.put(");\n}\n");
+        }
         const result = try c_temp(w, input, tree, state, node.ty);
-        try w.ids(" = {zv@ ? (uint8_t const *)(void *)zv@ : zeo_empty_byte_ptr(), zv@};\n", a + 2, a + 1, a + 2, 0);
+        try w.ids(" = {zv@ ? (", len, 0, 0, 0);
+        if elem_ty == END {
+            try w.put("uint8_t");
+        } else {
+            try c_type(w, input, tree, state, elem_ty);
+        }
+        try w.put(qual);
+        try w.ids(")(void *)zv@ : ", ptr, 0, 0, 0);
+        if elem_ty == END {
+            try w.put("zeo_empty_byte_ptr()");
+        } else {
+            try w.ids("zeo_type_@_empty()", node.ty, 0, 0, 0);
+        }
+        try w.ids(", zv@};\n", len, 0, 0, 0);
         return Result.Ok(CExpression.Value(result));
     }
     const result = try c_temp(w, input, tree, state, node.ty);
@@ -648,6 +750,9 @@ fn c_raw(
         RawOperation.RefFromRaw => return Result.Err(checked_invariant()),
         RawOperation.MutFromRaw => return Result.Err(checked_invariant()),
         RawOperation.SliceFromRaw => return Result.Err(checked_invariant()),
+        RawOperation.SliceMutFromRaw => return Result.Err(checked_invariant()),
+        RawOperation.BorrowSliceRaw => return Result.Err(checked_invariant()),
+        RawOperation.BorrowSliceRawMut => return Result.Err(checked_invariant()),
         RawOperation.Address => try w.ids(" = (uintptr_t)zv@;\n", a, 0, 0, 0),
         RawOperation.FromAddr => try w.ids(" = (uint8_t *)(uintptr_t)zv@;\n", a, 0, 0, 0),
         RawOperation.IsNull => try w.ids(" = zv@ == NULL;\n", a, 0, 0, 0),
@@ -655,7 +760,7 @@ fn c_raw(
         RawOperation.Null => try w.put(" = NULL;\n"),
         RawOperation.CallbackNull => try w.put(" = NULL;\n"),
         RawOperation.Slice => try w.ids(" = (uint8_t *)(void *)zv@.data;\n", a, 0, 0, 0),
-        RawOperation.SliceMut => try w.ids(" = zv@->data;\n", a, 0, 0, 0),
+        RawOperation.SliceMut => try w.ids(" = (uint8_t *)(void *)zv@->data;\n", a, 0, 0, 0),
         RawOperation.RefMut => try w.ids(" = (uint8_t *)(void *)zv@;\n", a, 0, 0, 0),
         RawOperation.Buffer => try w.ids(" = zv@->data;\n", a, 0, 0, 0),
         RawOperation.Read => try w.ids(" = zv@[zv@];\n", a, a + 1, 0, 0),

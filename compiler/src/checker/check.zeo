@@ -2224,6 +2224,7 @@ fn derive_ord_field(
         },
         Shape.Slice => Result.Ok(false),
         Shape.SliceMut => Result.Ok(false),
+        Shape.TypedSlice(_, _) => Result.Ok(false),
         Shape.Lease => Result.Ok(false),
         Shape.LeaseMut => Result.Ok(false),
         Shape.Variable(_) => Result.Ok(true),
@@ -2456,6 +2457,7 @@ fn derive_eq_field(
         },
         Shape.Slice => Result.Ok(true),
         Shape.SliceMut => Result.Ok(true),
+        Shape.TypedSlice(_, _) => Result.Ok(true),
         Shape.Lease => Result.Ok(true),
         Shape.LeaseMut => Result.Ok(true),
         Shape.Variable(_) => Result.Ok(true),
@@ -2582,6 +2584,7 @@ fn derive_payload_owns(
         },
         Shape.Slice => Result.Ok(false),
         Shape.SliceMut => Result.Ok(false),
+        Shape.TypedSlice(_, _) => Result.Ok(false),
         Shape.Lease => Result.Ok(false),
         Shape.LeaseMut => Result.Ok(false),
         Shape.UnresolvedType(_, _, _) => Result.Ok(false),
@@ -3151,6 +3154,11 @@ fn render_type(
         },
         Shape.Slice => add(buffer, "Slice"),
         Shape.SliceMut => add(buffer, "SliceMut"),
+        Shape.TypedSlice(mutable, element) => {
+            try add(buffer, if mutable { "SliceMut<" } else { "Slice<" });
+            try render_type(s, tree, state, element, form, buffer);
+            add(buffer, ">")
+        },
         Shape.Lease => add(buffer, "Lease"),
         Shape.LeaseMut => add(buffer, "LeaseMut"),
         Shape.Variable(param) => add(buffer, node_text(s, tree, name_node(s, tree, param))),

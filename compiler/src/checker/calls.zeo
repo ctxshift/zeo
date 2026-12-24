@@ -986,6 +986,7 @@ fn contains_variable(state: &State, ty: usize, params: usize) -> bool {
         Shape.Reference(_, target) => contains_variable(state, target, params),
         Shape.Optional(item) => contains_variable(state, item, params),
         Shape.RawPtr(item) => contains_variable(state, item, params),
+        Shape.TypedSlice(_, item) => contains_variable(state, item, params),
         Shape.Result(ok, err) => contains_variable(state, ok, params) || contains_variable(state, err, params),
         Shape.Tuple(items) => contains_variable(state, items, params),
         Shape.Closure(_, captures, rem_params, result) => contains_variable(state, captures, params) || contains_variable(state, rem_params, params) || contains_variable(state, result, params),
@@ -1088,6 +1089,18 @@ fn bind_inferred(
         },
         Shape.RawPtr(target) => match shape {
             Shape.RawPtr(inner) => try bind_inferred(s, tree, site, owner, target, inner, state),
+            _ => return Result.Err(at_node(s, tree, site, ProblemKind.Mismatch)),
+        },
+        Shape.TypedSlice(mutable, target) => match shape {
+            Shape.TypedSlice(actual_mut, inner) if mutable == actual_mut => try bind_inferred(s, tree, site, owner, target, inner, state),
+            Shape.Slice if !mutable => {
+                const u8_ty = try state.intern(Shape.Integer(false, 8));
+                try bind_inferred(s, tree, site, owner, target, u8_ty, state);
+            },
+            Shape.SliceMut if mutable => {
+                const u8_ty = try state.intern(Shape.Integer(false, 8));
+                try bind_inferred(s, tree, site, owner, target, u8_ty, state);
+            },
             _ => return Result.Err(at_node(s, tree, site, ProblemKind.Mismatch)),
         },
         Shape.Nominal(declaration, args) => match shape {

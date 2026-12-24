@@ -181,7 +181,7 @@ fn bootstrap_call(
             BootstrapIntrinsic.TextLength => { try expression(s, tree, cx, first, text, state); word },
             BootstrapIntrinsic.Length => {
                 const value = try expression(s, tree, cx, first, END, state);
-                if value != bytes && state.shape(value) != Shape.SliceMut {
+                if !is_slice_shape(state.shape(value)) {
                     return Result.Err(memory_call_problem(s, tree, node, ProblemKind.MemoryLengthSource));
                 } else {}
                 word
@@ -237,17 +237,52 @@ fn bootstrap_call(
             BOOL
         },
         BootstrapIntrinsic.Subslice => {
-            try expression(s, tree, cx, first, bytes, state);
+            const source_ty = try expression(s, tree, cx, first, END, state);
+            if !is_const_slice_shape(state.shape(source_ty)) {
+                return Result.Err(at_node(s, tree, head, ProblemKind.MemorySubslice));
+            }
             try expression(s, tree, cx, second, word, state);
             try expression(s, tree, cx, third, word, state);
-            bytes
+            source_ty
         },
         BootstrapIntrinsic.MutableSubslice => {
-            const slice = try state.intern(Shape.SliceMut);
-            try expression(s, tree, cx, first, slice, state);
+            const source_ty = try expression(s, tree, cx, first, END, state);
+            if !is_mut_slice_shape(state.shape(source_ty)) {
+                return Result.Err(at_node(s, tree, head, ProblemKind.MemorySubsliceMut));
+            }
             try expression(s, tree, cx, second, word, state);
             try expression(s, tree, cx, third, word, state);
-            slice
+            source_ty
+        },
+        BootstrapIntrinsic.SplitAt => {
+            const source_ty = try expression(s, tree, cx, first, END, state);
+            if !is_const_slice_shape(state.shape(source_ty)) {
+                return Result.Err(at_node(s, tree, head, ProblemKind.MemorySplitAt));
+            }
+            try expression(s, tree, cx, second, word, state);
+            const tail = try state.intern(Shape.Pair(source_ty, END));
+            const items = try state.intern(Shape.Pair(source_ty, tail));
+            const tuple_ty = try state.intern(Shape.Tuple(items));
+            const word_tail = try state.intern(Shape.Pair(word, END));
+            const params = try state.intern(Shape.Pair(source_ty, word_tail));
+            const sig = try state.intern(Shape.Function(params, tuple_ty));
+            try state.row(RowKind.Signature, node, head, sig);
+            tuple_ty
+        },
+        BootstrapIntrinsic.SplitAtMut => {
+            const source_ty = try expression(s, tree, cx, first, END, state);
+            if !is_mut_slice_shape(state.shape(source_ty)) {
+                return Result.Err(at_node(s, tree, head, ProblemKind.MemorySplitAtMut));
+            }
+            try expression(s, tree, cx, second, word, state);
+            const tail = try state.intern(Shape.Pair(source_ty, END));
+            const items = try state.intern(Shape.Pair(source_ty, tail));
+            const tuple_ty = try state.intern(Shape.Tuple(items));
+            const word_tail = try state.intern(Shape.Pair(word, END));
+            const params = try state.intern(Shape.Pair(source_ty, word_tail));
+            const sig = try state.intern(Shape.Function(params, tuple_ty));
+            try state.row(RowKind.Signature, node, head, sig);
+            tuple_ty
         },
         BootstrapIntrinsic.Heap => try state.intern(Shape.MemoryOwner(MemoryOwner.HeapAllocator)),
         BootstrapIntrinsic.ArenaInit => try array_allocator(s, tree, cx, node, head, first, MemoryOwner.Arena, state),
@@ -391,13 +426,19 @@ fn bootstrap_call(
             buffer
         },
         BootstrapIntrinsic.SlicesEqual => {
-            try expression(s, tree, cx, first, bytes, state);
-            try expression(s, tree, cx, second, bytes, state);
+            const a = try expression(s, tree, cx, first, END, state);
+            const b = try expression(s, tree, cx, second, END, state);
+            if a != bytes || b != bytes {
+                return Result.Err(at_node(s, tree, head, ProblemKind.MemorySlicesEqualArgs));
+            }
             BOOL
         },
         BootstrapIntrinsic.SliceCompare => {
-            try expression(s, tree, cx, first, bytes, state);
-            try expression(s, tree, cx, second, bytes, state);
+            const a = try expression(s, tree, cx, first, END, state);
+            const b = try expression(s, tree, cx, second, END, state);
+            if a != bytes || b != bytes {
+                return Result.Err(at_node(s, tree, head, ProblemKind.MemoryCmpArgs));
+            }
             integer
         },
         BootstrapIntrinsic.SliceFindByte => {
@@ -434,8 +475,11 @@ fn bootstrap_call(
             try state.intern(Shape.Optional(word))
         },
         BootstrapIntrinsic.SliceIndexOf => {
-            try expression(s, tree, cx, first, bytes, state);
-            try expression(s, tree, cx, second, bytes, state);
+            const a = try expression(s, tree, cx, first, END, state);
+            const b = try expression(s, tree, cx, second, END, state);
+            if a != bytes || b != bytes {
+                return Result.Err(at_node(s, tree, head, ProblemKind.MemoryIndexOfArgs));
+            }
             try state.intern(Shape.Optional(word))
         },
         BootstrapIntrinsic.SliceAsciiPrefixLen => {
@@ -554,16 +598,45 @@ fn bootstrap_call(
         BootstrapIntrinsic.SharedSliceView => try slice_view(s, tree, cx, node, head, first, false, state),
         BootstrapIntrinsic.MutableSliceView => try slice_view(s, tree, cx, node, head, first, true, state),
         BootstrapIntrinsic.Fill => {
-            const slice = try state.intern(Shape.SliceMut);
-            const byte = try state.intern(Shape.Integer(false, 8));
-            try expression(s, tree, cx, first, slice, state);
-            try expression(s, tree, cx, second, byte, state);
+            const target_ty = try expression(s, tree, cx, first, END, state);
+            if !is_mut_slice_shape(state.shape(target_ty)) {
+                return Result.Err(at_node(s, tree, head, ProblemKind.MemoryFillArgs));
+            }
+            const elem_ty = try slice_element_ty(state, target_ty);
+            if !try copyable(s, tree, elem_ty, 0, state)
+                || try derive_payload_owns(s, tree, tree.len() - 1, elem_ty, state)
+                || try flow_property(s, tree, elem_ty, FlowProperty.Borrow, 0, state)
+                || try flow_property(s, tree, elem_ty, FlowProperty.Pending, 0, state) {
+                return Result.Err(at_node(s, tree, head, ProblemKind.MemoryFillPlain));
+            }
+            try expression(s, tree, cx, second, elem_ty, state);
+            const elem_tail = try state.intern(Shape.Pair(elem_ty, END));
+            const params = try state.intern(Shape.Pair(target_ty, elem_tail));
+            const sig = try state.intern(Shape.Function(params, VOID));
+            try state.row(RowKind.Signature, node, head, sig);
             VOID
         },
         BootstrapIntrinsic.Copy => {
-            const slice = try state.intern(Shape.SliceMut);
-            try expression(s, tree, cx, first, slice, state);
-            try expression(s, tree, cx, second, bytes, state);
+            const dst_ty = try expression(s, tree, cx, first, END, state);
+            const src_ty = try expression(s, tree, cx, second, END, state);
+            if !is_mut_slice_shape(state.shape(dst_ty)) || !is_const_slice_shape(state.shape(src_ty)) {
+                return Result.Err(at_node(s, tree, head, ProblemKind.MemoryCopyArgs));
+            }
+            const dst_elem = try slice_element_ty(state, dst_ty);
+            const src_elem = try slice_element_ty(state, src_ty);
+            if dst_elem != src_elem {
+                return Result.Err(at_node(s, tree, head, ProblemKind.MemoryCopyMismatch));
+            }
+            if !try copyable(s, tree, dst_elem, 0, state)
+                || try derive_payload_owns(s, tree, tree.len() - 1, dst_elem, state)
+                || try flow_property(s, tree, dst_elem, FlowProperty.Borrow, 0, state)
+                || try flow_property(s, tree, dst_elem, FlowProperty.Pending, 0, state) {
+                return Result.Err(at_node(s, tree, head, ProblemKind.MemoryCopyPlain));
+            }
+            const src_tail = try state.intern(Shape.Pair(src_ty, END));
+            const params = try state.intern(Shape.Pair(dst_ty, src_tail));
+            const sig = try state.intern(Shape.Function(params, VOID));
+            try state.row(RowKind.Signature, node, head, sig);
             VOID
         },
         _ => return Result.Err(checked_invariant()),
@@ -695,10 +768,8 @@ fn array_slice(
         Shape.Array(element, _) => element,
         _ => return Result.Err(memory_call_problem(s, tree, node, needed)),
     };
-    if state.shape(element) != Shape.Integer(false, 8) {
-        return Result.Err(at_node(s, tree, head, ProblemKind.Unsupported));
-    }
-    return record_slice_view(node, head, actual, mutable, state);
+    const slice_ty = try intern_slice(state, element, mutable);
+    return record_slice_view(node, head, actual, slice_ty, state);
 }
 
 fn slice_view(
@@ -711,24 +782,31 @@ fn slice_view(
     mutable: bool,
     state: &mut State,
 ) -> Result<usize, Problem> {
-    const source = try state.intern(Shape.SliceMut);
-    const formal = try state.intern(Shape.Reference(mutable, source));
-    try expression(s, tree, cx, operand, formal, state);
-    return record_slice_view(node, head, formal, mutable, state);
+    const actual = try expression(s, tree, cx, operand, END, state);
+    const err_kind = if mutable {
+        ProblemKind.MemorySliceAsMut
+    } else {
+        ProblemKind.MemorySliceAsConst
+    };
+    const inner = match state.shape(actual) {
+        Shape.Reference(actual_mut, target) if actual_mut == mutable => target,
+        _ => return Result.Err(at_node(s, tree, head, err_kind)),
+    };
+    if !is_mut_slice_shape(state.shape(inner)) {
+        return Result.Err(at_node(s, tree, head, err_kind));
+    }
+    const element = try slice_element_ty(state, inner);
+    const view = try intern_slice(state, element, mutable);
+    return record_slice_view(node, head, actual, view, state);
 }
 
 fn record_slice_view(
     node: usize,
     head: usize,
     formal: usize,
-    mutable: bool,
+    view: usize,
     state: &mut State,
 ) -> Result<usize, Problem> {
-    const view = try state.intern(if mutable {
-        Shape.SliceMut
-    } else {
-        Shape.Slice
-    });
     const parameters = try state.intern(Shape.Pair(formal, END));
     const signature = try state.intern(Shape.Function(parameters, view));
     try state.row(RowKind.Signature, node, head, signature);
@@ -1024,6 +1102,7 @@ fn type_permitted(
         Shape.RawPtr(_) => Result.Ok(false),
         Shape.Slice => Result.Ok(false),
         Shape.SliceMut => Result.Ok(false),
+        Shape.TypedSlice(_, _) => Result.Ok(false),
         Shape.MemoryOwner(kind) => match kind {
             MemoryOwner.File => Result.Ok(!shared),
             MemoryOwner.MappedFile => Result.Ok(true),
@@ -2795,6 +2874,10 @@ fn resolve_bootstrap_op(
         BootstrapIntrinsic.Subslice
     } else if same(path, "mem.subslice_mut") {
         BootstrapIntrinsic.MutableSubslice
+    } else if same(path, "mem.split_at") {
+        BootstrapIntrinsic.SplitAt
+    } else if same(path, "mem.split_at_mut") {
+        BootstrapIntrinsic.SplitAtMut
     } else if same(path, "mem.heap") {
         BootstrapIntrinsic.Heap
     } else if same(path, "arena.init") {
@@ -2959,6 +3042,8 @@ fn bootstrap_arity(op: BootstrapIntrinsic, count: usize) -> usize {
         BootstrapIntrinsic.Length => 1,
         BootstrapIntrinsic.Subslice => 3,
         BootstrapIntrinsic.MutableSubslice => 3,
+        BootstrapIntrinsic.SplitAt => 2,
+        BootstrapIntrinsic.SplitAtMut => 2,
         BootstrapIntrinsic.Heap => 0,
         BootstrapIntrinsic.ArenaInit => 1,
         BootstrapIntrinsic.ArenaBegin => 1,

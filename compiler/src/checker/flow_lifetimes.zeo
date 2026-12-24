@@ -219,6 +219,7 @@ fn flow_written_lifetime(
                 Shape.Text => true,
                 Shape.Slice => true,
                 Shape.SliceMut => true,
+                Shape.TypedSlice(_, _) => true,
                 Shape.Lease => true,
                 Shape.LeaseMut => true,
                 Shape.MemoryOwner(kind) => match kind {
@@ -261,7 +262,7 @@ fn flow_written_lifetime(
     }
     if common == WrittenLifetime.Absent && kind == parser.Kind.TypeApplied {
         const applied_name = node_text(s, tree, first);
-        if same(applied_name, "SmallCString") || same(applied_name, "OwnerArena") || same(applied_name, "OwnerRegion") || same(applied_name, "VacantSlot") || same(applied_name, "RegionOwner") || ((same(applied_name, "View") || same(applied_name, "ViewMut") || same(applied_name, "OwnedView")) && find_aggregate(s, tree, first, applied_name) == tree.len() - 1) {
+        if same(applied_name, "Slice") || same(applied_name, "SliceMut") || same(applied_name, "SmallCString") || same(applied_name, "OwnerArena") || same(applied_name, "OwnerRegion") || same(applied_name, "VacantSlot") || same(applied_name, "RegionOwner") || ((same(applied_name, "View") || same(applied_name, "ViewMut") || same(applied_name, "OwnedView")) && find_aggregate(s, tree, first, applied_name) == tree.len() - 1) {
             return Result.Ok(WrittenLifetime.Elided);
         } else {}
     } else {}

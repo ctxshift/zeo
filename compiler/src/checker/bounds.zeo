@@ -157,6 +157,7 @@ fn requires_transfer(s: Text, tree: &parser.Tree, state: &State, ty: usize) -> b
         },
         Shape.Slice => false,
         Shape.SliceMut => true,
+        Shape.TypedSlice(mutable, _) => mutable,
         Shape.Lease => false,
         Shape.LeaseMut => true,
         Shape.UnresolvedType(_, _, _) => false,
@@ -306,6 +307,7 @@ fn builtin_eq_type(
         Shape.Never => Result.Ok(false),
         Shape.Slice => Result.Ok(false),
         Shape.SliceMut => Result.Ok(false),
+        Shape.TypedSlice(_, _) => Result.Ok(false),
         Shape.Lease => Result.Ok(false),
         Shape.LeaseMut => Result.Ok(false),
         Shape.UnresolvedType(_, _, _) => Result.Ok(false),
@@ -529,6 +531,7 @@ fn eq_receiver_type(state: &State, signature: usize) -> usize {
         Shape.MemoryOwner(_) => END,
         Shape.Slice => END,
         Shape.SliceMut => END,
+        Shape.TypedSlice(_, _) => END,
         Shape.Lease => END,
         Shape.LeaseMut => END,
         Shape.Variable(_) => END,
@@ -696,6 +699,7 @@ fn eq_frame(state: &State, frame: usize) -> Option<EqFrame> {
         Shape.MemoryOwner(_) => Option.None(),
         Shape.Slice => Option.None(),
         Shape.SliceMut => Option.None(),
+        Shape.TypedSlice(_, _) => Option.None(),
         Shape.Lease => Option.None(),
         Shape.LeaseMut => Option.None(),
         Shape.Variable(_) => Option.None(),
@@ -813,6 +817,8 @@ fn derived_eq_demand(
         Shape.Slice => {
         },
         Shape.SliceMut => {
+        },
+        Shape.TypedSlice(_, _) => {
         },
         Shape.Lease => {
         },
@@ -936,6 +942,7 @@ fn eq_element_demand(state: &State, field: usize, ty: usize, source: EqElementSo
         Shape.MemoryOwner(_) => false,
         Shape.Slice => false,
         Shape.SliceMut => false,
+        Shape.TypedSlice(_, _) => false,
         Shape.Lease => false,
         Shape.LeaseMut => false,
         Shape.UnresolvedType(_, _, _) => false,
@@ -1017,6 +1024,7 @@ fn eq_application_demand(
             Shape.MemoryOwner(_) => Result.Ok(false),
             Shape.Slice => Result.Ok(false),
             Shape.SliceMut => Result.Ok(false),
+            Shape.TypedSlice(_, _) => Result.Ok(false),
             Shape.Lease => Result.Ok(false),
             Shape.LeaseMut => Result.Ok(false),
             Shape.Variable(_) => Result.Ok(false),
@@ -1163,6 +1171,7 @@ fn copyable_with(
         Shape.Text => Result.Ok(false),
         Shape.Slice => Result.Ok(false),
         Shape.SliceMut => Result.Ok(false),
+        Shape.TypedSlice(_, _) => Result.Ok(false),
         Shape.Lease => Result.Ok(false),
         Shape.LeaseMut => Result.Ok(false),
         Shape.Variable(parameter) => Result.Ok(eq_parameter_copies(s, tree, derived, parameter)),
@@ -1352,6 +1361,8 @@ fn implements(
         },
         Shape.SliceMut => {
         },
+        Shape.TypedSlice(_, _) => {
+        },
         Shape.Lease => {
         },
         Shape.LeaseMut => {
@@ -1510,6 +1521,34 @@ fn unify_impl_shape(
             Shape.RawPtr(i2) => unify_impl_shape(s, tree, gens, i1, i2, mark, state),
             _ => Result.Ok(false),
         },
+        Shape.TypedSlice(m1, e1) => match target {
+            Shape.TypedSlice(m2, e2) if m1 == m2 => unify_impl_shape(s, tree, gens, e1, e2, mark, state),
+            Shape.Slice if !m1 => {
+                const u8_ty = try state.intern(Shape.Integer(false, 8));
+                unify_impl_shape(s, tree, gens, e1, u8_ty, mark, state)
+            },
+            Shape.SliceMut if m1 => {
+                const u8_ty = try state.intern(Shape.Integer(false, 8));
+                unify_impl_shape(s, tree, gens, e1, u8_ty, mark, state)
+            },
+            _ => Result.Ok(false),
+        },
+        Shape.Slice => match target {
+            Shape.Slice => Result.Ok(true),
+            Shape.TypedSlice(m2, e2) if !m2 => {
+                const u8_ty = try state.intern(Shape.Integer(false, 8));
+                unify_impl_shape(s, tree, gens, u8_ty, e2, mark, state)
+            },
+            _ => Result.Ok(false),
+        },
+        Shape.SliceMut => match target {
+            Shape.SliceMut => Result.Ok(true),
+            Shape.TypedSlice(m2, e2) if m2 => {
+                const u8_ty = try state.intern(Shape.Integer(false, 8));
+                unify_impl_shape(s, tree, gens, u8_ty, e2, mark, state)
+            },
+            _ => Result.Ok(false),
+        },
         _ => Result.Ok(false),
     };
 }
@@ -1649,6 +1688,7 @@ fn generic_candidate(state: &State, shape: usize, actual: usize) -> bool {
             Shape.MemoryOwner(_) => false,
             Shape.Slice => false,
             Shape.SliceMut => false,
+            Shape.TypedSlice(_, _) => false,
             Shape.Lease => false,
             Shape.LeaseMut => false,
             Shape.Variable(_) => false,
@@ -1698,6 +1738,7 @@ fn generic_candidate(state: &State, shape: usize, actual: usize) -> bool {
             Shape.MemoryOwner(_) => false,
             Shape.Slice => false,
             Shape.SliceMut => false,
+            Shape.TypedSlice(_, _) => false,
             Shape.Lease => false,
             Shape.LeaseMut => false,
             Shape.Variable(_) => false,
@@ -1747,6 +1788,7 @@ fn generic_candidate(state: &State, shape: usize, actual: usize) -> bool {
             Shape.MemoryOwner(_) => false,
             Shape.Slice => false,
             Shape.SliceMut => false,
+            Shape.TypedSlice(_, _) => false,
             Shape.Lease => false,
             Shape.LeaseMut => false,
             Shape.Variable(_) => false,
@@ -1796,6 +1838,7 @@ fn generic_candidate(state: &State, shape: usize, actual: usize) -> bool {
             Shape.MemoryOwner(_) => false,
             Shape.Slice => false,
             Shape.SliceMut => false,
+            Shape.TypedSlice(_, _) => false,
             Shape.Lease => false,
             Shape.LeaseMut => false,
             Shape.Variable(_) => false,
@@ -1845,6 +1888,7 @@ fn generic_candidate(state: &State, shape: usize, actual: usize) -> bool {
             Shape.MemoryOwner(_) => false,
             Shape.Slice => false,
             Shape.SliceMut => false,
+            Shape.TypedSlice(_, _) => false,
             Shape.Lease => false,
             Shape.LeaseMut => false,
             Shape.Variable(_) => false,
@@ -1894,6 +1938,7 @@ fn generic_candidate(state: &State, shape: usize, actual: usize) -> bool {
             Shape.MemoryOwner(_) => false,
             Shape.Slice => false,
             Shape.SliceMut => false,
+            Shape.TypedSlice(_, _) => false,
             Shape.Lease => false,
             Shape.LeaseMut => false,
             Shape.Variable(_) => false,
@@ -1943,6 +1988,7 @@ fn generic_candidate(state: &State, shape: usize, actual: usize) -> bool {
             Shape.MemoryOwner(_) => false,
             Shape.Slice => false,
             Shape.SliceMut => false,
+            Shape.TypedSlice(_, _) => false,
             Shape.Lease => false,
             Shape.LeaseMut => false,
             Shape.Variable(_) => false,
@@ -1970,6 +2016,12 @@ fn generic_candidate(state: &State, shape: usize, actual: usize) -> bool {
         },
         Shape.RawPtr(inner) => match target {
             Shape.RawPtr(value) => generic_candidate(state, inner, value),
+            _ => false,
+        },
+        Shape.TypedSlice(mutable, inner) => match target {
+            Shape.TypedSlice(actual_mut, value) => mutable == actual_mut && generic_candidate(state, inner, value),
+            Shape.Slice => !mutable,
+            Shape.SliceMut => mutable,
             _ => false,
         },
         Shape.End => false,
@@ -2052,6 +2104,7 @@ fn obligation_active(
             Shape.MemoryOwner(_) => break,
             Shape.Slice => break,
             Shape.SliceMut => break,
+            Shape.TypedSlice(_, _) => break,
             Shape.Lease => break,
             Shape.LeaseMut => break,
             Shape.Variable(_) => break,
@@ -2161,6 +2214,7 @@ fn pending_result(
         Shape.MemoryOwner(_) => Result.Ok(false),
         Shape.Slice => Result.Ok(false),
         Shape.SliceMut => Result.Ok(false),
+        Shape.TypedSlice(_, _) => Result.Ok(false),
         Shape.Lease => Result.Ok(false),
         Shape.LeaseMut => Result.Ok(false),
         Shape.Variable(_) => Result.Ok(false),
@@ -2280,6 +2334,7 @@ fn validate_nominal_arguments(
                 Shape.MemoryOwner(_) => break,
                 Shape.Slice => break,
                 Shape.SliceMut => break,
+                Shape.TypedSlice(_, _) => break,
                 Shape.Lease => break,
                 Shape.LeaseMut => break,
                 Shape.Variable(_) => break,

@@ -223,13 +223,14 @@ fn infer_value(
             if mode == InferenceMode.TemporaryIndexPlace && !temporary_slice_index(s, tree, node, ungroup(s, tree, first), state.shape(container)) {
                 return Result.Err(at_anchor(s, tree, node, ProblemKind.InvalidPlace));
             }
-            if shape == Shape.Slice || shape == Shape.SliceMut {
+            if is_slice_shape(shape) {
                 const subscript = try infer_with(s, tree, cx, site, index, InferenceMode.IndexOperand, state);
                 try require_expression_type(s, tree, site, &*state, subscript, index);
                 if subscript == NEVER {
                     return Result.Ok(NEVER);
                 }
-                return state.intern(Shape.Integer(false, 8));
+                const elem_base = base_type(&*state, container);
+                return slice_element_ty(state, elem_base);
             }
             match shape {
                 Shape.Array(element, count) => {
@@ -2027,7 +2028,7 @@ fn temporary_slice_index(s: Text, tree: &parser.Tree, place: usize, root: usize,
         return false;
     }
     const kind = node_kind(s, tree, root);
-    return (kind == parser.Kind.Call && (ty == Shape.Slice || ty == Shape.SliceMut)) || (kind == parser.Kind.Literal && ty == Shape.Slice);
+    return (kind == parser.Kind.Call && is_slice_shape(ty)) || (kind == parser.Kind.Literal && ty == Shape.Slice);
 }
 
 fn place_root(s: Text, tree: &parser.Tree, node: usize) -> usize {
@@ -2355,6 +2356,7 @@ fn indexed_type_hint(base: usize, state: &mut State) -> usize {
         Shape.Array(element, _) => element,
         Shape.Slice => hint_result(state.intern(Shape.Integer(false, 8))),
         Shape.SliceMut => hint_result(state.intern(Shape.Integer(false, 8))),
+        Shape.TypedSlice(_, element) => element,
         Shape.Lease => END,
         Shape.LeaseMut => END,
         Shape.End => END,
@@ -2559,6 +2561,7 @@ fn has_comparison_method(
         Shape.MemoryOwner(_) => Result.Ok(false),
         Shape.Slice => Result.Ok(false),
         Shape.SliceMut => Result.Ok(false),
+        Shape.TypedSlice(_, _) => Result.Ok(false),
         Shape.Lease => Result.Ok(false),
         Shape.LeaseMut => Result.Ok(false),
         Shape.UnresolvedType(_, _, _) => Result.Ok(false),
@@ -2615,6 +2618,8 @@ fn require_builtin_comparison(
         Shape.End => missing,
         Shape.Never => missing,
         Shape.Slice => missing,
+        Shape.SliceMut => missing,
+        Shape.TypedSlice(_, _) => missing,
         Shape.MemoryOwner(_) => missing,
         Shape.AllocError => if equality {
             return Result.Ok();
@@ -2637,7 +2642,6 @@ fn require_builtin_comparison(
         Shape.Net(_) => missing,
         Shape.RawPointer => missing,
         Shape.RawPtr(_) => missing,
-        Shape.SliceMut => missing,
         Shape.Lease => missing,
         Shape.LeaseMut => missing,
         Shape.Variable(_) => missing,
@@ -2804,10 +2808,10 @@ fn writable_place(
         if node_kind(s, tree, projection) == parser.Kind.Index {
             const ty = try expression(s, tree, cx, receiver, END, state);
             const shape = state.shape(base_type(&*state, ty));
-            if shape == Shape.Slice || (shape == Shape.SliceMut && place_reference(&*state, ty) == PlaceReference.Shared) {
+            if is_const_slice_shape(shape) || (is_mut_slice_shape(shape) && place_reference(&*state, ty) == PlaceReference.Shared) {
                 return Result.Err(at_anchor(s, tree, projection, ProblemKind.SharedMutation));
             }
-            slice_write = slice_write || shape == Shape.SliceMut;
+            slice_write = slice_write || is_mut_slice_shape(shape);
             match shape {
                 Shape.RawPtr(_) => { slice_write = true; },
                 _ => {},

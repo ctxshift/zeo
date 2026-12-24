@@ -655,6 +655,10 @@ fn c_place(
                             };
                             if c_transparent(input, tree, state, base_item.ty) {
                                 try w.ids("uint8_t *zp@ = (uint8_t *)(void *)zv@;\n", result, ptr, 0, 0);
+                            } else if c_packed(input, tree, state, base_item.ty) {
+                                try w.ids("uint8_t *zp@ = (uint8_t *)(void *)zv@ + offsetof(", result, ptr, 0, 0);
+                                try c_type(w, input, tree, state, base_item.ty);
+                                try w.ids(", f@);\n", field, 0, 0, 0);
                             } else {
                                 try w.ids("uint8_t *zp@ = (uint8_t *)(void *)&((zv@)->f@);\n", result, ptr, field, 0);
                             }
@@ -732,14 +736,14 @@ fn c_place(
                 try w.put(");\n");
             }
             try w.ids(
-                "uint8_t *zp@ = (uint8_t *)(void *)zv@.data + zv@",
+                "uint8_t *zp@ = (uint8_t *)(void *)zv@.data + (zv@",
                 result,
                 slice,
                 subscript,
                 0,
             );
             try w.put(word);
-            try w.put(";\n");
+            try w.ids(" * sizeof(*zv@.data));\n", slice, 0, 0, 0);
         },
         CheckedOperation.RawPtrIndex(base, at) => {
             const ptr = match try c_operand(w, input, tree, state, base) {

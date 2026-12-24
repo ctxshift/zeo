@@ -204,6 +204,9 @@ fn raw_operation(name: Text) -> RawOperation {
     if same(name, "lease") { return RawOperation.Lease; }
     if same(name, "lease_mut") { return RawOperation.LeaseMut; }
     if same(name, "slice_from_raw") { return RawOperation.SliceFromRaw; }
+    if same(name, "slice_mut_from_raw") { return RawOperation.SliceMutFromRaw; }
+    if same(name, "borrow_slice_raw") { return RawOperation.BorrowSliceRaw; }
+    if same(name, "borrow_slice_raw_mut") { return RawOperation.BorrowSliceRawMut; }
     if same(name, "raw_ptr_null") { return RawOperation.PtrNull; }
     if same(name, "raw_ptr_is_null") { return RawOperation.PtrIsNull; }
     if same(name, "raw_ptr_from_addr") { return RawOperation.PtrFromAddr; }
@@ -403,13 +406,15 @@ fn raw_call(
     }
     const operand = next_child(s, tree, node, first_child(s, tree, node));
     const arity: usize = if op == RawOperation.Copy || op == RawOperation.Write || op == RawOperation.WriteU32
-        || op == RawOperation.WriteU64 || op == RawOperation.WriteUsize || op == RawOperation.SliceFromRaw {
+        || op == RawOperation.WriteU64 || op == RawOperation.WriteUsize || op == RawOperation.SliceFromRaw
+        || op == RawOperation.SliceMutFromRaw {
         3
     } else if op == RawOperation.Read || op == RawOperation.ReadU32 || op == RawOperation.ReadU64 || op == RawOperation.ReadUsize
         || op == RawOperation.PtrFromAddr || op == RawOperation.PtrWrite || op == RawOperation.PtrOffset
         || op == RawOperation.PtrCast || op == RawOperation.PtrFromRaw
         || op == RawOperation.SliceAsRawPtr || op == RawOperation.SliceMutAsRawPtr
-        || op == RawOperation.RefFromRaw || op == RawOperation.MutFromRaw {
+        || op == RawOperation.RefFromRaw || op == RawOperation.MutFromRaw
+        || op == RawOperation.BorrowSliceRaw || op == RawOperation.BorrowSliceRawMut {
         2
     } else if op == RawOperation.Null {
         0
@@ -451,16 +456,18 @@ fn raw_call(
     } else if op == RawOperation.SliceAsRawPtr {
         const element = try resolve_type_arg(s, tree, cx.owner, operand, state);
         const slice_ty = try expression(s, tree, cx, next_child(s, tree, node, operand), END, state);
-        if state.shape(slice_ty) != Shape.Slice {
+        if !is_const_slice_shape(state.shape(slice_ty)) {
             return Result.Err(at_node(s, tree, head, ProblemKind.RawSlice));
         }
         result_ty = try state.intern(Shape.RawPtr(element));
     } else if op == RawOperation.SliceMutAsRawPtr {
         const element = try resolve_type_arg(s, tree, cx.owner, operand, state);
         const slice_ty = try expression(s, tree, cx, next_child(s, tree, node, operand), END, state);
-        const slice_mut = try state.intern(Shape.SliceMut);
-        const expected_ref = try state.intern(Shape.Reference(true, slice_mut));
-        if slice_ty != expected_ref {
+        const ok = match state.shape(slice_ty) {
+            Shape.Reference(actual_mut, inner) if actual_mut => is_mut_slice_shape(state.shape(inner)),
+            _ => false,
+        };
+        if !ok {
             return Result.Err(at_node(s, tree, head, ProblemKind.RawSliceRef));
         }
         result_ty = try state.intern(Shape.RawPtr(element));
@@ -525,20 +532,39 @@ fn raw_call(
         }
         result_ty = try state.intern(if mutable { Shape.LeaseMut } else { Shape.Lease });
         signature_params = try state.intern(Shape.Pair(value, END));
-    } else if op == RawOperation.SliceFromRaw {
-        const lease_ty = try state.intern(Shape.Lease);
+    } else if op == RawOperation.SliceFromRaw || op == RawOperation.SliceMutFromRaw {
+        const mutable = op == RawOperation.SliceMutFromRaw;
+        const lease_actual = try expression(s, tree, cx, operand, END, state);
+        const want = if mutable { Shape.LeaseMut } else { Shape.Lease };
+        if state.shape(lease_actual) != want {
+            return Result.Err(at_node(s, tree, operand, if mutable { ProblemKind.ExpectedLeaseMut } else { ProblemKind.ExpectedLease }));
+        }
         const second = next_child(s, tree, node, operand);
         const third = next_child(s, tree, node, second);
-        try expression(s, tree, cx, operand, lease_ty, state);
         const ptr_ty = try expression(s, tree, cx, second, END, state);
-        if state.shape(ptr_ty) != Shape.RawPointer {
-            return Result.Err(at_node(s, tree, head, ProblemKind.RawPointerRequired));
-        }
+        const element = match state.shape(ptr_ty) {
+            Shape.RawPointer => try state.intern(Shape.Integer(false, 8)),
+            Shape.RawPtr(inner) => inner,
+            _ => return Result.Err(at_node(s, tree, head, if mutable { ProblemKind.RawSliceMutDataArg } else { ProblemKind.RawSliceDataArg })),
+        };
         try expression(s, tree, cx, third, word, state);
-        result_ty = try state.intern(Shape.Slice);
+        result_ty = try intern_slice(state, element, mutable);
         const tail = try state.intern(Shape.Pair(word, END));
-        const mid = try state.intern(Shape.Pair(raw_ptr, tail));
-        signature_params = try state.intern(Shape.Pair(lease_ty, mid));
+        const mid = try state.intern(Shape.Pair(ptr_ty, tail));
+        signature_params = try state.intern(Shape.Pair(lease_actual, mid));
+    } else if op == RawOperation.BorrowSliceRaw || op == RawOperation.BorrowSliceRawMut {
+        const mutable = op == RawOperation.BorrowSliceRawMut;
+        const second = next_child(s, tree, node, operand);
+        const ptr_ty = try expression(s, tree, cx, operand, END, state);
+        const element = match state.shape(ptr_ty) {
+            Shape.RawPointer => try state.intern(Shape.Integer(false, 8)),
+            Shape.RawPtr(inner) => inner,
+            _ => return Result.Err(at_node(s, tree, head, if mutable { ProblemKind.RawBorrowSliceMutDataArg } else { ProblemKind.RawBorrowSliceDataArg })),
+        };
+        try expression(s, tree, cx, second, word, state);
+        result_ty = try intern_slice(state, element, mutable);
+        const tail = try state.intern(Shape.Pair(word, END));
+        signature_params = try state.intern(Shape.Pair(ptr_ty, tail));
     } else if op != RawOperation.Null {
         const value = try expression(s, tree, cx, operand, END, state);
         if op == RawOperation.Ref || op == RawOperation.RefMut {
@@ -614,14 +640,17 @@ fn raw_call(
                 result_ty = VOID;
             },
             RawOperation.Slice => {
-                if state.shape(value) != Shape.Slice {
+                if !is_const_slice_shape(state.shape(value)) {
                     return Result.Err(at_node(s, tree, head, ProblemKind.RawSlice));
                 }
             },
             RawOperation.SliceMut => {
-                const slice = try state.intern(Shape.SliceMut);
-                if state.shape(value) != Shape.Reference(false, slice) {
-                    return Result.Err(at_node(s, tree, head, ProblemKind.RawSliceRef));
+                const ok = match state.shape(value) {
+                    Shape.Reference(actual_mut, inner) if !actual_mut => is_mut_slice_shape(state.shape(inner)),
+                    _ => false,
+                };
+                if !ok {
+                    return Result.Err(at_node(s, tree, head, ProblemKind.RawSliceMutArgs));
                 }
             },
             RawOperation.Buffer => {
