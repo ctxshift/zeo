@@ -164,6 +164,27 @@ fn lower_call(
                         span,
                         Option.Some(tree.node(node).call_open().start),
                     );
+                } else if operation == BootstrapIntrinsic.TaskStorageFor {
+                    return checked_add(
+                        state,
+                        CheckedOperation.Intrinsic(BootstrapIntrinsic.TaskStorage, checked_empty()),
+                        ty,
+                        span,
+                        Option.Some(tree.node(node).call_open().start),
+                    );
+                } else if operation == BootstrapIntrinsic.TaskCreate {
+                    const task_info = match state.shape(ty) {
+                        Shape.Task(tk, fn_decl, fn_args, _, _) if tk == TaskKind.Value => (fn_decl, fn_args),
+                        _ => return Result.Err(at_node(s, tree, node, ProblemKind.LoweringInvariant)),
+                    };
+                    const operands = try lower_operands(s, tree, node, first, cx, parameters, state);
+                    return checked_add(
+                        state,
+                        CheckedOperation.Call(task_info.0, task_info.1, operands),
+                        ty,
+                        span,
+                        Option.Some(tree.node(node).call_open().start),
+                    );
                 } else {}
                 const argument = intrinsic_operands(s, tree, node, first, operation);
                 const operands = try lower_operands(s, tree, node, argument, cx, parameters, state);

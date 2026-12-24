@@ -926,6 +926,7 @@ fn match_argument(
 fn contains_variable(state: &State, ty: usize, params: usize) -> bool {
     return match state.shape(ty) {
         Shape.Variable(id) => id < params,
+        Shape.TaskOutput(id) => id < params,
         Shape.Pair(item, rest) => contains_variable(state, item, params) || contains_variable(state, rest, params),
         Shape.Nominal(_, args) => contains_variable(state, args, params),
         Shape.Reference(_, target) => contains_variable(state, target, params),
@@ -1018,6 +1019,8 @@ fn bind_inferred(
             if parameter >= tree.node(params).first && parameter < params {
                 try push::<Substitution>(&mut (*state).substitutions, Substitution { parameter, ty: actual });
             }
+        },
+        Shape.TaskOutput(_) => {
         },
         Shape.Reference(_, target) => match shape {
             Shape.Reference(_, inner) => try bind_inferred(s, tree, site, owner, target, inner, state),

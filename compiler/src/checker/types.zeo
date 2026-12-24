@@ -261,6 +261,7 @@ fn require_storable_elements(
             Shape.Lease => break,
             Shape.LeaseMut => break,
             Shape.Variable(_) => break,
+            Shape.TaskOutput(_) => break,
             Shape.UnresolvedType(_, _, _) => break,
             Shape.Nominal(_, _) => break,
             Shape.Optional(_) => break,
@@ -1254,6 +1255,8 @@ fn builtin_type(
                 },
                 Shape.Variable(_) => {
                 },
+                Shape.TaskOutput(_) => {
+                },
                 Shape.UnresolvedType(_, _, _) => {
                 },
                 Shape.Nominal(_, _) => {
@@ -1339,6 +1342,8 @@ fn builtin_type(
         Shape.LeaseMut => {
         },
         Shape.Variable(_) => {
+        },
+        Shape.TaskOutput(_) => {
         },
         Shape.UnresolvedType(_, _, _) => {
         },
@@ -1444,6 +1449,31 @@ fn resolve_named_type(
         return state.intern(Shape.Integer(core.text.bytes(name)[0] == b'i', bits));
     }
     const generics = child_kind(s, tree, owner, parser.Kind.Generics);
+    const dot = path_dot(name);
+    if dot < length(name) && same(fragment(name, dot + 1, length(name)), "Output") {
+        const prefix = fragment(name, 0, dot);
+        var assoc_param = first_child(s, tree, generics);
+        while generics != owner && assoc_param != generics {
+            if node_kind(s, tree, assoc_param) == parser.Kind.TypeParameter
+                && same(prefix, node_text(s, tree, name_node(s, tree, assoc_param)))
+                && has_bound(s, tree, assoc_param, "AsyncTask") {
+                var count = vectors.len::<Substitution>(&(*state).substitutions);
+                while count > 0 {
+                    count = count - 1;
+                    const entry = *vectors.get::<Substitution>(&(*state).substitutions, count);
+                    if entry.parameter == assoc_param {
+                        return match state.shape(entry.ty) {
+                            Shape.Task(tk, _, _, _, res) if tk == TaskKind.Value => Result.Ok(res),
+                            Shape.Variable(p) if has_bound(s, tree, p, "AsyncTask") => state.intern(Shape.TaskOutput(p)),
+                            _ => Result.Err(at_node(s, tree, node, ProblemKind.AsyncTaskBound)),
+                        };
+                    }
+                }
+                return state.intern(Shape.TaskOutput(assoc_param));
+            }
+            assoc_param = next_child(s, tree, generics, assoc_param);
+        }
+    }
     var param = first_child(s, tree, generics);
     while generics != owner && param != generics {
         if node_kind(s, tree, param) == parser.Kind.TypeParameter && same(name, node_text(s, tree, name_node(s, tree, param))) {
@@ -1729,6 +1759,7 @@ fn reverse_type_list(
             Shape.Lease => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.LeaseMut => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.Variable(_) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
+            Shape.TaskOutput(_) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.UnresolvedType(_, _, _) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.Nominal(_, _) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.Optional(_) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
@@ -1947,6 +1978,8 @@ fn bind_arguments(
                 },
                 Shape.Variable(_) => {
                 },
+                Shape.TaskOutput(_) => {
+                },
                 Shape.UnresolvedType(_, _, _) => {
                 },
                 Shape.Nominal(_, _) => {
@@ -2056,6 +2089,7 @@ fn integer_limit(state: &State, ty: usize, negative: bool) -> Option<u128> {
         Shape.Lease => return Option.None(),
         Shape.LeaseMut => return Option.None(),
         Shape.Variable(_) => return Option.None(),
+        Shape.TaskOutput(_) => return Option.None(),
         Shape.UnresolvedType(_, _, _) => return Option.None(),
         Shape.Nominal(_, _) => return Option.None(),
         Shape.Optional(_) => return Option.None(),
@@ -2113,6 +2147,7 @@ fn is_integer(state: &State, ty: usize) -> bool {
         Shape.Lease => false,
         Shape.LeaseMut => false,
         Shape.Variable(_) => false,
+        Shape.TaskOutput(_) => false,
         Shape.UnresolvedType(_, _, _) => false,
         Shape.Nominal(_, _) => false,
         Shape.Optional(_) => false,
@@ -2245,6 +2280,7 @@ fn type_count(state: &State, list: usize) -> usize {
             Shape.Lease => break,
             Shape.LeaseMut => break,
             Shape.Variable(_) => break,
+            Shape.TaskOutput(_) => break,
             Shape.UnresolvedType(_, _, _) => break,
             Shape.Nominal(_, _) => break,
             Shape.Optional(_) => break,

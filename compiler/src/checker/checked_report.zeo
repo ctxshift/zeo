@@ -1179,6 +1179,8 @@ fn checked_intrinsic_name(operation: BootstrapIntrinsic) -> Text<'static> {
         BootstrapIntrinsic.CancelShield => "cancel-shield",
         BootstrapIntrinsic.TaskSuspend => "task-suspend",
         BootstrapIntrinsic.TaskStorage => "task-storage",
+        BootstrapIntrinsic.TaskStorageFor => "task-storage-for",
+        BootstrapIntrinsic.TaskCreate => "task-create",
         BootstrapIntrinsic.TaskStart => "task-start",
         BootstrapIntrinsic.TaskPoll => "task-poll",
         BootstrapIntrinsic.TaskRun => "task-run",

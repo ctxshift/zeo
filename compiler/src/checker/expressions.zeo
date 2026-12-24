@@ -2275,6 +2275,7 @@ fn indexed_type_hint(base: usize, state: &mut State) -> usize {
         Shape.RawPtr(inner) => inner,
         Shape.MemoryOwner(_) => END,
         Shape.Variable(_) => END,
+        Shape.TaskOutput(_) => END,
         Shape.UnresolvedType(_, _, _) => END,
         Shape.Nominal(_, _) => END,
         Shape.Optional(_) => END,
@@ -2414,6 +2415,7 @@ fn has_comparison_method(
     const contract = top_named(s, tree, operator, parser.Kind.Interface, name);
     return match state.shape(ty) {
         Shape.Variable(parameter) => Result.Ok(has_bound(s, tree, parameter, name)),
+        Shape.TaskOutput(_) => Result.Ok(false),
         Shape.Nominal(owner, _) => {
             if contract != root {
                 implements(s, tree, ty, contract, state)
@@ -2527,6 +2529,7 @@ fn require_builtin_comparison(
         Shape.Lease => missing,
         Shape.LeaseMut => missing,
         Shape.Variable(_) => missing,
+        Shape.TaskOutput(_) => missing,
         Shape.UnresolvedType(_, _, _) => missing,
         Shape.Nominal(_, _) => missing,
         Shape.Optional(_) => missing,

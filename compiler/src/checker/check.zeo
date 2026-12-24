@@ -2177,6 +2177,7 @@ fn derive_eq_field(
         Shape.Lease => Result.Ok(true),
         Shape.LeaseMut => Result.Ok(true),
         Shape.Variable(_) => Result.Ok(true),
+        Shape.TaskOutput(_) => Result.Ok(true),
         Shape.UnresolvedType(_, _, _) => Result.Ok(true),
         Shape.Reference(_, _) => Result.Ok(true),
         Shape.Function(_, _) => Result.Ok(true),
@@ -2201,6 +2202,7 @@ fn derive_payload_owns(
 ) -> Result<bool, Problem> {
     return match state.shape(ty) {
         Shape.Variable(parameter) => Result.Ok(!eq_parameter_copies(s, tree, derived, parameter)),
+        Shape.TaskOutput(_) => Result.Ok(true),
         Shape.Nominal(owner, arguments) => {
             const key = Obligation.DeriveOwnership(ty);
             if try obligation_active(&*state, key, s, tree, owner) {
@@ -2779,6 +2781,10 @@ fn render_type(
         Shape.Lease => add(buffer, "Lease"),
         Shape.LeaseMut => add(buffer, "LeaseMut"),
         Shape.Variable(param) => add(buffer, node_text(s, tree, name_node(s, tree, param))),
+        Shape.TaskOutput(param) => {
+            try add(buffer, node_text(s, tree, name_node(s, tree, param)));
+            add(buffer, ".Output")
+        },
         Shape.Nominal(declaration, args) => {
             if form != TypeText.Inventory {
                 match (*state).program {
@@ -3043,6 +3049,12 @@ fn describe(
             try add(message, "expected ");
             try number(message, issue.expected);
             try add(message, " arguments, found ");
+            number(message, issue.actual)
+        },
+        ProblemKind.TaskCreateArity => {
+            try add(message, "task.create expects ");
+            try number(message, issue.expected);
+            try add(message, " root arguments, found ");
             number(message, issue.actual)
         },
         ProblemKind.MissingReturn => {

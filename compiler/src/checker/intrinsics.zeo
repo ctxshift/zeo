@@ -138,6 +138,8 @@ fn bootstrap_call(
         count >= 1
     } else if op == BootstrapIntrinsic.TextCStringSmall {
         count == 2 || count == 3
+    } else if op == BootstrapIntrinsic.TaskCreate {
+        true
     } else {
         count == arity
     };
@@ -2427,6 +2429,8 @@ fn resolve_async_op(path: Text) -> Option<BootstrapIntrinsic> {
     if same(path, "cancel.shield") { return Option.Some(BootstrapIntrinsic.CancelShield); }
     if same(path, "task.suspend") { return Option.Some(BootstrapIntrinsic.TaskSuspend); }
     if same(path, "task.storage") { return Option.Some(BootstrapIntrinsic.TaskStorage); }
+    if same(path, "task.storage_for") { return Option.Some(BootstrapIntrinsic.TaskStorageFor); }
+    if same(path, "task.create") { return Option.Some(BootstrapIntrinsic.TaskCreate); }
     if same(path, "task.start") { return Option.Some(BootstrapIntrinsic.TaskStart); }
     if same(path, "task.poll") { return Option.Some(BootstrapIntrinsic.TaskPoll); }
     if same(path, "task.run") { return Option.Some(BootstrapIntrinsic.TaskRun); }
@@ -2968,6 +2972,8 @@ fn bootstrap_arity(op: BootstrapIntrinsic, count: usize) -> usize {
         BootstrapIntrinsic.CancelShield => 1,
         BootstrapIntrinsic.TaskSuspend => 0,
         BootstrapIntrinsic.TaskStorage => 1,
+        BootstrapIntrinsic.TaskStorageFor => 1,
+        BootstrapIntrinsic.TaskCreate => count,
         BootstrapIntrinsic.TaskStart => 2,
         BootstrapIntrinsic.TaskPoll => 1,
         BootstrapIntrinsic.TaskRun => 1,
@@ -3114,6 +3120,8 @@ fn is_sync_or_interior_op(op: BootstrapIntrinsic) -> bool {
         BootstrapIntrinsic.CancelShield => true,
         BootstrapIntrinsic.TaskSuspend => true,
         BootstrapIntrinsic.TaskStorage => true,
+        BootstrapIntrinsic.TaskStorageFor => true,
+        BootstrapIntrinsic.TaskCreate => true,
         BootstrapIntrinsic.TaskStart => true,
         BootstrapIntrinsic.TaskPoll => true,
         BootstrapIntrinsic.TaskRun => true,
@@ -3359,6 +3367,8 @@ fn check_sync_or_interior_op(
         BootstrapIntrinsic.TaskScoped => Result.Err(at_node(s, tree, head, ProblemKind.AwaitRequired)),
         BootstrapIntrinsic.CpuJoin => Result.Err(at_node(s, tree, head, ProblemKind.AwaitRequired)),
         BootstrapIntrinsic.TaskStorage => check_async_storage(s, tree, node, head, first, false, state),
+        BootstrapIntrinsic.TaskStorageFor => check_task_storage_for(s, tree, cx, node, head, first, state),
+        BootstrapIntrinsic.TaskCreate => check_task_create(s, tree, cx, node, head, first, count, expected, state),
         BootstrapIntrinsic.CpuStorage => check_async_storage(s, tree, node, head, first, true, state),
         BootstrapIntrinsic.TaskStart => check_task_start(s, tree, cx, node, head, first, second, false, state),
         BootstrapIntrinsic.CpuStart => check_task_start(s, tree, cx, node, head, first, second, true, state),
@@ -3706,6 +3716,116 @@ fn lookup_await_intrinsic(
     return Result.Ok(Option.None());
 }
 
+fn check_task_storage_for(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    head: usize,
+    first: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const arg = ungroup(s, tree, first);
+    if node_kind(s, tree, arg) != parser.Kind.Borrow
+        || mutable_reference(node_text(s, tree, arg))
+        || node_kind(s, tree, ungroup(s, tree, first_child(s, tree, arg))) != parser.Kind.Name {
+        return Result.Err(at_node(s, tree, head, ProblemKind.TaskStorageForRef));
+    }
+    const arg_ty = try expression(s, tree, cx, first, END, state);
+    const inner = match state.shape(arg_ty) {
+        Shape.Reference(mutable, target) if !mutable => target,
+        _ => return Result.Err(at_node(s, tree, head, ProblemKind.TaskStorageForShared)),
+    };
+    const out_ty = match state.shape(inner) {
+        Shape.Task(tk, fn_decl, fn_args, params, res_ty) if tk == TaskKind.Value => {
+            try state.intern(Shape.Task(TaskKind.Storage, fn_decl, fn_args, params, res_ty))
+        },
+        Shape.Variable(param) if has_bound(s, tree, param, "AsyncTask") => {
+            const res_ty = try state.intern(Shape.TaskOutput(param));
+            try state.intern(Shape.Task(TaskKind.Storage, param, END, END, res_ty))
+        },
+        _ => return Result.Err(at_node(s, tree, first, ProblemKind.TaskStorageForTask)),
+    };
+    const params_sig = try state.intern(Shape.Pair(arg_ty, END));
+    const sig_ty = try state.intern(Shape.Function(params_sig, out_ty));
+    try state.row(RowKind.Signature, node, head, sig_ty);
+    return Result.Ok(out_ty);
+}
+
+fn check_task_create(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    head: usize,
+    first: usize,
+    count: usize,
+    expected: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    if expected == END {
+        return Result.Err(at_node(s, tree, head, ProblemKind.TaskCreateExpected));
+    }
+    match state.shape(expected) {
+        Shape.Variable(param) if has_bound(s, tree, param, "AsyncTask") => {
+            var arg = first;
+            var rev = END;
+            while arg != node {
+                const aty = try expression(s, tree, cx, arg, END, state);
+                rev = try state.intern(Shape.Pair(aty, rev));
+                arg = next_child(s, tree, node, arg);
+            }
+            var arg_params = END;
+            while rev != END {
+                match state.shape(rev) {
+                    Shape.Pair(aty, next) => {
+                        arg_params = try state.intern(Shape.Pair(aty, arg_params));
+                        rev = next;
+                    },
+                    _ => break,
+                }
+            }
+            const sig_ty = try state.intern(Shape.Function(arg_params, expected));
+            try state.row(RowKind.Signature, node, head, sig_ty);
+            return Result.Ok(expected);
+        },
+        Shape.Task(tk, fn_decl, fn_args, params, _) if tk == TaskKind.Value => {
+            var expected_count: usize = 0;
+            var cur = params;
+            while cur != END {
+                match state.shape(cur) {
+                    Shape.Pair(_, next) => { expected_count += 1; cur = next; },
+                    _ => break,
+                }
+            }
+            if count != expected_count {
+                var issue = at_node(s, tree, head, ProblemKind.TaskCreateArity);
+                issue.expected = expected_count;
+                issue.actual = count;
+                return Result.Err(issue);
+            }
+            var arg = first;
+            cur = params;
+            while arg != node && cur != END {
+                const p_ty = match state.shape(cur) {
+                    Shape.Pair(p, next) => { cur = next; p },
+                    _ => break,
+                };
+                try expression(s, tree, cx, arg, p_ty, state);
+                arg = next_child(s, tree, node, arg);
+            }
+            try state.row(RowKind.Call, head, fn_decl, expected);
+            if fn_args != END {
+                try state.row(RowKind.Instantiation, head, fn_decl, fn_args);
+            }
+            const sig_ty = try state.intern(Shape.Function(params, expected));
+            try state.row(RowKind.Signature, node, head, sig_ty);
+            return Result.Ok(expected);
+        },
+        _ => return Result.Err(at_node(s, tree, head, ProblemKind.TaskCreateUnstarted)),
+    }
+}
+
 fn check_async_storage(
     s: Text,
     tree: &parser.Tree,
@@ -3761,6 +3881,10 @@ fn check_task_start(
     const fut_ty = try expression(s, tree, cx, second, END, state);
     const fut_info = match state.shape(fut_ty) {
         Shape.Task(tk, fn_decl, fn_args, params, res_ty) if tk == TaskKind.Value => (fn_decl, fn_args, params, res_ty),
+        Shape.Variable(param) if has_bound(s, tree, param, "AsyncTask") => {
+            const out_res = try state.intern(Shape.TaskOutput(param));
+            (param, END, END, out_res)
+        },
         _ => return Result.Err(at_node(s, tree, second, ProblemKind.TaskMismatch)),
     };
     if slot_info.0 != fut_info.0 || slot_info.1 != fut_info.1 {
