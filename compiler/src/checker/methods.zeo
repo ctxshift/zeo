@@ -838,7 +838,7 @@ fn method_call(
                 ProblemKind.UnknownVariant
             } else if value == END {
                 ProblemKind.UnknownCall
-            } else if has_external_types(s, tree) {
+            } else if (tree.file_count() == 0 && has_external_types(s, tree)) || has_foreign_imports(s, tree) {
                 ProblemKind.Unsupported
             } else {
                 ProblemKind.MissingReceiverMethod
@@ -1535,8 +1535,19 @@ fn validate_implementation(
     const ty = try resolve_expansion_type(s, tree, implementation, target, state);
     if contract == root {
         const name = node_text(s, tree, declared);
-        if (same(name, "Eq") || same(name, "Ord")) && !package_owns_type(tree, implementation, ty, &*state) {
-            return Result.Err(at_node(s, tree, declared, ProblemKind.ImplementationCoherence));
+        if same(name, "Eq") || same(name, "Ord") {
+            if !package_owns_type(tree, implementation, ty, &*state) {
+                return Result.Err(at_node(s, tree, declared, ProblemKind.ImplementationCoherence));
+            }
+            match state.shape(ty) {
+                Shape.Nominal(owner, _) => {
+                    if (same(name, "Eq") && (derives(s, tree, owner, "Eq") || derives(s, tree, owner, "Ord"))) ||
+                       (same(name, "Ord") && derives(s, tree, owner, "Ord")) {
+                        return Result.Err(at_node(s, tree, declared, ProblemKind.Overlap));
+                    }
+                },
+                _ => {},
+            }
         }
         return Result.Err(at_node(s, tree, declared, ProblemKind.Unsupported));
     }

@@ -229,6 +229,7 @@ struct BuildRequest<'a> {
     explain: bool,
     timings: bool,
     test_filter: Text<'a>,
+    test_name: Text<'a>,
     list_tests: bool,
     run_arg: usize,
     argc: usize,
@@ -316,6 +317,8 @@ fn native_arguments(heap: &HeapAllocator, arguments: Arguments, format: diagnost
     defer core.mem.release(move runtime_data);
     var filter_data = try native_buffer(heap);
     defer core.mem.release(move filter_data);
+    var test_name_data = try native_buffer(heap);
+    defer core.mem.release(move test_name_data);
     var source_index: Option<usize> = if mode == BuildMode.EmitC { Option.Some(2) } else { Option.None() };
     var index: usize = if mode == BuildMode.EmitC { 3 } else { 2 };
     const argc = arguments.count;
@@ -329,6 +332,7 @@ fn native_arguments(heap: &HeapAllocator, arguments: Arguments, format: diagnost
     var object_cache: Option<usize> = Option.None();
     var runtime: Option<usize> = Option.None();
     var filter: Option<usize> = Option.None();
+    var test_name_arg: Option<usize> = Option.None();
     var list_tests = false;
     var lock = resolver.LockPolicy.IfPresent;
     var profile = if mode == BuildMode.EmitC || mode == BuildMode.Test { BuildProfile.Debug } else { BuildProfile.Iteration };
@@ -453,6 +457,21 @@ fn native_arguments(heap: &HeapAllocator, arguments: Arguments, format: diagnost
             runtime = next;
         } else if mode == BuildMode.Test && equals(flag, "--filter") {
             filter = next;
+        } else if mode == BuildMode.Test && equals(flag, "--jobs") {
+            const raw = try arguments.read(index + 1, &mut value_data).map_err(native_argument_error);
+            const parsed_jobs = match core.decimal.parse_usize(raw) {
+                Result.Ok(value) => value,
+                Result.Err(_) => return Result.Err(NativeError.Option),
+            };
+            if parsed_jobs == 0 {
+                return Result.Err(NativeError.Option);
+            }
+        } else if mode == BuildMode.Build && equals(flag, "--test-name") {
+            match test_name_arg {
+                Option.Some(_) => return Result.Err(NativeError.Option),
+                Option.None => {},
+            }
+            test_name_arg = next;
         } else if equals(flag, "--profile") {
             const name = try arguments.read(index + 1, &mut value_data).map_err(native_argument_error);
             profile = if equals(name, "debug") {
@@ -518,6 +537,7 @@ fn native_arguments(heap: &HeapAllocator, arguments: Arguments, format: diagnost
         cache_directory: try optional_argument(arguments, object_cache, &mut object_cache_data).map_err(native_argument_error),
         runtime: try optional_argument(arguments, runtime, &mut runtime_data).map_err(native_argument_error),
         test_filter: try optional_argument(arguments, filter, &mut filter_data).map_err(native_argument_error),
+        test_name: try optional_argument(arguments, test_name_arg, &mut test_name_data).map_err(native_argument_error),
         cross, kind, arguments, link_inputs, selection, wasi_grants, limits, has_comptime_inputs,
         lock, profile, checks, checks_set, fast_float, float_set, cache, explain, timings: wants_timings, list_tests, run_arg: arguments.original(run_arg), argc: arguments.original(argc), mode,
     };
@@ -541,7 +561,7 @@ fn native_build(heap: &HeapAllocator, parsed: BuildRequest, format: diagnostic.F
     var driver_data = try native_buffer(heap);
     defer core.mem.release(move driver_data);
     if manifest_path(request.path) {
-        const mode = if request.mode == BuildMode.Test {
+        const mode = if request.mode == BuildMode.Test || !equals(request.test_name, "") {
             resolver.Mode.Test
         } else if request.mode == BuildMode.Serve || output_checker_target(request).platform == checker.Platform.Wasi {
             resolver.Mode.Component
@@ -1038,8 +1058,8 @@ fn native_emit(
     };
     const emission = checker.COutput {
         directory, layout, loose_site_path: Option.None(), checks: request.checks, locations: request.profile == BuildProfile.Debug,
-        fast_float: request.fast_float, tests: request.mode == BuildMode.Test,
-        test_filter: request.test_filter, list_tests: request.list_tests,
+        fast_float: request.fast_float, tests: request.mode == BuildMode.Test || !equals(request.test_name, ""),
+        test_filter: request.test_filter, test_name: request.test_name, list_tests: request.list_tests,
         artifact: match request.kind {
             NativeKind.Static => checker.CArtifact.StaticLibrary,
             NativeKind.Shared => checker.CArtifact.SharedLibrary,

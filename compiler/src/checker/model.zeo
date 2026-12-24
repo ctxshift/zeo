@@ -356,6 +356,9 @@ pub derive(Eq) enum ProblemKind {
     EqualityBound,
     BuiltinEqualityBound,
     OrderingBound,
+    DeriveResourceField,
+    TemporaryResourceComparison,
+    SingleNamedTest,
     TupleIndex,
     FieldAccess,
     UnknownField,
@@ -832,7 +835,11 @@ impl ProblemKind {
             ProblemKind.EmptyTupleVariant => "E0302",
             ProblemKind.ComparisonValue => "E0302",
             ProblemKind.EqualityBound => "E0302",
+            ProblemKind.BuiltinEqualityBound => "E0302",
             ProblemKind.OrderingBound => "E0302",
+            ProblemKind.DeriveResourceField => "E0302",
+            ProblemKind.TemporaryResourceComparison => "E0302",
+            ProblemKind.SingleNamedTest => "E0302",
             ProblemKind.TupleIndex => "E0302",
             ProblemKind.FieldAccess => "E0302",
             ProblemKind.UnknownField => "E0302",
@@ -1008,6 +1015,9 @@ impl ProblemKind {
             ProblemKind.EqualityBound => "type does not implement Eq; add derive(Eq) or impl Eq",
             ProblemKind.BuiltinEqualityBound => "type does not implement Eq; add derive(Eq) or impl Eq",
             ProblemKind.OrderingBound => "type does not implement Ord; add derive(Ord) or impl Ord",
+            ProblemKind.DeriveResourceField => "derived Eq or Ord cannot include resource fields; write an explicit impl instead",
+            ProblemKind.TemporaryResourceComparison => "cannot compare temporary resource value; bind it to a local first",
+            ProblemKind.SingleNamedTest => "expected exactly one named test matching --test-name",
             ProblemKind.TupleIndex => "tuple field index is out of bounds",
             ProblemKind.FieldAccess => "field access requires a record or tuple",
             ProblemKind.UnknownField => "unknown field",
@@ -3006,12 +3016,28 @@ fn package_owns_type(tree: &parser.Tree, site: usize, ty: usize, state: &State) 
     };
 }
 
+fn paired_file(tree: &parser.Tree, site: usize, declaration: usize) -> bool {
+    if tree.file_count() == 0 {
+        return false;
+    }
+    return match tree.file_of_node(site) {
+        Option.Some(sf) => match tree.file_of_node(declaration) {
+            Option.Some(df) => match tree.file_region(sf).paired_with {
+                Option.Some(target) => target == df,
+                Option.None => false,
+            },
+            Option.None => false,
+        },
+        Option.None => false,
+    };
+}
+
 fn locally_visible(s: Text, tree: &parser.Tree, site: usize, declaration: usize) -> bool {
-    return same_module(tree, site, declaration) && (!private_declaration(s, tree, declaration) || same_file(tree, site, declaration));
+    return same_module(tree, site, declaration) && (!private_declaration(s, tree, declaration) || same_file(tree, site, declaration) || paired_file(tree, site, declaration));
 }
 
 fn package_visible(s: Text, tree: &parser.Tree, site: usize, declaration: usize) -> bool {
-    if same_file(tree, site, declaration) {
+    if same_file(tree, site, declaration) || paired_file(tree, site, declaration) {
         return true;
     }
     const text = node_text(s, tree, declaration);

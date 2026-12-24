@@ -2481,6 +2481,9 @@ fn adapt_comparison_operand(
         const reference = try state.intern(Shape.Reference(false, target));
         try require_expression_type(s, tree, node, &*state, reference, formal);
     } else {
+        if try derive_concrete_resource(s, tree, expected, state) {
+            return Result.Err(at_node(s, tree, node, ProblemKind.TemporaryResourceComparison));
+        }
         try require_expression_type(s, tree, node, &*state, actual, expected);
     }
     return Result.Ok();

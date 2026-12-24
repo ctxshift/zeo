@@ -530,6 +530,14 @@ fn bind_variant_pattern(
                 parser.Kind.PatternField,
                 ProblemKind.DuplicatePatternField,
             );
+            if !package_visible(s, tree, key, field) {
+                return Result.Err(related(
+                    at_node(s, tree, key, ProblemKind.HiddenField),
+                    tree,
+                    name_node(s, tree, field),
+                    RelatedLabel.PrivateField,
+                ));
+            }
             try bind_pattern_field(s, tree, owner, args, field, item - 1, state);
             item = next_child(s, tree, pattern, item);
         }

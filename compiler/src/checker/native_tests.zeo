@@ -244,6 +244,27 @@ fn c_test_entry(w: &mut CWriter, input: CheckInput, tree: &parser.Tree, state: &
     return w.put("default: return 2;\n}\n}\n");
 }
 
+fn c_single_test_entry(w: &mut CWriter, input: CheckInput, tree: &parser.Tree, state: &State) -> Result<void, Problem> {
+    const tests = match input.selected_tests {
+        Option.Some(value) => value,
+        Option.None => return Result.Err(checked_invariant()),
+    };
+    if vectors.len::<NativeTest>(tests) != 1 {
+        return Result.Err(checked_invariant());
+    }
+    const node = (*vectors.get::<NativeTest>(tests, 0)).node;
+    const item = try c_find_function(input, tree, state, node, END);
+    try w.put("#include <stdio.h>\nint main(void) {\n");
+    try c_float_environment(w);
+    try c_type(w, input, tree, state, item.result);
+    try w.put(" result = ");
+    try c_symbol(w, input, tree, state, item);
+    try w.put("();\n");
+    try w.put("if (result.tag == 0) return 0;\n");
+    try w.put("fprintf(stderr, \"Zeo test error code: %d\\n\", (int)result.payload.v1.f0);\nreturn 101;\n}\n");
+    return Result.Ok();
+}
+
 fn c_test_plan(
     w: &mut CWriter, input: CheckInput, tree: &parser.Tree, heap: &HeapAllocator,
 ) -> Result<void, Problem> {
@@ -323,6 +344,12 @@ fn select_native_tests(
         node = next_child(s, tree, root, node);
     }
     try select_integrations(input, tree, heap, output, &mut label, &mut *selected);
+    if length(output.test_name) != 0 {
+        if vectors.len::<NativeTest>(&*selected) != 1 {
+            return Result.Err(at_node(s, tree, root, ProblemKind.SingleNamedTest));
+        }
+        return Result.Ok();
+    }
     if vectors.len::<NativeTest>(&*selected) == 0 {
         const kind = if length(output.test_filter) == 0 { ProblemKind.NoNativeTests } else { ProblemKind.NoMatchingTests };
         return Result.Err(at_node(s, tree, root, kind));
@@ -383,6 +410,22 @@ fn select_native_test(
     label: &mut strings.StringBuilder, selected: &mut vectors.Vec<NativeTest>,
 ) -> Result<void, Problem> {
     strings.clear(&mut *label);
+    if length(output.test_name) != 0 {
+        if node_kind(input.text(), tree, test.node) != parser.Kind.Test {
+            return Result.Ok();
+        }
+        const literal = child_kind(input.text(), tree, test.node, parser.Kind.Literal);
+        const raw = node_text(input.text(), tree, literal);
+        var name_data = try core.mem.allocate_heap(heap, length(raw), 0).map_err(storage);
+        defer core.mem.release(move name_data);
+        const plain = try test_name(raw, &mut name_data);
+        try native_test_label(input, tree, test, heap, &mut *label);
+        const qualified = try strings.view(&*label).map_err(package_text_storage);
+        if same(plain, output.test_name) || same(qualified, output.test_name) {
+            try push::<NativeTest>(selected, test);
+        }
+        return Result.Ok();
+    }
     try native_test_label(input, tree, test, heap, &mut *label);
     const qualified = try strings.view(&*label).map_err(package_text_storage);
     if test_contains(qualified, output.test_filter) {

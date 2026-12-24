@@ -20,6 +20,7 @@ pub struct COutput<'a> {
     pub fast_float: bool,
     pub tests: bool,
     pub test_filter: Text<'a>,
+    pub test_name: Text<'a>,
     pub list_tests: bool,
     pub artifact: CArtifact,
     pub destination: Text<'a>,
@@ -582,7 +583,9 @@ fn emit_checked_c(
         try w.put("int zeo_process_argc;\nchar **zeo_process_argv;\n");
     }
     try c_statics(&mut w, input, tree, state, true);
-    if output.tests {
+    if output.tests && length(output.test_name) != 0 {
+        try c_single_test_entry(&mut w, input, tree, state);
+    } else if output.tests {
         // The parent reads the plan before launching any test process.
         var plan = CWriter {
             text: try strings.heap(heap, 0).map_err(storage),

@@ -2115,6 +2115,7 @@ fn template_aggregate_layout(
         try layout(s, tree, ty, name_node(s, tree, node), END, 0, state).map_err(aggregate_storage_problem);
     }
     try validate_derived_eq(s, tree, node, state);
+    try validate_derived_ord(s, tree, node, state);
     return Result.Ok(ty);
 }
 
@@ -2131,12 +2132,242 @@ fn validate_derived_eq(
     for field in tree.node(node).first..node {
         if node_kind(s, tree, field) == parser.Kind.Field {
             const shape = try resolve_type_shape(s, tree, node, annotation(s, tree, field), state);
+            if try derive_concrete_resource(s, tree, shape, state) {
+                return Result.Err(at_node(s, tree, marker, ProblemKind.DeriveResourceField));
+            }
             if !try derive_eq_field(s, tree, node, shape, state) {
                 return Result.Err(at_node(s, tree, marker, ProblemKind.BuiltinEqualityBound));
             }
         }
     }
     return Result.Ok();
+}
+
+fn validate_derived_ord(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    state: &mut State,
+) -> Result<void, Problem> {
+    const marker = derive_name(s, tree, node, "Ord");
+    if marker == node {
+        return Result.Ok();
+    }
+    for field in tree.node(node).first..node {
+        if node_kind(s, tree, field) == parser.Kind.Field {
+            const shape = try resolve_type_shape(s, tree, node, annotation(s, tree, field), state);
+            if try derive_concrete_resource(s, tree, shape, state) {
+                return Result.Err(at_node(s, tree, marker, ProblemKind.DeriveResourceField));
+            }
+            if !try derive_ord_field(s, tree, node, shape, state) {
+                return Result.Err(at_node(s, tree, marker, ProblemKind.OrderingBound));
+            }
+        }
+    }
+    return Result.Ok();
+}
+
+fn derive_ord_field(
+    s: Text,
+    tree: &parser.Tree,
+    derived: usize,
+    field: usize,
+    state: &mut State,
+) -> Result<bool, Problem> {
+    return match state.shape(field) {
+        Shape.Optional(value) => {
+            if try derive_payload_owns(s, tree, derived, value, state) {
+                return Result.Ok(false);
+            }
+            derive_ord_field(s, tree, derived, value, state)
+        },
+        Shape.Tuple(values) => derive_ord_field(s, tree, derived, values, state),
+        Shape.Array(value, _) => derive_ord_field(s, tree, derived, value, state),
+        Shape.Pair(first, rest) => {
+            if !try derive_ord_field(s, tree, derived, first, state) {
+                return Result.Ok(false);
+            }
+            derive_ord_field(s, tree, derived, rest, state)
+        },
+        Shape.Nominal(owner, arguments) => {
+            if derives(s, tree, owner, "Ord") {
+                if enum_payload(s, tree, owner) && !try copyable_with(s, tree, arguments, 0, derived, state) {
+                    return Result.Ok(false);
+                }
+                return derive_ord_field(s, tree, derived, arguments, state);
+            }
+            Result.Ok(false)
+        },
+        Shape.Result(_, _) => Result.Ok(false),
+        Shape.End => Result.Ok(true),
+        Shape.Void => Result.Ok(true),
+        Shape.Never => Result.Ok(true),
+        Shape.Bool => Result.Ok(true),
+        Shape.Integer(_, _) => Result.Ok(true),
+        Shape.Word(_) => Result.Ok(true),
+        Shape.Float(_) => Result.Ok(false),
+        Shape.Text => Result.Ok(true),
+        Shape.IoError => Result.Ok(false),
+        Shape.TextError => Result.Ok(false),
+        Shape.AllocError => Result.Ok(false),
+        Shape.Ordering => Result.Ok(true),
+        Shape.NetError => Result.Ok(false),
+        Shape.Interior(_) => Result.Ok(false),
+        Shape.SendRawPtr => Result.Ok(true),
+        Shape.Sync(_) => Result.Ok(false),
+        Shape.Net(_) => Result.Ok(false),
+        Shape.RawPointer => Result.Ok(true),
+        Shape.RawPtr(_) => Result.Ok(true),
+        Shape.MemoryOwner(kind) => match kind {
+            MemoryOwner.OwnerStorage(_) => Result.Ok(true),
+            _ => Result.Ok(false),
+        },
+        Shape.Slice => Result.Ok(false),
+        Shape.SliceMut => Result.Ok(false),
+        Shape.Lease => Result.Ok(false),
+        Shape.LeaseMut => Result.Ok(false),
+        Shape.Variable(_) => Result.Ok(true),
+        Shape.TaskOutput(_) => Result.Ok(true),
+        Shape.AssociatedType(_, _) => Result.Ok(true),
+        Shape.View(_, _, _) => Result.Ok(false),
+        Shape.OwnedView(_) => Result.Ok(false),
+        Shape.UnresolvedType(_, _, _) => Result.Ok(true),
+        Shape.Reference(_, _) => Result.Ok(false),
+        Shape.Function(_, _) => Result.Ok(false),
+        Shape.Closure(_, _, _, _) => Result.Ok(false),
+        Shape.Cancel(_) => Result.Ok(false),
+        Shape.Task(_, _, _, _, _) => Result.Ok(false),
+        Shape.ObligationFrame(_, _) => Result.Ok(true),
+        Shape.TemplateLayout(_) => Result.Ok(true),
+        Shape.CheckedBounds(_) => Result.Ok(true),
+        Shape.Value(_, _, _) => Result.Ok(true),
+        Shape.LifetimeLayout(_) => Result.Ok(true),
+        Shape.ExpansionLayout(_, _) => Result.Ok(true),
+    };
+}
+
+fn derive_concrete_resource(
+    s: Text,
+    tree: &parser.Tree,
+    ty: usize,
+    state: &mut State,
+) -> Result<bool, Problem> {
+    return match state.shape(ty) {
+        Shape.Variable(_) => Result.Ok(false),
+        Shape.TaskOutput(_) => Result.Ok(false),
+        Shape.AssociatedType(_, _) => Result.Ok(false),
+        Shape.View(_, _, _) => Result.Ok(false),
+        Shape.OwnedView(_) => Result.Ok(true),
+        Shape.Nominal(owner, arguments) => {
+            const key = Obligation.DeriveOwnership(ty);
+            if try obligation_active(&*state, key, s, tree, owner) {
+                return Result.Ok(false);
+            }
+            const parent = (*state).active_obligations;
+            const frame = try state.intern(Shape.ObligationFrame(key, parent));
+            (*state).active_obligations = frame;
+            defer {
+                (*state).active_obligations = parent;
+            }
+            if node_kind(s, tree, owner) == parser.Kind.GeneratedRecord {
+                if generated_record_is_resource(&*state, owner) {
+                    return Result.Ok(true);
+                }
+                const fcount = generated_record_field_count(&*state, owner);
+                var fi: usize = 0;
+                while fi < fcount {
+                    match generated_record_field_at(&*state, owner, fi) {
+                        Option.Some(rf) => {
+                            if try derive_concrete_resource(s, tree, rf.ty, state) {
+                                return Result.Ok(true);
+                            }
+                        },
+                        Option.None => {},
+                    }
+                    fi += 1;
+                }
+                return Result.Ok(false);
+            }
+            if node_kind(s, tree, owner) == parser.Kind.Struct {
+                if declaration_keyword(node_text(s, tree, owner), "resource") {
+                    return Result.Ok(true);
+                }
+                return derive_concrete_fields_resource(s, tree, owner, arguments, owner, state);
+            }
+            var variant = first_child(s, tree, owner);
+            while variant != owner {
+                if node_kind(s, tree, variant) == parser.Kind.Variant && try derive_concrete_fields_resource(s, tree, owner, arguments, variant, state) {
+                    return Result.Ok(true);
+                }
+                variant = next_child(s, tree, owner, variant);
+            }
+            Result.Ok(false)
+        },
+        Shape.Tuple(items) => derive_concrete_resource(s, tree, items, state),
+        Shape.Closure(_, captures, _, _) => derive_concrete_resource(s, tree, captures, state),
+        Shape.Cancel(_) => Result.Ok(false),
+        Shape.Task(kind, _, _, _, _) => match kind {
+            TaskKind.Value => Result.Ok(true),
+            TaskKind.Running => Result.Ok(true),
+            TaskKind.CpuTask => Result.Ok(true),
+            _ => Result.Ok(false),
+        },
+        Shape.Array(item, count) => {
+            if count == 0 {
+                return Result.Ok(false);
+            }
+            derive_concrete_resource(s, tree, item, state)
+        },
+        Shape.Optional(item) => derive_concrete_resource(s, tree, item, state),
+        Shape.Pair(first, rest) => derive_concrete_pair_resource(s, tree, first, rest, state),
+        Shape.Result(first, rest) => derive_concrete_pair_resource(s, tree, first, rest, state),
+        Shape.Sync(kind) => match kind {
+            SyncKind.SpinLock(inner) => derive_concrete_resource(s, tree, inner, state),
+            _ => Result.Ok(true),
+        },
+        Shape.Net(_) => Result.Ok(true),
+        Shape.MemoryOwner(kind) => match kind {
+            MemoryOwner.OwnerStorage(_) => Result.Ok(false),
+            _ => Result.Ok(true),
+        },
+        _ => Result.Ok(false),
+    };
+}
+
+fn derive_concrete_pair_resource(
+    s: Text,
+    tree: &parser.Tree,
+    first: usize,
+    second: usize,
+    state: &mut State,
+) -> Result<bool, Problem> {
+    if try derive_concrete_resource(s, tree, first, state) {
+        return Result.Ok(true);
+    }
+    return derive_concrete_resource(s, tree, second, state);
+}
+
+fn derive_concrete_fields_resource(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+    arguments: usize,
+    container: usize,
+    state: &mut State,
+) -> Result<bool, Problem> {
+    const fields = child_kind(s, tree, container, parser.Kind.Fields);
+    if fields == container {
+        return Result.Ok(false);
+    }
+    var field = first_child(s, tree, fields);
+    while field != fields {
+        const shape = try field_type(s, tree, owner, arguments, field, state);
+        if try derive_concrete_resource(s, tree, shape, state) {
+            return Result.Ok(true);
+        }
+        field = next_child(s, tree, fields, field);
+    }
+    return Result.Ok(false);
 }
 
 fn enum_payload(s: Text, tree: &parser.Tree, node: usize) -> bool {
@@ -2466,6 +2697,7 @@ fn aggregate(s: Text, tree: &parser.Tree, node: usize, state: &mut State) -> Res
         return Result.Err(issue);
     }
     try validate_derived_eq(s, tree, node, state);
+    try validate_derived_ord(s, tree, node, state);
     const arguments = nominal_arguments(&*state, ty, node);
     if node_kind(s, tree, node) == parser.Kind.Struct {
         try field_rows(s, tree, node, node, arguments, state);

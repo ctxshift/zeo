@@ -524,6 +524,7 @@ pub struct FileRegion {
     pub after_node: usize,
     pub byte_start: usize,
     pub byte_end: usize,
+    pub paired_with: Option<usize>,
 }
 
 pub fn empty<'a>(heap: &'a HeapAllocator, files: usize) -> Result<Tree<'a>, Error> {
@@ -574,6 +575,10 @@ impl Tree {
 
     pub fn file_count(self: &Self) -> usize {
         return core.storage.len(&(*self).files);
+    }
+
+    pub fn set_file_pair(self: &mut Self, file: usize, target: usize) -> void {
+        (*core.storage.get_mut(&mut (*self).files, file)).paired_with = Option.Some(target);
     }
 
     pub fn first_declaration(self: &Self) -> usize {
@@ -682,6 +687,7 @@ impl Tree {
             after_node: self.len(),
             byte_start,
             byte_end: byte_start + file.node(root).span.end,
+            paired_with: Option.None(),
         };
         return match core.storage.push(&mut (*self).files, region) {
             Result.Ok => Result.Ok(),

@@ -184,6 +184,34 @@ fn populate_program_syntax(
         try strings.append(&mut *input, file.text).map_err(storage);
         try strings.append(&mut *input, "\n").map_err(storage);
     }
+    for index in 0..program.source_count() {
+        const file = program.source_file(index);
+        const fbytes = core.text.bytes(file.name);
+        const suffix_len: usize = if core.bytes.ends_with(fbytes, b"_test.zeo") {
+            9
+        } else if core.bytes.ends_with(fbytes, b"_law.zeo") {
+            8
+        } else {
+            0
+        };
+        if suffix_len == 0 || length(file.name) <= suffix_len {
+            continue;
+        }
+        const stem = fragment(file.name, 0, length(file.name) - suffix_len);
+        for other_idx in 0..program.source_count() {
+            const other = program.source_file(other_idx);
+            const obytes = core.text.bytes(other.name);
+            if other.module != file.module || !core.bytes.ends_with(obytes, b".zeo") ||
+                core.bytes.ends_with(obytes, b"_test.zeo") || core.bytes.ends_with(obytes, b"_law.zeo") ||
+                length(other.name) <= 4 {
+                continue;
+            }
+            if same(stem, fragment(other.name, 0, length(other.name) - 4)) {
+                tree.set_file_pair(index, other_idx);
+                break;
+            }
+        }
+    }
     try tree.finish_package(strings.len(&*input)).map_err(package_syntax_storage);
     for index in 0..program.binding_count() {
         const binding = program.binding(index);

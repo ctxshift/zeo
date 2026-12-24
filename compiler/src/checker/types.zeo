@@ -1744,6 +1744,11 @@ fn has_external_types(s: Text, tree: &parser.Tree) -> bool {
     return child_kind(s, tree, root, parser.Kind.Import) != root || child_kind(s, tree, root, parser.Kind.CImport) != root || child_kind(s, tree, root, parser.Kind.CppImport) != root;
 }
 
+fn has_foreign_imports(s: Text, tree: &parser.Tree) -> bool {
+    const root = tree.len() - 1;
+    return child_kind(s, tree, root, parser.Kind.CImport) != root || child_kind(s, tree, root, parser.Kind.CppImport) != root;
+}
+
 fn type_list(
     s: Text,
     tree: &parser.Tree,

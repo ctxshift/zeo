@@ -138,7 +138,7 @@ fn checker_value_option(option: Text) -> bool {
 fn argument_takes_value(option: Text) -> bool {
     return wasi_runtime_option(option) || wasi_setup_option(option) || wasi_serve_option(option) || equals(option, "--world") || package_value_option(option) || checker_value_option(option) ||
         equals(option, "-o") || equals(option, "--runtime-root") || equals(option, "--cache-dir") ||
-        equals(option, "--filter") || equals(option, "--profile") ||
+        equals(option, "--filter") || equals(option, "--jobs") || equals(option, "--test-name") || equals(option, "--profile") ||
         equals(option, "--float-mode") || equals(option, "--linker") ||
         equals(option, "--kind") || equals(option, "--link-input") || equals(option, "--backend");
 }

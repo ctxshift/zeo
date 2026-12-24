@@ -441,7 +441,7 @@ fn validate_target_overlap(
             return Result.Err(Error.Manifest);
         }
         if !other.law && !target.law && other.integration != target.integration && same(root, prior) {
-            return Result.Err(Error.Manifest);
+            return Result.Err(Error.IntegrationRootOverlap);
         }
     }
     return Result.Ok();
