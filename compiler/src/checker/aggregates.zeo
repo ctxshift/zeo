@@ -267,6 +267,30 @@ fn project_member(
                 if node_kind(s, tree, owner) == parser.Kind.Enum {
                     return Result.Err(projection_problem(s, tree, node, ProblemKind.FieldAccess));
                 }
+                if node_kind(s, tree, owner) == parser.Kind.GeneratedRecord {
+                    const hit = match generated_record_find_field(s, tree, &*state, owner, name) {
+                        Option.Some(v) => v,
+                        Option.None => {
+                            var issue = at_node(s, tree, node, ProblemKind.UnknownField);
+                            issue.subject = lexer.Span { start: start + offset, end: start + offset + dot };
+                            const base = first_child(s, tree, node);
+                            if node_kind(s, tree, base) != parser.Kind.Name && node_kind(s, tree, base) != parser.Kind.Member {
+                                issue.span = issue.subject;
+                            }
+                            return Result.Err(issue);
+                        },
+                    };
+                    if (*state).inspect_editor {
+                        try push::<EditorRef>(&mut (*state).editor_refs, EditorRef {
+                            node,
+                            target: hit.name_node,
+                            owner,
+                            kind: EditorRefKind.Field,
+                            ty: hit.ty,
+                        });
+                    } else {}
+                    hit.ty
+                } else {
                 const fields = child_kind(s, tree, owner, parser.Kind.Fields);
                 const field = select_field(s, tree, fields, name);
                 if field == fields {
@@ -305,6 +329,7 @@ fn project_member(
                     });
                 } else {}
                 field_ty
+                }
             },
             Shape.Bool => return Result.Err(projection_problem(s, tree, node, ProblemKind.FieldAccess)),
             Shape.Integer(_, _) => return Result.Err(projection_problem(s, tree, node, ProblemKind.FieldAccess)),
@@ -410,7 +435,7 @@ fn record(
     const root = tree.len() - 1;
     var owner = find_aggregate(s, tree, node, node_text(s, tree, head));
     var target = owner;
-    if node_kind(s, tree, head) == parser.Kind.Member && (owner == root || node_kind(s, tree, owner) != parser.Kind.Struct) {
+    if node_kind(s, tree, head) == parser.Kind.Member && (owner == root || !is_record_declaration(s, tree, owner)) {
         owner = find_aggregate(s, tree, node, node_text(s, tree, first_child(s, tree, head)));
         target = named_child(s, tree, owner, parser.Kind.Variant, node_text(s, tree, head - 1));
         if target == owner {
@@ -432,6 +457,34 @@ fn record(
     }
     if owner == root {
         return Result.Err(at_node(s, tree, head, ProblemKind.Unsupported));
+    }
+    if node_kind(s, tree, target) == parser.Kind.GeneratedRecord {
+        if args != END || head != written {
+            return Result.Err(at_node(s, tree, head, ProblemKind.UnknownType));
+        }
+        var initializer = next_child(s, tree, node, written);
+        while initializer != node {
+            const name = name_node(s, tree, initializer);
+            const hit = match generated_record_find_field(s, tree, &*state, target, node_text(s, tree, name)) {
+                Option.Some(v) => v,
+                Option.None => return Result.Err(at_node(s, tree, name, ProblemKind.UnknownField)),
+            };
+            var earlier = next_child(s, tree, node, written);
+            while earlier != initializer {
+                if same(node_text(s, tree, name_node(s, tree, earlier)), node_text(s, tree, name)) {
+                    return Result.Err(at_node(s, tree, name, ProblemKind.DuplicateInitializer));
+                }
+                earlier = next_child(s, tree, node, earlier);
+            }
+            try expression(s, tree, cx, initializer - 1, hit.ty, state);
+            initializer = next_child(s, tree, node, initializer);
+        }
+        if child_count(s, tree, node, next_child(s, tree, node, written)) != generated_record_field_count(&*state, target) {
+            return Result.Err(at_node(s, tree, head, ProblemKind.MissingFields));
+        }
+        const result = try state.intern(Shape.Nominal(owner, END));
+        try state.row(RowKind.Call, node, target, result);
+        return Result.Ok(result);
     }
     const fields = child_kind(s, tree, target, parser.Kind.Fields);
     if fields == target || !core.bytes.starts_with(core.text.bytes(node_text(s, tree, fields)), b"{") {
@@ -640,7 +693,19 @@ fn validate_layout(
             } else {
                 try state.intern(Shape.Pair(ty, path))
             };
-            if node_kind(s, tree, owner) == parser.Kind.Struct {
+            if node_kind(s, tree, owner) == parser.Kind.GeneratedRecord {
+                const fcount = generated_record_field_count(&*state, owner);
+                var fi: usize = 0;
+                while fi < fcount {
+                    match generated_record_field_at(&*state, owner, fi) {
+                        Option.Some(rf) => {
+                            try layout_with(s, tree, rf.ty, at, next, depth + 1, mode, state);
+                        },
+                        Option.None => {},
+                    }
+                    fi += 1;
+                }
+            } else if node_kind(s, tree, owner) == parser.Kind.Struct {
                 try layout_fields(s, tree, owner, owner, args, at, next, depth + 1, mode, state);
             } else {
                 if mode != LayoutMode.Template && mode != LayoutMode.Bounds && child_kind(s, tree, owner, parser.Kind.Variant) == owner {

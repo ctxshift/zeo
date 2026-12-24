@@ -600,16 +600,18 @@ fn emit_checked_c(
             try w.put("#line 1 \"<zeo-generated>\"\n");
         }
         if uses_host_os {
-            try w.put("int main(int argc, char **argv) {\nzeo_process_argc = argc; zeo_process_argv = argv;\n");
+            try w.put("int main(int argc, char **argv) { zeo_process_argc = argc; zeo_process_argv = argv; ");
         } else {
-            try w.put("int main(void) {\n");
+            try w.put("int main(void) { ");
         }
-        try c_float_environment(&mut w);
+        if w.strict_float {
+            try w.put("zeo_float_environment(); ");
+        }
         if item.result != VOID {
             try w.put("return (int)");
         }
         try c_symbol(&mut w, input, tree, state, item);
-        try w.put("();\n}\n");
+        try w.put("(); }\n");
     }
     if split {
         try c_save_unit(&mut w, &mut path, output.directory, "zeo_entry.c", Option.None());

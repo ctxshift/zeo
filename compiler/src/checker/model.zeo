@@ -279,6 +279,22 @@ pub derive(Eq) enum ProblemKind {
     ViewBorrowLive,
     ViewOpInvalid,
     ViewMethodUnavailable,
+    DuplicateSchema,
+    CyclicReflection,
+    ReflectionLimit,
+    ReflectionDepDepth,
+    RecordGeneratorForm,
+    SchemaMissing,
+    SchemaForm,
+    UnknownSchemaField,
+    ReflectionRequiresRecord,
+    ReflectionRequiresNamed,
+    GeneratedFnParam,
+    GeneratedFnBuilder,
+    GeneratedFnFieldLimit,
+    GeneratedFnFieldMismatch,
+    GeneratedFnSumNumeric,
+    GeneratedFnSumEmpty,
     TaskCreateExpected,
     TaskCreateUnstarted,
     TaskCreateArity,
@@ -750,6 +766,22 @@ impl ProblemKind {
             ProblemKind.ViewBorrowLive => "E0302",
             ProblemKind.ViewOpInvalid => "E0302",
             ProblemKind.ViewMethodUnavailable => "E0302",
+            ProblemKind.DuplicateSchema => "E0302",
+            ProblemKind.CyclicReflection => "E0302",
+            ProblemKind.ReflectionLimit => "E0302",
+            ProblemKind.ReflectionDepDepth => "E0302",
+            ProblemKind.RecordGeneratorForm => "E0302",
+            ProblemKind.SchemaMissing => "E0302",
+            ProblemKind.SchemaForm => "E0302",
+            ProblemKind.UnknownSchemaField => "E0302",
+            ProblemKind.ReflectionRequiresRecord => "E0302",
+            ProblemKind.ReflectionRequiresNamed => "E0302",
+            ProblemKind.GeneratedFnParam => "E0302",
+            ProblemKind.GeneratedFnBuilder => "E0302",
+            ProblemKind.GeneratedFnFieldLimit => "E0302",
+            ProblemKind.GeneratedFnFieldMismatch => "E0302",
+            ProblemKind.GeneratedFnSumNumeric => "E0302",
+            ProblemKind.GeneratedFnSumEmpty => "E0302",
             ProblemKind.TaskCreateExpected => "E0302",
             ProblemKind.TaskCreateUnstarted => "E0302",
             ProblemKind.TaskCreateArity => "E0302",
@@ -1194,6 +1226,22 @@ impl ProblemKind {
             ProblemKind.ViewBorrowLive => "view.borrow requires a live owner",
             ProblemKind.ViewOpInvalid => "unsupported owned view operation or operand",
             ProblemKind.ViewMethodUnavailable => "runtime implementation method is unavailable",
+            ProblemKind.DuplicateSchema => "duplicate schema declaration",
+            ProblemKind.CyclicReflection => "cyclic reflection generator",
+            ProblemKind.ReflectionLimit => "reflection execution limit exceeded",
+            ProblemKind.ReflectionDepDepth => "reflection type dependency depth limit exceeded",
+            ProblemKind.RecordGeneratorForm => "record generator expects reflect.record(schema)",
+            ProblemKind.SchemaMissing => "schema needs one visible declaration",
+            ProblemKind.SchemaForm => "schema expects reflect.fields(Type)",
+            ProblemKind.UnknownSchemaField => "unknown schema field",
+            ProblemKind.ReflectionRequiresRecord => "field reflection requires a concrete record",
+            ProblemKind.ReflectionRequiresNamed => "field reflection requires a named record",
+            ProblemKind.GeneratedFnParam => "generated function requires one concrete record parameter",
+            ProblemKind.GeneratedFnBuilder => "expected reflect.sum(schema), reflect.project(schema, field), or reflect.borrow(schema, field)",
+            ProblemKind.GeneratedFnFieldLimit => "function builder supports at most 128 fields",
+            ProblemKind.GeneratedFnFieldMismatch => "function parameter field type does not match its schema",
+            ProblemKind.GeneratedFnSumNumeric => "sum builder requires numeric fields",
+            ProblemKind.GeneratedFnSumEmpty => "sum builder requires at least one field",
             ProblemKind.TaskCreateExpected => "task.create needs an expected Task type",
             ProblemKind.TaskCreateUnstarted => "task.create needs an expected unstarted Task type",
             ProblemKind.TaskCreateArity => "wrong task.create argument count",
@@ -2458,6 +2506,15 @@ enum FlowEntry {
     AsyncSendCheck(bool, ProblemKind),
     DynamicView(usize, usize),
     DynamicCall(usize, bool, usize),
+    ReflectionItem(usize, usize, bool),
+    ReflectionField(usize, usize),
+    GeneratedFn(GeneratedFnKind, bool, usize, usize),
+}
+
+derive(Eq) enum GeneratedFnKind {
+    Sum,
+    Project,
+    Borrow,
 }
 
 struct Row {
@@ -2574,6 +2631,8 @@ resource struct State<'a> {
     substitutions: vectors.Vec<Substitution>,
     rows: vectors.Vec<Row>,
     dispatch_bindings: vectors.Vec<Row>,
+    reflection: vectors.Vec<Row>,
+    reflection_fields: vectors.Vec<Row>,
     current_owner: usize,
 }
 
@@ -2638,6 +2697,10 @@ fn state<'a>(
     errdefer vectors.release::<Row>(move rows);
     var dispatch_bindings = try vectors.heap::<Row>(heap, 0).map_err(storage);
     errdefer vectors.release::<Row>(move dispatch_bindings);
+    var reflection = try vectors.heap::<Row>(heap, 0).map_err(storage);
+    errdefer vectors.release::<Row>(move reflection);
+    var reflection_fields = try vectors.heap::<Row>(heap, 0).map_err(storage);
+    errdefer vectors.release::<Row>(move reflection_fields);
     var evidence = try vectors.heap::<Row>(heap, 0).map_err(storage);
     errdefer vectors.release::<Row>(move evidence);
     var async_checks = try vectors.heap::<Row>(heap, 0).map_err(storage);
@@ -2698,6 +2761,8 @@ fn state<'a>(
         substitutions: move substitutions,
         rows: move rows,
         dispatch_bindings: move dispatch_bindings,
+        reflection: move reflection,
+        reflection_fields: move reflection_fields,
         current_owner: NO_NODE,
     });
 }
@@ -2721,6 +2786,8 @@ fn release(state: State) -> void {
     vectors.release::<Substitution>(move state.substitutions);
     vectors.release::<Row>(move state.rows);
     vectors.release::<Row>(move state.dispatch_bindings);
+    vectors.release::<Row>(move state.reflection);
+    vectors.release::<Row>(move state.reflection_fields);
 }
 
 fn record_dispatch(state: &mut State, node: usize, contract: usize, param: usize) -> Result<void, Problem> {
@@ -2963,7 +3030,7 @@ fn find_aggregate(s: Text, tree: &parser.Tree, site: usize, name: Text) -> usize
     match tree.bound(site) {
         Option.Some(target) => {
             const kind = tree.node(target).kind;
-            if kind == parser.Kind.Struct || kind == parser.Kind.Enum {
+            if kind == parser.Kind.Struct || kind == parser.Kind.Enum || kind == parser.Kind.GeneratedRecord {
                 return target;
             }
         },
@@ -2974,7 +3041,7 @@ fn find_aggregate(s: Text, tree: &parser.Tree, site: usize, name: Text) -> usize
     var node = first_child(s, tree, root);
     while node != root {
         const kind = node_kind(s, tree, node);
-        if (kind == parser.Kind.Struct || kind == parser.Kind.Enum) && locally_visible(s, tree, site, node) && same(node_text(s, tree, name_node(s, tree, node)), name) {
+        if (kind == parser.Kind.Struct || kind == parser.Kind.Enum || kind == parser.Kind.GeneratedRecord) && locally_visible(s, tree, site, node) && same(node_text(s, tree, name_node(s, tree, node)), name) {
             if private_declaration(s, tree, node) {
                 return node;
             }

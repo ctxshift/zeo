@@ -1200,6 +1200,25 @@ fn copyable_with(
             if declaration_keyword(node_text(s, tree, owner), "resource") {
                 return Result.Ok(false);
             }
+            if node_kind(s, tree, owner) == parser.Kind.GeneratedRecord {
+                if generated_record_is_resource(&*state, owner) {
+                    return Result.Ok(false);
+                }
+                const fcount = generated_record_field_count(&*state, owner);
+                var fi: usize = 0;
+                while fi < fcount {
+                    match generated_record_field_at(&*state, owner, fi) {
+                        Option.Some(rf) => {
+                            if !try copyable_with(s, tree, rf.ty, depth + 1, derived, state) {
+                                return Result.Ok(false);
+                            }
+                        },
+                        Option.None => {},
+                    }
+                    fi += 1;
+                }
+                return Result.Ok(true);
+            }
             if node_kind(s, tree, owner) == parser.Kind.Struct {
                 return copyable_fields(s, tree, owner, owner, arguments, depth, derived, state);
             }
@@ -1906,6 +1925,22 @@ fn pending_result(
             pending_result(s, tree, rest, site, depth + 1, state)
         },
         Shape.Nominal(owner, args) => {
+            if node_kind(s, tree, owner) == parser.Kind.GeneratedRecord {
+                const fcount = generated_record_field_count(&*state, owner);
+                var fi: usize = 0;
+                while fi < fcount {
+                    match generated_record_field_at(&*state, owner, fi) {
+                        Option.Some(rf) => {
+                            if try pending_result(s, tree, rf.ty, site, depth + 1, state) {
+                                return Result.Ok(true);
+                            }
+                        },
+                        Option.None => {},
+                    }
+                    fi += 1;
+                }
+                return Result.Ok(false);
+            }
             if node_kind(s, tree, owner) == parser.Kind.Struct {
                 return pending_fields(s, tree, owner, owner, args, site, depth, state);
             }

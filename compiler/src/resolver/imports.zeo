@@ -729,6 +729,7 @@ enum Namespace<'a> {
     Value,
     Tuple,
     Aggregate,
+    Schema,
     Variant(Text<'a>),
 }
 
@@ -763,6 +764,7 @@ fn resolve_reference(
     var found = match reference.kind {
         ReferenceKind.Type => try lookup_declaration(state, pool, reference.file, module, name, access, Namespace.Type),
         ReferenceKind.Record => try lookup_declaration(state, pool, reference.file, module, name, access, Namespace.Type),
+        ReferenceKind.Schema => try lookup_declaration(state, pool, reference.file, module, name, access, Namespace.Schema),
         ReferenceKind.Value => {
             const value = try lookup_declaration(state, pool, reference.file, module, name, access, Namespace.Value);
             match value {
@@ -875,6 +877,7 @@ fn find_declaration(
     const policy = match space {
         Namespace.Template => LookupPolicy.Template,
         Namespace.Aggregate => LookupPolicy.Aggregate,
+        Namespace.Schema => LookupPolicy.Ordinary,
         Namespace.Function => LookupPolicy.Ordinary,
         Namespace.Type => LookupPolicy.Ordinary,
         Namespace.Value => LookupPolicy.Ordinary,
@@ -950,7 +953,8 @@ fn in_namespace(
         Namespace.Type => same(declaration_space(declaration.kind), "type"),
         Namespace.Value => same(declaration_space(declaration.kind), "value"),
         Namespace.Tuple => declaration.form == Form.Tuple,
-        Namespace.Aggregate => declaration.kind == parser.Kind.Struct || declaration.kind == parser.Kind.Enum,
+        Namespace.Aggregate => declaration.kind == parser.Kind.Struct || declaration.kind == parser.Kind.Enum || declaration.kind == parser.Kind.GeneratedRecord,
+        Namespace.Schema => declaration.kind == parser.Kind.Schema,
         Namespace.Variant(variant) => declaration.kind == parser.Kind.Enum && declares_variant(state, pool, declaration.members, variant),
     };
 }

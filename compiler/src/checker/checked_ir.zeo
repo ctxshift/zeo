@@ -218,6 +218,8 @@ fn lower_function(
         CheckedBody.CImport
     } else if foreign {
         CheckedBody.CExport(try lower_block(s, tree, body, cx, VOID, state))
+    } else if is_generated_function(s, tree, declaration) {
+        CheckedBody.Zeo(try lower_generated_function_body(s, tree, declaration, returns, state))
     } else {
         CheckedBody.Zeo(try lower_block(s, tree, body, cx, VOID, state))
     };
@@ -309,7 +311,7 @@ fn plain_checked_function(prefix: Text) -> bool {
                 if same(text, "fn") {
                     return true;
                 }
-                if !same(text, "pub") && !same(text, "private") && !same(text, "async") && !same(text, "portable") {
+                if !same(text, "pub") && !same(text, "private") && !same(text, "async") && !same(text, "portable") && !same(text, "comptime") {
                     return false;
                 }
             },
@@ -1356,6 +1358,28 @@ fn lower_record(
             Option.None => return Result.Err(at_node(s, tree, node, ProblemKind.LoweringInvariant)),
         };
         return lower_constructor(s, tree, node, first, target, tag, ty, cx, state);
+    }
+    if node_kind(s, tree, owner) == parser.Kind.GeneratedRecord {
+        var fields = checked_empty();
+        var item = first;
+        while item != node {
+            const name = name_node(s, tree, item);
+            const hit = match generated_record_find_field(s, tree, &*state, owner, node_text(s, tree, name)) {
+                Option.Some(v) => v,
+                Option.None => return Result.Err(at_node(s, tree, name, ProblemKind.LoweringInvariant)),
+            };
+            const value = try lower_expression(s, tree, item - 1, cx, state);
+            const initializer = try checked_add(
+                state,
+                CheckedOperation.FieldValue(hit.index, value),
+                VOID,
+                tree.node(item).span,
+                Option.None(),
+            );
+            fields = checked_append(state, fields, initializer);
+            item = next_child(s, tree, node, item);
+        }
+        return checked_add(state, CheckedOperation.Aggregate(fields), ty, tree.node(node).span, Option.None());
     }
     const members = child_kind(s, tree, owner, parser.Kind.Fields);
     const fields = try lower_initializers(s, tree, node, first, Option.Some(members), cx, state);

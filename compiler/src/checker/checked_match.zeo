@@ -265,6 +265,12 @@ fn checked_member(
 ) -> Result<(usize, usize), Problem> {
     return match state.shape(ty) {
         Shape.Nominal(owner, args) => {
+            if node_kind(s, tree, owner) == parser.Kind.GeneratedRecord {
+                return match generated_record_find_field(s, tree, &*state, owner, key) {
+                    Option.Some(hit) => Result.Ok((hit.index, hit.ty)),
+                    Option.None => Result.Err(at_node(s, tree, node, ProblemKind.LoweringInvariant)),
+                };
+            }
             const fields = child_kind(s, tree, owner, parser.Kind.Fields);
             const field = select_field(s, tree, fields, key);
             const index = try checked_field_index(s, tree, fields, field);

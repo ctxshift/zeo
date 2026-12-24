@@ -1,0 +1,911 @@
+use core;
+use core.vector as vectors;
+use lexer;
+use parser;
+
+struct ReflectedSchema {
+    start: usize,
+    count: usize,
+    is_resource: bool,
+}
+
+struct ReflectedField {
+    source_field: usize,
+    name_node: usize,
+    ty: usize,
+}
+
+struct ReflectedFieldHit {
+    index: usize,
+    name_node: usize,
+    ty: usize,
+}
+
+struct GeneratedFnInfo {
+    kind: GeneratedFnKind,
+    by_ref: bool,
+    target_ty: usize,
+    start: usize,
+    count: usize,
+    selected: usize,
+}
+
+resource struct ReflectRun {
+    root_steps: u64,
+    active: vectors.Vec<Row>,
+    resolving: vectors.Vec<Row>,
+    resolved: vectors.Vec<Row>,
+}
+
+fn release_reflect_run(run: ReflectRun) -> void {
+    vectors.release::<Row>(move run.active);
+    vectors.release::<Row>(move run.resolving);
+    vectors.release::<Row>(move run.resolved);
+}
+
+fn is_record_declaration(s: Text, tree: &parser.Tree, node: usize) -> bool {
+    const kind = node_kind(s, tree, node);
+    return kind == parser.Kind.Struct || kind == parser.Kind.GeneratedRecord;
+}
+
+fn is_generated_function(s: Text, tree: &parser.Tree, node: usize) -> bool {
+    if node_kind(s, tree, node) != parser.Kind.Function {
+        return false;
+    }
+    if child_kind(s, tree, node, parser.Kind.Block) != node {
+        return false;
+    }
+    if foreign_function(s, tree, node) || method_container(s, tree, node) != node {
+        return false;
+    }
+    const name = name_node(s, tree, node);
+    const prefix = fragment(s, tree.node(node).span.start, tree.node(name).span.start);
+    return declaration_keyword(prefix, "comptime");
+}
+
+fn find_reflection_item(state: &State, decl_node: usize) -> Option<ReflectedSchema> {
+    const count = vectors.len::<Row>(&(*state).reflection);
+    for i in 0..count {
+        const row = *vectors.get::<Row>(&(*state).reflection, i);
+        if row.node == decl_node {
+            match row.flow {
+                Option.Some(entry) => match entry {
+                    FlowEntry.ReflectionItem(start, len, is_res) => {
+                        return Option.Some(ReflectedSchema { start, count: len, is_resource: is_res });
+                    },
+                    _ => {},
+                },
+                Option.None => {},
+            }
+        }
+    }
+    return Option.None();
+}
+
+fn generated_record_is_resource(state: &State, owner: usize) -> bool {
+    return match find_reflection_item(state, owner) {
+        Option.Some(info) => info.is_resource,
+        Option.None => false,
+    };
+}
+
+fn generated_record_field_count(state: &State, owner: usize) -> usize {
+    return match find_reflection_item(state, owner) {
+        Option.Some(info) => info.count,
+        Option.None => 0,
+    };
+}
+
+fn generated_record_field_at(state: &State, owner: usize, index: usize) -> Option<ReflectedField> {
+    const info = match find_reflection_item(state, owner) {
+        Option.Some(v) => v,
+        Option.None => return Option.None(),
+    };
+    if index >= info.count {
+        return Option.None();
+    }
+    const row = *vectors.get::<Row>(&(*state).reflection_fields, info.start + index);
+    return match row.flow {
+        Option.Some(entry) => match entry {
+            FlowEntry.ReflectionField(source_field, name_node) => {
+                Option.Some(ReflectedField { source_field, name_node, ty: row.ty })
+            },
+            _ => Option.None(),
+        },
+        Option.None => Option.None(),
+    };
+}
+
+fn generated_record_find_field(
+    s: Text,
+    tree: &parser.Tree,
+    state: &State,
+    owner: usize,
+    name: Text,
+) -> Option<ReflectedFieldHit> {
+    const info = match find_reflection_item(state, owner) {
+        Option.Some(v) => v,
+        Option.None => return Option.None(),
+    };
+    for i in 0..info.count {
+        const row = *vectors.get::<Row>(&(*state).reflection_fields, info.start + i);
+        match row.flow {
+            Option.Some(entry) => match entry {
+                FlowEntry.ReflectionField(_, name_node) => {
+                    if same(node_text(s, tree, name_node), name) {
+                        return Option.Some(ReflectedFieldHit { index: i, name_node, ty: row.ty });
+                    }
+                },
+                _ => {},
+            },
+            Option.None => {},
+        }
+    }
+    return Option.None();
+}
+
+fn find_generated_fn(state: &State, fn_node: usize) -> Option<GeneratedFnInfo> {
+    const count = vectors.len::<Row>(&(*state).reflection);
+    for i in 0..count {
+        const row = *vectors.get::<Row>(&(*state).reflection, i);
+        if row.node == fn_node {
+            match row.flow {
+                Option.Some(entry) => match entry {
+                    FlowEntry.GeneratedFn(kind, by_ref, start, len) => {
+                        return Option.Some(GeneratedFnInfo {
+                            kind,
+                            by_ref,
+                            target_ty: row.ty,
+                            start,
+                            count: len,
+                            selected: row.target,
+                        });
+                    },
+                    _ => {},
+                },
+                Option.None => {},
+            }
+        }
+    }
+    return Option.None();
+}
+
+fn reflect_field_row(state: &State, index: usize) -> ReflectedField {
+    const row = *vectors.get::<Row>(&(*state).reflection_fields, index);
+    return match row.flow {
+        Option.Some(entry) => match entry {
+            FlowEntry.ReflectionField(source_field, name_node) => ReflectedField { source_field, name_node, ty: row.ty },
+            _ => ReflectedField { source_field: NO_NODE, name_node: NO_NODE, ty: END },
+        },
+        Option.None => ReflectedField { source_field: NO_NODE, name_node: NO_NODE, ty: END },
+    };
+}
+
+fn reflect_file_of(tree: &parser.Tree, node: usize) -> usize {
+    return match tree.file_of_node(node) {
+        Option.Some(idx) => idx,
+        Option.None => 0,
+    };
+}
+
+fn reflect_begin_root(run: &mut ReflectRun) -> void {
+    (*run).root_steps = 0;
+}
+
+fn reflect_charge(
+    s: Text,
+    tree: &parser.Tree,
+    site: usize,
+    amount: u64,
+    run: &mut ReflectRun,
+    state: &State,
+) -> Result<void, Problem> {
+    (*run).root_steps = core.num.saturating_add((*run).root_steps, amount);
+    const mem = core.num.saturating_mul((*run).root_steps, 1024);
+    if (*run).root_steps > (*state).limits.steps || mem > (*state).limits.memory || vectors.len::<Row>(&(*run).active) >= 128 {
+        return Result.Err(at_node(s, tree, site, ProblemKind.ReflectionLimit));
+    }
+    return Result.Ok();
+}
+
+fn reflect_list_contains(list: &vectors.Vec<Row>, target: usize, ty: usize) -> bool {
+    const len = vectors.len::<Row>(list);
+    for i in 0..len {
+        const row = *vectors.get::<Row>(list, i);
+        if row.target == target && row.ty == ty {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn reflect_enter(
+    s: Text,
+    tree: &parser.Tree,
+    is_schema: bool,
+    decl: usize,
+    site: usize,
+    run: &mut ReflectRun,
+    state: &State,
+) -> Result<void, Problem> {
+    try reflect_charge(s, tree, site, 1, run, state);
+    const tag: usize = if is_schema { 1 } else { 0 };
+    if reflect_list_contains(&(*run).active, tag, decl) {
+        return Result.Err(at_node(s, tree, site, ProblemKind.CyclicReflection));
+    }
+    return push::<Row>(&mut (*run).active, Row {
+        kind: RowKind.Local,
+        node: site,
+        target: tag,
+        ty: decl,
+        flow: Option.None(),
+        fold: Option.None(),
+    });
+}
+
+fn reflect_leave(run: &mut ReflectRun) -> void {
+    _ = vectors.pop::<Row>(&mut (*run).active);
+}
+
+fn reflect_save_field(
+    source_field: usize,
+    name_node: usize,
+    ty: usize,
+    state: &mut State,
+) -> Result<void, Problem> {
+    return push::<Row>(&mut (*state).reflection_fields, Row {
+        kind: RowKind.Field,
+        node: source_field,
+        target: 0,
+        ty,
+        flow: Option.Some(FlowEntry.ReflectionField(source_field, name_node)),
+        fold: Option.None(),
+    });
+}
+
+fn reflect_save_item(
+    decl: usize,
+    info: ReflectedSchema,
+    state: &mut State,
+) -> Result<void, Problem> {
+    return push::<Row>(&mut (*state).reflection, Row {
+        kind: RowKind.Local,
+        node: decl,
+        target: 0,
+        ty: END,
+        flow: Option.Some(FlowEntry.ReflectionItem(info.start, info.count, info.is_resource)),
+        fold: Option.None(),
+    });
+}
+
+fn reflect_is_primitive_name(name: Text) -> bool {
+    if same(name, "void") || same(name, "bool") || same(name, "isize") || same(name, "usize") || same(name, "f32") || same(name, "f64") {
+        return true;
+    }
+    if width(name) != 0 {
+        return true;
+    }
+    return same(name, "Text") || same(name, "Slice") || same(name, "SliceMut") || same(name, "Lease") || same(name, "LeaseMut") || same(name, "RawPointer") || same(name, "RawPtr") || same(name, "Option") || same(name, "Result") || same(name, "AllocError") || same(name, "IoError") || same(name, "TextError") || same(name, "NetError") || same(name, "Ordering") || same(name, "Buffer") || same(name, "OwnedString") || same(name, "CString") || same(name, "SmallCString") || same(name, "HeapAllocator") || same(name, "FixedAllocator") || same(name, "Arena") || same(name, "Region");
+}
+
+fn reflect_find_schema(s: Text, tree: &parser.Tree, site: usize) -> Result<usize, Problem> {
+    match tree.bound(site) {
+        Option.Some(target) => {
+            if node_kind(s, tree, target) == parser.Kind.Schema {
+                return Result.Ok(target);
+            }
+        },
+        Option.None => {},
+    }
+    const name = node_text(s, tree, site);
+    const root = tree.len() - 1;
+    var found = root;
+    var matches: usize = 0;
+    var cursor = first_child(s, tree, root);
+    while cursor != root {
+        if node_kind(s, tree, cursor) == parser.Kind.Schema && locally_visible(s, tree, site, cursor) && same(node_text(s, tree, name_node(s, tree, cursor)), name) {
+            found = cursor;
+            matches += 1;
+        }
+        cursor = next_child(s, tree, root, cursor);
+    }
+    if matches != 1 {
+        return Result.Err(at_node(s, tree, site, ProblemKind.SchemaMissing));
+    }
+    return Result.Ok(found);
+}
+
+fn reflect_check_duplicate_schemas(s: Text, tree: &parser.Tree) -> Result<void, Problem> {
+    const root = tree.len() - 1;
+    var a = first_child(s, tree, root);
+    while a != root {
+        if node_kind(s, tree, a) == parser.Kind.Schema {
+            const a_name = name_node(s, tree, a);
+            const a_text = node_text(s, tree, a_name);
+            const a_file = reflect_file_of(tree, a);
+            const a_priv = private_declaration(s, tree, a);
+            var b = first_child(s, tree, root);
+            while b != a {
+                if node_kind(s, tree, b) == parser.Kind.Schema {
+                    const b_name = name_node(s, tree, b);
+                    if same(node_text(s, tree, b_name), a_text) {
+                        const same_file = reflect_file_of(tree, b) == a_file;
+                        const both_shared = !a_priv && !private_declaration(s, tree, b) && same_module(tree, a, b);
+                        if same_file || both_shared {
+                            return Result.Err(at_node(s, tree, a_name, ProblemKind.DuplicateSchema));
+                        }
+                    }
+                }
+                b = next_child(s, tree, root, b);
+            }
+        }
+        a = next_child(s, tree, root, a);
+    }
+    return Result.Ok();
+}
+
+fn reflect_dependencies(
+    s: Text,
+    tree: &parser.Tree,
+    scope_node: usize,
+    ty_node: usize,
+    run: &mut ReflectRun,
+    state: &mut State,
+) -> Result<void, Problem> {
+    try reflect_charge(s, tree, ty_node, 1, run, &*state);
+    const kind = node_kind(s, tree, ty_node);
+    if kind == parser.Kind.TypeApplied {
+        const args = child_kind(s, tree, ty_node, parser.Kind.GenericArguments);
+        if args != ty_node {
+            var child = first_child(s, tree, args);
+            while child != args {
+                try reflect_dependencies(s, tree, scope_node, child, run, state);
+                child = next_child(s, tree, args, child);
+            }
+        }
+        return Result.Ok();
+    }
+    if kind == parser.Kind.TypeTuple || kind == parser.Kind.TypeArgument || kind == parser.Kind.GenericArguments {
+        var child = first_child(s, tree, ty_node);
+        while child != ty_node {
+            try reflect_dependencies(s, tree, scope_node, child, run, state);
+            child = next_child(s, tree, ty_node, child);
+        }
+        return Result.Ok();
+    }
+    if kind == parser.Kind.TypeReference {
+        return reflect_dependencies(s, tree, scope_node, ty_node - 1, run, state);
+    }
+    if kind == parser.Kind.TypeArray {
+        return reflect_dependencies(s, tree, scope_node, first_child(s, tree, ty_node), run, state);
+    }
+    if kind != parser.Kind.TypeName && kind != parser.Kind.Name && kind != parser.Kind.Member {
+        return Result.Ok();
+    }
+    const name = node_text(s, tree, ty_node);
+    if reflect_is_primitive_name(name) {
+        return Result.Ok();
+    }
+    const file_idx = reflect_file_of(tree, scope_node);
+    const root = tree.len() - 1;
+    const decl = find_aggregate(s, tree, ty_node, name);
+    if decl == root {
+        return Result.Ok();
+    }
+    if reflect_list_contains(&(*run).resolved, file_idx, decl) {
+        return Result.Ok();
+    }
+    if node_kind(s, tree, decl) == parser.Kind.GeneratedRecord {
+        try eval_generated_record(s, tree, decl, run, state);
+    }
+    if reflect_list_contains(&(*run).resolving, file_idx, decl) {
+        return Result.Ok();
+    }
+    try push::<Row>(&mut (*run).resolving, Row {
+        kind: RowKind.Local,
+        node: ty_node,
+        target: file_idx,
+        ty: decl,
+        flow: Option.None(),
+        fold: Option.None(),
+    });
+    if vectors.len::<Row>(&(*run).resolving) > 128 {
+        _ = vectors.pop::<Row>(&mut (*run).resolving);
+        return Result.Err(at_node(s, tree, ty_node, ProblemKind.ReflectionDepDepth));
+    }
+    const decl_kind = node_kind(s, tree, decl);
+    if decl_kind == parser.Kind.Struct {
+        const fields = child_kind(s, tree, decl, parser.Kind.Fields);
+        if fields != decl {
+            var member = first_child(s, tree, fields);
+            while member != fields {
+                try reflect_dependencies(s, tree, decl, annotation(s, tree, member), run, state);
+                member = next_child(s, tree, fields, member);
+            }
+        }
+    } else if decl_kind == parser.Kind.GeneratedRecord {
+        const info = match find_reflection_item(&*state, decl) {
+            Option.Some(v) => v,
+            Option.None => ReflectedSchema { start: 0, count: 0, is_resource: false },
+        };
+        for i in 0..info.count {
+            const field = reflect_field_row(&*state, info.start + i);
+            if field.source_field != NO_NODE {
+                try reflect_dependencies(s, tree, decl, annotation(s, tree, field.source_field), run, state);
+            }
+        }
+    } else if decl_kind == parser.Kind.Enum {
+        var variant = first_child(s, tree, decl);
+        while variant != decl {
+            if node_kind(s, tree, variant) == parser.Kind.Variant {
+                const fields = child_kind(s, tree, variant, parser.Kind.Fields);
+                if fields != variant {
+                    var member = first_child(s, tree, fields);
+                    while member != fields {
+                        try reflect_dependencies(s, tree, decl, annotation(s, tree, member), run, state);
+                        member = next_child(s, tree, fields, member);
+                    }
+                }
+            }
+            variant = next_child(s, tree, decl, variant);
+        }
+    }
+    _ = vectors.pop::<Row>(&mut (*run).resolving);
+    try push::<Row>(&mut (*run).resolved, Row {
+        kind: RowKind.Local,
+        node: ty_node,
+        target: file_idx,
+        ty: decl,
+        flow: Option.None(),
+        fold: Option.None(),
+    });
+    return Result.Ok();
+}
+
+fn eval_schema(
+    s: Text,
+    tree: &parser.Tree,
+    decl: usize,
+    site: usize,
+    run: &mut ReflectRun,
+    state: &mut State,
+) -> Result<ReflectedSchema, Problem> {
+    match find_reflection_item(&*state, decl) {
+        Option.Some(cached) => {
+            try reflect_charge(s, tree, site, core.num.assert_exact(u64, cached.count), run, &*state);
+            return Result.Ok(cached);
+        },
+        Option.None => {},
+    }
+    try reflect_enter(s, tree, true, decl, name_node(s, tree, decl), run, &*state);
+    const expr = decl - 1;
+    const schema = eval_fields(s, tree, expr, run, state);
+    reflect_leave(run);
+    const value = try schema;
+    try reflect_charge(s, tree, name_node(s, tree, decl), core.num.assert_exact(u64, value.count), run, &*state);
+    try reflect_save_item(decl, value, state);
+    return Result.Ok(value);
+}
+
+fn eval_generated_record(
+    s: Text,
+    tree: &parser.Tree,
+    decl: usize,
+    run: &mut ReflectRun,
+    state: &mut State,
+) -> Result<void, Problem> {
+    match find_reflection_item(&*state, decl) {
+        Option.Some(_) => return Result.Ok(),
+        Option.None => {},
+    }
+    const decl_name = name_node(s, tree, decl);
+    try reflect_enter(s, tree, false, decl, decl_name, run, &*state);
+    const expr = ungroup(s, tree, decl - 1);
+    if node_kind(s, tree, expr) != parser.Kind.Call {
+        reflect_leave(run);
+        return Result.Err(at_node(s, tree, decl_name, ProblemKind.RecordGeneratorForm));
+    }
+    const callee = first_child(s, tree, expr);
+    const arg0 = next_child(s, tree, expr, callee);
+    if !same(node_text(s, tree, callee), "reflect.record") || arg0 == expr || next_child(s, tree, expr, arg0) != expr {
+        reflect_leave(run);
+        return Result.Err(at_node(s, tree, callee, ProblemKind.RecordGeneratorForm));
+    }
+    const schema = eval_fields(s, tree, arg0, run, state);
+    reflect_leave(run);
+    const value = try schema;
+    try reflect_save_item(decl, value, state);
+    return Result.Ok();
+}
+
+fn eval_fields(
+    s: Text,
+    tree: &parser.Tree,
+    expr_in: usize,
+    run: &mut ReflectRun,
+    state: &mut State,
+) -> Result<ReflectedSchema, Problem> {
+    const expr = ungroup(s, tree, expr_in);
+    try reflect_charge(s, tree, expr, 1, run, &*state);
+    const kind = node_kind(s, tree, expr);
+    if kind == parser.Kind.Name || kind == parser.Kind.Member {
+        const schema_decl = try reflect_find_schema(s, tree, expr);
+        return eval_schema(s, tree, schema_decl, expr, run, state);
+    }
+    if kind != parser.Kind.Call {
+        return Result.Err(at_node(s, tree, expr, ProblemKind.SchemaForm));
+    }
+    const callee = first_child(s, tree, expr);
+    const callee_text = node_text(s, tree, callee);
+    const arg0 = next_child(s, tree, expr, callee);
+    const arg1 = next_child(s, tree, expr, arg0);
+    if same(callee_text, "reflect.select") && arg0 != expr && arg1 != expr && next_child(s, tree, expr, arg1) == expr {
+        const field_sel = ungroup(s, tree, arg1);
+        if node_kind(s, tree, field_sel) == parser.Kind.Name {
+            const base = try eval_fields(s, tree, arg0, run, state);
+            const wanted = node_text(s, tree, field_sel);
+            const start = vectors.len::<Row>(&(*state).reflection_fields);
+            var matched: usize = 0;
+            for i in 0..base.count {
+                const f = reflect_field_row(&*state, base.start + i);
+                if same(node_text(s, tree, f.name_node), wanted) {
+                    try reflect_save_field(f.source_field, f.name_node, f.ty, state);
+                    matched += 1;
+                }
+            }
+            if matched == 0 {
+                return Result.Err(at_node(s, tree, field_sel, ProblemKind.UnknownSchemaField));
+            }
+            return Result.Ok(ReflectedSchema { start, count: matched, is_resource: base.is_resource });
+        }
+    }
+    if !same(callee_text, "reflect.fields") || arg0 == expr || arg1 != expr {
+        return Result.Err(at_node(s, tree, callee, ProblemKind.SchemaForm));
+    }
+    const type_expr = ungroup(s, tree, arg0);
+    const tk = node_kind(s, tree, type_expr);
+    if tk != parser.Kind.Name && tk != parser.Kind.Member {
+        return Result.Err(at_node(s, tree, callee, ProblemKind.SchemaForm));
+    }
+    try reflect_dependencies(s, tree, expr, type_expr, run, state);
+    const root = tree.len() - 1;
+    const decl = find_aggregate(s, tree, type_expr, node_text(s, tree, type_expr));
+    if decl == root || !is_record_declaration(s, tree, decl) || has_type_parameters(s, tree, decl) {
+        return Result.Err(at_node(s, tree, type_expr, ProblemKind.ReflectionRequiresRecord));
+    }
+    if node_kind(s, tree, decl) == parser.Kind.GeneratedRecord {
+        try eval_generated_record(s, tree, decl, run, state);
+        const info = match find_reflection_item(&*state, decl) {
+            Option.Some(v) => v,
+            Option.None => return Result.Err(at_node(s, tree, type_expr, ProblemKind.ReflectionRequiresRecord)),
+        };
+        try reflect_charge(s, tree, type_expr, core.num.assert_exact(u64, info.count), run, &*state);
+        const start = vectors.len::<Row>(&(*state).reflection_fields);
+        for i in 0..info.count {
+            const f = reflect_field_row(&*state, info.start + i);
+            try reflect_save_field(f.source_field, f.name_node, f.ty, state);
+        }
+        return Result.Ok(ReflectedSchema { start, count: info.count, is_resource: info.is_resource });
+    }
+    const fields = child_kind(s, tree, decl, parser.Kind.Fields);
+    if fields == decl {
+        const start = vectors.len::<Row>(&(*state).reflection_fields);
+        const prefix = fragment(s, tree.node(decl).span.start, tree.node(name_node(s, tree, decl)).span.start);
+        return Result.Ok(ReflectedSchema { start, count: 0, is_resource: declaration_keyword(prefix, "resource") });
+    }
+    if !core.bytes.starts_with(core.text.bytes(node_text(s, tree, fields)), b"{") {
+        return Result.Err(at_node(s, tree, type_expr, ProblemKind.ReflectionRequiresNamed));
+    }
+    const field_count = child_count(s, tree, fields, first_child(s, tree, fields));
+    try reflect_charge(s, tree, type_expr, core.num.assert_exact(u64, field_count), run, &*state);
+    const start = vectors.len::<Row>(&(*state).reflection_fields);
+    var member = first_child(s, tree, fields);
+    while member != fields {
+        if !package_visible(s, tree, type_expr, member) {
+            return Result.Err(related(
+                at_node(s, tree, type_expr, ProblemKind.HiddenField),
+                tree,
+                name_node(s, tree, member),
+                RelatedLabel.PrivateField,
+            ));
+        }
+        const f_ty = try field_type(s, tree, decl, END, member, state);
+        try reflect_save_field(member, name_node(s, tree, member), f_ty, state);
+        member = next_child(s, tree, fields, member);
+    }
+    const prefix = fragment(s, tree.node(decl).span.start, tree.node(name_node(s, tree, decl)).span.start);
+    return Result.Ok(ReflectedSchema { start, count: field_count, is_resource: declaration_keyword(prefix, "resource") });
+}
+
+fn eval_generated_function(
+    s: Text,
+    tree: &parser.Tree,
+    fn_node: usize,
+    run: &mut ReflectRun,
+    state: &mut State,
+) -> Result<void, Problem> {
+    const gen_expr = ungroup(s, tree, fn_node - 1);
+    try reflect_charge(s, tree, gen_expr, 1, run, &*state);
+    const params = child_kind(s, tree, fn_node, parser.Kind.Parameters);
+    const first_param = if params == fn_node { params } else { first_child(s, tree, params) };
+    if has_type_parameters(s, tree, fn_node) || first_param == params || next_child(s, tree, params, first_param) != params {
+        return Result.Err(at_node(s, tree, name_node(s, tree, fn_node), ProblemKind.GeneratedFnParam));
+    }
+    if node_kind(s, tree, gen_expr) != parser.Kind.Call {
+        return Result.Err(at_node(s, tree, gen_expr, ProblemKind.GeneratedFnBuilder));
+    }
+    const callee = first_child(s, tree, gen_expr);
+    const callee_text = node_text(s, tree, callee);
+    const arg0 = next_child(s, tree, gen_expr, callee);
+    const arg1 = next_child(s, tree, gen_expr, arg0);
+    const is_sum = same(callee_text, "reflect.sum") && arg0 != gen_expr && arg1 == gen_expr;
+    const is_proj = same(callee_text, "reflect.project") && arg0 != gen_expr && arg1 != gen_expr && next_child(s, tree, gen_expr, arg1) == gen_expr;
+    const is_borrow = same(callee_text, "reflect.borrow") && arg0 != gen_expr && arg1 != gen_expr && next_child(s, tree, gen_expr, arg1) == gen_expr;
+    if !is_sum && !is_proj && !is_borrow {
+        return Result.Err(at_node(s, tree, gen_expr, ProblemKind.GeneratedFnBuilder));
+    }
+    const sel_node = if is_sum { NO_NODE } else { ungroup(s, tree, arg1) };
+    if !is_sum && node_kind(s, tree, sel_node) != parser.Kind.Name {
+        return Result.Err(at_node(s, tree, gen_expr, ProblemKind.GeneratedFnBuilder));
+    }
+    const schema = try eval_fields(s, tree, arg0, run, state);
+    if schema.count > 128 {
+        return Result.Err(at_node(s, tree, gen_expr, ProblemKind.GeneratedFnFieldLimit));
+    }
+    try reflect_charge(s, tree, gen_expr, core.num.assert_exact(u64, schema.count), run, &*state);
+    const param_ann = annotation(s, tree, first_param);
+    try reflect_dependencies(s, tree, fn_node, param_ann, run, state);
+    const param_ty = try resolve_type_shape(s, tree, fn_node, param_ann, state);
+    const target_parts = match state.shape(param_ty) {
+        Shape.Reference(_, inner) => (true, inner),
+        _ => (false, param_ty),
+    };
+    const by_ref = target_parts.0;
+    const target_ty = target_parts.1;
+    const owner = match state.shape(target_ty) {
+        Shape.Nominal(decl, _) => decl,
+        _ => return Result.Err(at_node(s, tree, param_ann, ProblemKind.GeneratedFnParam)),
+    };
+    if !is_record_declaration(s, tree, owner) {
+        return Result.Err(at_node(s, tree, param_ann, ProblemKind.GeneratedFnParam));
+    }
+    var selected_index: usize = 0;
+    var found_selected = false;
+    const wanted = if is_sum { "" } else { node_text(s, tree, sel_node) };
+    for i in 0..schema.count {
+        const expected_field = reflect_field_row(&*state, schema.start + i);
+        const fname = node_text(s, tree, expected_field.name_node);
+        const actual_ty = if node_kind(s, tree, owner) == parser.Kind.GeneratedRecord {
+            match generated_record_find_field(s, tree, &*state, owner, fname) {
+                Option.Some(hit) => hit.ty,
+                Option.None => return Result.Err(at_node(s, tree, gen_expr, ProblemKind.UnknownSchemaField)),
+            }
+        } else {
+            const fields = child_kind(s, tree, owner, parser.Kind.Fields);
+            const fnode = select_field(s, tree, fields, fname);
+            if fnode == fields {
+                return Result.Err(at_node(s, tree, gen_expr, ProblemKind.UnknownSchemaField));
+            }
+            if !package_visible(s, tree, fn_node, fnode) {
+                return Result.Err(related(
+                    at_node(s, tree, gen_expr, ProblemKind.HiddenField),
+                    tree,
+                    name_node(s, tree, fnode),
+                    RelatedLabel.PrivateField,
+                ));
+            }
+            try field_type(s, tree, owner, END, fnode, state)
+        };
+        if actual_ty != expected_field.ty {
+            return Result.Err(at_node(s, tree, gen_expr, ProblemKind.GeneratedFnFieldMismatch));
+        }
+        if is_sum && !is_integer(&*state, actual_ty) && !is_float(&*state, actual_ty) {
+            return Result.Err(at_node(s, tree, gen_expr, ProblemKind.GeneratedFnSumNumeric));
+        }
+        if !is_sum && same(fname, wanted) {
+            selected_index = i;
+            found_selected = true;
+        }
+    }
+    if is_sum && schema.count == 0 {
+        return Result.Err(at_node(s, tree, gen_expr, ProblemKind.GeneratedFnSumEmpty));
+    }
+    if !is_sum && !found_selected {
+        return Result.Err(at_node(s, tree, sel_node, ProblemKind.UnknownSchemaField));
+    }
+    const kind = if is_sum {
+        GeneratedFnKind.Sum
+    } else if is_proj {
+        GeneratedFnKind.Project
+    } else {
+        GeneratedFnKind.Borrow
+    };
+    return push::<Row>(&mut (*state).reflection, Row {
+        kind: RowKind.Local,
+        node: fn_node,
+        target: selected_index,
+        ty: target_ty,
+        flow: Option.Some(FlowEntry.GeneratedFn(kind, by_ref, schema.start, schema.count)),
+        fold: Option.None(),
+    });
+}
+
+fn new_reflect_run(heap: &HeapAllocator) -> Result<ReflectRun, Problem> {
+    var active = try vectors.heap::<Row>(heap, 0).map_err(storage);
+    errdefer vectors.release::<Row>(move active);
+    var resolving = try vectors.heap::<Row>(heap, 0).map_err(storage);
+    errdefer vectors.release::<Row>(move resolving);
+    var resolved = try vectors.heap::<Row>(heap, 0).map_err(storage);
+    return Result.Ok(ReflectRun {
+        root_steps: 0,
+        active: move active,
+        resolving: move resolving,
+        resolved: move resolved,
+    });
+}
+
+fn evaluate_reflection(
+    s: Text,
+    tree: &parser.Tree,
+    heap: &HeapAllocator,
+    state: &mut State,
+) -> Result<void, Problem> {
+    const root = tree.len() - 1;
+    var has_any = false;
+    var cursor = first_child(s, tree, root);
+    while cursor != root {
+        const k = node_kind(s, tree, cursor);
+        if k == parser.Kind.Schema || k == parser.Kind.GeneratedRecord || is_generated_function(s, tree, cursor) {
+            has_any = true;
+            break;
+        }
+        cursor = next_child(s, tree, root, cursor);
+    }
+    if !has_any {
+        return Result.Ok();
+    }
+    try reflect_check_duplicate_schemas(s, tree);
+    var run = try new_reflect_run(heap);
+    defer release_reflect_run(move run);
+    cursor = first_child(s, tree, root);
+    while cursor != root {
+        if node_kind(s, tree, cursor) == parser.Kind.Schema {
+            reflect_begin_root(&mut run);
+            _ = try eval_schema(s, tree, cursor, name_node(s, tree, cursor), &mut run, state);
+        }
+        cursor = next_child(s, tree, root, cursor);
+    }
+    cursor = first_child(s, tree, root);
+    while cursor != root {
+        if node_kind(s, tree, cursor) == parser.Kind.GeneratedRecord {
+            reflect_begin_root(&mut run);
+            try eval_generated_record(s, tree, cursor, &mut run, state);
+        }
+        cursor = next_child(s, tree, root, cursor);
+    }
+    cursor = first_child(s, tree, root);
+    while cursor != root {
+        if is_generated_function(s, tree, cursor) {
+            reflect_begin_root(&mut run);
+            try eval_generated_function(s, tree, cursor, &mut run, state);
+        }
+        cursor = next_child(s, tree, root, cursor);
+    }
+    return Result.Ok();
+}
+
+fn check_generated_function(
+    s: Text,
+    tree: &parser.Tree,
+    fn_node: usize,
+    returns: usize,
+    facts: usize,
+    rows: usize,
+    state: &mut State,
+) -> Result<void, Problem> {
+    const info = match find_generated_fn(&*state, fn_node) {
+        Option.Some(v) => v,
+        Option.None => return Result.Err(at_node(s, tree, fn_node, ProblemKind.Unsupported)),
+    };
+    const gen_expr = fn_node - 1;
+    match info.kind {
+        GeneratedFnKind.Sum => {
+            const first = reflect_field_row(&*state, info.start);
+            try require_expression_type(s, tree, gen_expr, &*state, first.ty, returns);
+        },
+        GeneratedFnKind.Project => {
+            const field = reflect_field_row(&*state, info.start + info.selected);
+            try require_expression_type(s, tree, gen_expr, &*state, field.ty, returns);
+            if info.by_ref && (requires_transfer(s, tree, &*state, field.ty) || try derive_payload_owns(s, tree, tree.len() - 1, field.ty, state)) {
+                return Result.Err(at_node(s, tree, gen_expr, ProblemKind.NonCopy));
+            }
+        },
+        GeneratedFnKind.Borrow => {
+            const field = reflect_field_row(&*state, info.start + info.selected);
+            const expected_ref = try state.intern(Shape.Reference(false, field.ty));
+            try require_expression_type(s, tree, gen_expr, &*state, expected_ref, returns);
+            if !info.by_ref {
+                return Result.Err(flow_token(s, tree, gen_expr, ProblemKind.FlowEscape));
+            }
+            const params = child_kind(s, tree, fn_node, parser.Kind.Parameters);
+            const first_param = first_child(s, tree, params);
+            const output_lt = flow_lifetime(s, tree, annotation(s, tree, fn_node));
+            const input_lt = flow_lifetime(s, tree, annotation(s, tree, first_param));
+            if output_lt != NO_NODE && !same(node_text(s, tree, output_lt), "'static") && !flow_source_allowed(s, tree, fn_node, input_lt, output_lt) {
+                return Result.Err(flow_token(s, tree, annotation(s, tree, fn_node), ProblemKind.FlowNoInput));
+            }
+        },
+    }
+    if (*state).lower {
+        capture_lowering(s, tree, fn_node, fn_node, facts, rows, returns, state);
+    }
+    return Result.Ok();
+}
+
+fn lower_generated_function_body(
+    s: Text,
+    tree: &parser.Tree,
+    fn_node: usize,
+    returns: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const info = match find_generated_fn(&*state, fn_node) {
+        Option.Some(v) => v,
+        Option.None => return Result.Err(at_node(s, tree, fn_node, ProblemKind.LoweringInvariant)),
+    };
+    const gen_span = tree.node(fn_node - 1).span;
+    const params = child_kind(s, tree, fn_node, parser.Kind.Parameters);
+    const param_name = name_node(s, tree, first_child(s, tree, params));
+    const param_ty = if info.by_ref {
+        try state.intern(Shape.Reference(false, info.target_ty))
+    } else {
+        info.target_ty
+    };
+    var base = try checked_add(state, CheckedOperation.Local(param_name), param_ty, gen_span, Option.None());
+    if info.by_ref {
+        const deref = try checked_add(state, CheckedOperation.Dereference(base), info.target_ty, gen_span, Option.None());
+        base = deref;
+    }
+    const result_node = match info.kind {
+        GeneratedFnKind.Project => {
+            const field = reflect_field_row(&*state, info.start + info.selected);
+            const access = try checked_member(s, tree, fn_node, info.target_ty, node_text(s, tree, field.name_node), state);
+            try checked_add(state, CheckedOperation.Field(base, access.0), field.ty, gen_span, Option.None())
+        },
+        GeneratedFnKind.Borrow => {
+            const field = reflect_field_row(&*state, info.start + info.selected);
+            const access = try checked_member(s, tree, fn_node, info.target_ty, node_text(s, tree, field.name_node), state);
+            const fnode = try checked_add(state, CheckedOperation.Field(base, access.0), field.ty, gen_span, Option.None());
+            try checked_add(state, CheckedOperation.Borrow(fnode), returns, gen_span, Option.None())
+        },
+        GeneratedFnKind.Sum => {
+            var acc: usize = NO_NODE;
+            var i: usize = 0;
+            while i < info.count {
+                const field = reflect_field_row(&*state, info.start + i);
+                const access = try checked_member(s, tree, fn_node, info.target_ty, node_text(s, tree, field.name_node), state);
+                const fnode = try checked_add(state, CheckedOperation.Field(base, access.0), field.ty, gen_span, Option.None());
+                if i == 0 {
+                    acc = fnode;
+                } else {
+                    const check_at: Option<usize> = if is_float(&*state, field.ty) { Option.None() } else { Option.Some(gen_span.start) };
+                    const sum = try checked_add(state, CheckedOperation.Binary(CheckedOperator.Add, acc, fnode), field.ty, gen_span, check_at);
+                    acc = sum;
+                }
+                i += 1;
+            }
+            acc
+        },
+    };
+    const empty = CheckedCleanup { head: Option.None(), stop: Option.None() };
+    const ret = try checked_add(
+        state,
+        CheckedOperation.Return(Option.Some(result_node), empty, FlowOutcome.Normal, ReturnMode.Ordinary),
+        VOID,
+        gen_span,
+        Option.None(),
+    );
+    var items = checked_empty();
+    items = checked_append(state, items, ret);
+    return checked_add(state, CheckedOperation.Block(items, empty), VOID, gen_span, Option.None());
+}

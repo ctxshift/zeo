@@ -208,6 +208,15 @@ fn run_check_body(
         try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
         return Result.Ok(false);
     }
+    match evaluate_reflection(s, tree, heap, &mut *state) {
+        Result.Ok => {},
+        Result.Err(issue) => {
+            (*state).editor_had_error = true;
+            try report_issue(input, tree, heap, format, &*state, issue, &mut message, &mut batch, 0);
+            try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
+            return Result.Ok(false);
+        },
+    }
     match interface_expansion_problem(s, tree, root, &mut *state) {
         Option.Some(issue) => {
             (*state).editor_had_error = true;
@@ -314,7 +323,7 @@ fn run_check_body(
         if test && !emission_tests(input) {
             (*state).lower = false;
         }
-        if mode == Mode.Checked && (*state).lower && !test && kind != parser.Kind.Function && kind != parser.Kind.Constant && kind != parser.Kind.Static && kind != parser.Kind.Struct && kind != parser.Kind.Enum && kind != parser.Kind.Law &&
+        if mode == Mode.Checked && (*state).lower && !test && kind != parser.Kind.Function && kind != parser.Kind.Constant && kind != parser.Kind.Static && kind != parser.Kind.Struct && kind != parser.Kind.Enum && kind != parser.Kind.Schema && kind != parser.Kind.GeneratedRecord && kind != parser.Kind.Law &&
             kind != parser.Kind.Import && kind != parser.Kind.CImport && kind != parser.Kind.CppImport {
             remember_lowering_problem(&mut *state, at_node(s, tree, node, ProblemKind.LoweringUnsupported));
         }
@@ -1371,6 +1380,8 @@ fn declaration(s: Text, tree: &parser.Tree, node: usize, state: &mut State) -> R
         parser.Kind.Function => function(s, tree, node, state),
         parser.Kind.Struct => checked_aggregate(s, tree, node, state),
         parser.Kind.Enum => checked_aggregate(s, tree, node, state),
+        parser.Kind.Schema => Result.Ok(),
+        parser.Kind.GeneratedRecord => Result.Ok(),
         parser.Kind.Constant => {
             const value = try fold_constant(s, tree, node, state);
             state.row(RowKind.Local, name_node(s, tree, node), node, value.ty)
@@ -1533,6 +1544,22 @@ fn type_contains_result(
             _ => Result.Ok(false),
         },
         Shape.Nominal(owner, args) => {
+            if node_kind(s, tree, owner) == parser.Kind.GeneratedRecord {
+                const fcount = generated_record_field_count(&*state, owner);
+                var fi: usize = 0;
+                while fi < fcount {
+                    match generated_record_field_at(&*state, owner, fi) {
+                        Option.Some(rf) => {
+                            if try type_contains_result(s, tree, rf.ty, depth + 1, state) {
+                                return Result.Ok(true);
+                            }
+                        },
+                        Option.None => {},
+                    }
+                    fi += 1;
+                }
+                return Result.Ok(false);
+            }
             if node_kind(s, tree, owner) == parser.Kind.Struct {
                 const fields = child_kind(s, tree, owner, parser.Kind.Fields);
                 if fields == owner {
@@ -1613,6 +1640,22 @@ fn static_shared_permitted(
             if has_local_modifier(s, tree, owner) {
                 return Result.Ok(false);
             } else {}
+            if node_kind(s, tree, owner) == parser.Kind.GeneratedRecord {
+                const fcount = generated_record_field_count(&*state, owner);
+                var fi: usize = 0;
+                while fi < fcount {
+                    match generated_record_field_at(&*state, owner, fi) {
+                        Option.Some(rf) => {
+                            if !try static_shared_permitted(s, tree, state, rf.ty, depth + 1) {
+                                return Result.Ok(false);
+                            }
+                        },
+                        Option.None => {},
+                    }
+                    fi += 1;
+                }
+                return Result.Ok(true);
+            }
             if node_kind(s, tree, owner) == parser.Kind.Struct {
                 const fields = child_kind(s, tree, owner, parser.Kind.Fields);
                 if fields == owner {
@@ -1861,6 +1904,8 @@ fn function_with(
         if (*state).lower {
             capture_lowering(s, tree, node, body, facts, rows, returns, state);
         }
+    } else if is_generated_function(s, tree, node) {
+        try check_generated_function(s, tree, node, returns, facts, rows, state);
     } else if method_container(s, tree, node) == node {
         return Result.Err(at_node(s, tree, name_node(s, tree, node), ProblemKind.Unsupported));
     }
@@ -2225,6 +2270,25 @@ fn derive_payload_owns(
             (*state).active_obligations = frame;
             defer {
                 (*state).active_obligations = parent;
+            }
+            if node_kind(s, tree, owner) == parser.Kind.GeneratedRecord {
+                if generated_record_is_resource(&*state, owner) {
+                    return Result.Ok(true);
+                }
+                const fcount = generated_record_field_count(&*state, owner);
+                var fi: usize = 0;
+                while fi < fcount {
+                    match generated_record_field_at(&*state, owner, fi) {
+                        Option.Some(rf) => {
+                            if try derive_payload_owns(s, tree, derived, rf.ty, state) {
+                                return Result.Ok(true);
+                            }
+                        },
+                        Option.None => {},
+                    }
+                    fi += 1;
+                }
+                return Result.Ok(false);
             }
             if node_kind(s, tree, owner) == parser.Kind.Struct {
                 if declaration_keyword(node_text(s, tree, owner), "resource") {
@@ -3715,6 +3779,22 @@ fn collect_async_type_send(
             if has_local_modifier(s, tree, decl) {
                 return Result.Ok(false);
             }
+            if node_kind(s, tree, decl) == parser.Kind.GeneratedRecord {
+                const fcount = generated_record_field_count(&*state, decl);
+                var fi: usize = 0;
+                while fi < fcount {
+                    match generated_record_field_at(&*state, decl, fi) {
+                        Option.Some(rf) => {
+                            if !try collect_async_type_send(s, tree, owner, rf.ty, shared, depth + 1, state) {
+                                return Result.Ok(false);
+                            }
+                        },
+                        Option.None => {},
+                    }
+                    fi += 1;
+                }
+                return Result.Ok(true);
+            }
             if node_kind(s, tree, decl) == parser.Kind.Struct {
                 const fields = child_kind(s, tree, decl, parser.Kind.Fields);
                 if fields == decl { return Result.Ok(true); }
@@ -3860,6 +3940,22 @@ fn type_permitted_final(
         Shape.Nominal(decl, args) => {
             if has_local_modifier(s, tree, decl) {
                 return Result.Ok(false);
+            }
+            if node_kind(s, tree, decl) == parser.Kind.GeneratedRecord {
+                const fcount = generated_record_field_count(&*state, decl);
+                var fi: usize = 0;
+                while fi < fcount {
+                    match generated_record_field_at(&*state, decl, fi) {
+                        Option.Some(rf) => {
+                            if !try type_permitted_final(s, tree, state, rf.ty, shared, depth + 1) {
+                                return Result.Ok(false);
+                            }
+                        },
+                        Option.None => {},
+                    }
+                    fi += 1;
+                }
+                return Result.Ok(true);
             }
             if node_kind(s, tree, decl) == parser.Kind.Struct {
                 const fields = child_kind(s, tree, decl, parser.Kind.Fields);

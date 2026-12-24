@@ -1243,7 +1243,7 @@ fn unavailable_function(s: Text, tree: &parser.Tree, function: usize, platform: 
     if tree.file_count() == 0 && platform == Platform.Wasi && foreign_function(s, tree, function) {
         return true;
     }
-    return child_kind(s, tree, function, parser.Kind.Block) == function && !foreign_function(s, tree, function);
+    return child_kind(s, tree, function, parser.Kind.Block) == function && !foreign_function(s, tree, function) && !is_generated_function(s, tree, function);
 }
 
 fn foreign_function(s: Text, tree: &parser.Tree, function: usize) -> bool {

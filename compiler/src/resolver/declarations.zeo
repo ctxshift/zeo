@@ -54,6 +54,7 @@ derive(Eq) enum ReferenceKind {
     Type,
     Record,
     Value,
+    Schema,
 }
 
 struct Reference {
@@ -395,6 +396,9 @@ fn add_declaration(
             if kind == parser.Kind.Function && prior.kind == parser.Kind.Function {
                 return Result.Err(Error.DuplicateFunction);
             }
+            if kind == parser.Kind.Schema && prior.kind == parser.Kind.Schema {
+                return Result.Err(Error.DuplicateSchema);
+            }
             return Result.Err(Error.Conflict);
         }
     }
@@ -703,6 +707,9 @@ fn reference_head(input: Text, tree: &parser.Tree, index: usize, parent: usize, 
     const kind = syntax.kind;
     if kind == parser.Kind.Call {
         const node = first_child(tree, index);
+        if tree.node(node).kind == parser.Kind.Member && same(spelling(input, tree.node(first_child(tree, node)).span), "reflect") {
+            return Option.None();
+        }
         return Option.Some(Head { node, kind: call_kind(tree, node) });
     }
     if kind == parser.Kind.Record {
@@ -731,13 +738,30 @@ fn reference_head(input: Text, tree: &parser.Tree, index: usize, parent: usize, 
         }
         const use_kind = if owner.kind == parser.Kind.Closure && index == parent - 1 {
             ReferenceKind.Call
+        } else if owner.kind == parser.Kind.Schema && !first {
+            ReferenceKind.Schema
         } else if owner.kind == parser.Kind.Bound || owner.kind == parser.Kind.Implementation || owner.kind == parser.Kind.TuplePattern || owner.kind == parser.Kind.RecordPattern || owner.kind == parser.Kind.Pattern || (owner.kind == parser.Kind.View && first) {
             ReferenceKind.Type
         } else if owner.kind == parser.Kind.Call && !first {
             const callee = first_child(tree, parent);
             if tree.node(callee).kind == parser.Kind.Member {
                 const member_name = spelling(input, tree.node(callee - 1).span);
-                if same(member_name, "size_of") || same(member_name, "align_of") {
+                const recv_name = spelling(input, tree.node(first_child(tree, callee)).span);
+                if same(recv_name, "reflect") {
+                    if same(member_name, "fields") {
+                        ReferenceKind.Type
+                    } else if same(member_name, "record") || same(member_name, "sum") {
+                        ReferenceKind.Schema
+                    } else if same(member_name, "select") || same(member_name, "project") || same(member_name, "borrow") {
+                        if tree.node(index).first == callee + 1 {
+                            ReferenceKind.Schema
+                        } else {
+                            return Option.None();
+                        }
+                    } else {
+                        ReferenceKind.Value
+                    }
+                } else if same(member_name, "size_of") || same(member_name, "align_of") {
                     ReferenceKind.Type
                 } else {
                     ReferenceKind.Value

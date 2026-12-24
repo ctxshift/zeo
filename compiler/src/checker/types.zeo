@@ -596,7 +596,7 @@ fn require_unambiguous_aggregate(
         var candidate = first_child(s, tree, root);
         while candidate != root {
             const kind = node_kind(s, tree, candidate);
-            if candidate != owner && same_module(tree, owner, candidate) && (!file_local || same_file(tree, owner, candidate)) && (kind == parser.Kind.Struct || kind == parser.Kind.Enum) && same(name, node_text(s, tree, name_node(s, tree, candidate))) && private_declaration(s, tree, candidate) == file_local {
+            if candidate != owner && same_module(tree, owner, candidate) && (!file_local || same_file(tree, owner, candidate)) && (kind == parser.Kind.Struct || kind == parser.Kind.Enum || kind == parser.Kind.GeneratedRecord) && same(name, node_text(s, tree, name_node(s, tree, candidate))) && private_declaration(s, tree, candidate) == file_local {
                 return Result.Err(at_node(s, tree, site, ProblemKind.UnknownType));
             }
             candidate = next_child(s, tree, root, candidate);

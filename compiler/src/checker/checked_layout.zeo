@@ -86,6 +86,21 @@ fn collect_nominal_layout(
             return Result.Ok();
         }
     }
+    if node_kind(s, tree, owner) == parser.Kind.GeneratedRecord {
+        const is_res = generated_record_is_resource(&*state, owner);
+        try save_layout(state, ty, CheckedLayout.Record(ty, owner, CheckedRepresentation.Native, is_res, false));
+        const fcount = generated_record_field_count(&*state, owner);
+        for index in 0..fcount {
+            match generated_record_field_at(&*state, owner, index) {
+                Option.Some(rf) => {
+                    try save_layout(state, ty, CheckedLayout.Field(ty, Option.None(), index, rf.name_node, rf.ty));
+                    try collect_checked_type(s, tree, rf.ty, state);
+                },
+                Option.None => {},
+            }
+        }
+        return Result.Ok();
+    }
     if node_kind(s, tree, owner) == parser.Kind.Struct {
         const repr = try checked_representation(s, tree, owner);
         const prefix = fragment(

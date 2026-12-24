@@ -422,6 +422,22 @@ fn flow_property(
         },
         Shape.Pair(first, rest) => flow_property_pair(s, tree, first, rest, property, depth, state),
         Shape.Nominal(owner, arguments) => {
+            if node_kind(s, tree, owner) == parser.Kind.GeneratedRecord {
+                const fcount = generated_record_field_count(&*state, owner);
+                var fi: usize = 0;
+                while fi < fcount {
+                    match generated_record_field_at(&*state, owner, fi) {
+                        Option.Some(rf) => {
+                            if try flow_property(s, tree, rf.ty, property, depth + 1, state) {
+                                return Result.Ok(true);
+                            }
+                        },
+                        Option.None => {},
+                    }
+                    fi += 1;
+                }
+                return Result.Ok(false);
+            }
             if node_kind(s, tree, owner) == parser.Kind.Struct {
                 return flow_fields_property(s, tree, owner, arguments, owner, property, depth, state);
             }
@@ -2732,6 +2748,22 @@ fn flow_retains_exclusivity(
             if try derive_payload_owns(s, tree, tree.len() - 1, ty, state) && try flow_property(s, tree, ty, FlowProperty.Borrow, 0, state) {
                 return Result.Ok(true);
             } else {}
+            if node_kind(s, tree, owner) == parser.Kind.GeneratedRecord {
+                const fcount = generated_record_field_count(&*state, owner);
+                var fi: usize = 0;
+                while fi < fcount {
+                    match generated_record_field_at(&*state, owner, fi) {
+                        Option.Some(rf) => {
+                            if try flow_retains_exclusivity(s, tree, rf.ty, depth + 1, state) {
+                                return Result.Ok(true);
+                            }
+                        },
+                        Option.None => {},
+                    }
+                    fi += 1;
+                }
+                return Result.Ok(false);
+            }
             if node_kind(s, tree, owner) == parser.Kind.Struct {
                 return flow_fields_exclusivity(s, tree, owner, arguments, owner, depth, state);
             } else {}
