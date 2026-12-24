@@ -55,6 +55,9 @@ fn reject_bare_intrinsic(s: Text, tree: &parser.Tree, node: usize, state: &State
         Option.None => {},
     }
     const base = place_root(s, tree, node);
+    if node_kind(s, tree, base) != parser.Kind.Name {
+        return Result.Ok();
+    } else {}
     if local_type(s, tree, base, state) != END {
         return Result.Ok();
     } else {}
@@ -102,7 +105,7 @@ fn bootstrap_call(
     if length(path) == 0 {
         return Result.Ok(END);
     }
-    const family: Text = if same(module, "intrinsic.mem") || same(module, "intrinsic.text") || same(module, "intrinsic.cell") || same(module, "intrinsic.atomic") || same(module, "intrinsic.thread") || same(module, "intrinsic.sync") || same(module, "intrinsic.closure") || same(module, "intrinsic.net") || same(module, "intrinsic.poll") || same(module, "intrinsic.cancel") || same(module, "intrinsic.task") || same(module, "intrinsic.cpu") { "intrinsic" } else { module };
+    const family: Text = if same(module, "intrinsic.mem") || same(module, "intrinsic.text") || same(module, "intrinsic.cell") || same(module, "intrinsic.atomic") || same(module, "intrinsic.thread") || same(module, "intrinsic.sync") || same(module, "intrinsic.closure") || same(module, "intrinsic.net") || same(module, "intrinsic.poll") || same(module, "intrinsic.cancel") || same(module, "intrinsic.task") || same(module, "intrinsic.cpu") || same(module, "intrinsic.view") { "intrinsic" } else { module };
     const memory_or_text = tree.file_count() != 0 || same(family, "intrinsic");
     const op = match try resolve_bootstrap_op(s, tree, head, family, path, memory_or_text, &*state) {
         Option.Some(value) => value,
@@ -2504,6 +2507,8 @@ fn resolve_async_op(path: Text) -> Option<BootstrapIntrinsic> {
     if same(path, "cpu.run") { return Option.Some(BootstrapIntrinsic.CpuRun); }
     if same(path, "cpu.join") { return Option.Some(BootstrapIntrinsic.CpuJoin); }
     if same(path, "cpu.shutdown") { return Option.Some(BootstrapIntrinsic.CpuShutdown); }
+    if same(path, "view.borrow") { return Option.Some(BootstrapIntrinsic.ViewBorrow); }
+    if same(path, "view.release") { return Option.Some(BootstrapIntrinsic.ViewRelease); }
     return Option.None();
 }
 
@@ -3047,6 +3052,8 @@ fn bootstrap_arity(op: BootstrapIntrinsic, count: usize) -> usize {
         BootstrapIntrinsic.CpuRun => 1,
         BootstrapIntrinsic.CpuJoin => 1,
         BootstrapIntrinsic.CpuShutdown => 1,
+        BootstrapIntrinsic.ViewBorrow => 1,
+        BootstrapIntrinsic.ViewRelease => 1,
         BootstrapIntrinsic.NetBind => 2,
         BootstrapIntrinsic.NetAccept => 1,
         BootstrapIntrinsic.NetListenerSetNonblocking => 2,
@@ -3195,6 +3202,8 @@ fn is_sync_or_interior_op(op: BootstrapIntrinsic) -> bool {
         BootstrapIntrinsic.CpuRun => true,
         BootstrapIntrinsic.CpuJoin => true,
         BootstrapIntrinsic.CpuShutdown => true,
+        BootstrapIntrinsic.ViewBorrow => true,
+        BootstrapIntrinsic.ViewRelease => true,
         _ => false,
     };
 }
@@ -3429,6 +3438,8 @@ fn check_sync_or_interior_op(
         BootstrapIntrinsic.TaskSuspend => Result.Err(at_node(s, tree, head, ProblemKind.AwaitRequired)),
         BootstrapIntrinsic.TaskScoped => Result.Err(at_node(s, tree, head, ProblemKind.AwaitRequired)),
         BootstrapIntrinsic.CpuJoin => Result.Err(at_node(s, tree, head, ProblemKind.AwaitRequired)),
+        BootstrapIntrinsic.ViewBorrow => check_view_op(s, tree, cx, node, head, first, BootstrapIntrinsic.ViewBorrow, state),
+        BootstrapIntrinsic.ViewRelease => check_view_op(s, tree, cx, node, head, first, BootstrapIntrinsic.ViewRelease, state),
         BootstrapIntrinsic.TaskStorage => check_async_storage(s, tree, node, head, first, false, state),
         BootstrapIntrinsic.TaskStorageFor => check_task_storage_for(s, tree, cx, node, head, first, state),
         BootstrapIntrinsic.TaskCreate => check_task_create(s, tree, cx, node, head, first, count, expected, state),

@@ -63,6 +63,8 @@ fn c_type(
         Shape.LeaseMut => return w.put("zeo_lease"),
         Shape.RawPointer => return w.put("uint8_t *"),
         Shape.RawPtr(_) => return w.ids("zeo_type_@", ty, 0, 0, 0),
+        Shape.View(_, _, _) => return w.ids("zeo_type_@", ty, 0, 0, 0),
+        Shape.OwnedView(_) => return w.ids("zeo_type_@", ty, 0, 0, 0),
         Shape.Function(_, _) => return w.ids("zt@", ty, 0, 0, 0),
         Shape.Closure(_, _, _, _) => {
         },
@@ -295,6 +297,28 @@ fn c_forward(
         },
         Shape.Reference(_, inner) => return c_forward(w, input, tree, state, inner, emitted),
         Shape.RawPtr(inner) => return c_forward(w, input, tree, state, inner, emitted),
+        Shape.View(_, _, assoc) => {
+            try c_forward(w, input, tree, state, assoc, &mut *emitted);
+            var i: usize = 0;
+            while i < vectors.len::<Row>(&(*state).checked.layouts) {
+                const row = *vectors.get::<Row>(&(*state).checked.layouts, i);
+                if row.ty == ty {
+                    match try c_layout(input, tree, state, i) {
+                        CheckedLayout.ViewMethod(_, _, _, params, res) => {
+                            try c_forward(w, input, tree, state, params, &mut *emitted);
+                            try c_forward(w, input, tree, state, res, &mut *emitted);
+                        },
+                        _ => {},
+                    }
+                }
+                i += 1;
+            }
+            return Result.Ok();
+        },
+        Shape.OwnedView(view_ty) => {
+            try c_forward(w, input, tree, state, view_ty, emitted);
+            return Result.Ok();
+        },
         Shape.MemoryOwner(kind) => match kind {
             MemoryOwner.OwnerStorage(inner) => {
                 try c_forward_slot(w, input, tree, state, inner, emitted);
@@ -982,6 +1006,11 @@ fn c_define_type(
             try c_type(w, input, tree, state, inner);
             return w.ids(" *zeo_type_@;\n", ty, 0, 0, 0);
         },
+        Shape.View(mutable, _, _) => return c_define_view_type(w, input, tree, state, ty, mutable, emitted, emitted_frames),
+        Shape.OwnedView(view_ty) => {
+            try c_define_type(w, input, tree, state, view_ty, &mut *emitted, emitted_frames);
+            return w.ids("typedef struct { void *data; void *slot; const zeo_type_@_table *table; void (*release)(void *); } zeo_type_@;\n", view_ty, ty, 0, 0);
+        },
         Shape.MemoryOwner(kind) => match kind {
             MemoryOwner.OwnerStorage(inner) => return c_define_slot(w, input, tree, state, inner, emitted, emitted_frames),
             MemoryOwner.OwnerArena(inner) => {
@@ -1013,6 +1042,80 @@ fn c_define_type(
         Shape.Nominal(_, _) => return c_nominal_layout(w, input, tree, state, ty, emitted, emitted_frames),
         _ => return Result.Ok(),
     }
+}
+
+fn c_define_view_type(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    ty: usize,
+    mutable: bool,
+    emitted: &mut Buffer,
+    emitted_frames: &mut Buffer,
+) -> Result<void, Problem> {
+    const data_ptr = if mutable { "void *" } else { "const void *" };
+    const layout_count = vectors.len::<Row>(&(*state).checked.layouts);
+    var i: usize = 0;
+    while i < layout_count {
+        const row = *vectors.get::<Row>(&(*state).checked.layouts, i);
+        if row.ty == ty {
+            match try c_layout(input, tree, state, i) {
+                CheckedLayout.ViewMethod(_, _, _, params, res) => {
+                    var plist = params;
+                    while plist != END {
+                        match (*state).shape(plist) {
+                            Shape.Pair(pty, next) => {
+                                try c_define_dependency(w, input, tree, state, pty, &mut *emitted, emitted_frames);
+                                plist = next;
+                            },
+                            _ => return Result.Err(checked_invariant()),
+                        }
+                    }
+                    try c_define_dependency(w, input, tree, state, res, &mut *emitted, emitted_frames);
+                },
+                _ => {},
+            }
+        }
+        i += 1;
+    }
+    try w.put("typedef struct {\n");
+    var method_count: usize = 0;
+    i = 0;
+    while i < layout_count {
+        const row = *vectors.get::<Row>(&(*state).checked.layouts, i);
+        if row.ty == ty {
+            match try c_layout(input, tree, state, i) {
+                CheckedLayout.ViewMethod(_, slot, _, params, res) => {
+                    try c_type(w, input, tree, state, res);
+                    try w.ids(" (*m@)(", slot, 0, 0, 0);
+                    try w.put(data_ptr);
+                    var plist = params;
+                    while plist != END {
+                        match (*state).shape(plist) {
+                            Shape.Pair(pty, next) => {
+                                try w.put(", ");
+                                try c_type(w, input, tree, state, pty);
+                                plist = next;
+                            },
+                            _ => return Result.Err(checked_invariant()),
+                        }
+                    }
+                    try w.put(");\n");
+                    method_count += 1;
+                },
+                _ => {},
+            }
+        }
+        i += 1;
+    }
+    if method_count == 0 {
+        try w.put("unsigned char empty;\n");
+    }
+    try w.ids("} zeo_type_@_table;\n", ty, 0, 0, 0);
+    try w.put("typedef struct { ");
+    try w.put(data_ptr);
+    return w.ids(" data; const zeo_type_@_table *table; } zeo_type_@;\n", ty, ty, 0, 0);
 }
 
 fn c_forward_slot(

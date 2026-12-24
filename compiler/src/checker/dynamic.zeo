@@ -1,0 +1,829 @@
+use core;
+use core.vector as vectors;
+use lexer;
+use parser;
+
+struct ViewMethodInfo {
+    method_node: usize,
+    mutable: bool,
+    params: usize,
+    result: usize,
+}
+
+struct ResolvedView {
+    view_ty: usize,
+    contract: usize,
+    impl_node: usize,
+    release_fn: usize,
+}
+
+fn is_view_type_name(name: Text) -> bool {
+    return same(name, "View") || same(name, "ViewMut") || same(name, "OwnedView");
+}
+
+fn is_unshadowed_view_name(s: Text, tree: &parser.Tree, site: usize, name: Text) -> bool {
+    return is_view_type_name(name) && find_aggregate(s, tree, site, name) == tree.len() - 1;
+}
+
+fn find_visible_interface(
+    s: Text,
+    tree: &parser.Tree,
+    site: usize,
+    name: Text,
+) -> Result<usize, Problem> {
+    match tree.bound(site) {
+        Option.Some(target) => {
+            if node_kind(s, tree, target) == parser.Kind.Interface {
+                return Result.Ok(target);
+            }
+        },
+        Option.None => {},
+    }
+    if node_kind(s, tree, site) == parser.Kind.TypeName {
+        const first = first_child(s, tree, site);
+        if first != site {
+            match tree.bound(first) {
+                Option.Some(target) => {
+                    if node_kind(s, tree, target) == parser.Kind.Interface {
+                        return Result.Ok(target);
+                    }
+                },
+                Option.None => {},
+            }
+        }
+    }
+    const root = tree.len() - 1;
+    var found = root;
+    var count: usize = 0;
+    var cursor = first_child(s, tree, root);
+    while cursor != root {
+        if node_kind(s, tree, cursor) == parser.Kind.Interface && locally_visible(s, tree, site, cursor) && same(node_text(s, tree, name_node(s, tree, cursor)), name) {
+            found = cursor;
+            count += 1;
+        }
+        cursor = next_child(s, tree, root, cursor);
+    }
+    if count != 1 {
+        return Result.Err(at_node(s, tree, site, ProblemKind.ViewMissingInterface));
+    }
+    return Result.Ok(found);
+}
+
+fn view_bad_associated_type(
+    s: Text,
+    tree: &parser.Tree,
+    site: usize,
+    ty: usize,
+    state: &mut State,
+) -> Result<bool, Problem> {
+    if ty == VOID {
+        return Result.Ok(true);
+    }
+    if try flow_property(s, tree, ty, FlowProperty.Borrow, 0, state) {
+        return Result.Ok(true);
+    }
+    return pending_result(s, tree, ty, site, 0, state);
+}
+
+fn count_interface_assoc_types(s: Text, tree: &parser.Tree, contract: usize) -> usize {
+    var count: usize = 0;
+    var child = first_child(s, tree, contract);
+    while child != contract {
+        if node_kind(s, tree, child) == parser.Kind.AssociatedType {
+            count += 1;
+        }
+        child = next_child(s, tree, contract, child);
+    }
+    return count;
+}
+
+fn count_type_pair_list(state: &State, list: usize) -> usize {
+    var count: usize = 0;
+    var cur = list;
+    while cur != END {
+        match state.shape(cur) {
+            Shape.Pair(_, next) => {
+                count += 1;
+                cur = next;
+            },
+            _ => return count,
+        }
+    }
+    return count;
+}
+
+fn reverse_type_pair_list(state: &mut State, rev: usize) -> Result<usize, Problem> {
+    var out = END;
+    var cur = rev;
+    while cur != END {
+        const pair = match state.shape(cur) {
+            Shape.Pair(head, next) => (head, next),
+            _ => return Result.Ok(out),
+        };
+        const next_out = try state.intern(Shape.Pair(pair.0, out));
+        out = next_out;
+        cur = pair.1;
+    }
+    return Result.Ok(out);
+}
+
+fn build_view_shape(
+    s: Text,
+    tree: &parser.Tree,
+    site: usize,
+    contract: usize,
+    assoc: usize,
+    mutable: bool,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    if count_type_pair_list(&*state, assoc) != count_interface_assoc_types(s, tree, contract) {
+        return Result.Err(at_node(s, tree, site, ProblemKind.ViewAssociatedType));
+    }
+    var cur = assoc;
+    while cur != END {
+        const pair = match state.shape(cur) {
+            Shape.Pair(item, next) => (item, next),
+            _ => break,
+        };
+        if try view_bad_associated_type(s, tree, site, pair.0, state) {
+            return Result.Err(at_node(s, tree, site, ProblemKind.ViewAssociatedType));
+        }
+        cur = pair.1;
+    }
+    return state.intern(Shape.View(mutable, contract, assoc));
+}
+
+fn resolve_view_type(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+    node: usize,
+    arguments: usize,
+    name: Text,
+    resolution: Resolution,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    var arg = first_type_argument(s, tree, arguments);
+    if arg != arguments {
+        const first_text = node_text(s, tree, arg);
+        if core.bytes.starts_with(core.text.bytes(first_text), b"'") {
+            arg = next_child(s, tree, arguments, arg);
+        }
+    }
+    if arg == arguments {
+        return Result.Err(at_node(s, tree, node, ProblemKind.ViewMissingArgs));
+    }
+    const iface_arg = if node_kind(s, tree, arg) == parser.Kind.TypeArgument {
+        first_child(s, tree, arg)
+    } else {
+        arg
+    };
+    const contract = try find_visible_interface(s, tree, iface_arg, node_text(s, tree, iface_arg));
+    var rev_assoc = END;
+    var assoc_arg = next_child(s, tree, arguments, arg);
+    while assoc_arg != arguments {
+        const item_node = if node_kind(s, tree, assoc_arg) == parser.Kind.TypeArgument {
+            first_child(s, tree, assoc_arg)
+        } else {
+            assoc_arg
+        };
+        const item_ty = try resolve_type_with(s, tree, owner, item_node, nested_resolution(resolution), state);
+        const next_rev = try state.intern(Shape.Pair(item_ty, rev_assoc));
+        rev_assoc = next_rev;
+        assoc_arg = next_child(s, tree, arguments, assoc_arg);
+    }
+    const assoc = try reverse_type_pair_list(state, rev_assoc);
+    const mutable = same(name, "ViewMut");
+    const view_ty = try build_view_shape(s, tree, node, contract, assoc, mutable, state);
+    if same(name, "OwnedView") {
+        return state.intern(Shape.OwnedView(view_ty));
+    }
+    return Result.Ok(view_ty);
+}
+
+fn type_mentions_self_or_view(s: Text, tree: &parser.Tree, node: usize) -> bool {
+    const kind = node_kind(s, tree, node);
+    if kind == parser.Kind.TypeName {
+        const text = node_text(s, tree, node);
+        if core.bytes.starts_with(core.text.bytes(text), b"Self.") {
+            return false;
+        }
+        if same(text, "Self") {
+            return true;
+        }
+        return is_unshadowed_view_name(s, tree, node, text);
+    }
+    if kind == parser.Kind.TypeApplied {
+        const head = first_child(s, tree, node);
+        if is_unshadowed_view_name(s, tree, head, node_text(s, tree, head)) {
+            return true;
+        }
+        const args = child_kind(s, tree, node, parser.Kind.GenericArguments);
+        if args != node {
+            var child = first_child(s, tree, args);
+            while child != args {
+                if type_mentions_self_or_view(s, tree, child) {
+                    return true;
+                }
+                child = next_child(s, tree, args, child);
+            }
+        }
+        return false;
+    }
+    if kind == parser.Kind.TypeReference {
+        return type_mentions_self_or_view(s, tree, node - 1);
+    }
+    if kind == parser.Kind.TypeArray {
+        return type_mentions_self_or_view(s, tree, first_child(s, tree, node));
+    }
+    if kind == parser.Kind.TypeTuple || kind == parser.Kind.TypeArgument || kind == parser.Kind.GenericArguments {
+        var child = first_child(s, tree, node);
+        while child != node {
+            if type_mentions_self_or_view(s, tree, child) {
+                return true;
+            }
+            child = next_child(s, tree, node, child);
+        }
+    }
+    return false;
+}
+
+fn node_contains_self_assoc(s: Text, tree: &parser.Tree, node: usize) -> bool {
+    const kind = node_kind(s, tree, node);
+    if kind == parser.Kind.TypeName {
+        return core.bytes.starts_with(core.text.bytes(node_text(s, tree, node)), b"Self.");
+    }
+    if kind == parser.Kind.TypeReference {
+        return node_contains_self_assoc(s, tree, node - 1);
+    }
+    if kind == parser.Kind.TypeArray {
+        return node_contains_self_assoc(s, tree, first_child(s, tree, node));
+    }
+    if kind == parser.Kind.TypeTuple || kind == parser.Kind.TypeArgument || kind == parser.Kind.GenericArguments {
+        var child = first_child(s, tree, node);
+        while child != node {
+            if node_contains_self_assoc(s, tree, child) {
+                return true;
+            }
+            child = next_child(s, tree, node, child);
+        }
+        return false;
+    }
+    if kind == parser.Kind.TypeApplied {
+        const args = child_kind(s, tree, node, parser.Kind.GenericArguments);
+        if args != node {
+            var child = first_child(s, tree, args);
+            while child != args {
+                if node_contains_self_assoc(s, tree, child) {
+                    return true;
+                }
+                child = next_child(s, tree, args, child);
+            }
+        }
+    }
+    return false;
+}
+
+fn lookup_assoc_type_by_name(
+    s: Text,
+    tree: &parser.Tree,
+    contract: usize,
+    assoc: usize,
+    name: Text,
+    state: &State,
+) -> usize {
+    var cur = assoc;
+    var child = first_child(s, tree, contract);
+    while child != contract && cur != END {
+        if node_kind(s, tree, child) == parser.Kind.AssociatedType {
+            const pair = match state.shape(cur) {
+                Shape.Pair(item, next) => (item, next),
+                _ => return END,
+            };
+            if same(node_text(s, tree, name_node(s, tree, child)), name) {
+                return pair.0;
+            }
+            cur = pair.1;
+        }
+        child = next_child(s, tree, contract, child);
+    }
+    return END;
+}
+
+fn resolve_view_sig_type(
+    s: Text,
+    tree: &parser.Tree,
+    contract: usize,
+    assoc: usize,
+    node: usize,
+    state: &mut State,
+) -> Result<Option<usize>, Problem> {
+    if !node_contains_self_assoc(s, tree, node) {
+        const ty = try resolve_type_shape(s, tree, contract, node, state);
+        return Result.Ok(Option.Some(ty));
+    }
+    const kind = node_kind(s, tree, node);
+    if kind == parser.Kind.TypeName {
+        const text = node_text(s, tree, node);
+        if core.bytes.starts_with(core.text.bytes(text), b"Self.") {
+            const suffix = fragment(text, 5, length(text));
+            const found = lookup_assoc_type_by_name(s, tree, contract, assoc, suffix, &*state);
+            if found == END {
+                return Result.Ok(Option.None());
+            }
+            return Result.Ok(Option.Some(found));
+        }
+        return Result.Ok(Option.None());
+    }
+    if kind == parser.Kind.TypeArgument {
+        return resolve_view_sig_type(s, tree, contract, assoc, first_child(s, tree, node), state);
+    }
+    if kind == parser.Kind.TypeReference {
+        const inner = match try resolve_view_sig_type(s, tree, contract, assoc, node - 1, state) {
+            Option.Some(v) => v,
+            Option.None => return Result.Ok(Option.None()),
+        };
+        const ty = try state.intern(Shape.Reference(mutable_reference(node_text(s, tree, node)), inner));
+        return Result.Ok(Option.Some(ty));
+    }
+    if kind == parser.Kind.TypeArray {
+        const elem = match try resolve_view_sig_type(s, tree, contract, assoc, first_child(s, tree, node), state) {
+            Option.Some(v) => v,
+            Option.None => return Result.Ok(Option.None()),
+        };
+        const len = try array_length(s, tree, contract, node - 1, elem, state);
+        const ty = try state.intern(Shape.Array(elem, len));
+        return Result.Ok(Option.Some(ty));
+    }
+    if kind == parser.Kind.TypeTuple {
+        var rev = END;
+        var child = first_child(s, tree, node);
+        while child != node {
+            const item = match try resolve_view_sig_type(s, tree, contract, assoc, child, state) {
+                Option.Some(v) => v,
+                Option.None => return Result.Ok(Option.None()),
+            };
+            const next_rev = try state.intern(Shape.Pair(item, rev));
+            rev = next_rev;
+            child = next_child(s, tree, node, child);
+        }
+        const list = try reverse_type_pair_list(state, rev);
+        const ty = try state.intern(Shape.Tuple(list));
+        return Result.Ok(Option.Some(ty));
+    }
+    if kind == parser.Kind.TypeApplied {
+        const head = first_child(s, tree, node);
+        const name = node_text(s, tree, head);
+        const args_node = child_kind(s, tree, node, parser.Kind.GenericArguments);
+        var rev = END;
+        var arg = first_type_argument(s, tree, args_node);
+        while arg != args_node {
+            const item = match try resolve_view_sig_type(s, tree, contract, assoc, arg, state) {
+                Option.Some(v) => v,
+                Option.None => return Result.Ok(Option.None()),
+            };
+            const next_rev = try state.intern(Shape.Pair(item, rev));
+            rev = next_rev;
+            arg = next_child(s, tree, args_node, arg);
+        }
+        const list = try reverse_type_pair_list(state, rev);
+        if find_aggregate(s, tree, head, name) == tree.len() - 1 {
+            if same(name, "Option") {
+                match state.shape(list) {
+                    Shape.Pair(inner, rest) if rest == END => {
+                        const ty = try state.intern(Shape.Optional(inner));
+                        return Result.Ok(Option.Some(ty));
+                    },
+                    _ => return Result.Ok(Option.None()),
+                }
+            }
+            if same(name, "Result") {
+                match state.shape(list) {
+                    Shape.Pair(ok, rest) => match state.shape(rest) {
+                        Shape.Pair(err, tail) if tail == END => {
+                            const ty = try state.intern(Shape.Result(ok, err));
+                            return Result.Ok(Option.Some(ty));
+                        },
+                        _ => return Result.Ok(Option.None()),
+                    },
+                    _ => return Result.Ok(Option.None()),
+                }
+            }
+            if same(name, "RawPtr") {
+                match state.shape(list) {
+                    Shape.Pair(inner, rest) if rest == END => {
+                        const ty = try state.intern(Shape.RawPtr(inner));
+                        return Result.Ok(Option.Some(ty));
+                    },
+                    _ => return Result.Ok(Option.None()),
+                }
+            }
+        }
+        const decl = find_aggregate(s, tree, head, name);
+        if decl != tree.len() - 1 {
+            const ty = try state.intern(Shape.Nominal(decl, list));
+            return Result.Ok(Option.Some(ty));
+        }
+    }
+    return Result.Ok(Option.None());
+}
+
+fn view_method_info(
+    s: Text,
+    tree: &parser.Tree,
+    contract: usize,
+    assoc: usize,
+    view_mutable: bool,
+    method: usize,
+    state: &mut State,
+) -> Result<Option<ViewMethodInfo>, Problem> {
+    if has_type_parameters(s, tree, method) {
+        return Result.Ok(Option.None());
+    }
+    const params_node = child_kind(s, tree, method, parser.Kind.Parameters);
+    if params_node == method {
+        return Result.Ok(Option.None());
+    }
+    const first_param = first_child(s, tree, params_node);
+    if first_param == params_node {
+        return Result.Ok(Option.None());
+    }
+    const recv_ann = annotation(s, tree, first_param);
+    if node_kind(s, tree, recv_ann) != parser.Kind.TypeReference {
+        return Result.Ok(Option.None());
+    }
+    if !same(node_text(s, tree, recv_ann - 1), "Self") {
+        return Result.Ok(Option.None());
+    }
+    const exclusive = mutable_reference(node_text(s, tree, recv_ann));
+    if exclusive && !view_mutable {
+        return Result.Ok(Option.None());
+    }
+    var rev_params = END;
+    var param = next_child(s, tree, params_node, first_param);
+    while param != params_node {
+        const p_ann = annotation(s, tree, param);
+        if type_mentions_self_or_view(s, tree, p_ann) {
+            return Result.Ok(Option.None());
+        }
+        const p_ty = match try resolve_view_sig_type(s, tree, contract, assoc, p_ann, state) {
+            Option.Some(v) => v,
+            Option.None => return Result.Ok(Option.None()),
+        };
+        if p_ty == VOID || try flow_property(s, tree, p_ty, FlowProperty.Borrow, 0, state) || try derive_payload_owns(s, tree, tree.len() - 1, p_ty, state) || try pending_result(s, tree, p_ty, method, 0, state) {
+            return Result.Ok(Option.None());
+        }
+        const next_rev = try state.intern(Shape.Pair(p_ty, rev_params));
+        rev_params = next_rev;
+        param = next_child(s, tree, params_node, param);
+    }
+    const res_ann = annotation(s, tree, method);
+    if type_mentions_self_or_view(s, tree, res_ann) {
+        return Result.Ok(Option.None());
+    }
+    const res_ty = match try resolve_view_sig_type(s, tree, contract, assoc, res_ann, state) {
+        Option.Some(v) => v,
+        Option.None => return Result.Ok(Option.None()),
+    };
+    if try derive_payload_owns(s, tree, tree.len() - 1, res_ty, state) || try pending_result(s, tree, res_ty, method, 0, state) {
+        return Result.Ok(Option.None());
+    }
+    const params = try reverse_type_pair_list(state, rev_params);
+    return Result.Ok(Option.Some(ViewMethodInfo {
+        method_node: method,
+        mutable: exclusive,
+        params,
+        result: res_ty,
+    }));
+}
+
+fn find_view_method_by_name(
+    s: Text,
+    tree: &parser.Tree,
+    view_ty: usize,
+    name: Text,
+    state: &mut State,
+) -> Result<Option<(usize, ViewMethodInfo)>, Problem> {
+    const info = match state.shape(view_ty) {
+        Shape.View(mutable, contract, assoc) => (mutable, contract, assoc),
+        _ => return Result.Ok(Option.None()),
+    };
+    var slot: usize = 0;
+    var child = first_child(s, tree, info.1);
+    while child != info.1 {
+        if node_kind(s, tree, child) == parser.Kind.Function {
+            match try view_method_info(s, tree, info.1, info.2, info.0, child, state) {
+                Option.Some(method_info) => {
+                    if same(node_text(s, tree, name_node(s, tree, child)), name) {
+                        return Result.Ok(Option.Some((slot, method_info)));
+                    }
+                    slot += 1;
+                },
+                Option.None => {},
+            }
+        }
+        child = next_child(s, tree, info.1, child);
+    }
+    return Result.Ok(Option.None());
+}
+
+fn collect_impl_associated_list(
+    s: Text,
+    tree: &parser.Tree,
+    contract: usize,
+    impl_node: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    var rev = END;
+    var child = first_child(s, tree, contract);
+    while child != contract {
+        if node_kind(s, tree, child) == parser.Kind.AssociatedType {
+            const name = node_text(s, tree, name_node(s, tree, child));
+            const impl_item = named_child(s, tree, impl_node, parser.Kind.AssociatedType, name);
+            if impl_item != impl_node {
+                const ty_node = first_child(s, tree, impl_item);
+                const val_node = next_child(s, tree, impl_item, ty_node);
+                const ty = try resolve_type_shape(s, tree, impl_node, if val_node != impl_item { val_node } else { ty_node }, state);
+                const next_rev = try state.intern(Shape.Pair(ty, rev));
+                rev = next_rev;
+            }
+        }
+        child = next_child(s, tree, contract, child);
+    }
+    return reverse_type_pair_list(state, rev);
+}
+
+fn find_impl_release_fn(
+    s: Text,
+    tree: &parser.Tree,
+    impl_node: usize,
+    concrete: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const release_fn = named_child(s, tree, impl_node, parser.Kind.Function, "release");
+    if release_fn == impl_node {
+        return Result.Ok(NO_NODE);
+    }
+    const params_node = child_kind(s, tree, release_fn, parser.Kind.Parameters);
+    if params_node == release_fn {
+        return Result.Ok(NO_NODE);
+    }
+    const first_param = first_child(s, tree, params_node);
+    if first_param == params_node || next_child(s, tree, params_node, first_param) != params_node {
+        return Result.Ok(NO_NODE);
+    }
+    const param_ty = try resolve_type_shape(s, tree, release_fn, annotation(s, tree, first_param), state);
+    const res_ty = try resolve_type_shape(s, tree, release_fn, annotation(s, tree, release_fn), state);
+    if param_ty == concrete && res_ty == VOID {
+        return Result.Ok(release_fn);
+    }
+    return Result.Ok(NO_NODE);
+}
+
+fn resolve_runtime_view(
+    s: Text,
+    tree: &parser.Tree,
+    site: usize,
+    concrete: usize,
+    mutable: bool,
+    state: &mut State,
+) -> Result<ResolvedView, Problem> {
+    const contract = try find_visible_interface(s, tree, site, node_text(s, tree, site));
+    const root = tree.len() - 1;
+    const impl_node = try find_implementation(s, tree, contract, concrete, state);
+    if impl_node == root {
+        return Result.Err(at_node(s, tree, site, ProblemKind.DynNotImplemented));
+    }
+    const assoc = try collect_impl_associated_list(s, tree, contract, impl_node, state);
+    const view_ty = try build_view_shape(s, tree, site, contract, assoc, mutable, state);
+    const release_fn = try find_impl_release_fn(s, tree, impl_node, concrete, state);
+    return Result.Ok(ResolvedView {
+        view_ty,
+        contract,
+        impl_node,
+        release_fn,
+    });
+}
+
+fn view_expr_is_own(s: Text, tree: &parser.Tree, node: usize, path: usize) -> bool {
+    const between = fragment(s, tree.node(node).span.start, tree.node(path).span.start);
+    var scan = lexer.Scanner.new(between);
+    var index: usize = 0;
+    while true {
+        match scan.next() {
+            lexer.Item.Token(token) => {
+                if token.kind == lexer.Kind.Eof {
+                    return false;
+                }
+                if index == 1 {
+                    return same(fragment(between, token.span.start, token.span.end), "own");
+                }
+                index += 1;
+            },
+            lexer.Item.Error(_) => return false,
+        }
+    }
+    return false;
+}
+
+fn evidence_has_instance(
+    state: &State,
+    function: usize,
+    arguments: usize,
+) -> Result<bool, Problem> {
+    for i in 0..vectors.len::<Row>(&(*state).evidence) {
+        match try package_evidence(state, i) {
+            PackageEvidence.Instance(node, args, _) => {
+                if node == function && args == arguments {
+                    return Result.Ok(true);
+                }
+            },
+            _ => {},
+        }
+    }
+    return Result.Ok(false);
+}
+
+fn record_view_methods(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    resolved: ResolvedView,
+    concrete: usize,
+    state: &mut State,
+) -> Result<void, Problem> {
+    const view_info = match state.shape(resolved.view_ty) {
+        Shape.View(mutable, contract, assoc) => (mutable, contract, assoc),
+        _ => return Result.Ok(),
+    };
+    var child = first_child(s, tree, view_info.1);
+    while child != view_info.1 {
+        if node_kind(s, tree, child) == parser.Kind.Function {
+            match try view_method_info(s, tree, view_info.1, view_info.2, view_info.0, child, state) {
+                Option.Some(_) => {
+                    const target = implementation_method(s, tree, resolved.impl_node, child);
+                    if node_kind(s, tree, method_container(s, tree, target)) == parser.Kind.Interface {
+                        const method_args = try state.intern(Shape.Pair(concrete, END));
+                        try state.row(RowKind.Instantiation, node, target, method_args);
+                        if !(*state).lower && ((*state).proof || (*state).record_evidence || (*state).inspect_graph) && !try evidence_has_instance(&*state, target, method_args) {
+                            try check_package_instance(s, tree, target, method_args, state);
+                        }
+                    } else {
+                        try state.row(RowKind.Call, node, target, END);
+                    }
+                },
+                Option.None => {},
+            }
+        }
+        child = next_child(s, tree, view_info.1, child);
+    }
+    return Result.Ok();
+}
+
+fn check_view_expr(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const path = first_child(s, tree, node);
+    const is_own = view_expr_is_own(s, tree, node, path);
+    const arg = next_child(s, tree, node, path);
+    if arg == node || next_child(s, tree, node, arg) != node {
+        return Result.Err(at_node(s, tree, node, if is_own { ProblemKind.DynOwnArity } else { ProblemKind.DynRequiresRef }));
+    }
+    const arg_ty = try expression(s, tree, cx, arg, END, state);
+    if is_own {
+        const concrete = match state.shape(arg_ty) {
+            Shape.MemoryOwner(kind) => match kind {
+                MemoryOwner.RegionOwner(inner) => inner,
+                _ => return Result.Err(at_node(s, tree, node, ProblemKind.DynOwnRequiresRegionOwner)),
+            },
+            _ => return Result.Err(at_node(s, tree, node, ProblemKind.DynOwnRequiresRegionOwner)),
+        };
+        const resolved = try resolve_runtime_view(s, tree, path, concrete, false, state);
+        if resolved.release_fn == NO_NODE {
+            return Result.Err(at_node(s, tree, node, ProblemKind.DynOwnRequiresRelease));
+        }
+        try record_view_methods(s, tree, node, resolved, concrete, state);
+        try state.row(RowKind.Call, node, resolved.release_fn, END);
+        const owned_ty = try state.intern(Shape.OwnedView(resolved.view_ty));
+        try push::<Row>(
+            &mut (*state).rows,
+            Row {
+                kind: RowKind.Call,
+                node,
+                target: path,
+                ty: owned_ty,
+                flow: Option.Some(FlowEntry.DynamicView(resolved.impl_node, resolved.release_fn)),
+                fold: Option.None(),
+            },
+        );
+        return Result.Ok(owned_ty);
+    }
+    const ref_parts = match state.shape(arg_ty) {
+        Shape.Reference(mutable, inner) => (mutable, inner),
+        _ => return Result.Err(at_node(s, tree, node, ProblemKind.DynRequiresCheckedRef)),
+    };
+    const resolved = try resolve_runtime_view(s, tree, path, ref_parts.1, ref_parts.0, state);
+    try record_view_methods(s, tree, node, resolved, ref_parts.1, state);
+    try push::<Row>(
+        &mut (*state).rows,
+        Row {
+            kind: RowKind.Call,
+            node,
+            target: path,
+            ty: resolved.view_ty,
+            flow: Option.Some(FlowEntry.DynamicView(resolved.impl_node, NO_NODE)),
+            fold: Option.None(),
+        },
+    );
+    return Result.Ok(resolved.view_ty);
+}
+
+fn check_dynamic_call(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    written: usize,
+    head: usize,
+    view_ty: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const name = node_text(s, tree, head - 1);
+    const found = match try find_view_method_by_name(s, tree, view_ty, name, state) {
+        Option.Some(pair) => pair,
+        Option.None => return Result.Err(at_node(s, tree, head, ProblemKind.DynMethodStaticOnly)),
+    };
+    const slot = found.0;
+    const method = found.1;
+    const first_arg = next_child(s, tree, node, written);
+    const arg_count = child_count(s, tree, node, first_arg);
+    const param_count = count_type_pair_list(&*state, method.params);
+    if arg_count != param_count {
+        return Result.Err(at_node(s, tree, node, ProblemKind.DynMethodArity));
+    }
+    var arg = first_arg;
+    var param_list = method.params;
+    while arg != node {
+        const pair = match state.shape(param_list) {
+            Shape.Pair(pty, next) => (pty, next),
+            _ => return Result.Err(at_node(s, tree, node, ProblemKind.DynMethodArity)),
+        };
+        try expression(s, tree, cx, arg, pair.0, state);
+        arg = next_child(s, tree, node, arg);
+        param_list = pair.1;
+    }
+    const sig_ty = try state.intern(Shape.Function(method.params, method.result));
+    try state.row(RowKind.Signature, node, method.method_node, sig_ty);
+    try push::<Row>(
+        &mut (*state).rows,
+        Row {
+            kind: RowKind.Call,
+            node,
+            target: head,
+            ty: method.result,
+            flow: Option.Some(FlowEntry.DynamicCall(slot, method.mutable, method.method_node)),
+            fold: Option.None(),
+        },
+    );
+    return Result.Ok(method.result);
+}
+
+fn check_view_op(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    head: usize,
+    first: usize,
+    op: BootstrapIntrinsic,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const val_ty = try expression(s, tree, cx, first, END, state);
+    if op == BootstrapIntrinsic.ViewRelease {
+        match state.shape(val_ty) {
+            Shape.OwnedView(_) => {
+                const params = try state.intern(Shape.Pair(val_ty, END));
+                const sig_ty = try state.intern(Shape.Function(params, VOID));
+                try state.row(RowKind.Signature, node, head, sig_ty);
+                return Result.Ok(VOID);
+            },
+            _ => return Result.Err(at_node(s, tree, head, ProblemKind.ViewOpInvalid)),
+        }
+    }
+    const owner_ty = match state.shape(val_ty) {
+        Shape.Reference(mutable, inner) if !mutable => inner,
+        _ => return Result.Err(at_node(s, tree, head, ProblemKind.ViewBorrowRef)),
+    };
+    const view_ty = match state.shape(owner_ty) {
+        Shape.OwnedView(v) => v,
+        _ => return Result.Err(at_node(s, tree, head, ProblemKind.ViewBorrowOwner)),
+    };
+    const params = try state.intern(Shape.Pair(val_ty, END));
+    const sig_ty = try state.intern(Shape.Function(params, view_ty));
+    try state.row(RowKind.Signature, node, head, sig_ty);
+    return Result.Ok(view_ty);
+}

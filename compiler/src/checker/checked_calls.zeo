@@ -185,6 +185,24 @@ fn lower_call(
                         span,
                         Option.Some(tree.node(node).call_open().start),
                     );
+                } else if operation == BootstrapIntrinsic.ViewBorrow {
+                    const operand = try lower_expression(s, tree, first, cx, state);
+                    return checked_add(
+                        state,
+                        CheckedOperation.BorrowView(operand),
+                        ty,
+                        span,
+                        Option.Some(tree.node(node).call_open().start),
+                    );
+                } else if operation == BootstrapIntrinsic.ViewRelease {
+                    const operand = try lower_expression(s, tree, first, cx, state);
+                    return checked_add(
+                        state,
+                        CheckedOperation.ReleaseView(operand),
+                        ty,
+                        span,
+                        Option.Some(tree.node(node).call_open().start),
+                    );
                 } else {}
                 const argument = intrinsic_operands(s, tree, node, first, operation);
                 const operands = try lower_operands(s, tree, node, argument, cx, parameters, state);
@@ -268,6 +286,18 @@ fn lower_call(
                     ty,
                     span,
                     Option.Some(tree.node(head).span.start),
+                );
+            },
+            FlowEntry.DynamicCall(slot, _, _) => {
+                const receiver = first_child(s, tree, head);
+                const view_node = try lower_expression(s, tree, receiver, cx, state);
+                const operands = try lower_operands(s, tree, node, first, cx, parameters, state);
+                return checked_add(
+                    state,
+                    CheckedOperation.DynamicCall(view_node, slot, operands),
+                    ty,
+                    span,
+                    Option.Some(tree.node(head).diagnostic_anchor().start),
                 );
             },
             _ => return Result.Err(at_node(s, tree, node, ProblemKind.LoweringInvariant)),

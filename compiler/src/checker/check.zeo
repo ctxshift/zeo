@@ -2185,6 +2185,8 @@ fn derive_eq_field(
         Shape.Variable(_) => Result.Ok(true),
         Shape.TaskOutput(_) => Result.Ok(true),
         Shape.AssociatedType(_, _) => Result.Ok(true),
+        Shape.View(_, _, _) => Result.Ok(false),
+        Shape.OwnedView(_) => Result.Ok(false),
         Shape.UnresolvedType(_, _, _) => Result.Ok(true),
         Shape.Reference(_, _) => Result.Ok(true),
         Shape.Function(_, _) => Result.Ok(true),
@@ -2211,6 +2213,8 @@ fn derive_payload_owns(
         Shape.Variable(parameter) => Result.Ok(!eq_parameter_copies(s, tree, derived, parameter)),
         Shape.TaskOutput(_) => Result.Ok(true),
         Shape.AssociatedType(_, _) => Result.Ok(true),
+        Shape.View(_, _, _) => Result.Ok(false),
+        Shape.OwnedView(_) => Result.Ok(true),
         Shape.Nominal(owner, arguments) => {
             const key = Obligation.DeriveOwnership(ty);
             if try obligation_active(&*state, key, s, tree, owner) {
@@ -2826,6 +2830,29 @@ fn render_type(
             }
             try add(buffer, ".");
             add(buffer, node_text(s, tree, name_node(s, tree, req)))
+        },
+        Shape.View(mutable, contract, assoc) => {
+            try add(buffer, if mutable { "ViewMut<" } else { "View<" });
+            try add(buffer, node_text(s, tree, name_node(s, tree, contract)));
+            if assoc != END {
+                try add(buffer, ", ");
+                try render_list(s, tree, state, assoc, form, buffer);
+            }
+            add(buffer, ">")
+        },
+        Shape.OwnedView(view_ty) => {
+            try add(buffer, "OwnedView<");
+            match state.shape(view_ty) {
+                Shape.View(_, contract, assoc) => {
+                    try add(buffer, node_text(s, tree, name_node(s, tree, contract)));
+                    if assoc != END {
+                        try add(buffer, ", ");
+                        try render_list(s, tree, state, assoc, form, buffer);
+                    }
+                },
+                _ => try render_type(s, tree, state, view_ty, form, buffer),
+            }
+            add(buffer, ">")
         },
         Shape.Nominal(declaration, args) => {
             if form != TypeText.Inventory {

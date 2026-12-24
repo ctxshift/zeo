@@ -50,6 +50,8 @@ fn collect_checked_type(
             return Result.Ok();
         },
         Shape.Nominal(owner, args) => return collect_nominal_layout(s, tree, ty, owner, args, state),
+        Shape.OwnedView(view_ty) => return collect_checked_type(s, tree, view_ty, state),
+        Shape.View(mutable, contract, assoc) => return collect_view_layout(s, tree, ty, mutable, contract, assoc, state),
         Shape.Optional(inner) => return collect_checked_type(s, tree, inner, state),
         Shape.Reference(_, inner) => return collect_checked_type(s, tree, inner, state),
         Shape.Array(inner, _) => return collect_checked_type(s, tree, inner, state),
@@ -135,6 +137,41 @@ fn collect_layout_fields(
         try collect_checked_type(s, tree, field_ty, state);
         index += 1;
         child = next_child(s, tree, fields, child);
+    }
+    return Result.Ok();
+}
+
+fn collect_view_layout(
+    s: Text,
+    tree: &parser.Tree,
+    ty: usize,
+    mutable: bool,
+    contract: usize,
+    assoc: usize,
+    state: &mut State,
+) -> Result<void, Problem> {
+    for index in 0..vectors.len::<Row>(&(*state).checked.layouts) {
+        if (*vectors.get::<Row>(&(*state).checked.layouts, index)).ty == ty {
+            return Result.Ok();
+        }
+    }
+    try save_layout(state, ty, CheckedLayout.View(ty));
+    try collect_checked_type(s, tree, assoc, state);
+    var slot: usize = 0;
+    var child = first_child(s, tree, contract);
+    while child != contract {
+        if node_kind(s, tree, child) == parser.Kind.Function {
+            match try view_method_info(s, tree, contract, assoc, mutable, child, state) {
+                Option.Some(mi) => {
+                    try save_layout(state, ty, CheckedLayout.ViewMethod(ty, slot, mi.method_node, mi.params, mi.result));
+                    try collect_checked_type(s, tree, mi.params, state);
+                    try collect_checked_type(s, tree, mi.result, state);
+                    slot += 1;
+                },
+                Option.None => {},
+            }
+        }
+        child = next_child(s, tree, contract, child);
     }
     return Result.Ok();
 }
@@ -264,6 +301,18 @@ fn write_checked_layouts(
                 });
                 try add(buffer, "\t");
                 try render_type(s, tree, state, field, TypeText.Identity, buffer);
+            },
+            CheckedLayout.View(ty) => {
+                try add(buffer, "layout\t");
+                try render_type(s, tree, state, ty, TypeText.Identity, buffer);
+                try add(buffer, "\tview\tnative\t-");
+            },
+            CheckedLayout.ViewMethod(ty, slot, node, _, _) => {
+                try add(buffer, "layout-view-method\t");
+                try render_type(s, tree, state, ty, TypeText.Identity, buffer);
+                try checked_column(buffer, slot);
+                try add(buffer, "\t");
+                try add(buffer, node_text(s, tree, name_node(s, tree, node)));
             },
         }
         try add(buffer, "\n");

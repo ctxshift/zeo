@@ -240,6 +240,94 @@ fn c_expression(
         CheckedOperation.If(_, _, _) => return c_control_value(w, input, tree, state, index, node.ty),
         CheckedOperation.Match(_, _, _) => return c_control_value(w, input, tree, state, index, node.ty),
         CheckedOperation.Unsafe(_) => return c_control_value(w, input, tree, state, index, node.ty),
+        CheckedOperation.MakeView(impl_node, data_node) => {
+            const data_tmp = match try c_operand(w, input, tree, state, data_node) {
+                Option.Some(t) => t,
+                Option.None => return Result.Ok(CExpression.Diverges),
+            };
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.data = zv@;\n", result, data_tmp, 0, 0);
+            try w.ids("zv@.table = &zt_vt_@_@;\n", result, node.ty, impl_node, 0);
+            return Result.Ok(CExpression.Value(result));
+        },
+        CheckedOperation.MakeOwnView(impl_node, release_fn, data_node) => {
+            const data_tmp = match try c_operand(w, input, tree, state, data_node) {
+                Option.Some(t) => t,
+                Option.None => return Result.Ok(CExpression.Diverges),
+            };
+            const view_ty = match (*state).shape(node.ty) {
+                Shape.OwnedView(v) => v,
+                _ => return Result.Err(checked_invariant()),
+            };
+            const data_ty = (try c_node(input, tree, state, data_node)).ty;
+            const concrete = match (*state).shape(data_ty) {
+                Shape.MemoryOwner(kind) => match kind {
+                    MemoryOwner.RegionOwner(inner) => inner,
+                    _ => return Result.Err(checked_invariant()),
+                },
+                _ => return Result.Err(checked_invariant()),
+            };
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.data = &zv@.slot->payload.value;\n", result, data_tmp, 0, 0);
+            try w.ids("zv@.slot = zv@.slot;\n", result, data_tmp, 0, 0);
+            try w.ids("zv@.table = &zt_vt_@_@;\n", result, view_ty, impl_node, 0);
+            try w.ids("zv@.release = zt_rel_@_@;\n", result, concrete, release_fn, 0);
+            return Result.Ok(CExpression.Value(result));
+        },
+        CheckedOperation.BorrowView(owner_node) => {
+            const owner_tmp = match try c_operand(w, input, tree, state, owner_node) {
+                Option.Some(t) => t,
+                Option.None => return Result.Ok(CExpression.Diverges),
+            };
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.data = zv@->data;\n", result, owner_tmp, 0, 0);
+            try w.ids("zv@.table = zv@->table;\n", result, owner_tmp, 0, 0);
+            return Result.Ok(CExpression.Value(result));
+        },
+        CheckedOperation.ReleaseView(owner_node) => {
+            const owner_tmp = match try c_operand(w, input, tree, state, owner_node) {
+                Option.Some(t) => t,
+                Option.None => return Result.Ok(CExpression.Diverges),
+            };
+            try w.ids("zv@.release(zv@.slot);\n", owner_tmp, owner_tmp, 0, 0);
+            return Result.Ok(CExpression.Void);
+        },
+        CheckedOperation.DynamicCall(view_node, slot, args_seq) => {
+            const view_tmp = match try c_operand(w, input, tree, state, view_node) {
+                Option.Some(t) => t,
+                Option.None => return Result.Ok(CExpression.Diverges),
+            };
+            const saved = match try c_save_operands(w, input, tree, state, args_seq) {
+                Option.Some(pair) => pair,
+                Option.None => return Result.Ok(CExpression.Diverges),
+            };
+            const view_node_ty = (try c_node(input, tree, state, view_node)).ty;
+            const sep = match (*state).shape(view_node_ty) {
+                Shape.Reference(_, _) => "->",
+                _ => ".",
+            };
+            const result = if node.ty == NEVER {
+                CExpression.Diverges
+            } else if node.ty == VOID {
+                CExpression.Void
+            } else {
+                const res = try c_temp(w, input, tree, state, node.ty);
+                try w.put(" = ");
+                CExpression.Value(res)
+            };
+            try w.ids("zv@", view_tmp, 0, 0, 0);
+            try w.put(sep);
+            try w.ids("table->m@(zv@", slot, view_tmp, 0, 0);
+            try w.put(sep);
+            try w.put("data");
+            var i: usize = 0;
+            while i < saved.0 {
+                try w.ids(", zv@", saved.1 + i, 0, 0, 0);
+                i += 1;
+            }
+            try w.put(");\n");
+            return Result.Ok(result);
+        },
         CheckedOperation.Closure(captures_seq) => {
             const saved = match try c_save_operands(w, input, tree, state, captures_seq) {
                 Option.Some(pair) => pair,

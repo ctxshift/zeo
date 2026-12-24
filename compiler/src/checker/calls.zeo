@@ -953,6 +953,8 @@ fn contains_variable(state: &State, ty: usize, params: usize) -> bool {
         Shape.Variable(id) => id < params,
         Shape.TaskOutput(id) => id < params,
         Shape.AssociatedType(id, _) => id < params,
+        Shape.View(_, _, _) => false,
+        Shape.OwnedView(_) => false,
         Shape.Pair(item, rest) => contains_variable(state, item, params) || contains_variable(state, rest, params),
         Shape.Nominal(_, args) => contains_variable(state, args, params),
         Shape.Reference(_, target) => contains_variable(state, target, params),
@@ -1049,6 +1051,10 @@ fn bind_inferred(
         Shape.TaskOutput(_) => {
         },
         Shape.AssociatedType(_, _) => {
+        },
+        Shape.View(_, _, _) => {
+        },
+        Shape.OwnedView(_) => {
         },
         Shape.Reference(_, target) => match shape {
             Shape.Reference(_, inner) => try bind_inferred(s, tree, site, owner, target, inner, state),

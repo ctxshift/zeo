@@ -285,6 +285,7 @@ fn emit_checked_c(
     var uses_bitops = false;
     var uses_float_convert = false;
     var uses_musttail = false;
+    var uses_host_os = false;
     for index in 0..vectors.len::<Shape>(&(*state).shapes) {
         match state.shape(index) {
             Shape.Interior(kind) if kind.is_atomic() => { uses_atomic = true; },
@@ -357,6 +358,8 @@ fn emit_checked_c(
                     || op == BootstrapIntrinsic.CpuShutdown {
                     uses_cpu = true;
                     uses_atomic = true;
+                } else if is_host_os_op(op) {
+                    uses_host_os = true;
                 } else {
                 }
             },
@@ -567,6 +570,7 @@ fn emit_checked_c(
     try c_statics(&mut w, input, tree, state, false);
     try c_spawn_adapters(&mut w, input, tree, state);
     try c_worker_adapters(&mut w, input, tree, state);
+    try c_view_tables(&mut w, input, tree, state);
     try w.put("#endif\n");
     const split = output.layout != CLayout.SingleFile || vectors.len::<HeaderImport>(&(*state).headers.imports) != 0;
     try validate_header_outputs(&mut path, output, &(*state).headers, split, count);
@@ -595,7 +599,11 @@ fn emit_checked_c(
         if !split {
             try w.put("#line 1 \"<zeo-generated>\"\n");
         }
-        try w.put("int main(int argc, char **argv) {\nzeo_process_argc = argc; zeo_process_argv = argv;\n");
+        if uses_host_os {
+            try w.put("int main(int argc, char **argv) {\nzeo_process_argc = argc; zeo_process_argv = argv;\n");
+        } else {
+            try w.put("int main(void) {\n");
+        }
         try c_float_environment(&mut w);
         if item.result != VOID {
             try w.put("return (int)");
@@ -849,6 +857,215 @@ fn c_async_dispatch_cases(
         },
         CheckedOperation.Field(a, _) => try c_async_dispatch_cases(w, input, tree, state, a),
         _ => {},
+    }
+    return Result.Ok();
+}
+
+struct CViewEntry {
+    view_ty: usize,
+    impl_node: usize,
+    concrete: usize,
+    release_fn: usize,
+}
+
+fn c_view_node_info(
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    idx: usize,
+) -> Result<Option<CViewEntry>, Problem> {
+    const item = try c_node(input, tree, state, idx);
+    return match item.operation {
+        CheckedOperation.MakeView(impl_node, data_node) => {
+            const data_ty = (try c_node(input, tree, state, data_node)).ty;
+            const concrete = match (*state).shape(data_ty) {
+                Shape.Reference(_, inner) => inner,
+                _ => return Result.Err(checked_invariant()),
+            };
+            Result.Ok(Option.Some(CViewEntry {
+                view_ty: item.ty,
+                impl_node,
+                concrete,
+                release_fn: NO_NODE,
+            }))
+        },
+        CheckedOperation.MakeOwnView(impl_node, release_fn, data_node) => {
+            const view_ty = match (*state).shape(item.ty) {
+                Shape.OwnedView(v) => v,
+                _ => return Result.Err(checked_invariant()),
+            };
+            const data_ty = (try c_node(input, tree, state, data_node)).ty;
+            const concrete = match (*state).shape(data_ty) {
+                Shape.MemoryOwner(kind) => match kind {
+                    MemoryOwner.RegionOwner(inner) => inner,
+                    _ => return Result.Err(checked_invariant()),
+                },
+                _ => return Result.Err(checked_invariant()),
+            };
+            Result.Ok(Option.Some(CViewEntry {
+                view_ty,
+                impl_node,
+                concrete,
+                release_fn,
+            }))
+        },
+        _ => Result.Ok(Option.None()),
+    };
+}
+
+fn c_find_view_target_function(
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    target: usize,
+    concrete: usize,
+) -> Result<CheckedFunction, Problem> {
+    if node_kind(input.text(), tree, method_container(input.text(), tree, target)) == parser.Kind.Interface {
+        for i in 0..(*state).checked.function_count() {
+            const item = try c_function(input, tree, state, i);
+            if item.declaration == target && item.arguments != END {
+                match (*state).shape(item.arguments) {
+                    Shape.Pair(first, rest) if first == concrete && rest == END => return Result.Ok(item),
+                    _ => {},
+                }
+            }
+        }
+        return Result.Err(at_node(input.text(), tree, target, ProblemKind.LoweringInvariant));
+    }
+    return c_find_function(input, tree, state, target, END);
+}
+
+fn c_emit_single_view_table(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    entry: CViewEntry,
+) -> Result<void, Problem> {
+    const mutable = match (*state).shape(entry.view_ty) {
+        Shape.View(m, _, _) => m,
+        _ => return Result.Err(checked_invariant()),
+    };
+    const data_ptr = if mutable { "void *" } else { "const void *" };
+    const layout_count = vectors.len::<Row>(&(*state).checked.layouts);
+    var method_count: usize = 0;
+    var i: usize = 0;
+    while i < layout_count {
+        const row = *vectors.get::<Row>(&(*state).checked.layouts, i);
+        if row.ty == entry.view_ty {
+            match try c_layout(input, tree, state, i) {
+                CheckedLayout.ViewMethod(_, slot, method_node, params, res) => {
+                    const target = implementation_method(input.text(), tree, entry.impl_node, method_node);
+                    const callee = try c_find_view_target_function(input, tree, state, target, entry.concrete);
+                    const recv_param_ty = (try c_node(input, tree, state, c_optional(callee.parameters.first))).ty;
+                    try w.put("static ");
+                    try c_type(w, input, tree, state, res);
+                    try w.ids(" zt_vt_@_@_m@(", entry.view_ty, entry.impl_node, slot, 0);
+                    try w.put(data_ptr);
+                    try w.put(" zeo_data");
+                    var plist = params;
+                    var pi: usize = 0;
+                    while plist != END {
+                        match (*state).shape(plist) {
+                            Shape.Pair(pty, next) => {
+                                try w.put(", ");
+                                try c_type(w, input, tree, state, pty);
+                                try w.ids(" zeo_arg@", pi, 0, 0, 0);
+                                pi += 1;
+                                plist = next;
+                            },
+                            _ => return Result.Err(checked_invariant()),
+                        }
+                    }
+                    try w.put(") { ");
+                    if res != VOID {
+                        try w.put("return ");
+                    }
+                    try c_symbol(w, input, tree, state, callee);
+                    try w.put("((");
+                    try c_type(w, input, tree, state, recv_param_ty);
+                    try w.put(")zeo_data");
+                    var ai: usize = 0;
+                    while ai < pi {
+                        try w.ids(", zeo_arg@", ai, 0, 0, 0);
+                        ai += 1;
+                    }
+                    try w.put("); }\n");
+                    method_count += 1;
+                },
+                _ => {},
+            }
+        }
+        i += 1;
+    }
+    try w.ids("static const zeo_type_@_table zt_vt_@_@ = { ", entry.view_ty, entry.view_ty, entry.impl_node, 0);
+    if method_count == 0 {
+        try w.put("0");
+    } else {
+        var slot: usize = 0;
+        while slot < method_count {
+            if slot != 0 {
+                try w.put(", ");
+            }
+            try w.ids("zt_vt_@_@_m@", entry.view_ty, entry.impl_node, slot, 0);
+            slot += 1;
+        }
+    }
+    return w.put(" };\n");
+}
+
+fn c_emit_release_adapter(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    concrete: usize,
+    release_fn: usize,
+) -> Result<void, Problem> {
+    const callee = try c_find_function(input, tree, state, release_fn, END);
+    try w.ids("static void zt_rel_@_@(void *zeo_slot) {\n", concrete, release_fn, 0, 0);
+    try w.ids("zt_slot_@ *slot = (zt_slot_@ *)zeo_slot;\n", concrete, concrete, 0, 0);
+    try c_type(w, input, tree, state, concrete);
+    try w.put(" value = slot->payload.value;\nslot->used = false; slot->payload.vacant = 0;\n");
+    try c_symbol(w, input, tree, state, callee);
+    return w.put("(value);\n}\n");
+}
+
+fn c_view_tables(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+) -> Result<void, Problem> {
+    const count = (*state).checked.node_count();
+    for idx in 0..count {
+        const entry = match try c_view_node_info(input, tree, state, idx) {
+            Option.Some(item) => item,
+            Option.None => continue,
+        };
+        var table_dup = false;
+        var release_dup = entry.release_fn == NO_NODE;
+        var prev: usize = 0;
+        while prev < idx {
+            match try c_view_node_info(input, tree, state, prev) {
+                Option.Some(earlier) => {
+                    if earlier.view_ty == entry.view_ty && earlier.impl_node == entry.impl_node {
+                        table_dup = true;
+                    }
+                    if !release_dup && earlier.concrete == entry.concrete && earlier.release_fn == entry.release_fn {
+                        release_dup = true;
+                    }
+                },
+                Option.None => {},
+            }
+            prev += 1;
+        }
+        if !table_dup {
+            try c_emit_single_view_table(w, input, tree, state, entry);
+        }
+        if !release_dup {
+            try c_emit_release_adapter(w, input, tree, state, entry.concrete, entry.release_fn);
+        }
     }
     return Result.Ok();
 }

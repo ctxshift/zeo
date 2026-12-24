@@ -284,6 +284,7 @@ fn infer_value(
         parser.Kind.If => conditional(s, tree, cx, node, expected, mode, state),
         parser.Kind.Match => match_expression(s, tree, cx, node, MatchUse.Value(expected), mode, state),
         parser.Kind.Closure => check_closure_expr(s, tree, cx, node, state),
+        parser.Kind.View => check_view_expr(s, tree, cx, node, state),
         parser.Kind.Await => check_await(s, tree, cx, node, expected, state),
         _ => Result.Err(at_node(s, tree, node, ProblemKind.Unsupported)),
     };
@@ -2379,6 +2380,8 @@ fn indexed_type_hint(base: usize, state: &mut State) -> usize {
         Shape.Variable(_) => END,
         Shape.TaskOutput(_) => END,
         Shape.AssociatedType(_, _) => END,
+        Shape.View(_, _, _) => END,
+        Shape.OwnedView(_) => END,
         Shape.UnresolvedType(_, _, _) => END,
         Shape.Nominal(_, _) => END,
         Shape.Optional(_) => END,
@@ -2520,6 +2523,8 @@ fn has_comparison_method(
         Shape.Variable(parameter) => Result.Ok(has_bound(s, tree, parameter, name)),
         Shape.TaskOutput(_) => Result.Ok(false),
         Shape.AssociatedType(_, _) => Result.Ok(false),
+        Shape.View(_, _, _) => Result.Ok(false),
+        Shape.OwnedView(_) => Result.Ok(false),
         Shape.Nominal(owner, _) => {
             if contract != root {
                 implements(s, tree, ty, contract, state)
@@ -2635,6 +2640,8 @@ fn require_builtin_comparison(
         Shape.Variable(_) => missing,
         Shape.TaskOutput(_) => missing,
         Shape.AssociatedType(_, _) => missing,
+        Shape.View(_, _, _) => missing,
+        Shape.OwnedView(_) => missing,
         Shape.UnresolvedType(_, _, _) => missing,
         Shape.Nominal(_, _) => missing,
         Shape.Optional(_) => missing,

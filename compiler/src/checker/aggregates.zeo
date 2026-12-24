@@ -312,6 +312,8 @@ fn project_member(
             Shape.Float(_) => return Result.Err(projection_problem(s, tree, node, ProblemKind.FieldAccess)),
             Shape.Variable(_) => return Result.Err(projection_problem(s, tree, node, ProblemKind.FieldAccess)),
             Shape.AssociatedType(_, _) => return Result.Err(projection_problem(s, tree, node, ProblemKind.FieldAccess)),
+            Shape.View(_, _, _) => return Result.Err(projection_problem(s, tree, node, ProblemKind.FieldAccess)),
+            Shape.OwnedView(_) => return Result.Err(projection_problem(s, tree, node, ProblemKind.FieldAccess)),
             Shape.TaskOutput(_) => return Result.Err(projection_problem(s, tree, node, ProblemKind.FieldAccess)),
             _ => return Result.Err(at_node(s, tree, node, ProblemKind.Unsupported)),
         };

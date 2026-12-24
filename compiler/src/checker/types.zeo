@@ -263,6 +263,8 @@ fn require_storable_elements(
             Shape.Variable(_) => break,
             Shape.TaskOutput(_) => break,
             Shape.AssociatedType(_, _) => break,
+            Shape.View(_, _, _) => break,
+            Shape.OwnedView(_) => break,
             Shape.UnresolvedType(_, _, _) => break,
             Shape.Nominal(_, _) => break,
             Shape.Optional(_) => break,
@@ -457,6 +459,9 @@ fn resolve_type_shape_with(
                 }
                 return Result.Err(at_node(s, tree, first_child(s, tree, node), ProblemKind.UnknownType));
             }
+            if unshadowed && is_view_type_name(name) {
+                return resolve_view_type(s, tree, owner, node, arguments, name, resolution, state);
+            } else {}
             if unshadowed && is_owner_region_type_name(name) {
                 return owner_region_type(s, tree, owner, node, arguments, name, resolution, state);
             } else {}
@@ -1285,6 +1290,10 @@ fn builtin_type(
                 },
                 Shape.AssociatedType(_, _) => {
                 },
+                Shape.View(_, _, _) => {
+                },
+                Shape.OwnedView(_) => {
+                },
                 Shape.UnresolvedType(_, _, _) => {
                 },
                 Shape.Nominal(_, _) => {
@@ -1375,6 +1384,10 @@ fn builtin_type(
         },
         Shape.AssociatedType(_, _) => {
         },
+        Shape.View(_, _, _) => {
+        },
+        Shape.OwnedView(_) => {
+        },
         Shape.UnresolvedType(_, _, _) => {
         },
         Shape.Nominal(_, _) => {
@@ -1453,8 +1466,9 @@ fn resolve_named_type(
     state: &mut State,
 ) -> Result<usize, Problem> {
     if same(name, "Self") {
-        const container = method_container(s, tree, owner);
-        if container != owner {
+        const container = enclosing_container(s, tree, owner);
+        const ckind = node_kind(s, tree, container);
+        if ckind == parser.Kind.Interface || ckind == parser.Kind.Implementation {
             return self_type(s, tree, container, state);
         }
     }
@@ -1569,6 +1583,9 @@ fn resolve_named_type(
         }
         try verify_nominal_arity(s, tree, declaration, node, END, NominalArity.Ordinary, &*state);
         return state.intern(Shape.Nominal(declaration, END));
+    }
+    if is_view_type_name(name) {
+        return Result.Err(at_node(s, tree, node, ProblemKind.ViewMissingArgs));
     }
     if same(name, "IoError") { return state.intern(Shape.IoError); }
     if same(name, "TextError") {
@@ -1839,6 +1856,8 @@ fn reverse_type_list(
             Shape.Variable(_) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.TaskOutput(_) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.AssociatedType(_, _) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
+            Shape.View(_, _, _) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
+            Shape.OwnedView(_) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.UnresolvedType(_, _, _) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.Nominal(_, _) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.Optional(_) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
@@ -2100,6 +2119,10 @@ fn bind_arguments(
                 },
                 Shape.AssociatedType(_, _) => {
                 },
+                Shape.View(_, _, _) => {
+                },
+                Shape.OwnedView(_) => {
+                },
                 Shape.UnresolvedType(_, _, _) => {
                 },
                 Shape.Nominal(_, _) => {
@@ -2211,6 +2234,8 @@ fn integer_limit(state: &State, ty: usize, negative: bool) -> Option<u128> {
         Shape.Variable(_) => return Option.None(),
         Shape.TaskOutput(_) => return Option.None(),
         Shape.AssociatedType(_, _) => return Option.None(),
+        Shape.View(_, _, _) => return Option.None(),
+        Shape.OwnedView(_) => return Option.None(),
         Shape.UnresolvedType(_, _, _) => return Option.None(),
         Shape.Nominal(_, _) => return Option.None(),
         Shape.Optional(_) => return Option.None(),
@@ -2270,6 +2295,8 @@ fn is_integer(state: &State, ty: usize) -> bool {
         Shape.Variable(_) => false,
         Shape.TaskOutput(_) => false,
         Shape.AssociatedType(_, _) => false,
+        Shape.View(_, _, _) => false,
+        Shape.OwnedView(_) => false,
         Shape.UnresolvedType(_, _, _) => false,
         Shape.Nominal(_, _) => false,
         Shape.Optional(_) => false,
@@ -2404,6 +2431,8 @@ fn type_count(state: &State, list: usize) -> usize {
             Shape.Variable(_) => break,
             Shape.TaskOutput(_) => break,
             Shape.AssociatedType(_, _) => break,
+            Shape.View(_, _, _) => break,
+            Shape.OwnedView(_) => break,
             Shape.UnresolvedType(_, _, _) => break,
             Shape.Nominal(_, _) => break,
             Shape.Optional(_) => break,

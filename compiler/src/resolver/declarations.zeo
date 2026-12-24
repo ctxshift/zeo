@@ -731,7 +731,7 @@ fn reference_head(input: Text, tree: &parser.Tree, index: usize, parent: usize, 
         }
         const use_kind = if owner.kind == parser.Kind.Closure && index == parent - 1 {
             ReferenceKind.Call
-        } else if owner.kind == parser.Kind.Bound || owner.kind == parser.Kind.Implementation || owner.kind == parser.Kind.TuplePattern || owner.kind == parser.Kind.RecordPattern || owner.kind == parser.Kind.Pattern {
+        } else if owner.kind == parser.Kind.Bound || owner.kind == parser.Kind.Implementation || owner.kind == parser.Kind.TuplePattern || owner.kind == parser.Kind.RecordPattern || owner.kind == parser.Kind.Pattern || (owner.kind == parser.Kind.View && first) {
             ReferenceKind.Type
         } else if owner.kind == parser.Kind.Call && !first {
             const callee = first_child(tree, parent);

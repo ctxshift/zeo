@@ -752,6 +752,12 @@ fn method_call(
         }
         ty = base_type(&*state, value);
     }
+    if value != END && !specialized {
+        match state.shape(ty) {
+            Shape.View(_, _, _) => return check_dynamic_call(s, tree, cx, node, written, head, ty, state),
+            _ => {},
+        }
+    }
     const form = if value == END {
         MethodForm.Associated
     } else {
@@ -1730,6 +1736,10 @@ fn signature_type_key(ty: usize, state: &mut State) -> Result<usize, Problem> {
         Shape.TaskOutput(_) => {
         },
         Shape.AssociatedType(_, _) => {
+        },
+        Shape.View(_, _, _) => {
+        },
+        Shape.OwnedView(_) => {
         },
         Shape.Function(_, _) => {
         },

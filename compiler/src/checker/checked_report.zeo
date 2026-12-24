@@ -959,6 +959,31 @@ fn write_checked_operation(
             try add(buffer, "\tdereference");
             try checked_column(buffer, value);
         },
+        CheckedOperation.MakeView(impl_node, data) => {
+            try add(buffer, "\tmake-view");
+            try checked_column(buffer, impl_node);
+            try checked_column(buffer, data);
+        },
+        CheckedOperation.MakeOwnView(impl_node, release_fn, data) => {
+            try add(buffer, "\tmake-own-view");
+            try checked_column(buffer, impl_node);
+            try checked_column(buffer, release_fn);
+            try checked_column(buffer, data);
+        },
+        CheckedOperation.DynamicCall(view, slot, operands) => {
+            try add(buffer, "\tdynamic-call");
+            try checked_column(buffer, view);
+            try checked_column(buffer, slot);
+            try checked_optional(buffer, operands.first);
+        },
+        CheckedOperation.BorrowView(value) => {
+            try add(buffer, "\tborrow-view");
+            try checked_column(buffer, value);
+        },
+        CheckedOperation.ReleaseView(value) => {
+            try add(buffer, "\trelease-view");
+            try checked_column(buffer, value);
+        },
     }
     return Result.Ok();
 }
@@ -1236,5 +1261,7 @@ fn checked_intrinsic_name(operation: BootstrapIntrinsic) -> Text<'static> {
         BootstrapIntrinsic.PollErr => "poll-err",
         BootstrapIntrinsic.PollHup => "poll-hup",
         BootstrapIntrinsic.PollFd => "poll-fd",
+        BootstrapIntrinsic.ViewBorrow => "view-borrow",
+        BootstrapIntrinsic.ViewRelease => "view-release",
     };
 }

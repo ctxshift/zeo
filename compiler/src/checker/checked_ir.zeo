@@ -111,6 +111,8 @@ fn checked_supported_type(state: &State, ty: usize) -> bool {
         Shape.Closure(_, captures, params, result) => checked_supported_type(state, captures) && checked_supported_type(state, params) && checked_supported_type(state, result),
         Shape.Cancel(_) => true,
         Shape.Task(_, _, _, params, result) => checked_supported_type(state, params) && checked_supported_type(state, result),
+        Shape.View(_, _, assoc) => checked_supported_type(state, assoc),
+        Shape.OwnedView(view_ty) => checked_supported_type(state, view_ty),
         Shape.Pair(first, rest) => checked_supported_type(state, first) && checked_supported_type(state, rest),
         Shape.End => true,
         Shape.Nominal(_, _) => true,
@@ -793,6 +795,7 @@ fn lower_expression(
         parser.Kind.Block => return lower_block(s, tree, node, cx, fact.ty, state),
         parser.Kind.Unsafe => CheckedOperation.Unsafe(try lower_block(s, tree, first, cx, fact.ty, state)),
         parser.Kind.Closure => return lower_closure(s, tree, node, fact.ty, cx, state),
+        parser.Kind.View => return lower_view(s, tree, node, fact.ty, cx, state),
         parser.Kind.Await => return lower_await(s, tree, node, fact.ty, cx, state),
         parser.Kind.Call => { return lower_call(s, tree, node, fact.ty, cx, state); },
         parser.Kind.Unary => {
@@ -1431,4 +1434,34 @@ fn lower_range(
         tree.node(node).span,
         Option.None(),
     );
+}
+
+fn lower_view(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    ty: usize,
+    cx: Lowering,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const row = match checked_row(&*state, cx.rows, node, RowKind.Call) {
+        Option.Some(item) => item,
+        Option.None => return Result.Err(at_node(s, tree, node, ProblemKind.LoweringInvariant)),
+    };
+    const info = match row.flow {
+        Option.Some(entry) => match entry {
+            FlowEntry.DynamicView(impl_node, release_fn) => (impl_node, release_fn),
+            _ => return Result.Err(at_node(s, tree, node, ProblemKind.LoweringInvariant)),
+        },
+        Option.None => return Result.Err(at_node(s, tree, node, ProblemKind.LoweringInvariant)),
+    };
+    const path = first_child(s, tree, node);
+    const arg = next_child(s, tree, node, path);
+    const data = try lower_expression(s, tree, arg, cx, state);
+    const op = if info.1 == NO_NODE {
+        CheckedOperation.MakeView(info.0, data)
+    } else {
+        CheckedOperation.MakeOwnView(info.0, info.1, data)
+    };
+    return checked_add(state, op, ty, tree.node(node).span, Option.Some(tree.node(node).span.start));
 }
