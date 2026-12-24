@@ -362,6 +362,51 @@ fn load_program_for_doc<'a>(
     return load_program_for_doc_mode(heap, state, doc, cfg, overlays, format, false, project_error);
 }
 
+fn load_matching_build_target<'a>(
+    heap: &'a HeapAllocator,
+    request: resolver.Request,
+    path: Text,
+    overlays: &resolver.Overlays,
+    allow_missing: bool,
+) -> Result<Option<resolver.Program<'a>>, Failure> {
+    const manifest = match source.load(request.manifest, heap) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return Result.Ok(Option.None()),
+    };
+    defer source.release(move manifest);
+    const view = match source.view(&manifest, source.SourceId.new(request.manifest)) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return Result.Ok(Option.None()),
+    };
+    var targets = try vectors.heap::<lexer.Span>(heap, 0).map_err(storage);
+    defer vectors.release::<lexer.Span>(move targets);
+    match resolver.manifest_build_targets(view.text(), heap, &mut targets) {
+        Result.Ok => {},
+        Result.Err(_) => return Result.Ok(Option.None()),
+    }
+    for index in 0..vectors.len::<lexer.Span>(&targets) {
+        const span = *vectors.get::<lexer.Span>(&targets, index);
+        var candidate = request;
+        candidate.target = try part(view.text(), span.start, span.end);
+        const capture = open_capture();
+        defer close_capture(capture);
+        const format = diagnostic.Format.Captured(capture);
+        const loaded = if allow_missing {
+            resolver.analyze_completion_overlays(candidate, format, overlays, heap)
+        } else {
+            resolver.analyze_overlays(candidate, format, overlays, heap)
+        };
+        match move loaded {
+            Result.Ok(program) => {
+                if program_contains_path(&program, path) { return Result.Ok(Option.Some(move program)); }
+                resolver.release_program(move program);
+            },
+            Result.Err(_) => {},
+        }
+    }
+    return Result.Ok(Option.None());
+}
+
 fn load_program_for_doc_mode<'a>(
     heap: &'a HeapAllocator,
     state: &Server,
@@ -420,6 +465,13 @@ fn load_program_for_doc_mode<'a>(
             } else {}
         },
     }
+    if automatic {
+        const target = try load_matching_build_target(heap, config, path, overlays, allow_missing);
+        match move target {
+            Option.Some(program) => return Result.Ok(Option.Some(move program)),
+            Option.None => {},
+        }
+    } else {}
     var tests = config;
     tests.mode = resolver.Mode.Test;
     var try_units = false;
