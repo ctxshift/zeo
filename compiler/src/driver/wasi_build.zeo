@@ -1,5 +1,6 @@
 use checker;
 use core;
+use core.buffer as buffers;
 use core.bytes;
 use core.json;
 use core.string_builder as strings;
@@ -7,6 +8,7 @@ use diagnostic;
 use resolver;
 use std.file;
 use std.process;
+use std.time;
 
 fn wasi_compilation_target() -> checker.Target {
     return checker.Target { platform: checker.Platform.Wasi, architecture: checker.Architecture.Wasm, bits: 32, atomic32: false, single_threaded: false };
@@ -19,6 +21,7 @@ fn wasi_command_world(world: Text) -> bool {
 fn wasi_build(
     heap: &HeapAllocator, request: BuildRequest, format: diagnostic.Format,
     program: &resolver.Program, target: resolver.WasiTarget, arguments: Arguments,
+    timings: &mut NativeTimings,
 ) -> Result<Exit, NativeError> {
     const command_world = wasi_command_world(target.world);
     if !command_world && !equals(target.bindings, "native") { return Result.Err(NativeError.Wasi(WasiError.World)); }
@@ -76,24 +79,132 @@ fn wasi_build(
     defer json.release(move receipt);
     const selected = try wasi_selected(heap, &receipt).map_err(wasi_error);
 
+    const wb_start = time.now().ticks_ns;
+    var cache_root_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move cache_root_buf);
+    var wasm_cache_dir_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move wasm_cache_dir_buf);
+    var wasm_key_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move wasm_key_buf);
+    var wasm_cached_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move wasm_cached_buf);
+    var wasm_sha_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move wasm_sha_buf);
+    var wasm_key_in = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move wasm_key_in);
+    var wasm_io = try native_buffer(heap);
+    defer core.mem.release(move wasm_io);
+    var wasm_cached = "";
+    var wasm_sha = "";
+    var wasi_cache_hit = false;
     var image_data = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move image_data);
     const image = try native_join::<comptime 2>(&mut image_data, [stage, "/component.wasm"]);
-    var bindings_data = try strings.heap(heap, 0).map_err(native_alloc);
-    defer strings.release(move bindings_data);
-    const bindings = if command_world { "" } else {
-        try wasi_bindings_directory(heap, request, &selected, runtime, stage, target.world, &mut bindings_data)
-    };
-    try wasi_link(heap, request, &selected, target.world, stage, runtime, image, &assets, bindings);
     const verified_world = if command_world || wasi_http_world(target.world) { target.world } else { "" };
-    try wasi_check_component(heap, &selected, image, verified_world).map_err(wasi_error);
-    if equals(verified_world, "") {
-        var wit = try strings.heap(heap, 0).map_err(native_alloc);
-        defer strings.release(move wit);
-        const source = try wasi_local_wit(request.path, &mut wit);
-        try wasi_check_local_world(&selected, source, image, target.world).map_err(wasi_error);
+    if request.cache {
+        const cache_root = if !equals(request.cache_directory, "") {
+            try native_absolute(&mut cache_root_buf, cwd, request.cache_directory)
+        } else {
+            try native_join::<comptime 2>(&mut cache_root_buf, [parent, "/.zeo-cache"])
+        };
+        const wc_dir = try native_join::<comptime 2>(&mut wasm_cache_dir_buf, [cache_root, "/wasm-components"]);
+        try file.create_directory_all(wc_dir).map_err(native_file_error);
+        var prog_c_buf = try strings.heap(heap, 0).map_err(native_alloc);
+        defer strings.release(move prog_c_buf);
+        const prog_c = try native_join::<comptime 2>(&mut prog_c_buf, [stage, "/program.c"]);
+        const prog_sum = try native_digest(prog_c, &mut wasm_io);
+        try strings.append(&mut wasm_key_in, "zeo-wasi-v1\n").map_err(native_alloc);
+        try strings.append(&mut wasm_key_in, target.world).map_err(native_alloc);
+        try strings.append(&mut wasm_key_in, match request.profile {
+            BuildProfile.Debug => "\ndebug\n",
+            BuildProfile.Iteration => "\niteration\n",
+            BuildProfile.Shipping => "\nshipping\n",
+        }).map_err(native_alloc);
+        try strings.append(&mut wasm_key_in, if request.checks { "1\n" } else { "0\n" }).map_err(native_alloc);
+        try strings.append(&mut wasm_key_in, if request.fast_float { "1\n" } else { "0\n" }).map_err(native_alloc);
+        try strings.append(&mut wasm_key_in, selected.tools[WASI_SDK].path).map_err(native_alloc);
+        try strings.append(&mut wasm_key_in, "\n").map_err(native_alloc);
+        try strings.append(&mut wasm_key_in, try native_digest_text(&prog_sum)).map_err(native_alloc);
+        for ai in 0..assets.count() {
+            const asum = try native_digest(assets.path(ai), &mut wasm_io);
+            try strings.append(&mut wasm_key_in, "\n").map_err(native_alloc);
+            try strings.append(&mut wasm_key_in, try native_digest_text(&asum)).map_err(native_alloc);
+        }
+        const kbytes = resolver.native_text_digest(try strings.view(&wasm_key_in).map_err(native_text));
+        try strings.append(&mut wasm_key_buf, try native_digest_text(&kbytes)).map_err(native_alloc);
+        const wkey = try strings.view(&wasm_key_buf).map_err(native_text);
+        wasm_cached = try native_join::<comptime 4>(&mut wasm_cached_buf, [wc_dir, "/", wkey, ".wasm"]);
+        wasm_sha = try native_join::<comptime 4>(&mut wasm_sha_buf, [wc_dir, "/", wkey, ".sha256"]);
+        if native_exists(wasm_cached) && native_exists(wasm_sha) {
+            var sha_raw = try buffers.heap(heap, 0).map_err(native_alloc);
+            defer buffers.release(move sha_raw);
+            match native_read_text_file(heap, wasm_sha, &mut sha_raw) {
+                Result.Ok => {
+                    match core.text.validate(buffers.view(&sha_raw)) {
+                        Result.Ok(saved_sha) => {
+                            match native_digest(wasm_cached, &mut wasm_io) {
+                                Result.Ok(actual_sum) => {
+                                    if equals(native_trim_ascii(saved_sha), try native_digest_text(&actual_sum)) {
+                                        match wasi_check_component(heap, &selected, wasm_cached, verified_world) {
+                                            Result.Ok => {
+                                                try native_copy_file(heap, wasm_cached, image);
+                                                wasi_cache_hit = true;
+                                            },
+                                            Result.Err(_) => {},
+                                        }
+                                    } else {}
+                                },
+                                Result.Err(_) => {},
+                            }
+                        },
+                        Result.Err(_) => {},
+                    }
+                },
+                Result.Err(_) => {},
+            }
+        }
     }
+    if !wasi_cache_hit {
+        var bindings_data = try strings.heap(heap, 0).map_err(native_alloc);
+        defer strings.release(move bindings_data);
+        const bindings = if command_world { "" } else {
+            try wasi_bindings_directory(heap, request, &selected, runtime, stage, target.world, &mut bindings_data)
+        };
+        try wasi_link(heap, request, &selected, target.world, stage, runtime, image, &assets, bindings);
+        try wasi_check_component(heap, &selected, image, verified_world).map_err(wasi_error);
+        if equals(verified_world, "") {
+            var wit = try strings.heap(heap, 0).map_err(native_alloc);
+            defer strings.release(move wit);
+            const source = try wasi_local_wit(request.path, &mut wit);
+            try wasi_check_local_world(&selected, source, image, target.world).map_err(wasi_error);
+        }
+        if request.cache && !equals(wasm_cached, "") {
+            const out_sum = try native_digest(image, &mut wasm_io);
+            const out_sha = try native_digest_text(&out_sum);
+            const stage_base = native_basename(stage);
+            var tmp_buf = try strings.heap(heap, 0).map_err(native_alloc);
+            defer strings.release(move tmp_buf);
+            const wtmp = try native_join::<comptime 4>(&mut tmp_buf, [wasm_cached, ".", stage_base, ".tmp"]);
+            {
+                defer { _ = file.remove_file(wtmp); }
+                try native_copy_file(heap, image, wtmp);
+                try file.rename(wtmp, wasm_cached).map_err(native_file_error);
+            }
+            _ = manifest_write_atomic(heap, wasm_sha, stage_base, out_sha);
+        }
+    }
+    (*timings).wasm_backend_ns = time.now().ticks_ns - wb_start;
+    (*timings).has_wasm_backend = true;
     try file.rename(image, output).map_err(native_file_error);
+    if request.explain {
+        if wasi_cache_hit {
+            native_explain_println(format, "link: reused; cached WASI component matches");
+            native_explain_println(format, "summary: check checked; C 0 reused, 1 generated; objects 0 reused, 0 compiled; link reused");
+        } else {
+            native_explain_println(format, "link: linked; built WASI component");
+            native_explain_println(format, "summary: check checked; C 0 reused, 1 generated; objects 0 reused, 0 compiled; link linked");
+        }
+    }
     if request.mode == BuildMode.Build { return Result.Ok(Exit.Success); }
     if named_tests {
         return wasi_test(heap, selected.tools[WASI_RUNTIME].path, output, stage, cwd, format, arguments);

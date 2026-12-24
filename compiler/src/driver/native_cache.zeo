@@ -20,6 +20,13 @@ fn native_explain_println(format: diagnostic.Format, text: Text) -> void {
     }
 }
 
+fn native_file_size(path: Text) -> u64 {
+    return match file.metadata(path) {
+        Result.Ok(meta) => meta.size,
+        Result.Err(_) => 0,
+    };
+}
+
 fn native_create_cache_dirs(heap: &HeapAllocator, cache: Text) -> Result<void, NativeError> {
     if equals(cache, "") {
         return Result.Ok();
@@ -27,8 +34,8 @@ fn native_create_cache_dirs(heap: &HeapAllocator, cache: Text) -> Result<void, N
     try file.create_directory_all(cache).map_err(native_file_error);
     var scratch = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move scratch);
-    const subs = ["/checked", "/codegen", "/generated", "/objects", "/observed", "/links"];
-    for i in 0..6 {
+    const subs = ["/source-manifests", "/checked", "/codegen", "/generated", "/objects", "/observed", "/links"];
+    for i in 0..7 {
         const sub = try native_join::<comptime 2>(&mut scratch, [cache, subs[i]]);
         try file.create_directory_all(sub).map_err(native_file_error);
     }

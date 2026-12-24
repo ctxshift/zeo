@@ -2,6 +2,7 @@ use core;
 use core.string_builder as strings;
 use core.vector as vectors;
 use source;
+use std.console;
 use std.process;
 
 const TEMPLATE_LIMIT: usize = 1000000;
@@ -72,13 +73,46 @@ fn generate_modules(
                 }
             }
         }
-        try generate_template(input, fields, section, owner, directory, heap, graph, pool);
+        try generate_template(input, fields, section, name, owner, directory, heap, graph, pool);
     }
     return Result.Ok();
 }
 
+fn record_build_step_meta(
+    heap: &HeapAllocator, step_name: Text, mod_name: Text, content: TextId,
+    entries: &vectors.Vec<TemplateEntry>, data: &TextPool,
+    graph: &mut Packages, pool: &mut TextPool,
+) -> Result<void, Error> {
+    var digest_buf = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move digest_buf);
+    try strings.append(&mut digest_buf, "zeo-step-v1\n").map_err(storage);
+    try strings.append(&mut digest_buf, step_name).map_err(storage);
+    try strings.append(&mut digest_buf, "\n").map_err(storage);
+    for i in 0..vectors.len::<TemplateEntry>(entries) {
+        const entry = *vectors.get::<TemplateEntry>(entries, i);
+        try strings.append(&mut digest_buf, if entry.environment { "env\t" } else { "in\t" }).map_err(storage);
+        try strings.append(&mut digest_buf, get(data, entry.name)).map_err(storage);
+        try strings.append(&mut digest_buf, "\t").map_err(storage);
+        try strings.append(&mut digest_buf, get(data, entry.value)).map_err(storage);
+        try strings.append(&mut digest_buf, "\n").map_err(storage);
+    }
+    try strings.append(&mut digest_buf, "out\t").map_err(storage);
+    try strings.append(&mut digest_buf, mod_name).map_err(storage);
+    try strings.append(&mut digest_buf, "\n").map_err(storage);
+    try strings.append(&mut digest_buf, get(&*pool, content)).map_err(storage);
+    const sum = native_text_digest(try strings.view(&digest_buf).map_err(text_error));
+    const sum_text = match core.text.validate(core.mem.slice_from_array(&sum)) {
+        Result.Ok(v) => v,
+        Result.Err(_) => return Result.Err(Error.BuildStep),
+    };
+    const name_id = try put(pool, step_name);
+    const mod_id = try put(pool, mod_name);
+    const digest_id = try put(pool, sum_text);
+    return append::<BuildStepMeta>(&mut (*graph).build_step_metas, BuildStepMeta { name: name_id, module: mod_id, content, digest: digest_id });
+}
+
 fn generate_template(
-    input: Text, fields: &vectors.Vec<Field>, section: Text, owner: usize, directory: Text,
+    input: Text, fields: &vectors.Vec<Field>, section: Text, step_name: Text, owner: usize, directory: Text,
     heap: &HeapAllocator, graph: &mut Packages, pool: &mut TextPool,
 ) -> Result<void, Error> {
     var data = try text_pool(heap);
@@ -136,6 +170,7 @@ fn generate_template(
             const module = try put(pool, name);
             const content = try put(pool, try strings.view(&generated).map_err(text_error));
             try append::<GeneratedModule>(&mut (*graph).generated, GeneratedModule { owner, module, content });
+            try record_build_step_meta(heap, step_name, name, content, &entries, &data, graph, pool);
             count += 1;
         }
     } else {
@@ -162,6 +197,7 @@ fn generate_template(
             const module = try put(pool, name);
             const content = try put(pool, try strings.view(&generated).map_err(text_error));
             try append::<GeneratedModule>(&mut (*graph).generated, GeneratedModule { owner, module, content });
+            try record_build_step_meta(heap, step_name, name, content, &entries, &data, graph, pool);
             count += 1;
             cursor.spaces();
             if !cursor.eat(b',') {
@@ -197,7 +233,7 @@ fn snapshot_template_inputs(
         const name = try string_value(at(array, field));
         const key = try put(data, name);
         const value = if environment {
-            try snapshot_template_environment(name, &mut buffer, &mut *data)
+            try snapshot_template_environment(name, &mut buffer, &mut *data, graph, pool)
         } else {
             try snapshot_template_file(heap, directory, name, &mut scratch, &mut *data, graph, pool)
         };
@@ -212,10 +248,33 @@ fn snapshot_template_inputs(
     return Result.Ok();
 }
 
-fn snapshot_template_environment(name: Text, buffer: &mut Buffer, data: &mut TextPool) -> Result<TextId, Error> {
+fn report_missing_build_input(heap: &HeapAllocator, name: Text) -> Error {
+    var msg = match strings.heap(heap, 0) {
+        Result.Ok(v) => move v,
+        Result.Err(_) => return Error.BuildStep,
+    };
+    defer strings.release(move msg);
+    _ = strings.append(&mut msg, "error: build input '");
+    _ = strings.append(&mut msg, name);
+    _ = strings.append(&mut msg, "' could not be read [E9000]");
+    match strings.view(&msg) {
+        Result.Ok(text) => { _ = console.eprintln(text); },
+        Result.Err(_) => return Error.BuildStep,
+    }
+    return Error.Reported;
+}
+
+fn snapshot_template_environment(
+    name: Text, buffer: &mut Buffer, data: &mut TextPool, graph: &mut Packages, pool: &mut TextPool,
+) -> Result<TextId, Error> {
     match process.environment(name, buffer) {
         Result.Ok(found) => match found {
-            Option.Some(value) => return put(data, value),
+            Option.Some(value) => {
+                const name_id = try put(pool, name);
+                const val_id = try put(pool, value);
+                try append::<BuildStepEnv>(&mut (*graph).build_step_envs, BuildStepEnv { name: name_id, value: val_id });
+                return put(data, value);
+            },
             Option.None => {},
         },
         Result.Err(_) => {},
@@ -236,12 +295,15 @@ fn snapshot_template_file(
             const prefix = fragment(name, 0, index);
             const path = try build_text::<comptime 3>(&mut *scratch, [directory, "/", prefix]);
             if !regular_payload_entry(path) {
-                return Result.Err(Error.BuildStep);
+                return Result.Err(report_missing_build_input(heap, name));
             }
         }
     }
     const path = try build_text::<comptime 3>(scratch, [directory, "/", name]);
-    const buffer = try source.load(path, heap).map_err(template_source_error);
+    const buffer = match source.load(path, heap) {
+        Result.Ok(v) => move v,
+        Result.Err(_) => return Result.Err(report_missing_build_input(heap, name)),
+    };
     defer source.release(move buffer);
     const view = try source.view(&buffer, source.SourceId.new(path)).map_err(template_source_error);
     if length(view.text()) > TEMPLATE_LIMIT {

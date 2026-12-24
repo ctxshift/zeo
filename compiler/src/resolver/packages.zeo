@@ -45,12 +45,26 @@ struct Target {
     single_threaded: bool,
 }
 
+struct BuildStepEnv {
+    name: TextId,
+    value: TextId,
+}
+
+struct BuildStepMeta {
+    name: TextId,
+    module: TextId,
+    content: TextId,
+    digest: TextId,
+}
+
 resource struct Packages {
     entries: vectors.Vec<Package>,
     edges: vectors.Vec<Edge>,
     targets: vectors.Vec<Target>,
     generated: vectors.Vec<GeneratedModule>,
     build_step_inputs: vectors.Vec<TextId>,
+    build_step_envs: vectors.Vec<BuildStepEnv>,
+    build_step_metas: vectors.Vec<BuildStepMeta>,
 }
 
 fn packages(heap: &HeapAllocator) -> Result<Packages, Error> {
@@ -62,8 +76,20 @@ fn packages(heap: &HeapAllocator) -> Result<Packages, Error> {
     errdefer vectors.release::<Target>(move targets);
     var generated = try vectors.heap::<GeneratedModule>(heap, 0).map_err(storage);
     errdefer vectors.release::<GeneratedModule>(move generated);
-    const build_step_inputs = try vectors.heap::<TextId>(heap, 0).map_err(storage);
-    return Result.Ok(Packages { entries: move entries, edges: move edges, targets: move targets, generated: move generated, build_step_inputs: move build_step_inputs });
+    var build_step_inputs = try vectors.heap::<TextId>(heap, 0).map_err(storage);
+    errdefer vectors.release::<TextId>(move build_step_inputs);
+    var build_step_envs = try vectors.heap::<BuildStepEnv>(heap, 0).map_err(storage);
+    errdefer vectors.release::<BuildStepEnv>(move build_step_envs);
+    const build_step_metas = try vectors.heap::<BuildStepMeta>(heap, 0).map_err(storage);
+    return Result.Ok(Packages {
+        entries: move entries,
+        edges: move edges,
+        targets: move targets,
+        generated: move generated,
+        build_step_inputs: move build_step_inputs,
+        build_step_envs: move build_step_envs,
+        build_step_metas: move build_step_metas,
+    });
 }
 
 fn release_packages(graph: Packages) -> void {
@@ -72,6 +98,8 @@ fn release_packages(graph: Packages) -> void {
     vectors.release::<Target>(move graph.targets);
     vectors.release::<GeneratedModule>(move graph.generated);
     vectors.release::<TextId>(move graph.build_step_inputs);
+    vectors.release::<BuildStepEnv>(move graph.build_step_envs);
+    vectors.release::<BuildStepMeta>(move graph.build_step_metas);
 }
 
 fn lock_read<'a>(

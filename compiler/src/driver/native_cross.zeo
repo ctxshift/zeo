@@ -7,7 +7,7 @@ use resolver;
 use std.file;
 use std.process;
 
-derive(Eq) enum CrossTarget { Host, LinuxX64, LinuxArm64, MacArm64, WindowsX64, WindowsArm64, WindowsArm64Ec }
+derive(Eq) enum CrossTarget { Host, LinuxX64, LinuxArm64, MacArm64, WindowsX64, WindowsArm64, WindowsArm64Ec, OtherLinux, OtherWindows, OtherMacos }
 derive(Eq) enum NativeDriver { Host, Zig }
 derive(Eq) enum NativeKind { Default, Executable, Static, Shared }
 
@@ -17,6 +17,7 @@ enum CrossProblem {
     Execution,
     KindConflict,
     UnsupportedTarget,
+    InvalidTarget,
     ArtifactKind,
     ZigRequired,
     ZigOptions,
@@ -53,7 +54,8 @@ impl CrossProblem {
             CrossProblem.DuplicateKind => "--kind is only supported once by build",
             CrossProblem.Execution => "native execution requires the host target",
             CrossProblem.KindConflict => "--kind conflicts with the selected manifest target",
-            CrossProblem.UnsupportedTarget => "supported native targets are x86_64-linux, aarch64-linux, aarch64-macos and the host tuple",
+            CrossProblem.UnsupportedTarget => "supported cross targets are x86_64-linux, aarch64-linux, aarch64-macos and the host tuple",
+            CrossProblem.InvalidTarget => "invalid native target; expected ARCH-OS",
             CrossProblem.ArtifactKind => "expected a native executable, static-library or shared-library target",
             CrossProblem.ZigRequired => "cross-native builds require CC to select zig cc",
             CrossProblem.ZigOptions => "explicit native link inputs and library builds require CC to select zig cc",
@@ -85,7 +87,38 @@ impl CrossProblem {
     }
 }
 
+fn cross_valid_ident(part: Text) -> bool {
+    const b = core.text.bytes(part);
+    const n = core.mem.len(b);
+    if n == 0 { return false; }
+    for i in 0..n {
+        const ch = b[i];
+        const ok = (ch >= b'a' && ch <= b'z') || (ch >= b'0' && ch <= b'9') || ch == b'_';
+        if !ok { return false; }
+    }
+    return true;
+}
+
 fn cross_target(value: Text, mode: BuildMode) -> Result<CrossTarget, NativeError> {
+    const b = core.text.bytes(value);
+    const n = core.mem.len(b);
+    var dash = n;
+    for i in 0..n {
+        if b[i] == b'-' {
+            if dash != n {
+                return Result.Err(NativeError.Cross(CrossProblem.InvalidTarget));
+            }
+            dash = i;
+        }
+    }
+    if dash == 0 || dash >= n || dash + 1 >= n {
+        return Result.Err(NativeError.Cross(CrossProblem.InvalidTarget));
+    }
+    const arch = native_part(value, 0, dash);
+    const os = native_part(value, dash + 1, n);
+    if !cross_valid_ident(arch) || !cross_valid_ident(os) {
+        return Result.Err(NativeError.Cross(CrossProblem.InvalidTarget));
+    }
     const emit_only = mode == BuildMode.EmitC;
     return Result.Ok(if equals(value, "x86_64-linux") {
         CrossTarget.LinuxX64
@@ -99,6 +132,12 @@ fn cross_target(value: Text, mode: BuildMode) -> Result<CrossTarget, NativeError
         CrossTarget.WindowsArm64
     } else if equals(value, "arm64ec-windows") && emit_only {
         CrossTarget.WindowsArm64Ec
+    } else if emit_only && equals(os, "linux") {
+        CrossTarget.OtherLinux
+    } else if emit_only && equals(os, "windows") {
+        CrossTarget.OtherWindows
+    } else if emit_only && equals(os, "macos") {
+        CrossTarget.OtherMacos
     } else {
         return Result.Err(NativeError.Cross(CrossProblem.UnsupportedTarget));
     });
@@ -143,6 +182,9 @@ impl CrossTarget {
             CrossTarget.WindowsX64 => checker.Target { platform: checker.Platform.Windows, architecture: checker.Architecture.X64, bits: 64, atomic32: true, single_threaded: false },
             CrossTarget.WindowsArm64 => checker.Target { platform: checker.Platform.Windows, architecture: checker.Architecture.Arm64, bits: 64, atomic32: true, single_threaded: false },
             CrossTarget.WindowsArm64Ec => checker.Target { platform: checker.Platform.Windows, architecture: checker.Architecture.Arm64Ec, bits: 64, atomic32: true, single_threaded: false },
+            CrossTarget.OtherLinux => checker.Target { platform: checker.Platform.Linux, architecture: checker.Architecture.OtherNative, bits: 64, atomic32: true, single_threaded: false },
+            CrossTarget.OtherWindows => checker.Target { platform: checker.Platform.Windows, architecture: checker.Architecture.OtherNative, bits: 64, atomic32: true, single_threaded: false },
+            CrossTarget.OtherMacos => checker.Target { platform: checker.Platform.Macos, architecture: checker.Architecture.OtherNative, bits: 64, atomic32: true, single_threaded: false },
         };
     }
 
@@ -154,6 +196,9 @@ impl CrossTarget {
             CrossTarget.WindowsX64 => "x86_64-windows",
             CrossTarget.WindowsArm64 => "aarch64-windows",
             CrossTarget.WindowsArm64Ec => "arm64ec-windows",
+            CrossTarget.OtherLinux => "other-linux",
+            CrossTarget.OtherWindows => "other-windows",
+            CrossTarget.OtherMacos => "other-macos",
             CrossTarget.Host => "",
         };
     }
@@ -166,6 +211,9 @@ impl CrossTarget {
             CrossTarget.WindowsX64 => Result.Err(NativeError.Cross(CrossProblem.UnsupportedTarget)),
             CrossTarget.WindowsArm64 => Result.Err(NativeError.Cross(CrossProblem.UnsupportedTarget)),
             CrossTarget.WindowsArm64Ec => Result.Err(NativeError.Cross(CrossProblem.UnsupportedTarget)),
+            CrossTarget.OtherLinux => Result.Err(NativeError.Cross(CrossProblem.UnsupportedTarget)),
+            CrossTarget.OtherWindows => Result.Err(NativeError.Cross(CrossProblem.UnsupportedTarget)),
+            CrossTarget.OtherMacos => Result.Err(NativeError.Cross(CrossProblem.UnsupportedTarget)),
             CrossTarget.Host => Result.Err(NativeError.Cross(CrossProblem.UnsupportedTarget)),
         };
     }
@@ -178,12 +226,15 @@ impl CrossTarget {
             CrossTarget.WindowsX64 => resolver.NativePlatform.WindowsX64,
             CrossTarget.WindowsArm64 => resolver.NativePlatform.WindowsArm64,
             CrossTarget.WindowsArm64Ec => resolver.host_native_platform(),
+            CrossTarget.OtherLinux => resolver.host_native_platform(),
+            CrossTarget.OtherWindows => resolver.host_native_platform(),
+            CrossTarget.OtherMacos => resolver.host_native_platform(),
             CrossTarget.Host => resolver.host_native_platform(),
         };
     }
 
     fn windows(self: Self) -> bool {
-        return self == CrossTarget.WindowsX64 || self == CrossTarget.WindowsArm64 || self == CrossTarget.WindowsArm64Ec;
+        return self == CrossTarget.WindowsX64 || self == CrossTarget.WindowsArm64 || self == CrossTarget.WindowsArm64Ec || self == CrossTarget.OtherWindows;
     }
 }
 

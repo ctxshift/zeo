@@ -328,6 +328,36 @@ fn is_nominal_shadow(s: Text, tree: &parser.Tree, base: usize, state: &mut State
     return false;
 }
 
+fn is_nominal_shadow_field(s: Text, tree: &parser.Tree, base: usize, field_name: Text, state: &mut State) -> bool {
+    const local = local_type(s, tree, base, &*state);
+    if local != END {
+        return match state.shape(base_type(&*state, local)) {
+            Shape.Nominal(decl, _) => {
+                const fields = child_kind(s, tree, decl, parser.Kind.Fields);
+                return fields != decl && select_field(s, tree, fields, field_name) != fields;
+            },
+            _ => false,
+        };
+    } else {}
+    const st = static_declaration(s, tree, base);
+    if st != tree.len() - 1 {
+        const ann = annotation(s, tree, st);
+        if ann != st {
+            const ty = hint_result(resolve_type_shape(s, tree, st, ann, state));
+            if ty != END {
+                return match state.shape(base_type(&*state, ty)) {
+                    Shape.Nominal(decl, _) => {
+                        const fields = child_kind(s, tree, decl, parser.Kind.Fields);
+                        return fields != decl && select_field(s, tree, fields, field_name) != fields;
+                    },
+                    _ => false,
+                };
+            } else {}
+        } else {}
+    } else {}
+    return false;
+}
+
 fn is_mem_family(tree: &parser.Tree, family: Text) -> bool {
     return same(family, "intrinsic.mem")
         || (tree.file_count() != 0 && (same(family, "core.mem") || same(family, "std.mem")));
@@ -382,10 +412,17 @@ fn layout_call(
         Option.Some(value) => value,
         Option.None => return Result.Ok(END),
     };
-    if !same(family, "intrinsic") && !same(family, "intrinsic.mem") && is_nominal_shadow(s, tree, base, state) {
-        return Result.Ok(END);
-    } else {}
     const receiver = first_child(s, tree, head);
+    if !same(family, "intrinsic") && !same(family, "intrinsic.mem") {
+        const shadowed = if receiver == base {
+            is_nominal_shadow(s, tree, base, state)
+        } else {
+            is_nominal_shadow_field(s, tree, base, node_text(s, tree, receiver - 1), state)
+        };
+        if shadowed {
+            return Result.Ok(END);
+        } else {}
+    } else {}
     if receiver == base {
         if !is_mem_family(tree, family) { return Result.Ok(END); } else {}
     } else if !(same(family, "intrinsic") || (tree.file_count() != 0 && intrinsic_family(family)))

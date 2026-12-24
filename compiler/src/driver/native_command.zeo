@@ -19,6 +19,22 @@ struct NativeTimings {
     has_compile: bool,
     link_ns: u64,
     has_link: bool,
+    observation_load_ns: u64,
+    has_observation_load: bool,
+    object_integrity_ns: u64,
+    has_object_integrity: bool,
+    native_dependency_validation_ns: u64,
+    has_native_dependency_validation: bool,
+    final_image_publish_ns: u64,
+    has_final_image_publish: bool,
+    generated_c_probe_ns: u64,
+    has_generated_c_probe: bool,
+    link_input_digest_ns: u64,
+    has_link_input_digest: bool,
+    native_compile_ns: u64,
+    has_native_compile: bool,
+    wasm_backend_ns: u64,
+    has_wasm_backend: bool,
     source_files: usize,
     source_manifest_hits: usize,
     source_manifest_misses: usize,
@@ -29,6 +45,25 @@ struct NativeTimings {
     c_units_reused: usize,
     c_units_emitted: usize,
     generated_c_probes: usize,
+    generated_c_files: usize,
+    generated_c_bytes: u64,
+    observation_loads: usize,
+    observation_files: usize,
+    observation_bytes: u64,
+    object_observation_loads: usize,
+    integrity_checks: usize,
+    integrity_content_files: usize,
+    integrity_content_bytes: u64,
+    integrity_sidecar_files: usize,
+    integrity_sidecar_bytes: u64,
+    reused_object_digests: usize,
+    link_input_files: usize,
+    link_input_bytes: u64,
+    final_image_publications: usize,
+    final_image_files: usize,
+    final_image_bytes: u64,
+    static_dependency_captures: usize,
+    static_dependency_validations: usize,
     objects_compiled: usize,
     objects_reused: usize,
     link_reused: bool,
@@ -44,6 +79,22 @@ fn new_native_timings() -> NativeTimings {
         has_compile: false,
         link_ns: 0,
         has_link: false,
+        observation_load_ns: 0,
+        has_observation_load: false,
+        object_integrity_ns: 0,
+        has_object_integrity: false,
+        native_dependency_validation_ns: 0,
+        has_native_dependency_validation: false,
+        final_image_publish_ns: 0,
+        has_final_image_publish: false,
+        generated_c_probe_ns: 0,
+        has_generated_c_probe: false,
+        link_input_digest_ns: 0,
+        has_link_input_digest: false,
+        native_compile_ns: 0,
+        has_native_compile: false,
+        wasm_backend_ns: 0,
+        has_wasm_backend: false,
         source_files: 0,
         source_manifest_hits: 0,
         source_manifest_misses: 0,
@@ -54,6 +105,25 @@ fn new_native_timings() -> NativeTimings {
         c_units_reused: 0,
         c_units_emitted: 0,
         generated_c_probes: 0,
+        generated_c_files: 0,
+        generated_c_bytes: 0,
+        observation_loads: 0,
+        observation_files: 0,
+        observation_bytes: 0,
+        object_observation_loads: 0,
+        integrity_checks: 0,
+        integrity_content_files: 0,
+        integrity_content_bytes: 0,
+        integrity_sidecar_files: 0,
+        integrity_sidecar_bytes: 0,
+        reused_object_digests: 0,
+        link_input_files: 0,
+        link_input_bytes: 0,
+        final_image_publications: 0,
+        final_image_files: 0,
+        final_image_bytes: 0,
+        static_dependency_captures: 0,
+        static_dependency_validations: 0,
         objects_compiled: 0,
         objects_reused: 0,
         link_reused: false,
@@ -105,6 +175,54 @@ fn native_emit_timings(heap: &HeapAllocator, t: &NativeTimings, success: bool) -
         if !first_phase { _ = strings.append(&mut out, ","); } else {}
         _ = strings.append(&mut out, "\"link\":");
         _ = native_append_seconds(&mut out, (*t).link_ns);
+        first_phase = false;
+    } else {}
+    if (*t).has_observation_load {
+        if !first_phase { _ = strings.append(&mut out, ","); } else {}
+        _ = strings.append(&mut out, "\"observation_load\":");
+        _ = native_append_seconds(&mut out, (*t).observation_load_ns);
+        first_phase = false;
+    } else {}
+    if (*t).has_object_integrity {
+        if !first_phase { _ = strings.append(&mut out, ","); } else {}
+        _ = strings.append(&mut out, "\"object_integrity\":");
+        _ = native_append_seconds(&mut out, (*t).object_integrity_ns);
+        first_phase = false;
+    } else {}
+    if (*t).has_native_dependency_validation {
+        if !first_phase { _ = strings.append(&mut out, ","); } else {}
+        _ = strings.append(&mut out, "\"native_dependency_validation\":");
+        _ = native_append_seconds(&mut out, (*t).native_dependency_validation_ns);
+        first_phase = false;
+    } else {}
+    if (*t).has_final_image_publish {
+        if !first_phase { _ = strings.append(&mut out, ","); } else {}
+        _ = strings.append(&mut out, "\"final_image_publish\":");
+        _ = native_append_seconds(&mut out, (*t).final_image_publish_ns);
+        first_phase = false;
+    } else {}
+    if (*t).has_generated_c_probe {
+        if !first_phase { _ = strings.append(&mut out, ","); } else {}
+        _ = strings.append(&mut out, "\"generated_c_probe\":");
+        _ = native_append_seconds(&mut out, (*t).generated_c_probe_ns);
+        first_phase = false;
+    } else {}
+    if (*t).has_link_input_digest {
+        if !first_phase { _ = strings.append(&mut out, ","); } else {}
+        _ = strings.append(&mut out, "\"link_input_digest\":");
+        _ = native_append_seconds(&mut out, (*t).link_input_digest_ns);
+        first_phase = false;
+    } else {}
+    if (*t).has_native_compile {
+        if !first_phase { _ = strings.append(&mut out, ","); } else {}
+        _ = strings.append(&mut out, "\"native_compile\":");
+        _ = native_append_seconds(&mut out, (*t).native_compile_ns);
+        first_phase = false;
+    } else {}
+    if (*t).has_wasm_backend {
+        if !first_phase { _ = strings.append(&mut out, ","); } else {}
+        _ = strings.append(&mut out, "\"wasm_backend\":");
+        _ = native_append_seconds(&mut out, (*t).wasm_backend_ns);
     } else {}
     _ = strings.append(&mut out, "},\"counts\":{\"source_files\":");
     _ = strings.append_usize(&mut out, (*t).source_files);
@@ -144,17 +262,100 @@ fn native_emit_timings(heap: &HeapAllocator, t: &NativeTimings, success: bool) -
         _ = strings.append(&mut out, ",\"generated_c_probes\":");
         _ = strings.append_usize(&mut out, (*t).generated_c_probes);
     }
+    if (*t).generated_c_files > 0 {
+        _ = strings.append(&mut out, ",\"generated_c_files\":");
+        _ = strings.append_usize(&mut out, (*t).generated_c_files);
+    }
+    if (*t).generated_c_bytes > 0 {
+        _ = strings.append(&mut out, ",\"generated_c_bytes\":");
+        _ = strings.append_u64(&mut out, (*t).generated_c_bytes);
+    }
+    if (*t).observation_loads > 0 {
+        _ = strings.append(&mut out, ",\"observation_loads\":");
+        _ = strings.append_usize(&mut out, (*t).observation_loads);
+    }
+    if (*t).observation_files > 0 {
+        _ = strings.append(&mut out, ",\"observation_files\":");
+        _ = strings.append_usize(&mut out, (*t).observation_files);
+    }
+    if (*t).observation_bytes > 0 {
+        _ = strings.append(&mut out, ",\"observation_bytes\":");
+        _ = strings.append_u64(&mut out, (*t).observation_bytes);
+    }
+    if (*t).object_observation_loads > 0 {
+        _ = strings.append(&mut out, ",\"object_observation_loads\":");
+        _ = strings.append_usize(&mut out, (*t).object_observation_loads);
+    }
+    if (*t).integrity_checks > 0 {
+        _ = strings.append(&mut out, ",\"integrity_checks\":");
+        _ = strings.append_usize(&mut out, (*t).integrity_checks);
+    }
+    if (*t).integrity_content_files > 0 {
+        _ = strings.append(&mut out, ",\"integrity_content_files\":");
+        _ = strings.append_usize(&mut out, (*t).integrity_content_files);
+    }
+    if (*t).integrity_content_bytes > 0 {
+        _ = strings.append(&mut out, ",\"integrity_content_bytes\":");
+        _ = strings.append_u64(&mut out, (*t).integrity_content_bytes);
+    }
+    if (*t).integrity_sidecar_files > 0 {
+        _ = strings.append(&mut out, ",\"integrity_sidecar_files\":");
+        _ = strings.append_usize(&mut out, (*t).integrity_sidecar_files);
+    }
+    if (*t).integrity_sidecar_bytes > 0 {
+        _ = strings.append(&mut out, ",\"integrity_sidecar_bytes\":");
+        _ = strings.append_u64(&mut out, (*t).integrity_sidecar_bytes);
+    }
+    if (*t).reused_object_digests > 0 {
+        _ = strings.append(&mut out, ",\"reused_object_digests\":");
+        _ = strings.append_usize(&mut out, (*t).reused_object_digests);
+    }
+    if (*t).link_input_files > 0 {
+        _ = strings.append(&mut out, ",\"link_input_files\":");
+        _ = strings.append_usize(&mut out, (*t).link_input_files);
+    }
+    if (*t).link_input_bytes > 0 {
+        _ = strings.append(&mut out, ",\"link_input_bytes\":");
+        _ = strings.append_u64(&mut out, (*t).link_input_bytes);
+    }
+    if (*t).final_image_publications > 0 {
+        _ = strings.append(&mut out, ",\"final_image_publications\":");
+        _ = strings.append_usize(&mut out, (*t).final_image_publications);
+    }
+    if (*t).final_image_files > 0 {
+        _ = strings.append(&mut out, ",\"final_image_files\":");
+        _ = strings.append_usize(&mut out, (*t).final_image_files);
+    }
+    if (*t).final_image_bytes > 0 {
+        _ = strings.append(&mut out, ",\"final_image_bytes\":");
+        _ = strings.append_u64(&mut out, (*t).final_image_bytes);
+    }
+    if (*t).static_dependency_captures > 0 {
+        _ = strings.append(&mut out, ",\"static_dependency_captures\":");
+        _ = strings.append_usize(&mut out, (*t).static_dependency_captures);
+    }
+    if (*t).static_dependency_validations > 0 {
+        _ = strings.append(&mut out, ",\"static_dependency_validations\":");
+        _ = strings.append_usize(&mut out, (*t).static_dependency_validations);
+    }
     if (*t).has_link_counts {
-        _ = strings.append(&mut out, ",\"objects_compiled\":");
-        _ = strings.append_usize(&mut out, (*t).objects_compiled);
-        _ = strings.append(&mut out, ",\"objects_reused\":");
-        _ = strings.append_usize(&mut out, (*t).objects_reused);
-        _ = strings.append(&mut out, ",\"compiled_objects\":");
-        _ = strings.append_usize(&mut out, (*t).objects_compiled);
-        _ = strings.append(&mut out, ",\"reused_objects\":");
-        _ = strings.append_usize(&mut out, (*t).objects_reused);
-        _ = strings.append(&mut out, ",\"link_reused\":");
-        _ = strings.append_usize(&mut out, if (*t).link_reused { 1 } else { 0 });
+        if (*t).objects_compiled > 0 {
+            _ = strings.append(&mut out, ",\"objects_compiled\":");
+            _ = strings.append_usize(&mut out, (*t).objects_compiled);
+            _ = strings.append(&mut out, ",\"compiled_objects\":");
+            _ = strings.append_usize(&mut out, (*t).objects_compiled);
+        }
+        if (*t).objects_reused > 0 {
+            _ = strings.append(&mut out, ",\"objects_reused\":");
+            _ = strings.append_usize(&mut out, (*t).objects_reused);
+            _ = strings.append(&mut out, ",\"reused_objects\":");
+            _ = strings.append_usize(&mut out, (*t).objects_reused);
+        }
+        if (*t).link_reused {
+            _ = strings.append(&mut out, ",\"reused_links\":1");
+        } else {
+            _ = strings.append(&mut out, ",\"links\":1");
+        }
     } else {}
     _ = strings.append(&mut out, "}}");
     match strings.view(&out) {
@@ -673,7 +874,7 @@ fn native_build(heap: &HeapAllocator, parsed: BuildRequest, format: diagnostic.F
         match program.wasi_target() {
             Option.Some(target) if request.mode != BuildMode.EmitC => {
                 try wasi_output_selection(request);
-                return wasi_build(heap, request, format, &program, target, request.arguments);
+                return wasi_build(heap, request, format, &program, target, request.arguments, timings);
             },
             _ => {},
         }
@@ -905,8 +1106,8 @@ fn native_output(
     var units = try new_native_unit_list(heap);
     defer release_native_unit_list(move units);
     const use_manifest_cache = request.cache && !equals(cache, "") && !request.list_tests &&
-        request.cross == CrossTarget.Host && !request.selection.is_wasm() &&
-        request.mode != BuildMode.Test && !request.has_comptime_inputs && prefix.driver() == NativeDriver.Host;
+        (request.cross == CrossTarget.Host || request.mode == BuildMode.EmitC) && !request.selection.is_wasm() &&
+        request.mode != BuildMode.Test && !request.has_comptime_inputs && (prefix.driver() == NativeDriver.Host || request.mode == BuildMode.EmitC);
     var canon_input_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move canon_input_buf);
     var manifest_key_buf = try strings.heap(heap, 0).map_err(native_alloc);
@@ -920,6 +1121,12 @@ fn native_output(
     var codegen_key = "";
     var exe_digest = "";
     if use_manifest_cache {
+        match program {
+            Option.Some(pkg) => {
+                try manifest_sync_host_steps(heap, cache, native_basename(stage), pkg, format, request.explain);
+            },
+            Option.None => {},
+        }
         var exe_buf = try native_buffer(heap);
         defer core.mem.release(move exe_buf);
         var io_buf = try native_buffer(heap);
@@ -935,6 +1142,7 @@ fn native_output(
         } else {
             match program {
                 Option.None if request.mode == BuildMode.EmitC => "single",
+                Option.None if equals(request.test_name, "") => "single",
                 Option.Some(_) if request.mode == BuildMode.EmitC && (request.kind == NativeKind.Static || request.kind == NativeKind.Shared) => "single",
                 Option.Some(_) if equals(request.test_name, "") => "public",
                 _ => "units",
@@ -942,7 +1150,7 @@ fn native_output(
         };
         try manifest_codegen_key(heap, manifest_key, layout_tag, request.profile == BuildProfile.Debug, &mut codegen_key_buf);
         codegen_key = try strings.view(&codegen_key_buf).map_err(native_text);
-        try manifest_check_cached(heap, cache, manifest_key, codegen_key, exe_digest, stage, &mut units, &mut mstatus);
+        try manifest_check_cached(heap, cache, manifest_key, codegen_key, exe_digest, stage, &mut units, &mut mstatus, timings);
     }
     const check_reused = use_manifest_cache && mstatus.lookup == ManifestLookup.Hit;
     if check_reused {
@@ -961,6 +1169,11 @@ fn native_output(
                 if request.explain {
                     native_explain_println(format, "load: reused checked source manifest;");
                 }
+            } else if mstatus.lookup == ManifestLookup.CheckedCorrupt {
+                (*timings).source_manifest_hits = 1;
+                (*timings).parsed_ast_hits = (*timings).source_files;
+                (*timings).parsed_source_files = 0;
+                (*timings).checker_invocations = 1;
             } else {
                 (*timings).source_manifest_misses = 1;
                 (*timings).parser_invocations = 1;
@@ -1239,6 +1452,7 @@ fn native_emit(
     } else {
         match program {
             Option.None if request.mode == BuildMode.EmitC => checker.CLayout.SingleFile,
+            Option.None if (request.mode == BuildMode.Build || request.mode == BuildMode.Run) && request.cross == CrossTarget.Host && !request.selection.is_wasm() && equals(request.test_name, "") => checker.CLayout.SingleFile,
             Option.Some(_) if request.mode == BuildMode.EmitC && (request.kind == NativeKind.Static || request.kind == NativeKind.Shared) => checker.CLayout.SingleFile,
             Option.Some(_) if request.mode == BuildMode.EmitC => checker.CLayout.PublicUnits,
             Option.Some(_) if (request.mode == BuildMode.Build || request.mode == BuildMode.Run) && request.cross == CrossTarget.Host && !request.selection.is_wasm() && equals(request.test_name, "") => checker.CLayout.PublicUnits,
@@ -1510,18 +1724,16 @@ fn publish_standalone_c(heap: &HeapAllocator, root: Text, fast_float: bool, gene
         try file.write_all(&mut target, core.mem.subslice(raw, 0, offset)).map_err(native_file_error);
         const needs_heap_text = native_text_contains(text, "zeo_text_copy_heap(") || native_text_contains(text, "zeo_text_copy_small(");
         const needs_release = native_text_contains(text, "zeo_release(") || native_text_contains(text, "zeo_release_small(");
+        const needs_maps = native_text_contains(text, "zdev_map") || native_text_contains(text, "zeo_map");
+        const needs_vectors = native_text_contains(text, "zdev_vector");
+        const needs_buffer = native_text_contains(text, "zeo_resize(");
         const needs_heap = needs_heap_text || needs_release
             || native_text_contains(text, "zeo_heap_allocate(")
             || native_text_contains(text, "malloc(")
             || native_text_contains(text, "calloc(")
             || native_text_contains(text, "realloc(")
             || native_text_contains(text, "free(")
-            || native_text_contains(text, "zeo_buffer")
-            || native_text_contains(text, "zdev_map")
-            || native_text_contains(text, "zeo_map");
-        const needs_maps = native_text_contains(text, "zdev_map") || native_text_contains(text, "zeo_map");
-        const needs_vectors = native_text_contains(text, "zdev_vector");
-        const needs_buffer = native_text_contains(text, "zeo_resize(");
+            || needs_buffer || needs_vectors || needs_maps;
         const needs_bounds = native_text_contains(text, "#define ZDEV_CHECKS 1") || native_text_contains(text, "zeo_bounds_failure(");
         const needs_utf8 = native_text_contains(text, "zeo_text_valid(");
         try standalone_runtime(heap, root, fast_float, needs_heap_text, needs_release, needs_heap, needs_maps, needs_vectors, needs_buffer, needs_bounds, needs_utf8, &mut target);

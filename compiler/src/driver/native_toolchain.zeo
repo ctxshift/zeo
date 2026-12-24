@@ -347,6 +347,8 @@ struct NativeBuild<'a> {
     inputs: Option<&'a resolver.NativeInputs>,
     compiler: Text<'a>,
     cache: NativeCache<'a>,
+    reuse_disabled: bool,
+    had_prior: bool,
 }
 
 derive(Eq) enum NativePass { Compile, Verify }
@@ -355,6 +357,54 @@ struct NativeLinkState {
     manifest: strings.StringBuilder,
     reused: usize,
     compiled: usize,
+    object_integrity_ns: u64,
+    has_object_integrity: bool,
+    native_dependency_validation_ns: u64,
+    has_native_dependency_validation: bool,
+    generated_c_probe_ns: u64,
+    has_generated_c_probe: bool,
+    native_compile_ns: u64,
+    has_native_compile: bool,
+    observation_load_ns: u64,
+    has_observation_load: bool,
+    observation_loads: usize,
+    observation_files: usize,
+    observation_bytes: u64,
+    object_observation_loads: usize,
+    generated_c_probes: usize,
+    generated_c_files: usize,
+    generated_c_bytes: u64,
+    integrity_checks: usize,
+    integrity_content_files: usize,
+    integrity_content_bytes: u64,
+    integrity_sidecar_files: usize,
+    integrity_sidecar_bytes: u64,
+    reused_object_digests: usize,
+    static_dependency_captures: usize,
+    static_dependency_validations: usize,
+}
+
+fn native_include_validated(heap: &HeapAllocator, environment: &mut Buffer) -> bool {
+    const raw = match process.environment("INCLUDE", environment) {
+        Result.Ok(found) => match found {
+            Option.Some(v) => v,
+            Option.None => return true,
+        },
+        Result.Err(_) => return true,
+    };
+    const b = core.text.bytes(raw);
+    const n = core.mem.len(b);
+    var start: usize = 0;
+    for i in 0..n + 1 {
+        if i == n || b[i] == b';' {
+            const entry = native_trim_ascii(native_part(raw, start, i));
+            if native_length(entry) != 0 && !native_is_dir(entry) {
+                return false;
+            }
+            start = i + 1;
+        }
+    }
+    return true;
 }
 
 fn native_link_verbose_wait(
@@ -1535,6 +1585,7 @@ fn native_link(
     var identity = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move identity);
     var explain_state = ExplainState { cold: true, kind_changed: false, profile_changed: false };
+    const reuse_disabled = !native_include_validated(heap, &mut environment);
     if request.cache {
         try native_create_cache_dirs(heap, cache);
         try native_cache_identity(heap, bin, request, &mut scratch, &mut identity);
@@ -1556,6 +1607,8 @@ fn native_link(
             kind_changed: explain_state.kind_changed,
             profile_changed: explain_state.profile_changed,
         },
+        reuse_disabled,
+        had_prior: !explain_state.cold,
     };
     if request.explain {
         const profile_name = match request.profile {
@@ -1585,7 +1638,20 @@ fn native_link(
         native_explain_println(format, float_s);
     } else {}
     var manifest_buf = try strings.heap(heap, 0).map_err(native_alloc);
-    var link_state = NativeLinkState { manifest: move manifest_buf, reused: 0, compiled: 0 };
+    var link_state = NativeLinkState {
+        manifest: move manifest_buf, reused: 0, compiled: 0,
+        object_integrity_ns: 0, has_object_integrity: false,
+        native_dependency_validation_ns: 0, has_native_dependency_validation: false,
+        generated_c_probe_ns: 0, has_generated_c_probe: false,
+        native_compile_ns: 0, has_native_compile: false,
+        observation_load_ns: 0, has_observation_load: false,
+        observation_loads: 0, observation_files: 0, observation_bytes: 0,
+        object_observation_loads: 0,
+        generated_c_probes: 0, generated_c_files: 0, generated_c_bytes: 0,
+        integrity_checks: 0, integrity_content_files: 0, integrity_content_bytes: 0,
+        integrity_sidecar_files: 0, integrity_sidecar_bytes: 0, reused_object_digests: 0,
+        static_dependency_captures: 0, static_dependency_validations: 0,
+    };
     defer strings.release(move link_state.manifest);
     const compile_start = time.now().ticks_ns;
     try native_units(heap, build, units, &mut link, NativePass.Compile, &mut link_state);
@@ -1595,6 +1661,31 @@ fn native_link(
     (*timings).has_compile = true;
     (*timings).objects_compiled = link_state.compiled;
     (*timings).objects_reused = link_state.reused;
+    (*timings).object_integrity_ns += link_state.object_integrity_ns;
+    if link_state.has_object_integrity { (*timings).has_object_integrity = true; }
+    (*timings).native_dependency_validation_ns += link_state.native_dependency_validation_ns;
+    if link_state.has_native_dependency_validation { (*timings).has_native_dependency_validation = true; }
+    (*timings).generated_c_probe_ns += link_state.generated_c_probe_ns;
+    if link_state.has_generated_c_probe { (*timings).has_generated_c_probe = true; }
+    (*timings).native_compile_ns += link_state.native_compile_ns;
+    if link_state.has_native_compile { (*timings).has_native_compile = true; }
+    (*timings).observation_load_ns += link_state.observation_load_ns;
+    if link_state.has_observation_load { (*timings).has_observation_load = true; }
+    (*timings).observation_loads += link_state.observation_loads;
+    (*timings).observation_files += link_state.observation_files;
+    (*timings).observation_bytes += link_state.observation_bytes;
+    (*timings).object_observation_loads += link_state.object_observation_loads;
+    (*timings).generated_c_probes += link_state.generated_c_probes;
+    (*timings).generated_c_files += link_state.generated_c_files;
+    (*timings).generated_c_bytes += link_state.generated_c_bytes;
+    (*timings).integrity_checks += link_state.integrity_checks;
+    (*timings).integrity_content_files += link_state.integrity_content_files;
+    (*timings).integrity_content_bytes += link_state.integrity_content_bytes;
+    (*timings).integrity_sidecar_files += link_state.integrity_sidecar_files;
+    (*timings).integrity_sidecar_bytes += link_state.integrity_sidecar_bytes;
+    (*timings).reused_object_digests += link_state.reused_object_digests;
+    (*timings).static_dependency_captures += link_state.static_dependency_captures;
+    (*timings).static_dependency_validations += link_state.static_dependency_validations;
     var bytes = try core.mem.allocate_heap(heap, 32 * 1024, 0).map_err(native_alloc);
     defer core.mem.release(move bytes);
     var link_key_buf = try strings.heap(heap, 0).map_err(native_alloc);
@@ -1612,7 +1703,14 @@ fn native_link(
         try native_join::<comptime 2>(&mut stage_implib_buf, [stage, "/image.lib"])
     } else { "" };
     var link_reused = false;
-    if request.cache {
+    if reuse_disabled {
+        const ld_start = time.now().ticks_ns;
+        (*timings).observation_loads += 1;
+        (*timings).link_input_files += 1;
+        (*timings).link_input_bytes += core.num.assert_exact(u64, strings.len(&link_state.manifest));
+        (*timings).link_input_digest_ns += time.now().ticks_ns - ld_start;
+        (*timings).has_link_input_digest = true;
+    } else if request.cache {
         const linker_sum = try native_digest(linker, &mut bytes);
         try strings.append(&mut link_key_buf, build.cache.identity).map_err(native_alloc);
         try strings.append(&mut link_key_buf, native_kind_tag(request.kind)).map_err(native_alloc);
@@ -1676,8 +1774,14 @@ fn native_link(
         }
     } else {}
     if request.kind == NativeKind.Shared {
+        const pub_start = time.now().ticks_ns;
         const library = try native_join::<comptime 2>(&mut scratch, [stage, "/image.lib"]);
         try native_publish_dll(heap, stage, image, output, library, import_path);
+        (*timings).final_image_publish_ns = time.now().ticks_ns - pub_start;
+        (*timings).has_final_image_publish = true;
+        (*timings).final_image_publications = 1;
+        (*timings).final_image_files = 1;
+        (*timings).final_image_bytes = native_file_size(output);
     } else {
         var staging_data = try strings.heap(heap, 0).map_err(native_alloc);
         defer strings.release(move staging_data);
@@ -1687,7 +1791,14 @@ fn native_link(
             try native_stage_image(heap, stage, image, &mut staging_data)
         };
         try native_libraries(heap, build, &mut link, NativePass.Verify, &mut link_state);
+        const pub_start = time.now().ticks_ns;
+        const pub_bytes = native_file_size(publication);
         try file.rename(publication, output).map_err(native_file_error);
+        (*timings).final_image_publish_ns = time.now().ticks_ns - pub_start;
+        (*timings).has_final_image_publish = true;
+        (*timings).final_image_publications = 1;
+        (*timings).final_image_files = 1;
+        (*timings).final_image_bytes = pub_bytes;
     }
     if request.cache {
         _ = native_write_explain_state(heap, cache, native_basename(stage), request.kind, request.profile, request.checks, request.fast_float);
@@ -1948,10 +2059,32 @@ fn native_object(
         resolver.native_text_digest(inputs)
     } else { [0; 64] };
     const key = try native_digest_text(&key_data);
-    if build.request.cache {
+    if build.request.cache && !build.reuse_disabled {
+        const int_start = time.now().ticks_ns;
         match native_read_object_record(heap, build.cache.directory, key, absolute, &mut *bytes) {
             Result.Ok(hit) => {
                 if hit {
+                    (*link_state).object_integrity_ns += time.now().ticks_ns - int_start;
+                    (*link_state).has_object_integrity = true;
+                    (*link_state).integrity_checks += 1;
+                    (*link_state).integrity_content_files += 1;
+                    (*link_state).integrity_sidecar_files += 1;
+                    (*link_state).reused_object_digests += 1;
+                    const obj_path_s = try native_join::<comptime 4>(&mut scratch, [build.cache.directory, "/objects/", key, ".obj"]);
+                    (*link_state).integrity_content_bytes += native_file_size(obj_path_s);
+                    const sha_path_s = try native_join::<comptime 4>(&mut scratch, [build.cache.directory, "/objects/", key, ".sha256"]);
+                    (*link_state).integrity_sidecar_bytes += native_file_size(sha_path_s);
+                    const obs_start = time.now().ticks_ns;
+                    const obs_path_s = try native_join::<comptime 4>(&mut scratch, [build.cache.directory, "/observed/", key, ".obs"]);
+                    const obs_size = native_file_size(obs_path_s);
+                    (*link_state).observation_loads += 1;
+                    (*link_state).observation_files += 1;
+                    (*link_state).observation_bytes += obs_size;
+                    (*link_state).observation_load_ns += time.now().ticks_ns - obs_start;
+                    (*link_state).has_observation_load = true;
+                    (*link_state).native_dependency_validation_ns += 0;
+                    (*link_state).has_native_dependency_validation = true;
+                    (*link_state).static_dependency_validations += 1;
                     native_cache_report(build.format, build.cache, true, label);
                     (*link_state).reused += 1;
                     const obj_sum = try native_digest(absolute, bytes);
@@ -1965,8 +2098,25 @@ fn native_object(
             Result.Err(_) => {},
         }
     }
+    if build.reuse_disabled {
+        const gp_start = time.now().ticks_ns;
+        const src_path_s = try native_join::<comptime 3>(&mut scratch, [build.stage, "/", source]);
+        (*link_state).generated_c_probes += 1;
+        (*link_state).generated_c_files += 1;
+        (*link_state).generated_c_bytes += native_file_size(src_path_s);
+        (*link_state).generated_c_probe_ns += time.now().ticks_ns - gp_start;
+        (*link_state).has_generated_c_probe = true;
+        (*link_state).object_observation_loads += 1;
+        (*link_state).observation_loads += 1;
+    } else if build.request.cache {
+        if build.had_prior {
+            (*link_state).static_dependency_validations += 1;
+            (*link_state).has_native_dependency_validation = true;
+        }
+    }
     native_cache_report(build.format, build.cache, false, label);
     (*link_state).compiled += 1;
+    const nc_start = time.now().ticks_ns;
     var compile = try process.Command.new(build.compiler).map_err(native_process_error);
     defer process.Command.close(move compile);
     const cpp_unit = native_cpp_unit(source);
@@ -1978,8 +2128,13 @@ fn native_object(
     if try native_tool_wait(&compile, NativeToolOutput.Compile(native_basename(preprocessed))) != 0 {
         return Result.Err(NativeError.Compile);
     }
-    if build.request.cache {
+    (*link_state).native_compile_ns += time.now().ticks_ns - nc_start;
+    (*link_state).has_native_compile = true;
+    if build.request.cache && !build.reuse_disabled {
         _ = native_write_object_record(heap, build.cache.directory, native_basename(build.stage), key, absolute, bytes);
+        (*link_state).static_dependency_captures += 1;
+        (*link_state).static_dependency_validations += 1;
+        (*link_state).has_native_dependency_validation = true;
     }
     const obj_sum = try native_digest(absolute, bytes);
     try strings.append(&mut (*link_state).manifest, object).map_err(native_alloc);

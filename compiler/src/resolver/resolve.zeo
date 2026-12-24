@@ -119,6 +119,38 @@ impl Program {
         return get(&(*self).pool, *vectors.get::<TextId>(&(*self).graph.build_step_inputs, index));
     }
 
+    pub fn build_step_env_count(self: &Self) -> usize {
+        return vectors.len::<BuildStepEnv>(&(*self).graph.build_step_envs);
+    }
+
+    pub fn build_step_env_name<'a>(self: &'a Self, index: usize) -> Text<'a> {
+        return get(&(*self).pool, (*vectors.get::<BuildStepEnv>(&(*self).graph.build_step_envs, index)).name);
+    }
+
+    pub fn build_step_env_value<'a>(self: &'a Self, index: usize) -> Text<'a> {
+        return get(&(*self).pool, (*vectors.get::<BuildStepEnv>(&(*self).graph.build_step_envs, index)).value);
+    }
+
+    pub fn build_step_meta_count(self: &Self) -> usize {
+        return vectors.len::<BuildStepMeta>(&(*self).graph.build_step_metas);
+    }
+
+    pub fn build_step_meta_name<'a>(self: &'a Self, index: usize) -> Text<'a> {
+        return get(&(*self).pool, (*vectors.get::<BuildStepMeta>(&(*self).graph.build_step_metas, index)).name);
+    }
+
+    pub fn build_step_meta_module<'a>(self: &'a Self, index: usize) -> Text<'a> {
+        return get(&(*self).pool, (*vectors.get::<BuildStepMeta>(&(*self).graph.build_step_metas, index)).module);
+    }
+
+    pub fn build_step_meta_content<'a>(self: &'a Self, index: usize) -> Text<'a> {
+        return get(&(*self).pool, (*vectors.get::<BuildStepMeta>(&(*self).graph.build_step_metas, index)).content);
+    }
+
+    pub fn build_step_meta_digest<'a>(self: &'a Self, index: usize) -> Text<'a> {
+        return get(&(*self).pool, (*vectors.get::<BuildStepMeta>(&(*self).graph.build_step_metas, index)).digest);
+    }
+
     pub fn line_mapping_path(self: &Self, file_index: usize, out: &mut strings.StringBuilder) -> Result<bool, Error> {
         const file = *vectors.get::<Source>(&(*self).modules.files, file_index);
         const physical = match file.physical_path {
