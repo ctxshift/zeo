@@ -108,6 +108,9 @@ fn checked_supported_type(state: &State, ty: usize) -> bool {
         Shape.RawPointer => true,
         Shape.RawPtr(_) => true,
         Shape.Function(_, _) => true,
+        Shape.Closure(_, captures, params, result) => checked_supported_type(state, captures) && checked_supported_type(state, params) && checked_supported_type(state, result),
+        Shape.Pair(first, rest) => checked_supported_type(state, first) && checked_supported_type(state, rest),
+        Shape.End => true,
         Shape.Nominal(_, _) => true,
         Shape.Tuple(_) => true,
         _ => false,
@@ -762,6 +765,7 @@ fn lower_expression(
         parser.Kind.Match => return lower_match(s, tree, node, cx, fact.ty, false, state),
         parser.Kind.Block => return lower_block(s, tree, node, cx, fact.ty, state),
         parser.Kind.Unsafe => CheckedOperation.Unsafe(try lower_block(s, tree, first, cx, fact.ty, state)),
+        parser.Kind.Closure => return lower_closure(s, tree, node, fact.ty, cx, state),
         parser.Kind.Call => { return lower_call(s, tree, node, fact.ty, cx, state); },
         parser.Kind.Unary => {
             const prefix = tree.node(node).span.start;
@@ -1161,6 +1165,31 @@ fn lower_quoted_literal(
         literal = checked_append(state, literal, item);
     }
     return Result.Ok(CheckedOperation.Bytes(literal));
+}
+
+fn lower_closure(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    ty: usize,
+    cx: Lowering,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const fn_node = node - 1;
+    var captures = match state.shape(ty) {
+        Shape.Closure(_, list, _, _) => list,
+        _ => return Result.Err(at_node(s, tree, node, ProblemKind.LoweringInvariant)),
+    };
+    var sequence = checked_empty();
+    var child = first_child(s, tree, node);
+    while child != node && child != fn_node {
+        const pair = flow_parameter(captures, &*state);
+        const value = try lower_argument(s, tree, child, cx, pair.0, state);
+        captures = pair.1;
+        sequence = checked_append(state, sequence, value);
+        child = next_child(s, tree, node, child);
+    }
+    return checked_add(state, CheckedOperation.Closure(sequence), ty, tree.node(node).span, Option.None());
 }
 
 fn lower_tuple(

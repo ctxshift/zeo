@@ -404,6 +404,7 @@ fn flow_property(
         },
         Shape.Optional(element) => flow_property(s, tree, element, property, depth + 1, state),
         Shape.Tuple(items) => flow_property(s, tree, items, property, depth + 1, state),
+        Shape.Closure(_, captures, _, _) => flow_property(s, tree, captures, property, depth + 1, state),
         Shape.Result(first, rest) => if property == FlowProperty.Pending {
             Result.Ok(true)
         } else {
@@ -689,6 +690,7 @@ fn flow_partial_item(
         parser.Kind.Group => flow_prefix_item(s, tree, first_child(s, tree, node), cx, version, flow, state),
         parser.Kind.Array => flow_prefix_operands(s, tree, node, FlowUse.Value, cx, version, flow, state),
         parser.Kind.Tuple => flow_prefix_operands(s, tree, node, FlowUse.Value, cx, version, flow, state),
+        parser.Kind.Closure => flow_prefix_operands(s, tree, node, FlowUse.Value, cx, version, flow, state),
         parser.Kind.Repeat => flow_prefix_operands(s, tree, node, FlowUse.Value, cx, version, flow, state),
         parser.Kind.Binary => flow_prefix_operands(s, tree, node, FlowUse.Read, cx, version, flow, state),
         parser.Kind.Local => {
@@ -2589,6 +2591,7 @@ fn flow_retains_exclusivity(
         },
         Shape.Optional(element) => flow_retains_exclusivity(s, tree, element, depth + 1, state),
         Shape.Tuple(items) => flow_retains_exclusivity(s, tree, items, depth + 1, state),
+        Shape.Closure(_, captures, _, _) => flow_retains_exclusivity(s, tree, captures, depth + 1, state),
         Shape.Pair(first, rest) => flow_retains_pair_exclusivity(s, tree, first, rest, depth, state),
         Shape.Result(first, rest) => flow_retains_pair_exclusivity(s, tree, first, rest, depth, state),
         Shape.Nominal(owner, arguments) => {
@@ -2865,6 +2868,7 @@ fn flow_expression(
         ),
         parser.Kind.Initializer => flow_expression(s, tree, node - 1, use_as, cx, version, flow, state),
         parser.Kind.Tuple => flow_sequence(s, tree, node, first, FlowUse.Value, cx, version, flow, state),
+        parser.Kind.Closure => flow_closure(s, tree, node, cx, version, flow, state),
         parser.Kind.Array => flow_sequence(s, tree, node, first, FlowUse.Value, cx, version, flow, state),
         parser.Kind.Repeat => flow_repeat(s, tree, node, first, cx, version, flow, state),
         parser.Kind.Binary => flow_binary(s, tree, node, cx, version, flow, state),
@@ -2874,6 +2878,55 @@ fn flow_expression(
         },
         _ => Result.Err(flow_token(s, tree, node, ProblemKind.Unsupported)),
     };
+}
+
+fn flow_closure(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    cx: FlowContext,
+    version: usize,
+    flow: &mut Flow,
+    state: &mut State,
+) -> Result<FlowValue, Problem> {
+    const temporary = vectors.len::<Row>(&(*flow).temporary);
+    defer restore::<Row>(&mut (*flow).temporary, temporary);
+    const pending_mark = vectors.len::<Row>(&(*flow).pending_temps);
+    defer restore::<Row>(&mut (*flow).pending_temps, pending_mark);
+    const fn_node = node - 1;
+    var child = first_child(s, tree, node);
+    var value = flow_value(version);
+    while child != node && child != fn_node {
+        const item = try flow_expression(s, tree, child, FlowUse.Value, cx, value.version, flow, state);
+        if item.stop != FlowStop.None {
+            return Result.Ok(item);
+        } else {}
+        const item_ty = flow_info(&*state, (*flow).floor, child, FlowFactKind.Typed).ty;
+        if item_ty != END {
+            if try derive_payload_owns(s, tree, tree.len() - 1, item_ty, state) {
+                try push_flow_entry(
+                    &mut (*flow).pending_temps,
+                    FlowEntry.PendingTemp(FlowPendingTemp { node: child, call_node: node, owner: true }),
+                );
+            } else if try flow_property(s, tree, item_ty, FlowProperty.Pending, 0, state) {
+                try push_flow_entry(
+                    &mut (*flow).pending_temps,
+                    FlowEntry.PendingTemp(FlowPendingTemp { node: child, call_node: node, owner: false }),
+                );
+            } else {}
+        } else {}
+        if item.loan != 0 {
+            try push_flow_number(&mut (*flow).temporary, item.loan);
+            value.loan = try flow_union(flow, value.loan, item.loan);
+        } else {}
+        value.version = item.version;
+        child = next_child(s, tree, node, child);
+    }
+    const ty = flow_info(&*state, (*flow).floor, node, FlowFactKind.Typed).ty;
+    if !try flow_property(s, tree, ty, FlowProperty.Borrow, 0, state) {
+        value.loan = 0;
+    } else {}
+    return Result.Ok(value);
 }
 
 fn flow_literal(

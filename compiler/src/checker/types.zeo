@@ -267,6 +267,7 @@ fn require_storable_elements(
             Shape.Result(_, _) => break,
             Shape.Reference(_, _) => break,
             Shape.Tuple(_) => break,
+            Shape.Closure(_, _, _, _) => break,
             Shape.Function(_, _) => break,
             Shape.Array(_, _) => break,
             Shape.ObligationFrame(_, _) => break,
@@ -450,6 +451,9 @@ fn resolve_type_shape_with(
             if unshadowed && same(name, "SmallCString") {
                 return small_c_string_type(s, tree, owner, node, arguments, resolution, state);
             } else {}
+            if unshadowed && same(name, "Closure") {
+                return closure_type_annotation(s, tree, owner, node, arguments, resolution, state);
+            } else {}
             if unshadowed && (same(name, "Text") || same(name, "Slice") || same(name, "SliceMut") || same(name, "Buffer") || same(name, "OwnedString") || same(name, "CString") || same(name, "FixedAllocator") || same(name, "Arena") || same(name, "Region") || same(name, "Lease") || same(name, "LeaseMut")) {
                 return capability_type(s, tree, owner, node, arguments, name, resolution, state);
             }
@@ -565,6 +569,181 @@ fn require_unambiguous_aggregate(
         }
     }
     return Result.Ok();
+}
+
+fn closure_type_annotation(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+    node: usize,
+    arguments: usize,
+    resolution: Resolution,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const site = first_child(s, tree, node);
+    var first = first_child(s, tree, arguments);
+    if first == arguments {
+        return Result.Err(at_node(s, tree, site, ProblemKind.ClosureTypeArgs));
+    } else {}
+    if core.bytes.starts_with(core.text.bytes(node_text(s, tree, first)), b"'") {
+        first = next_child(s, tree, arguments, first);
+    } else {}
+    if first == arguments {
+        return Result.Err(at_node(s, tree, site, ProblemKind.ClosureTypeArgs));
+    } else {}
+    const second = next_child(s, tree, arguments, first);
+    if second == arguments || next_child(s, tree, arguments, second) != arguments {
+        return Result.Err(at_node(s, tree, site, ProblemKind.ClosureTypeArgs));
+    } else {}
+    const fn_kind = node_kind(s, tree, first);
+    const fn_node = if fn_kind == parser.Kind.TypeArgument || fn_kind == parser.Kind.ValueArgument {
+        first_child(s, tree, first)
+    } else {
+        first
+    };
+    const count_kind = node_kind(s, tree, second);
+    const count_node = if count_kind == parser.Kind.TypeArgument || count_kind == parser.Kind.ValueArgument {
+        first_child(s, tree, second)
+    } else {
+        second
+    };
+    const word = try state.intern(Shape.Word(false));
+    const count_text = node_text(s, tree, count_node);
+    const count_bytes = core.text.bytes(count_text);
+    const count: usize = if node_kind(s, tree, count_node) == parser.Kind.TypeName && length(count_text) != 0 && count_bytes[0] >= b'0' && count_bytes[0] <= b'9' {
+        var total: usize = 0;
+        var idx: usize = 0;
+        while idx < length(count_text) {
+            const digit = count_bytes[idx];
+            if digit < b'0' || digit > b'9' {
+                return Result.Err(at_node(s, tree, count_node, ProblemKind.ClosureTypeArgs));
+            } else {}
+            const d = core.num.assert_exact(usize, digit - b'0');
+            const scaled = match core.num.checked_mul(total, 10) {
+                Option.Some(value) => value,
+                Option.None => return Result.Err(at_node(s, tree, count_node, ProblemKind.ClosureTypeArgs)),
+            };
+            total = match core.num.checked_add(scaled, d) {
+                Option.Some(value) => value,
+                Option.None => return Result.Err(at_node(s, tree, count_node, ProblemKind.ClosureTypeArgs)),
+            };
+            idx += 1;
+        }
+        total
+    } else {
+        try array_length(s, tree, owner, count_node, word, state)
+    };
+    return resolve_closure_shape(s, tree, site, fn_node, count, resolution, state);
+}
+
+fn is_async_function(s: Text, tree: &parser.Tree, fn_decl: usize) -> bool {
+    const start = tree.node(fn_decl).span.start;
+    const end = tree.node(name_node(s, tree, fn_decl)).span.start;
+    const prefix = fragment(s, start, end);
+    var scanner = lexer.Scanner.new(prefix);
+    while true {
+        match scanner.next() {
+            lexer.Item.Token(token) => {
+                if token.kind == lexer.Kind.Eof {
+                    return false;
+                } else {}
+                if same(fragment(prefix, token.span.start, token.span.end), "async") {
+                    return true;
+                } else {}
+            },
+            lexer.Item.Error(_) => return false,
+        }
+    }
+    return false;
+}
+
+fn resolve_closure_function(s: Text, tree: &parser.Tree, fn_node: usize) -> usize {
+    const root = tree.len() - 1;
+    match tree.bound(fn_node) {
+        Option.Some(target) => {
+            if tree.node(target).kind == parser.Kind.Function {
+                return target;
+            } else {}
+        },
+        Option.None => {},
+    }
+    if node_kind(s, tree, fn_node) == parser.Kind.TypeName {
+        const inner = first_child(s, tree, fn_node);
+        match tree.bound(inner) {
+            Option.Some(target) => {
+                if tree.node(target).kind == parser.Kind.Function {
+                    return target;
+                } else {}
+            },
+            Option.None => {},
+        }
+        return top_named(s, tree, inner, parser.Kind.Function, node_text(s, tree, inner));
+    } else {}
+    const direct = top_named(s, tree, fn_node, parser.Kind.Function, node_text(s, tree, fn_node));
+    if direct != root {
+        return direct;
+    } else {}
+    return root;
+}
+
+fn resolve_closure_shape(
+    s: Text,
+    tree: &parser.Tree,
+    site: usize,
+    fn_node: usize,
+    capture_count: usize,
+    resolution: Resolution,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const root = tree.len() - 1;
+    const fn_decl = resolve_closure_function(s, tree, fn_node);
+    if fn_decl == root {
+        return Result.Err(at_node(s, tree, site, ProblemKind.ClosureFunction));
+    } else {}
+    if foreign_function(s, tree, fn_decl) || has_type_parameters(s, tree, fn_decl) || is_async_function(s, tree, fn_decl) {
+        return Result.Err(at_node(s, tree, site, ProblemKind.ClosureConcrete));
+    } else {}
+    const params = child_kind(s, tree, fn_decl, parser.Kind.Parameters);
+    const param_count: usize = if params == fn_decl { 0 } else { child_count(s, tree, params, first_child(s, tree, params)) };
+    if capture_count > param_count {
+        return Result.Err(at_node(s, tree, site, ProblemKind.ClosureConcrete));
+    } else {}
+    const key = Obligation.Closure(fn_decl);
+    if try obligation_active(&*state, key, s, tree, site) {
+        return Result.Err(at_node(s, tree, site, ProblemKind.ClosureRecursive));
+    } else {}
+    const parent = (*state).active_obligations;
+    const frame = try state.intern(Shape.ObligationFrame(key, parent));
+    (*state).active_obligations = frame;
+    defer {
+        (*state).active_obligations = parent;
+    }
+    const nested = nested_resolution(resolution);
+    const result_ty = try resolve_type_with(s, tree, fn_decl, annotation(s, tree, fn_decl), nested, state);
+    if try flow_property(s, tree, result_ty, FlowProperty.Borrow, 0, state) {
+        return Result.Err(at_node(s, tree, site, ProblemKind.ClosureBorrowReturn));
+    } else {}
+    var captures = END;
+    var remaining = END;
+    if params != fn_decl {
+        var index = param_count;
+        var cursor = params;
+        while index > 0 {
+            index -= 1;
+            const param = cursor - 1;
+            const p_ty = try resolve_type_with(s, tree, fn_decl, annotation(s, tree, param), nested, state);
+            if index < capture_count {
+                if p_ty == VOID || try type_contains_result(s, tree, p_ty, 0, state) {
+                    return Result.Err(at_node(s, tree, site, ProblemKind.ClosureCaptureInvalid));
+                } else {}
+                captures = try state.intern(Shape.Pair(p_ty, captures));
+            } else {
+                remaining = try state.intern(Shape.Pair(p_ty, remaining));
+            }
+            cursor = tree.node(param).first;
+        }
+    } else {}
+    return state.intern(Shape.Closure(fn_decl, captures, remaining, result_ty));
 }
 
 fn small_c_string_type(
@@ -914,6 +1093,8 @@ fn builtin_type(
                 },
                 Shape.Function(_, _) => {
                 },
+                Shape.Closure(_, _, _, _) => {
+                },
                 Shape.Array(_, _) => {
                 },
                 Shape.ObligationFrame(_, _) => {
@@ -993,6 +1174,8 @@ fn builtin_type(
         Shape.Tuple(_) => {
         },
         Shape.Function(_, _) => {
+        },
+        Shape.Closure(_, _, _, _) => {
         },
         Shape.Array(_, _) => {
         },
@@ -1361,6 +1544,7 @@ fn reverse_type_list(
             Shape.Reference(_, _) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.Tuple(_) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.Function(_, _) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
+            Shape.Closure(_, _, _, _) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.Array(_, _) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.ObligationFrame(_, _) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.TemplateLayout(_) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
@@ -1583,6 +1767,8 @@ fn bind_arguments(
                 },
                 Shape.Function(_, _) => {
                 },
+                Shape.Closure(_, _, _, _) => {
+                },
                 Shape.Array(_, _) => {
                 },
                 Shape.ObligationFrame(_, _) => {
@@ -1680,6 +1866,7 @@ fn integer_limit(state: &State, ty: usize, negative: bool) -> Option<u128> {
         Shape.Reference(_, _) => return Option.None(),
         Shape.Tuple(_) => return Option.None(),
         Shape.Function(_, _) => return Option.None(),
+        Shape.Closure(_, _, _, _) => return Option.None(),
         Shape.Array(_, _) => return Option.None(),
         Shape.ObligationFrame(_, _) => return Option.None(),
         Shape.TemplateLayout(_) => return Option.None(),
@@ -1734,6 +1921,7 @@ fn is_integer(state: &State, ty: usize) -> bool {
         Shape.Reference(_, _) => false,
         Shape.Tuple(_) => false,
         Shape.Function(_, _) => false,
+        Shape.Closure(_, _, _, _) => false,
         Shape.Array(_, _) => false,
         Shape.ObligationFrame(_, _) => false,
         Shape.TemplateLayout(_) => false,
@@ -1861,6 +2049,7 @@ fn type_count(state: &State, list: usize) -> usize {
             Shape.Result(_, _) => break,
             Shape.Reference(_, _) => break,
             Shape.Tuple(_) => break,
+            Shape.Closure(_, _, _, _) => break,
             Shape.Function(_, _) => break,
             Shape.Array(_, _) => break,
             Shape.ObligationFrame(_, _) => break,

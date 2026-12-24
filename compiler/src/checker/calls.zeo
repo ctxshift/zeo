@@ -927,6 +927,7 @@ fn contains_variable(state: &State, ty: usize, params: usize) -> bool {
         Shape.RawPtr(item) => contains_variable(state, item, params),
         Shape.Result(ok, err) => contains_variable(state, ok, params) || contains_variable(state, err, params),
         Shape.Tuple(items) => contains_variable(state, items, params),
+        Shape.Closure(_, captures, rem_params, result) => contains_variable(state, captures, params) || contains_variable(state, rem_params, params) || contains_variable(state, result, params),
         Shape.Array(element, _) => contains_variable(state, element, params),
         Shape.MemoryOwner(kind) => match kind {
             MemoryOwner.VectorStorage(element) => contains_variable(state, element, params),
@@ -1103,6 +1104,8 @@ fn has_type_parameters(s: Text, tree: &parser.Tree, node: usize) -> bool {
 fn completion_obligation(state: &State, ty: usize) -> bool {
     return match state.shape(ty) {
         Shape.Sync(kind) => kind.is_guard_or_scoped(),
+        Shape.Closure(_, captures, _, _) => completion_obligation(state, captures),
+        Shape.Pair(first, rest) => completion_obligation(state, first) || completion_obligation(state, rest),
         _ => false,
     };
 }

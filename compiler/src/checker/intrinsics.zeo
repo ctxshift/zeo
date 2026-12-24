@@ -102,7 +102,7 @@ fn bootstrap_call(
     if length(path) == 0 {
         return Result.Ok(END);
     }
-    const family: Text = if same(module, "intrinsic.mem") || same(module, "intrinsic.text") || same(module, "intrinsic.cell") || same(module, "intrinsic.atomic") || same(module, "intrinsic.thread") || same(module, "intrinsic.sync") || same(module, "intrinsic.net") || same(module, "intrinsic.poll") { "intrinsic" } else { module };
+    const family: Text = if same(module, "intrinsic.mem") || same(module, "intrinsic.text") || same(module, "intrinsic.cell") || same(module, "intrinsic.atomic") || same(module, "intrinsic.thread") || same(module, "intrinsic.sync") || same(module, "intrinsic.closure") || same(module, "intrinsic.net") || same(module, "intrinsic.poll") { "intrinsic" } else { module };
     const memory_or_text = tree.file_count() != 0 || same(family, "intrinsic");
     const op = match try resolve_bootstrap_op(s, tree, head, family, path, memory_or_text, &*state) {
         Option.Some(value) => value,
@@ -134,6 +134,8 @@ fn bootstrap_call(
         count == 3 || count == 5
     } else if op == BootstrapIntrinsic.SyncMutex || op == BootstrapIntrinsic.SyncRwLock {
         count == 0 || count == 1
+    } else if op == BootstrapIntrinsic.ClosureCall {
+        count >= 1
     } else if op == BootstrapIntrinsic.TextCStringSmall {
         count == 2 || count == 3
     } else {
@@ -826,14 +828,7 @@ fn intrinsic_operands(s: Text, tree: &parser.Tree, node: usize, first: usize, op
 }
 
 fn has_local_modifier(s: Text, tree: &parser.Tree, owner: usize) -> bool {
-    var child = first_child(s, tree, owner);
-    while child != owner && node_kind(s, tree, child) == parser.Kind.Modifier {
-        if same(node_text(s, tree, child), "local") {
-            return true;
-        }
-        child = next_child(s, tree, owner, child);
-    }
-    return false;
+    return declaration_keyword(node_text(s, tree, owner), "local");
 }
 
 fn type_permitted(
@@ -896,6 +891,13 @@ fn type_permitted(
             _ => Result.Ok(false),
         },
         Shape.Function(_, _) => Result.Ok(true),
+        Shape.Closure(_, captures, _, result) => {
+            if !try type_permitted(s, tree, state, captures, shared, depth + 1) {
+                Result.Ok(false)
+            } else {
+                type_permitted(s, tree, state, result, false, depth + 1)
+            }
+        },
         Shape.RawPointer => Result.Ok(false),
         Shape.RawPtr(_) => Result.Ok(false),
         Shape.Slice => Result.Ok(false),
@@ -1607,6 +1609,92 @@ fn check_sync_arc_move(
     return Result.Ok(out_ty);
 }
 
+fn check_closure_call(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    head: usize,
+    first: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    if first == node {
+        return Result.Err(at_node(s, tree, head, ProblemKind.ClosureCallTarget));
+    } else {}
+    const env_ty = try expression(s, tree, cx, first, END, state);
+    const info = match state.shape(env_ty) {
+        Shape.Closure(_, _, rem_params, result_ty) => (rem_params, result_ty),
+        _ => return Result.Err(at_node(s, tree, head, ProblemKind.ClosureCallTarget)),
+    };
+    var expected_count: usize = 0;
+    var cursor = info.0;
+    while cursor != END {
+        expected_count += 1;
+        cursor = match state.shape(cursor) {
+            Shape.Pair(_, next) => next,
+            _ => END,
+        };
+    }
+    const arg_first = next_child(s, tree, node, first);
+    const actual_count = child_count(s, tree, node, arg_first);
+    if actual_count != expected_count {
+        return Result.Err(at_node(s, tree, head, ProblemKind.ClosureCallArity));
+    } else {}
+    var arg = arg_first;
+    var params = info.0;
+    while arg != node {
+        const pair = flow_parameter(params, &*state);
+        _ = try expression(s, tree, cx, arg, pair.0, state);
+        params = pair.1;
+        arg = next_child(s, tree, node, arg);
+    }
+    const sig_params = try state.intern(Shape.Pair(env_ty, info.0));
+    const sig = try state.intern(Shape.Function(sig_params, info.1));
+    try state.row(RowKind.Signature, node, head, sig);
+    return Result.Ok(info.1);
+}
+
+fn check_sync_spawn(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    head: usize,
+    first: usize,
+    scoped: bool,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const closure_ty = try expression(s, tree, cx, first, END, state);
+    const info = match state.shape(closure_ty) {
+        Shape.Closure(_, _, rem_params, result_ty) => (rem_params, result_ty),
+        _ => return Result.Err(at_node(s, tree, head, ProblemKind.SyncSpawnClosure)),
+    };
+    if info.0 != END {
+        return Result.Err(at_node(s, tree, head, ProblemKind.SyncSpawnClosure));
+    } else {}
+    if !scoped && try flow_property(s, tree, closure_ty, FlowProperty.Borrow, 0, state) {
+        return Result.Err(at_node(s, tree, head, ProblemKind.SyncSpawnBorrowed));
+    } else {}
+    if try flow_property(s, tree, info.1, FlowProperty.Borrow, 0, state) {
+        return Result.Err(at_node(s, tree, head, ProblemKind.SyncSpawnBorrowReturn));
+    } else {}
+    if info.1 != VOID {
+        try typed_storage(s, tree, head, &*state, info.1);
+    } else {}
+    if !try type_permitted(s, tree, state, closure_ty, false, 0) {
+        return Result.Err(at_node(s, tree, head, ProblemKind.NotSend));
+    } else {}
+    const handle_ty = try state.intern(Shape.Sync(if scoped {
+        SyncKind.ScopedThread(info.1)
+    } else {
+        SyncKind.JoinHandle(info.1)
+    }));
+    const params = try state.intern(Shape.Pair(closure_ty, END));
+    const sig = try state.intern(Shape.Function(params, handle_ty));
+    try state.row(RowKind.Signature, node, head, sig);
+    return Result.Ok(handle_ty);
+}
+
 fn check_sync_join(
     s: Text,
     tree: &parser.Tree,
@@ -2187,8 +2275,13 @@ fn resolve_bootstrap_path<'a>(module: Text, tail: Text<'a>) -> Text<'a> {
         else if same(tail, "arc_release") { return "sync.arc_release"; }
         else if same(tail, "arc_drop") { return "sync.arc_drop"; }
         else if same(tail, "spawn_thread") { return "sync.spawn_thread"; }
+        else if same(tail, "spawn_scoped") { return "sync.spawn_scoped"; }
+        else if same(tail, "spawn") { return "sync.spawn"; }
         else if same(tail, "join_thread") { return "sync.join_thread"; }
         else if same(tail, "join") { return "sync.join"; }
+        else { return ""; }
+    } else if same(module, "intrinsic.closure") {
+        if same(tail, "call") { return "closure.call"; }
         else { return ""; }
     } else if same(module, "intrinsic.net") {
         if same(tail, "bind") { return "net.bind"; }
@@ -2349,6 +2442,12 @@ fn resolve_bootstrap_op(
         BootstrapIntrinsic.SyncArcDrop
     } else if same(family, "intrinsic") && same(path, "sync.spawn_thread") {
         BootstrapIntrinsic.SyncSpawnThread
+    } else if same(family, "intrinsic") && same(path, "sync.spawn") {
+        BootstrapIntrinsic.SyncSpawn
+    } else if same(family, "intrinsic") && same(path, "sync.spawn_scoped") {
+        BootstrapIntrinsic.SyncSpawnScoped
+    } else if same(family, "intrinsic") && same(path, "closure.call") {
+        BootstrapIntrinsic.ClosureCall
     } else if same(family, "intrinsic") && same(path, "sync.join_thread") {
         BootstrapIntrinsic.SyncJoinThread
     } else if same(family, "intrinsic") && same(path, "sync.join") {
@@ -2741,6 +2840,9 @@ fn bootstrap_arity(op: BootstrapIntrinsic, count: usize) -> usize {
         BootstrapIntrinsic.SyncArcRelease => 1,
         BootstrapIntrinsic.SyncArcDrop => 1,
         BootstrapIntrinsic.SyncSpawnThread => 2,
+        BootstrapIntrinsic.SyncSpawn => 1,
+        BootstrapIntrinsic.SyncSpawnScoped => 1,
+        BootstrapIntrinsic.ClosureCall => count,
         BootstrapIntrinsic.SyncJoinThread => 1,
         BootstrapIntrinsic.SyncJoinClosure => 1,
         BootstrapIntrinsic.NetBind => 2,
@@ -2866,6 +2968,9 @@ fn is_sync_or_interior_op(op: BootstrapIntrinsic) -> bool {
         BootstrapIntrinsic.SyncArcRelease => true,
         BootstrapIntrinsic.SyncArcDrop => true,
         BootstrapIntrinsic.SyncSpawnThread => true,
+        BootstrapIntrinsic.SyncSpawn => true,
+        BootstrapIntrinsic.SyncSpawnScoped => true,
+        BootstrapIntrinsic.ClosureCall => true,
         BootstrapIntrinsic.SyncJoinThread => true,
         BootstrapIntrinsic.SyncJoinClosure => true,
         _ => false,
@@ -3044,6 +3149,9 @@ fn check_sync_or_interior_op(
             try state.row(RowKind.Signature, node, head, sig);
             Result.Ok(i32_ty)
         },
+        BootstrapIntrinsic.SyncSpawn => check_sync_spawn(s, tree, cx, node, head, first, false, state),
+        BootstrapIntrinsic.SyncSpawnScoped => check_sync_spawn(s, tree, cx, node, head, first, true, state),
+        BootstrapIntrinsic.ClosureCall => check_closure_call(s, tree, cx, node, head, first, state),
         BootstrapIntrinsic.SyncJoinClosure => check_sync_join(s, tree, cx, node, head, first, resolved_op, state),
         _ => Result.Err(checked_invariant()),
     };

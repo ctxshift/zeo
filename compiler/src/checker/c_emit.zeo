@@ -355,6 +355,9 @@ fn emit_checked_c(
                     uses_musttail = true;
                 } else {}
             },
+            CheckedOperation.SyncSpawnClosure(_, _) => {
+                uses_sync = true;
+            },
             CheckedOperation.Convert(mode, destination, source_node) => {
                 const source_ty = (try c_node(input, tree, state, source_node)).ty;
                 if mode.is_round() || is_float(state, destination) || is_float(state, source_ty) {
@@ -532,6 +535,7 @@ fn emit_checked_c(
         try w.put(";\n");
     }
     try c_statics(&mut w, input, tree, state, false);
+    try c_spawn_adapters(&mut w, input, tree, state);
     try w.put("#endif\n");
     const split = output.layout != CLayout.SingleFile || vectors.len::<HeaderImport>(&(*state).headers.imports) != 0;
     try validate_header_outputs(&mut path, output, &(*state).headers, split, count);
@@ -614,6 +618,73 @@ fn emit_checked_c(
         try c_save_unit(&mut w, &mut path, output.directory, "program.c", Option.None());
     }
     try c_header_units(&mut w, &mut path, input, tree, state, output.directory);
+    return Result.Ok();
+}
+
+fn c_spawn_adapters(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+) -> Result<void, Problem> {
+    const count = (*state).checked.node_count();
+    for idx in 0..count {
+        const item = try c_node(input, tree, state, idx);
+        match item.operation {
+            CheckedOperation.SyncSpawnClosure(fn_decl, closure_node) => {
+                const closure_ty = (try c_node(input, tree, state, closure_node)).ty;
+                const handle_ty = item.ty;
+                var duplicate = false;
+                var prev: usize = 0;
+                while prev < idx {
+                    const earlier = try c_node(input, tree, state, prev);
+                    match earlier.operation {
+                        CheckedOperation.SyncSpawnClosure(other_fn, other_closure) => {
+                            if other_fn == fn_decl && earlier.ty == handle_ty && (try c_node(input, tree, state, other_closure)).ty == closure_ty {
+                                duplicate = true;
+                                break;
+                            } else {}
+                        },
+                        _ => {},
+                    }
+                    prev += 1;
+                }
+                if duplicate {
+                    continue;
+                } else {}
+                const callee = try c_find_function(input, tree, state, fn_decl, END);
+                const info = match (*state).shape(closure_ty) {
+                    Shape.Closure(_, captures, _, result_ty) => (captures, result_ty),
+                    _ => return Result.Err(checked_invariant()),
+                };
+                try w.ids("typedef struct { zt@ env; zt@_slot slot; } zeo_spawn_@", closure_ty, handle_ty, fn_decl, 0);
+                try w.ids("_zt@_zt@_ctx;\n", closure_ty, handle_ty, 0, 0);
+                try w.ids("static int32_t zeo_spawn_@_zt@_zt@_fn(uint8_t *zeo_raw) {\n", fn_decl, closure_ty, handle_ty, 0);
+                try w.ids("zeo_spawn_@_zt@_zt@_ctx *zeo_ctx = ", fn_decl, closure_ty, handle_ty, 0);
+                try w.ids("(zeo_spawn_@_zt@_zt@_ctx *)zeo_raw;\n", fn_decl, closure_ty, handle_ty, 0);
+                if info.1 != VOID {
+                    try w.put("zeo_ctx->slot.value = ");
+                } else {}
+                try c_symbol(w, input, tree, state, callee);
+                try w.put("(");
+                var cap_list = info.0;
+                var cap_idx: usize = 0;
+                while cap_list != END {
+                    if cap_idx != 0 {
+                        try w.put(", ");
+                    } else {}
+                    try w.ids("zeo_ctx->env.f@", cap_idx, 0, 0, 0);
+                    cap_idx += 1;
+                    cap_list = match (*state).shape(cap_list) {
+                        Shape.Pair(_, next) => next,
+                        _ => return Result.Err(checked_invariant()),
+                    };
+                }
+                try w.put(");\nreturn 0;\n}\n");
+            },
+            _ => {},
+        }
+    }
     return Result.Ok();
 }
 

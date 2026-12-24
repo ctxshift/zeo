@@ -316,6 +316,28 @@ fn flow_alternative_arm(s: Text, tree: &parser.Tree, site: usize, read: usize, o
             if no != parent && ((child == yes && flow_within(tree, read, no)) || (child == no && flow_within(tree, read, yes))) {
                 return true;
             }
+            if (child == yes || child == no) && !flow_within(tree, read, child) {
+                const branch = loop_statement(s, tree, child);
+                if !branch.falls_through {
+                    if !branch.breaks && !branch.continues {
+                        return true;
+                    } else if !branch.continues {
+                        var lp = parent + 1;
+                        while lp < owner {
+                            if tree.node(lp).first <= parent {
+                                const lkind = node_kind(s, tree, lp);
+                                if lkind == parser.Kind.For || lkind == parser.Kind.While {
+                                    if flow_within(tree, read, lp) {
+                                        return true;
+                                    } else {}
+                                    break;
+                                } else {}
+                            } else {}
+                            lp += 1;
+                        }
+                    } else {}
+                } else {}
+            } else {}
         }
         if kind == parser.Kind.Match && node_kind(s, tree, child) == parser.Kind.Arm && flow_within(tree, site, child - 1) && flow_within(tree, read, parent) && !flow_within(tree, read, child) {
             const subject = first_child(s, tree, parent);

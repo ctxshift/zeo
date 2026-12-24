@@ -506,7 +506,7 @@ fn collect_references(
     for cursor in tree.node(index).first..index {
         const syntax = tree.node(cursor);
         const parent = parent_node(tree, cursor, index);
-        const candidate = match reference_head(collect.input, tree, cursor, parent) {
+        const candidate = match reference_head(collect.input, tree, cursor, parent, index) {
             Option.Some(value) => value,
             Option.None => continue,
         };
@@ -679,7 +679,24 @@ fn call_kind(tree: &parser.Tree, head: usize) -> ReferenceKind {
     };
 }
 
-fn reference_head(input: Text, tree: &parser.Tree, index: usize, parent: usize) -> Option<Head> {
+fn applied_function_type_arg(input: Text, tree: &parser.Tree, parent: usize, limit: usize) -> bool {
+    if tree.node(parent).kind != parser.Kind.TypeArgument {
+        return false;
+    } else {}
+    const args = parent_node(tree, parent, limit);
+    if args == limit || tree.node(args).kind != parser.Kind.GenericArguments {
+        return false;
+    } else {}
+    const applied = parent_node(tree, args, limit);
+    if applied == limit || tree.node(applied).kind != parser.Kind.TypeApplied {
+        return false;
+    } else {}
+    const name = spelling(input, tree.node(first_child(tree, applied)).span);
+    return same(name, "Closure") || same(name, "Task") || same(name, "TaskStorage")
+        || same(name, "RunningTask") || same(name, "CpuStorage") || same(name, "CpuTask");
+}
+
+fn reference_head(input: Text, tree: &parser.Tree, index: usize, parent: usize, limit: usize) -> Option<Head> {
     const syntax = tree.node(index);
     const owner = tree.node(parent);
     const first = first_child(tree, parent) == index;
@@ -695,7 +712,12 @@ fn reference_head(input: Text, tree: &parser.Tree, index: usize, parent: usize) 
         });
     }
     if kind == parser.Kind.TypeName || kind == parser.Kind.TypeApplied {
-        return Option.Some(Head { node: first_child(tree, index), kind: ReferenceKind.Type });
+        const ref_kind = if kind == parser.Kind.TypeName && applied_function_type_arg(input, tree, parent, limit) {
+            ReferenceKind.Call
+        } else {
+            ReferenceKind.Type
+        };
+        return Option.Some(Head { node: first_child(tree, index), kind: ref_kind });
     }
     if owner.kind == parser.Kind.Member || owner.kind == parser.Kind.Group || (first && (owner.kind == parser.Kind.Specialize || owner.kind == parser.Kind.Call || owner.kind == parser.Kind.Record)) {
         return Option.None();
@@ -707,7 +729,9 @@ fn reference_head(input: Text, tree: &parser.Tree, index: usize, parent: usize) 
         if owner.kind == parser.Kind.PatternField || owner.kind == parser.Kind.TypeName || owner.kind == parser.Kind.TypeApplied || owner.kind == parser.Kind.TypeParameter || owner.kind == parser.Kind.ValueParameter || owner.kind == parser.Kind.LifetimeParameter || (first && (owner.kind == parser.Kind.Local || owner.kind == parser.Kind.Parameter || owner.kind == parser.Kind.For || owner.kind == parser.Kind.Field || owner.kind == parser.Kind.Initializer || owner.kind == parser.Kind.Constant || owner.kind == parser.Kind.Static || owner.kind == parser.Kind.Schema || owner.kind == parser.Kind.GeneratedRecord || owner.kind == parser.Kind.AssociatedConstant || owner.kind == parser.Kind.AssociatedType)) || owner.kind == parser.Kind.Function || owner.kind == parser.Kind.Law || owner.kind == parser.Kind.Test || owner.kind == parser.Kind.Struct || owner.kind == parser.Kind.Enum || owner.kind == parser.Kind.Variant || owner.kind == parser.Kind.Interface {
             return Option.None();
         }
-        const use_kind = if owner.kind == parser.Kind.Bound || owner.kind == parser.Kind.Implementation || owner.kind == parser.Kind.TuplePattern || owner.kind == parser.Kind.RecordPattern || owner.kind == parser.Kind.Pattern {
+        const use_kind = if owner.kind == parser.Kind.Closure && index == parent - 1 {
+            ReferenceKind.Call
+        } else if owner.kind == parser.Kind.Bound || owner.kind == parser.Kind.Implementation || owner.kind == parser.Kind.TuplePattern || owner.kind == parser.Kind.RecordPattern || owner.kind == parser.Kind.Pattern {
             ReferenceKind.Type
         } else if owner.kind == parser.Kind.Call && !first {
             const callee = first_child(tree, parent);

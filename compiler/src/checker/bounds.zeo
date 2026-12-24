@@ -159,6 +159,7 @@ fn requires_transfer(s: Text, tree: &parser.Tree, state: &State, ty: usize) -> b
         Shape.Pair(_, _) => false,
         Shape.Tuple(_) => false,
         Shape.Function(_, _) => false,
+        Shape.Closure(_, _, _, _) => false,
         Shape.Array(_, _) => false,
         Shape.ObligationFrame(_, _) => false,
         Shape.TemplateLayout(_) => false,
@@ -292,6 +293,7 @@ fn builtin_eq_type(
         Shape.Result(_, _) => Result.Ok(false),
         Shape.Reference(_, _) => Result.Ok(false),
         Shape.Function(_, _) => Result.Ok(false),
+        Shape.Closure(_, _, _, _) => Result.Ok(false),
         Shape.ObligationFrame(_, _) => Result.Ok(false),
         Shape.TemplateLayout(_) => Result.Ok(false),
         Shape.CheckedBounds(_) => Result.Ok(false),
@@ -516,6 +518,7 @@ fn eq_receiver_type(state: &State, signature: usize) -> usize {
         Shape.Pair(_, _) => END,
         Shape.Reference(_, _) => END,
         Shape.Tuple(_) => END,
+        Shape.Closure(_, _, _, _) => END,
         Shape.Array(_, _) => END,
         Shape.TemplateLayout(_) => END,
         Shape.CheckedBounds(_) => END,
@@ -683,6 +686,7 @@ fn eq_frame(state: &State, frame: usize) -> Option<EqFrame> {
         Shape.LifetimeLayout(_) => Option.None(),
         Shape.ExpansionLayout(_, _) => Option.None(),
         Shape.Function(_, _) => Option.None(),
+        Shape.Closure(_, _, _, _) => Option.None(),
     };
 }
 
@@ -797,6 +801,8 @@ fn derived_eq_demand(
         },
         Shape.Function(_, _) => {
         },
+        Shape.Closure(_, _, _, _) => {
+        },
         Shape.Array(_, _) => {
         },
         Shape.ObligationFrame(_, _) => {
@@ -882,6 +888,7 @@ fn eq_element_demand(state: &State, field: usize, ty: usize, source: EqElementSo
         Shape.Result(_, _) => false,
         Shape.Reference(_, _) => false,
         Shape.Function(_, _) => false,
+        Shape.Closure(_, _, _, _) => false,
         Shape.ObligationFrame(_, _) => false,
         Shape.TemplateLayout(_) => false,
         Shape.CheckedBounds(_) => false,
@@ -963,6 +970,7 @@ fn eq_application_demand(
             Shape.Reference(_, _) => Result.Ok(false),
             Shape.Tuple(_) => Result.Ok(false),
             Shape.Function(_, _) => Result.Ok(false),
+        Shape.Closure(_, _, _, _) => Result.Ok(false),
             Shape.Array(_, _) => Result.Ok(false),
             Shape.ObligationFrame(_, _) => Result.Ok(false),
             Shape.TemplateLayout(_) => Result.Ok(false),
@@ -1101,6 +1109,7 @@ fn copyable_with(
             copyable_with(s, tree, element, depth + 1, derived, state)
         },
         Shape.Tuple(elements) => copyable_with(s, tree, elements, depth + 1, derived, state),
+        Shape.Closure(_, captures, _, _) => copyable_with(s, tree, captures, depth + 1, derived, state),
         Shape.Optional(element) => copyable_with(s, tree, element, depth + 1, derived, state),
         Shape.Pair(first, rest) => {
             if !try copyable_with(s, tree, first, depth + 1, derived, state) {
@@ -1271,6 +1280,8 @@ fn implements(
         },
         Shape.Function(_, _) => {
         },
+        Shape.Closure(_, _, _, _) => {
+        },
         Shape.Array(_, _) => {
         },
         Shape.ObligationFrame(_, _) => {
@@ -1362,6 +1373,7 @@ fn generic_candidate(state: &State, shape: usize, actual: usize) -> bool {
             Shape.Reference(_, _) => false,
             Shape.Tuple(_) => false,
             Shape.Function(_, _) => false,
+        Shape.Closure(_, _, _, _) => false,
             Shape.Array(_, _) => false,
             Shape.ObligationFrame(_, _) => false,
             Shape.TemplateLayout(_) => false,
@@ -1404,6 +1416,7 @@ fn generic_candidate(state: &State, shape: usize, actual: usize) -> bool {
             Shape.Pair(_, _) => false,
             Shape.Reference(_, _) => false,
             Shape.Function(_, _) => false,
+        Shape.Closure(_, _, _, _) => false,
             Shape.Array(_, _) => false,
             Shape.ObligationFrame(_, _) => false,
             Shape.TemplateLayout(_) => false,
@@ -1447,6 +1460,7 @@ fn generic_candidate(state: &State, shape: usize, actual: usize) -> bool {
             Shape.Reference(_, _) => false,
             Shape.Tuple(_) => false,
             Shape.Function(_, _) => false,
+        Shape.Closure(_, _, _, _) => false,
             Shape.ObligationFrame(_, _) => false,
             Shape.TemplateLayout(_) => false,
             Shape.CheckedBounds(_) => false,
@@ -1488,6 +1502,7 @@ fn generic_candidate(state: &State, shape: usize, actual: usize) -> bool {
             Shape.Pair(_, _) => false,
             Shape.Tuple(_) => false,
             Shape.Function(_, _) => false,
+        Shape.Closure(_, _, _, _) => false,
             Shape.Array(_, _) => false,
             Shape.ObligationFrame(_, _) => false,
             Shape.TemplateLayout(_) => false,
@@ -1530,6 +1545,7 @@ fn generic_candidate(state: &State, shape: usize, actual: usize) -> bool {
             Shape.Reference(_, _) => false,
             Shape.Tuple(_) => false,
             Shape.Function(_, _) => false,
+        Shape.Closure(_, _, _, _) => false,
             Shape.Array(_, _) => false,
             Shape.ObligationFrame(_, _) => false,
             Shape.TemplateLayout(_) => false,
@@ -1572,6 +1588,7 @@ fn generic_candidate(state: &State, shape: usize, actual: usize) -> bool {
             Shape.Reference(_, _) => false,
             Shape.Tuple(_) => false,
             Shape.Function(_, _) => false,
+        Shape.Closure(_, _, _, _) => false,
             Shape.Array(_, _) => false,
             Shape.ObligationFrame(_, _) => false,
             Shape.TemplateLayout(_) => false,
@@ -1614,6 +1631,7 @@ fn generic_candidate(state: &State, shape: usize, actual: usize) -> bool {
             Shape.Reference(_, _) => false,
             Shape.Tuple(_) => false,
             Shape.Function(_, _) => false,
+        Shape.Closure(_, _, _, _) => false,
             Shape.Array(_, _) => false,
             Shape.ObligationFrame(_, _) => false,
             Shape.TemplateLayout(_) => false,
@@ -1651,6 +1669,7 @@ fn generic_candidate(state: &State, shape: usize, actual: usize) -> bool {
         Shape.LeaseMut => false,
         Shape.UnresolvedType(_, _, _) => false,
         Shape.Function(_, _) => false,
+        Shape.Closure(_, _, _, _) => false,
         Shape.ObligationFrame(_, _) => false,
         Shape.TemplateLayout(_) => false,
         Shape.CheckedBounds(_) => false,
@@ -1714,6 +1733,7 @@ fn obligation_active(
             Shape.Reference(_, _) => break,
             Shape.Tuple(_) => break,
             Shape.Function(_, _) => break,
+            Shape.Closure(_, _, _, _) => break,
             Shape.Array(_, _) => break,
             Shape.TemplateLayout(_) => break,
             Shape.CheckedBounds(_) => break,
@@ -1795,6 +1815,7 @@ fn pending_result(
         Shape.UnresolvedType(_, _, _) => Result.Ok(false),
         Shape.Reference(_, _) => Result.Ok(false),
         Shape.Function(_, _) => Result.Ok(false),
+        Shape.Closure(_, _, _, _) => Result.Ok(false),
         Shape.ObligationFrame(_, _) => Result.Ok(false),
         Shape.TemplateLayout(_) => Result.Ok(false),
         Shape.CheckedBounds(_) => Result.Ok(false),
@@ -1911,6 +1932,7 @@ fn validate_nominal_arguments(
                 Shape.Reference(_, _) => break,
                 Shape.Tuple(_) => break,
                 Shape.Function(_, _) => break,
+            Shape.Closure(_, _, _, _) => break,
                 Shape.Array(_, _) => break,
                 Shape.ObligationFrame(_, _) => break,
                 Shape.TemplateLayout(_) => break,

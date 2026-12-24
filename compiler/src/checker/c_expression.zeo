@@ -239,6 +239,89 @@ fn c_expression(
         CheckedOperation.If(_, _, _) => return c_control_value(w, input, tree, state, index, node.ty),
         CheckedOperation.Match(_, _, _) => return c_control_value(w, input, tree, state, index, node.ty),
         CheckedOperation.Unsafe(_) => return c_control_value(w, input, tree, state, index, node.ty),
+        CheckedOperation.Closure(captures_seq) => {
+            const saved = match try c_save_operands(w, input, tree, state, captures_seq) {
+                Option.Some(pair) => pair,
+                Option.None => return Result.Ok(CExpression.Diverges),
+            };
+            const result = try c_zero(w, input, tree, state, node.ty);
+            var i: usize = 0;
+            while i < saved.0 {
+                try w.ids("zv@.f@ = zv@;\n", result, i, saved.1 + i, 0);
+                i += 1;
+            }
+            return Result.Ok(CExpression.Value(result));
+        },
+        CheckedOperation.ClosureCall(fn_decl, env_node, args_seq) => {
+            const env_tmp = match try c_operand(w, input, tree, state, env_node) {
+                Option.Some(t) => t,
+                Option.None => return Result.Ok(CExpression.Diverges),
+            };
+            const saved = match try c_save_operands(w, input, tree, state, args_seq) {
+                Option.Some(pair) => pair,
+                Option.None => return Result.Ok(CExpression.Diverges),
+            };
+            const callee = try c_find_function(input, tree, state, fn_decl, END);
+            const env_ty = (try c_node(input, tree, state, env_node)).ty;
+            var cap_list = match (*state).shape(env_ty) {
+                Shape.Closure(_, captures, _, _) => captures,
+                _ => return Result.Err(checked_invariant()),
+            };
+            var cap_count: usize = 0;
+            while cap_list != END {
+                cap_list = match (*state).shape(cap_list) {
+                    Shape.Pair(_, next) => next,
+                    _ => return Result.Err(checked_invariant()),
+                };
+                cap_count += 1;
+            }
+            const result = if callee.result == NEVER {
+                CExpression.Diverges
+            } else if callee.result == VOID {
+                CExpression.Void
+            } else {
+                const res = try c_temp(w, input, tree, state, callee.result);
+                try w.put(" = ");
+                CExpression.Value(res)
+            };
+            try c_symbol(w, input, tree, state, callee);
+            try w.put("(");
+            var i: usize = 0;
+            while i < cap_count {
+                if i != 0 {
+                    try w.put(", ");
+                } else {}
+                try w.ids("zv@.f@", env_tmp, i, 0, 0);
+                i += 1;
+            }
+            i = 0;
+            while i < saved.0 {
+                if cap_count != 0 || i != 0 {
+                    try w.put(", ");
+                } else {}
+                try w.ids("zv@", saved.1 + i, 0, 0, 0);
+                i += 1;
+            }
+            try w.put(");\n");
+            try c_restore_float(w, callee);
+            return Result.Ok(result);
+        },
+        CheckedOperation.SyncSpawnClosure(fn_decl, closure_node) => {
+            const env_tmp = match try c_operand(w, input, tree, state, closure_node) {
+                Option.Some(t) => t,
+                Option.None => return Result.Ok(CExpression.Diverges),
+            };
+            const closure_ty = (try c_node(input, tree, state, closure_node)).ty;
+            const handle_ty = node.ty;
+            const result = try c_zero(w, input, tree, state, handle_ty);
+            try w.ids("{ zeo_spawn_@_zt@_zt@_ctx *zeo_ctx = ", fn_decl, closure_ty, handle_ty, 0);
+            try w.ids("(zeo_spawn_@_zt@_zt@_ctx *)malloc(sizeof(", fn_decl, closure_ty, handle_ty, 0);
+            try w.ids("zeo_spawn_@_zt@_zt@_ctx)); ", fn_decl, closure_ty, handle_ty, 0);
+            try w.ids("if (zeo_ctx == NULL) zeo_sync_abort(); zeo_ctx->env = zv@; ", env_tmp, 0, 0, 0);
+            try w.ids("zv@.slot = &zeo_ctx->slot; zv@.ctx = zeo_ctx; ", result, result, 0, 0);
+            try w.ids("zv@.handle = zeo_thread_spawn(zeo_spawn_@_zt@_zt@_fn, (uint8_t *)zeo_ctx); }\n", result, fn_decl, closure_ty, handle_ty);
+            return Result.Ok(CExpression.Value(result));
+        },
         _ => return Result.Err(checked_invariant()),
     }
 }

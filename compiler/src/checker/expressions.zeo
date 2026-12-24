@@ -283,8 +283,49 @@ fn infer_value(
         },
         parser.Kind.If => conditional(s, tree, cx, node, expected, mode, state),
         parser.Kind.Match => match_expression(s, tree, cx, node, MatchUse.Value(expected), mode, state),
+        parser.Kind.Closure => check_closure_expr(s, tree, cx, node, state),
         _ => Result.Err(at_node(s, tree, node, ProblemKind.Unsupported)),
     };
+}
+
+fn check_closure_expr(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const fn_node = node - 1;
+    const base = place_root(s, tree, fn_node);
+    if local_type(s, tree, base, &*state) != END {
+        return Result.Err(at_node(s, tree, fn_node, ProblemKind.ClosureShadowed));
+    } else {}
+    var cap_count: usize = 0;
+    var child = first_child(s, tree, node);
+    while child != node && child != fn_node {
+        cap_count += 1;
+        child = next_child(s, tree, node, child);
+    }
+    const closure_ty = try resolve_closure_shape(s, tree, fn_node, fn_node, cap_count, Resolution.Checked, state);
+    const fn_decl = match state.shape(closure_ty) {
+        Shape.Closure(target, _, _, _) => target,
+        _ => NO_NODE,
+    };
+    if fn_decl != NO_NODE {
+        try state.row(RowKind.Call, node, fn_decl, closure_ty);
+    } else {}
+    var captures = match state.shape(closure_ty) {
+        Shape.Closure(_, list, _, _) => list,
+        _ => END,
+    };
+    child = first_child(s, tree, node);
+    while child != node && child != fn_node {
+        const pair = flow_parameter(captures, &*state);
+        _ = try expression(s, tree, cx, child, pair.0, state);
+        captures = pair.1;
+        child = next_child(s, tree, node, child);
+    }
+    return Result.Ok(closure_ty);
 }
 
 fn mutable_reference(text: Text) -> bool {
@@ -2096,6 +2137,7 @@ fn indexed_type_hint(base: usize, state: &mut State) -> usize {
         Shape.Reference(_, _) => END,
         Shape.Tuple(_) => END,
         Shape.Function(_, _) => END,
+        Shape.Closure(_, _, _, _) => END,
         Shape.ObligationFrame(_, _) => END,
         Shape.TemplateLayout(_) => END,
         Shape.CheckedBounds(_) => END,
@@ -2264,6 +2306,7 @@ fn has_comparison_method(
         Shape.Reference(_, _) => Result.Ok(false),
         Shape.Tuple(_) => Result.Ok(false),
         Shape.Function(_, _) => Result.Ok(false),
+        Shape.Closure(_, _, _, _) => Result.Ok(false),
         Shape.Array(_, _) => Result.Ok(false),
         Shape.ObligationFrame(_, _) => Result.Ok(false),
         Shape.TemplateLayout(_) => Result.Ok(false),
@@ -2341,6 +2384,7 @@ fn require_builtin_comparison(
         Shape.Reference(_, _) => missing,
         Shape.Tuple(_) => missing,
         Shape.Function(_, _) => missing,
+        Shape.Closure(_, _, _, _) => missing,
         Shape.Array(_, _) => missing,
         Shape.ObligationFrame(_, _) => missing,
         Shape.TemplateLayout(_) => missing,

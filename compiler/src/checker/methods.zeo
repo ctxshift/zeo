@@ -1197,6 +1197,8 @@ fn signature_type_key(ty: usize, state: &mut State) -> Result<usize, Problem> {
         },
         Shape.Function(_, _) => {
         },
+        Shape.Closure(_, _, _, _) => {
+        },
         Shape.ObligationFrame(_, _) => {
         },
         Shape.TemplateLayout(_) => {

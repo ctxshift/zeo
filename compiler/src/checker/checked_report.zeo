@@ -683,6 +683,21 @@ fn write_checked_operation(
             try checked_column(buffer, callee);
             try checked_optional(buffer, operands.first);
         },
+        CheckedOperation.Closure(captures) => {
+            try add(buffer, "\tclosure");
+            try checked_optional(buffer, captures.first);
+        },
+        CheckedOperation.ClosureCall(fn_decl, env, operands) => {
+            try add(buffer, "\tclosure-call");
+            try checked_column(buffer, fn_decl);
+            try checked_column(buffer, env);
+            try checked_optional(buffer, operands.first);
+        },
+        CheckedOperation.SyncSpawnClosure(fn_decl, closure_node) => {
+            try add(buffer, "\tsync-spawn-closure");
+            try checked_column(buffer, fn_decl);
+            try checked_column(buffer, closure_node);
+        },
         CheckedOperation.Intrinsic(operation, operands) => {
             try add(buffer, "\tintrinsic\t");
             try add(buffer, checked_intrinsic_name(operation));
@@ -1129,6 +1144,9 @@ fn checked_intrinsic_name(operation: BootstrapIntrinsic) -> Text<'static> {
         BootstrapIntrinsic.SyncSpawnThread => "sync-spawn-thread",
         BootstrapIntrinsic.SyncJoinThread => "sync-join-thread",
         BootstrapIntrinsic.SyncJoinClosure => "sync-join-closure",
+        BootstrapIntrinsic.ClosureCall => "closure-call",
+        BootstrapIntrinsic.SyncSpawn => "sync-spawn",
+        BootstrapIntrinsic.SyncSpawnScoped => "sync-spawn-scoped",
         BootstrapIntrinsic.NetBind => "net-bind",
         BootstrapIntrinsic.NetAccept => "net-accept",
         BootstrapIntrinsic.NetListenerSetNonblocking => "net-listener-set-nonblocking",

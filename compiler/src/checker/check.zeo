@@ -916,6 +916,8 @@ fn report_expanded_function(
                     },
                     Obligation.DeriveOwnership(_) => {
                     },
+                    Obligation.Closure(_) => {
+                    },
                 }
                 pending = frame.parent;
             },
@@ -1498,6 +1500,7 @@ fn type_contains_result(
         Shape.Optional(inner) => type_contains_result(s, tree, inner, depth + 1, state),
         Shape.Array(element, _) => type_contains_result(s, tree, element, depth + 1, state),
         Shape.Tuple(items) => type_contains_result(s, tree, items, depth + 1, state),
+        Shape.Closure(_, captures, _, _) => type_contains_result(s, tree, captures, depth + 1, state),
         Shape.Pair(first, rest) => {
             if try type_contains_result(s, tree, first, depth + 1, state) {
                 Result.Ok(true)
@@ -1570,6 +1573,13 @@ fn static_shared_permitted(
         },
         Shape.Optional(inner) => static_shared_permitted(s, tree, state, inner, depth + 1),
         Shape.Tuple(items) => static_shared_permitted(s, tree, state, items, depth + 1),
+        Shape.Closure(_, captures, _, result) => {
+            if !try static_shared_permitted(s, tree, state, captures, depth + 1) {
+                Result.Ok(false)
+            } else {
+                static_shared_permitted(s, tree, state, result, depth + 1)
+            }
+        },
         Shape.Pair(first, rest) => {
             if !try static_shared_permitted(s, tree, state, first, depth + 1) {
                 Result.Ok(false)
@@ -2148,6 +2158,7 @@ fn derive_eq_field(
         Shape.UnresolvedType(_, _, _) => Result.Ok(true),
         Shape.Reference(_, _) => Result.Ok(true),
         Shape.Function(_, _) => Result.Ok(true),
+        Shape.Closure(_, _, _, _) => Result.Ok(false),
         Shape.ObligationFrame(_, _) => Result.Ok(true),
         Shape.TemplateLayout(_) => Result.Ok(true),
         Shape.CheckedBounds(_) => Result.Ok(true),
@@ -2193,6 +2204,7 @@ fn derive_payload_owns(
             Result.Ok(false)
         },
         Shape.Tuple(items) => derive_payload_owns(s, tree, derived, items, state),
+        Shape.Closure(_, captures, _, _) => derive_payload_owns(s, tree, derived, captures, state),
         Shape.Array(item, count) => {
             if count == 0 {
                 return Result.Ok(false);
@@ -2768,6 +2780,22 @@ fn render_type(
             try render_list(s, tree, state, parameters, form, buffer);
             try add(buffer, ") -> ");
             render_type(s, tree, state, returns, form, buffer)
+        },
+        Shape.Closure(fn_decl, captures, _, _) => {
+            var cap_list = captures;
+            var cap_count: usize = 0;
+            while cap_list != END {
+                cap_list = match state.shape(cap_list) {
+                    Shape.Pair(_, next) => next,
+                    _ => END,
+                };
+                cap_count += 1;
+            }
+            try add(buffer, "Closure<");
+            try add(buffer, node_text(s, tree, name_node(s, tree, fn_decl)));
+            try add(buffer, ", ");
+            try number(buffer, cap_count);
+            add(buffer, ">")
         },
         Shape.Tuple(items) => {
             try add(buffer, "(");

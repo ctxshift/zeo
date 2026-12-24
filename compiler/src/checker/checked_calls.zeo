@@ -134,6 +134,37 @@ fn lower_call(
     match call.flow {
         Option.Some(entry) => match entry {
             FlowEntry.CheckedIntrinsic(operation) => {
+                if operation == BootstrapIntrinsic.ClosureCall {
+                    const env_node = try lower_expression(s, tree, first, cx, state);
+                    const env_ty = (*state).checked.node_row(env_node).ty;
+                    const info = match state.shape(env_ty) {
+                        Shape.Closure(fn_decl, _, rem_params, _) => (fn_decl, rem_params),
+                        _ => return Result.Err(at_node(s, tree, node, ProblemKind.LoweringInvariant)),
+                    };
+                    const arg_first = next_child(s, tree, node, first);
+                    const operands = try lower_operands(s, tree, node, arg_first, cx, info.1, state);
+                    return checked_add(
+                        state,
+                        CheckedOperation.ClosureCall(info.0, env_node, operands),
+                        ty,
+                        span,
+                        Option.Some(tree.node(node).call_open().start),
+                    );
+                } else if operation == BootstrapIntrinsic.SyncSpawn || operation == BootstrapIntrinsic.SyncSpawnScoped {
+                    const closure_node = try lower_expression(s, tree, first, cx, state);
+                    const closure_ty = (*state).checked.node_row(closure_node).ty;
+                    const fn_decl = match state.shape(closure_ty) {
+                        Shape.Closure(target, _, _, _) => target,
+                        _ => return Result.Err(at_node(s, tree, node, ProblemKind.LoweringInvariant)),
+                    };
+                    return checked_add(
+                        state,
+                        CheckedOperation.SyncSpawnClosure(fn_decl, closure_node),
+                        ty,
+                        span,
+                        Option.Some(tree.node(node).call_open().start),
+                    );
+                } else {}
                 const argument = intrinsic_operands(s, tree, node, first, operation);
                 const operands = try lower_operands(s, tree, node, argument, cx, parameters, state);
                 return checked_add(

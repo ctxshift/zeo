@@ -713,6 +713,12 @@ fn validate_layout(
                 try require_storable_elements(s, tree, at, &*state, items);
             }
         },
+        Shape.Closure(_, captures, _, _) => {
+            try layout_with(s, tree, captures, at, path, depth + 1, mode, state);
+            if mode != LayoutMode.Bounds {
+                try require_storable_elements(s, tree, at, &*state, captures);
+            }
+        },
         Shape.Pair(_, _) => {
             var items = ty;
             var element_site = first_child(s, tree, at);

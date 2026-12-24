@@ -64,6 +64,8 @@ fn c_type(
         Shape.RawPointer => return w.put("uint8_t *"),
         Shape.RawPtr(_) => return w.ids("zeo_type_@", ty, 0, 0, 0),
         Shape.Function(_, _) => return w.ids("zt@", ty, 0, 0, 0),
+        Shape.Closure(_, _, _, _) => {
+        },
         Shape.AllocError => return w.put("zdev_error"),
         Shape.IoError => return w.put("zdev_error"),
         Shape.TextError => return w.put("zdev_error"),
@@ -219,6 +221,18 @@ fn c_forward(
             try c_forward(w, input, tree, state, params, &mut *emitted);
             return c_forward(w, input, tree, state, returns, emitted);
         },
+        Shape.Closure(_, captures, _, _) => {
+            var list = captures;
+            while list != END {
+                match (*state).shape(list) {
+                    Shape.Pair(cap_ty, next) => {
+                        try c_forward(w, input, tree, state, cap_ty, &mut *emitted);
+                        list = next;
+                    },
+                    _ => return Result.Err(checked_invariant()),
+                }
+            }
+        },
         Shape.Pair(first, rest) => {
             try c_forward(w, input, tree, state, first, &mut *emitted);
             return c_forward(w, input, tree, state, rest, emitted);
@@ -320,6 +334,36 @@ fn c_define_type(
             try c_define_type(w, input, tree, state, params, &mut *emitted);
             try c_define_type(w, input, tree, state, returns, emitted);
             return c_callback_type(w, input, tree, state, ty, params, returns);
+        },
+        Shape.Closure(_, captures, _, _) => {
+            if captures == END {
+                return w.ids("struct zt@ { unsigned char empty; };\n", ty, 0, 0, 0);
+            } else {}
+            var list = captures;
+            while list != END {
+                match (*state).shape(list) {
+                    Shape.Pair(cap_ty, next) => {
+                        try c_define_dependency(w, input, tree, state, cap_ty, &mut *emitted);
+                        list = next;
+                    },
+                    _ => return Result.Err(checked_invariant()),
+                }
+            }
+            try w.ids("struct zt@ {\n", ty, 0, 0, 0);
+            list = captures;
+            var idx: usize = 0;
+            while list != END {
+                match (*state).shape(list) {
+                    Shape.Pair(cap_ty, next) => {
+                        try c_type(w, input, tree, state, cap_ty);
+                        try w.ids(" f@;\n", idx, 0, 0, 0);
+                        idx += 1;
+                        list = next;
+                    },
+                    _ => return Result.Err(checked_invariant()),
+                }
+            }
+            return w.put("};\n");
         },
         Shape.Pair(first, rest) => {
             try c_define_type(w, input, tree, state, first, &mut *emitted);
