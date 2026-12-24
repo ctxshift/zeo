@@ -1,0 +1,109 @@
+use core;
+use core.string_builder as strings;
+use parser;
+
+const CPP_ERROR_PREFIX: Text = "zeo_cpp_error_";
+const CPP_MESSAGE_PREFIX: Text = "zeo_cpp_message_";
+
+fn cpp_loose_exception_source(s: Text, tree: &parser.Tree, out: &mut strings.StringBuilder) -> Result<bool, Problem> {
+    const root = tree.len() - 1;
+    var declaration = first_child(s, tree, root);
+    while declaration != root {
+        if node_kind(s, tree, declaration) == parser.Kind.CppImport {
+            try add(out, s);
+            return cpp_exception_declarations(s, tree, out);
+        }
+        declaration = next_child(s, tree, root, declaration);
+    }
+    return Result.Ok(false);
+}
+
+fn cpp_capture_message(s: Text, tree: &parser.Tree, declaration: usize) -> bool {
+    const alias = first_child(s, tree, declaration);
+    const literal = next_child(s, tree, declaration, alias);
+    var node = next_child(s, tree, declaration, literal);
+    while node != declaration {
+        if first_child(s, tree, node) == node { return true; }
+        node = next_child(s, tree, declaration, node);
+    }
+    return false;
+}
+
+fn cpp_exception_declarations(s: Text, tree: &parser.Tree, out: &mut strings.StringBuilder) -> Result<bool, Problem> {
+    const root = tree.len() - 1;
+    var declaration = first_child(s, tree, root);
+    var generated = false;
+    while declaration != root {
+        if node_kind(s, tree, declaration) == parser.Kind.CppImport {
+            try cpp_exception_declaration(s, tree, declaration, out);
+            generated = true;
+        }
+        declaration = next_child(s, tree, root, declaration);
+    }
+    return Result.Ok(generated);
+}
+
+fn cpp_exception_declaration(s: Text, tree: &parser.Tree, declaration: usize, out: &mut strings.StringBuilder) -> Result<void, Problem> {
+    const alias = first_child(s, tree, declaration);
+    const module = node_text(s, tree, alias);
+    const capture = cpp_capture_message(s, tree, declaration);
+    if capture {
+        try add(out, "\nprivate struct ");
+        try add(out, CPP_MESSAGE_PREFIX);
+        try add(out, module);
+        try add(out, " { pub bytes: [u8; 256], pub len: usize, pub truncated: bool }\n");
+    }
+    try add(out, "\nprivate enum ");
+    try add(out, CPP_ERROR_PREFIX);
+    try add(out, module);
+    try add(out, " {\n");
+    const literal = next_child(s, tree, declaration, alias);
+    var node = next_child(s, tree, declaration, literal);
+    while node != declaration {
+        if cpp_catch_selection(s, tree, node) {
+            const name = first_child(s, tree, node);
+            const variant = next_child(s, tree, node, name);
+            try cpp_exception_variant(out, node_text(s, tree, variant), module, capture);
+        }
+        node = next_child(s, tree, declaration, node);
+    }
+    try cpp_exception_variant(out, "AllocationFailure", module, capture);
+    try cpp_exception_variant(out, "StandardException", module, capture);
+    try cpp_exception_variant(out, "UnknownException", module, false);
+    return add(out, "}\n");
+}
+
+fn cpp_exception_variant(out: &mut strings.StringBuilder, name: Text, module: Text, capture: bool) -> Result<void, Problem> {
+    try add(out, name);
+    if capture {
+        try add(out, "(");
+        try add(out, CPP_MESSAGE_PREFIX);
+        try add(out, module);
+        try add(out, ")");
+    }
+    return add(out, ",\n");
+}
+
+fn cpp_exception_aggregate(s: Text, tree: &parser.Tree, site: usize, module: Text, name: Text) -> usize {
+    const root = tree.len() - 1;
+    const prefix = if same(name, "CppError") {
+        CPP_ERROR_PREFIX
+    } else if same(name, "CppExceptionMessage") {
+        CPP_MESSAGE_PREFIX
+    } else {
+        return root;
+    };
+    var declaration = first_child(s, tree, root);
+    while declaration != root {
+        const kind = node_kind(s, tree, declaration);
+        if (kind == parser.Kind.Struct || kind == parser.Kind.Enum) && same_file(tree, site, declaration) {
+            const text = node_text(s, tree, name_node(s, tree, declaration));
+            if core.bytes.starts_with(core.text.bytes(text), core.text.bytes(prefix)) &&
+                same(fragment(text, length(prefix), length(text)), module) {
+                return declaration;
+            }
+        }
+        declaration = next_child(s, tree, root, declaration);
+    }
+    return root;
+}

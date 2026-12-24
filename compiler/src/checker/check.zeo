@@ -45,6 +45,45 @@ pub fn check(
         },
     };
     defer strings.release(move scratch);
+    if tree.problem_count() == 0 {
+        var expanded = match strings.heap(heap, 0) {
+            Result.Ok(value) => move value,
+            Result.Err(issue) => {
+                release_inputs(move inputs);
+                return Result.Err(storage(issue));
+            },
+        };
+        defer strings.release(move expanded);
+        const support = match cpp_loose_exception_source(input.text(), tree, &mut expanded) {
+            Result.Ok(value) => value,
+            Result.Err(issue) => {
+                release_inputs(move inputs);
+                return Result.Err(issue);
+            },
+        };
+        if support {
+            const text = match strings.view(&expanded) {
+                Result.Ok(value) => value,
+                Result.Err(issue) => {
+                    release_inputs(move inputs);
+                    return Result.Err(package_text_storage(issue));
+                },
+            };
+            const syntax = match parser.parse(text, heap) {
+                Result.Ok(value) => move value,
+                Result.Err(issue) => {
+                    release_inputs(move inputs);
+                    return Result.Err(package_syntax_storage(issue));
+                },
+            };
+            defer parser.release(move syntax);
+            const view = source.from_text(source.SourceId.new(input.path()), text);
+            return check_input(
+                CheckInput { view, program: Option.None(), output, analysis: mode == Mode.Analyze, selected_tests: Option.None() },
+                &syntax, heap, mode, format, target, limits, move inputs, Inspection.Disabled, &mut scratch,
+            );
+        }
+    }
     return check_input(
         CheckInput { view: input, program: Option.None(), output, analysis: mode == Mode.Analyze, selected_tests: Option.None() },
         tree,

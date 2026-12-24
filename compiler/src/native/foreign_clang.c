@@ -2256,6 +2256,21 @@ static uint32_t select_cpp_specialization(Header *header, Lookup *selection) {
     return status;
 }
 
+static unsigned find_catch_declaration(Cursor cursor, Cursor parent, void *opaque) {
+    (void)parent;
+    Lookup *lookup = opaque;
+    const Api *api = &lookup->header->api;
+    if (cursor.kind == DECL_NAMESPACE || cursor.kind == DECL_UNEXPOSED || cursor.kind == DECL_LINKAGE)
+        return CHILDREN;
+    if (cursor.kind != DECL_STRUCT && cursor.kind != DECL_CLASS && !typedef_decl_kind(cursor.kind))
+        return NEXT;
+    if (!qualified_equal(api, cursor, lookup->name, lookup->name_len)) return NEXT;
+    Cursor definition = api->getCursorDefinition(cursor);
+    lookup->cursor = cursor_missing(api, definition) ? cursor : definition;
+    lookup->status = OK;
+    return BREAK;
+}
+
 uint32_t zdev_foreign_validate_catch(uint8_t *opaque, uint8_t *text, uintptr_t length) {
     static const char suffix[] = ".zeo-exception.cpp";
     Header *header = (Header *)opaque;
@@ -2343,6 +2358,23 @@ uint32_t zdev_foreign_validate_catch(uint8_t *opaque, uint8_t *text, uintptr_t l
     return status;
 }
 
+uint32_t zdev_foreign_catch_declaration(uint8_t *opaque, uint8_t *text, uintptr_t length) {
+    Header *header = (Header *)opaque;
+    if (length >= 2 && text[0] == ':' && text[1] == ':') {
+        text += 2;
+        length -= 2;
+    }
+    Lookup lookup = {0};
+    lookup.header = header;
+    lookup.name = text;
+    lookup.name_len = length;
+    lookup.status = MISSING;
+    const Api *api = &header->api;
+    api->visitChildren(api->getTranslationUnitCursor(header->unit), find_catch_declaration, &lookup);
+    if (lookup.status == OK) header->declaration = lookup.cursor;
+    return lookup.status;
+}
+
 uint32_t zdev_foreign_select(uint8_t *opaque, uint8_t *name, uintptr_t length,
                             uint8_t *signature, uintptr_t signature_len, uint32_t infer_name) {
     Header *header = (Header *)opaque;
@@ -2375,9 +2407,6 @@ uint32_t zdev_foreign_select(uint8_t *opaque, uint8_t *name, uintptr_t length,
         return TYPE;
     if (header->cpp) {
         if (api->getCursorAvailability(lookup.cursor) >= AVAILABILITY_UNAVAILABLE) return UNAVAILABLE;
-        int exception = api->getExceptionSpecificationType(function);
-        if (exception != EXCEPTION_EMPTY && exception != EXCEPTION_NOEXCEPT && exception != EXCEPTION_NOTHROW)
-            return THROWING;
     }
     if (!function_abi_type(header, api->getResultType(function), lookup.cursor)) goto unsupported;
     for (int i = 0; i < count; ++i) {
@@ -2391,6 +2420,13 @@ unsupported:
     if (header->cpp && !header->record_error[0])
         snprintf(header->record_error, sizeof header->record_error, "unsupported C++ type in selected function signature");
     return header->record_error[0] ? RECORD_SELECTION_REQUIRED : TYPE;
+}
+
+uint32_t zdev_foreign_may_throw(uint8_t *opaque) {
+    const Header *header = (Header *)opaque;
+    if (!header->cpp) return 0;
+    int exception = header->api.getExceptionSpecificationType(header->selected);
+    return exception != EXCEPTION_EMPTY && exception != EXCEPTION_NOEXCEPT && exception != EXCEPTION_NOTHROW;
 }
 
 uintptr_t zdev_foreign_arity(uint8_t *opaque) {

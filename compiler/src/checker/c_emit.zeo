@@ -241,8 +241,9 @@ fn c_symbol(
     state: &State,
     item: CheckedFunction,
 ) -> Result<void, Problem> {
-    if header_function_at(state, item.declaration) {
-        return w.ids("zdev_header_@", item.declaration, 0, 0, 0);
+    match header_raw_function(state, item.declaration) {
+        Option.Some(raw) => return w.ids("zdev_header_@", raw, 0, 0, 0),
+        Option.None => {},
     }
     const is_zeo = match item.body {
         CheckedBody.Zeo(_) => true,

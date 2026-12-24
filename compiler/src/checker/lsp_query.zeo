@@ -175,6 +175,9 @@ fn answer_header_query(
     heap: &HeapAllocator,
     output: &mut strings.StringBuilder,
 ) -> Result<bool, Problem> {
+    if try answer_header_catch_query(s, tree, st, kind, byte, heap, output) {
+        return Result.Ok(true);
+    }
     if try answer_header_constant_query(s, tree, st, kind, byte, heap, output) {
         return Result.Ok(true);
     }
@@ -244,6 +247,34 @@ fn answer_header_query(
         try write_hover(text, output);
     }
     return Result.Ok(true);
+}
+
+fn answer_header_catch_query(
+    s: Text, tree: &parser.Tree, st: &State, kind: EditorQueryKind, byte: usize,
+    heap: &HeapAllocator, output: &mut strings.StringBuilder,
+) -> Result<bool, Problem> {
+    if kind != EditorQueryKind.Definition && kind != EditorQueryKind.Hover { return Result.Ok(false); }
+    const headers = &(*st).headers;
+    for index in 0..vectors.len::<HeaderCatch>(&headers.catches) {
+        const item = *vectors.get::<HeaderCatch>(&headers.catches, index);
+        if !span_contains(tree.node(item.name).span, byte) && !span_contains(tree.node(item.variant).span, byte) { continue; }
+        const name = node_text(s, tree, item.name);
+        if kind == EditorQueryKind.Definition {
+            const origin = item.origin;
+            const path = try header_text(headers, origin.file);
+            try write_header_definition(heap, path, origin.line, origin.column, origin.offset, length(header_tail(name)), output);
+        } else {
+            var detail = try strings.heap(heap, 0).map_err(storage);
+            defer strings.release(move detail);
+            try add(&mut detail, "CppError.");
+            try add(&mut detail, node_text(s, tree, item.variant));
+            try add(&mut detail, " catches ");
+            try add(&mut detail, name);
+            try write_hover(try strings.view(&detail).map_err(package_text_storage), output);
+        }
+        return Result.Ok(true);
+    }
+    return Result.Ok(false);
 }
 
 fn write_header_function_detail(s: Text, tree: &parser.Tree, st: &State, binding: HeaderBinding, sig: &mut strings.StringBuilder) -> Result<void, Problem> {
@@ -1437,7 +1468,7 @@ fn c_complete_header_detail(s: Text, tree: &parser.Tree, state: &mut State, head
         try add(output, name);
         return Result.Ok(true);
     }
-    const selection = HeaderSelection { node: declaration, alias: declaration, name, signature: "", lookup: HeaderLookup.Exact };
+    const selection = HeaderSelection { node: declaration, alias: declaration, import_alias: alias, name, signature: "", lookup: HeaderLookup.Exact };
     if kind == 1 {
         const first = vectors.len::<HeaderBinding>(&(*state).headers.functions);
         match bind_header_function(s, tree, selection, record_start, header, scratch, state) {

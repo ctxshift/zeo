@@ -40,7 +40,7 @@ fn c_header_units(
             },
         }
         try w.put("#include <stdbool.h>\n#include <stdint.h>\n");
-        if item.language == HeaderLanguage.Cpp { try w.put("#include <memory>\n#include <type_traits>\n"); }
+        if item.language == HeaderLanguage.Cpp { try w.put("#include <exception>\n#include <memory>\n#include <new>\n#include <type_traits>\n"); }
         if item.cpp_c_adapter { try w.put("#include <type_traits>\nextern \"C\" {\n"); }
         try w.put("#include \"");
         try w.put(try header_text(headers, item.path));
@@ -56,7 +56,8 @@ fn c_header_units(
             if header_adapter_leader(member, member_index) != index { continue; }
             for function in member.first..member.end {
                 const binding = *vectors.get::<HeaderBinding>(&headers.functions, function);
-                try c_header_function(w, input, tree, state, binding, member.language, member.cpp_c_adapter);
+                if binding.raw != binding.selection { continue; }
+                try c_header_function(w, input, tree, state, binding, member);
             }
         }
         try c_unit_path(
@@ -194,6 +195,10 @@ fn c_header_group_types(w: &mut CWriter, input: CheckInput, tree: &parser.Tree, 
                 try c_forward(w, input, tree, state, ty, &mut types);
                 try c_define_type(w, input, tree, state, ty, &mut types, &mut frames);
             }
+            if binding.throws {
+                try c_forward(w, input, tree, state, binding.result, &mut types);
+                try c_define_type(w, input, tree, state, binding.result, &mut types, &mut frames);
+            }
         }
     }
     return Result.Ok();
@@ -215,9 +220,10 @@ fn c_header_function(
     tree: &parser.Tree,
     state: &State,
     binding: HeaderBinding,
-    language: HeaderLanguage,
-    cpp_c_adapter: bool,
+    owner: HeaderImport,
 ) -> Result<void, Problem> {
+    const language = owner.language;
+    const cpp_c_adapter = owner.cpp_c_adapter;
     const headers = &(*state).headers;
     const item = try c_find_function(input, tree, state, binding.selection, END);
     const symbol = try header_text(headers, binding.symbol);
@@ -249,7 +255,11 @@ fn c_header_function(
         try w.put(": 1, default: 0), \"C header signature changed\");\n");
     }
     try c_signature(CSignature.Definition, w, input, tree, state, item);
-    try w.put(" {\n");
+    if binding.throws {
+        try w.ids(" noexcept {\ntry {\nzeo_type_@ zdev_result{};\n", binding.result, 0, 0, 0);
+    } else {
+        try w.put(" {\n");
+    }
     for index in binding.first + 1..binding.end {
         const info = *vectors.get::<HeaderType>(&headers.types, index);
         match header_record_of(info.ty, state) {
@@ -266,26 +276,34 @@ fn c_header_function(
             Option.None => {},
         }
     }
-    const returns_record = match header_record_of(binding.result, state) {
+    const result = (*vectors.get::<HeaderType>(&headers.types, binding.first)).ty;
+    const returns_record = match header_record_of(result, state) {
         Option.Some(_) => true,
         Option.None => false,
     };
     const reference_result = (*vectors.get::<HeaderType>(&headers.types, binding.first)).reference;
+    if result != VOID {
+        if binding.throws {
+            try w.put("zdev_result.payload.v0.f0 = ");
+        } else if !returns_record || language == HeaderLanguage.Cpp {
+            try w.put("return ");
+        }
+    }
     if returns_record && language == HeaderLanguage.Cpp {
-        try w.ids("return __builtin_bit_cast(zeo_type_@, ", binding.result, 0, 0, 0);
+        try w.ids("__builtin_bit_cast(zeo_type_@, ", result, 0, 0, 0);
     } else if returns_record {
         try c_header_spelling(w, headers, binding.first);
         try w.put(" native_result = ");
-    } else if binding.result != VOID {
-        try w.put("return (");
-        try c_type(w, input, tree, state, binding.result);
+    } else if result != VOID {
+        try w.put("(");
+        try c_type(w, input, tree, state, result);
         try w.put(")(");
         if reference_result { try w.put("std::addressof("); }
     }
     if language == HeaderLanguage.Cpp {
         try w.put("(static_cast<");
         try c_header_prototype(w, headers, binding, result_alias);
-        try w.put(" noexcept>(&");
+        try w.put(if binding.throws { ">(&" } else { " noexcept>(&" });
         if !core.bytes.starts_with(core.text.bytes(symbol), b"::") {
             try w.put("::");
         }
@@ -320,11 +338,56 @@ fn c_header_function(
         try w.put(")");
     } else if returns_record {
         try w.ids(";\nzeo_type_@ result; memcpy(&result, &native_result, sizeof result);\nreturn result", binding.result, 0, 0, 0);
-    } else if binding.result != VOID {
+    } else if result != VOID {
         if reference_result { try w.put(")"); }
         try w.put(")");
     }
+    if binding.throws {
+        try w.put(";\nreturn zdev_result;\n}\n");
+        try c_cpp_exception_handlers(w, input.text(), tree, owner.declaration, binding.result);
+        return w.put("}\n");
+    }
     return w.put(";\n}\n");
+}
+
+fn c_cpp_exception_handlers(w: &mut CWriter, s: Text, tree: &parser.Tree, declaration: usize, result: usize) -> Result<void, Problem> {
+    const capture = cpp_capture_message(s, tree, declaration);
+    const alias = first_child(s, tree, declaration);
+    const literal = next_child(s, tree, declaration, alias);
+    var node = next_child(s, tree, declaration, literal);
+    var tag: usize = 0;
+    while node != declaration {
+        if cpp_catch_selection(s, tree, node) {
+            const name = first_child(s, tree, node);
+            try w.put("catch (const ::std::remove_cv_t<");
+            const cxx = node_text(s, tree, name);
+            if !core.bytes.starts_with(core.text.bytes(cxx), b"::") { try w.put("::"); }
+            try w.put(cxx);
+            try w.put(if capture { ">& zdev_error) {\n" } else { ">&) {\n" });
+            try c_cpp_exception_return(w, result, tag, capture);
+            tag += 1;
+        }
+        node = next_child(s, tree, declaration, node);
+    }
+    try w.put(if capture { "catch (const ::std::bad_alloc& zdev_error) {\n" } else { "catch (const ::std::bad_alloc&) {\n" });
+    try c_cpp_exception_return(w, result, tag, capture);
+    try w.put(if capture { "catch (const ::std::exception& zdev_error) {\n" } else { "catch (const ::std::exception&) {\n" });
+    try c_cpp_exception_return(w, result, tag + 1, capture);
+    try w.put("catch (...) {\n");
+    return c_cpp_exception_return(w, result, tag + 2, false);
+}
+
+fn c_cpp_exception_return(w: &mut CWriter, result: usize, tag: usize, capture: bool) -> Result<void, Problem> {
+    try w.ids("zeo_type_@ zdev_result{};\nzdev_result.tag = 1;\nzdev_result.payload.v1.f0.tag = @;\n", result, tag, 0, 0);
+    if capture {
+        try w.ids("zdev_result.payload.v1.f0.payload.v@.f0 = {};\nauto& zdev_message = zdev_result.payload.v1.f0.payload.v@.f0;\n", tag, tag, 0, 0);
+        try w.put("const char* zdev_text = static_cast<const ::std::exception&>(zdev_error).what();\n");
+        try w.put("if (zdev_text) {\n");
+        try w.put("while (zdev_message.f1 < 256 && zdev_text[zdev_message.f1] != '\\0') {\n");
+        try w.put("zdev_message.f0.items[zdev_message.f1] = static_cast<uint8_t>(zdev_text[zdev_message.f1]);\n");
+        try w.put("++zdev_message.f1;\n}\nzdev_message.f2 = zdev_text[zdev_message.f1] != '\\0';\n}\n");
+    }
+    return w.put("return zdev_result;\n}\n");
 }
 
 // An abstract function pointer or array pointer declarator cannot appear

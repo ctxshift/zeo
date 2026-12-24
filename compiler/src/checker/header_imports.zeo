@@ -79,6 +79,7 @@ extern C fn zdev_foreign_param_name(
 ) -> usize;
 
 extern C fn zdev_foreign_arity(header: RawPointer) -> usize;
+extern C fn zdev_foreign_may_throw(header: RawPointer) -> u32;
 
 extern C fn zdev_foreign_type(header: RawPointer, slot: usize) -> u32;
 extern C fn zdev_foreign_is_reference(header: RawPointer, slot: usize) -> u32;
@@ -101,6 +102,7 @@ extern C fn zdev_foreign_completion(header: RawPointer, prefix: RawPointer, leng
 extern C fn zdev_foreign_completion_item(header: RawPointer, index: usize, data: RawPointer, capacity: usize, length: RawPointer) -> u32;
 extern C fn zdev_foreign_record_candidate(header: RawPointer, name: RawPointer, length: usize) -> u32;
 extern C fn zdev_foreign_validate_catch(header: RawPointer, name: RawPointer, length: usize) -> u32;
+extern C fn zdev_foreign_catch_declaration(header: RawPointer, name: RawPointer, length: usize) -> u32;
 
 extern C fn zdev_foreign_spelling(
     header: RawPointer,
@@ -152,6 +154,7 @@ struct HeaderCppAdapter {
 struct HeaderBinding {
     selection: usize,
     alias: usize,
+    raw: usize,
     symbol: HeaderText,
     decl_file: HeaderText,
     decl_line: u32,
@@ -161,6 +164,7 @@ struct HeaderBinding {
     end: usize,
     result: usize,
     parameters: usize,
+    throws: bool,
 }
 
 struct HeaderType {
@@ -186,6 +190,12 @@ struct HeaderOrigin {
     offset: u32,
 }
 
+struct HeaderCatch {
+    name: usize,
+    variant: usize,
+    origin: HeaderOrigin,
+}
+
 struct HeaderRecord {
     selection: usize,
     import_alias: usize,
@@ -207,6 +217,7 @@ resource struct HeaderBindings {
     functions: vectors.Vec<HeaderBinding>,
     types: vectors.Vec<HeaderType>,
     constants: vectors.Vec<HeaderConstant>,
+    catches: vectors.Vec<HeaderCatch>,
     records: vectors.Vec<HeaderRecord>,
     fields: vectors.Vec<HeaderField>,
     protected_files: vectors.Vec<resolver.FileIdentity>,
@@ -236,6 +247,8 @@ fn new_header_bindings(heap: &HeapAllocator) -> Result<HeaderBindings, Problem> 
     errdefer vectors.release::<HeaderType>(move types);
     const constants = try vectors.heap::<HeaderConstant>(heap, 0).map_err(storage);
     errdefer vectors.release::<HeaderConstant>(move constants);
+    const catches = try vectors.heap::<HeaderCatch>(heap, 0).map_err(storage);
+    errdefer vectors.release::<HeaderCatch>(move catches);
     const records = try vectors.heap::<HeaderRecord>(heap, 0).map_err(storage);
     errdefer vectors.release::<HeaderRecord>(move records);
     const fields = try vectors.heap::<HeaderField>(heap, 0).map_err(storage);
@@ -248,6 +261,7 @@ fn new_header_bindings(heap: &HeapAllocator) -> Result<HeaderBindings, Problem> 
         functions: move functions,
         types: move types,
         constants: move constants,
+        catches: move catches,
         records: move records,
         fields: move fields,
         protected_files: move protected_files,
@@ -260,6 +274,7 @@ fn release_header_bindings(bindings: HeaderBindings) -> void {
     vectors.release::<HeaderBinding>(move bindings.functions);
     vectors.release::<HeaderType>(move bindings.types);
     vectors.release::<HeaderConstant>(move bindings.constants);
+    vectors.release::<HeaderCatch>(move bindings.catches);
     vectors.release::<HeaderRecord>(move bindings.records);
     vectors.release::<HeaderField>(move bindings.fields);
     vectors.release::<resolver.FileIdentity>(move bindings.protected_files);
@@ -581,6 +596,7 @@ fn collect_header(
     }
     const end = vectors.len::<HeaderBinding>(&(*state).headers.functions);
     const adapter = if language == HeaderLanguage.Cpp {
+        try deduplicate_cpp_import(&mut (*state).headers, first, end);
         const identity = match resolver.source_identity(try header_text(&(*state).headers, stored_path)) {
             Result.Ok(value) => value,
             Result.Err(_) => return Result.Err(at_node(s, tree, literal, ProblemKind.HeaderRead)),
@@ -605,6 +621,21 @@ fn collect_header(
             adapter,
         },
     );
+    return Result.Ok();
+}
+
+fn deduplicate_cpp_import(headers: &mut HeaderBindings, first: usize, end: usize) -> Result<void, Problem> {
+    for index in first..end {
+        const current = *vectors.get::<HeaderBinding>(&(*headers).functions, index);
+        for prior in first..index {
+            const previous = *vectors.get::<HeaderBinding>(&(*headers).functions, prior);
+            if current.parameters == previous.parameters && current.result == previous.result &&
+                try same_cpp_header_function(&*headers, current, previous) {
+                (*vectors.get_mut::<HeaderBinding>(&mut (*headers).functions, index)).raw = previous.raw;
+                break;
+            }
+        }
+    }
     return Result.Ok();
 }
 
@@ -712,6 +743,14 @@ fn validate_cpp_catches(s: Text, tree: &parser.Tree, heap: &HeapAllocator, decla
                 return Result.Err(issue);
             }
             if status != HEADER_OK { return Result.Err(header_problem(s, tree, node, status)); }
+            if (*state).inspect_editor {
+                const origin_status: u32;
+                unsafe { origin_status = zdev_foreign_catch_declaration((*header).handle, core.mem.raw_slice(bytes), core.mem.len(bytes)); }
+                if origin_status == HEADER_OK {
+                    const origin = try header_origin(header, scratch, &mut (*state).headers);
+                    try push::<HeaderCatch>(&mut (*state).headers.catches, HeaderCatch { name, variant: alias, origin });
+                }
+            }
         }
         node = next_child(s, tree, declaration, node);
     }
@@ -1087,7 +1126,7 @@ fn collect_header_function(
         Option.Some(_) => return Result.Err(at_node(s, tree, name, ProblemKind.HeaderAlias)),
         Option.None => {},
     }
-    const selected = HeaderSelection { node: selection, alias, name: qualified, signature: matched, lookup: HeaderLookup.Exact };
+    const selected = HeaderSelection { node: selection, alias, import_alias, name: qualified, signature: matched, lookup: HeaderLookup.Exact };
     if is_macro {
         return bind_header_constant(s, tree, selected, import_alias, true, header, scratch, state);
     }
@@ -1107,6 +1146,7 @@ enum HeaderLookup { Exact, Unqualified }
 struct HeaderSelection<'a> {
     node: usize,
     alias: usize,
+    import_alias: usize,
     name: Text<'a>,
     signature: Text<'a>,
     lookup: HeaderLookup,
@@ -1298,6 +1338,7 @@ fn infer_header_functions(
             HeaderSelection {
                 node: head,
                 alias: head - 1,
+                import_alias: alias,
                 name,
                 signature: "",
                 lookup: HeaderLookup.Unqualified,
@@ -1357,15 +1398,26 @@ fn bind_header_function(
     const saved_symbol = try store_header_text(&mut (*state).headers, try header_buffer(&*scratch, name_size));
     const origin = try header_origin(header, scratch, &mut (*state).headers);
     const count: usize;
+    const throws: bool;
     // SAFETY: Selection succeeded and the header remains live.
     unsafe {
         count = zdev_foreign_arity((*header).handle);
+        throws = zdev_foreign_may_throw((*header).handle) != 0;
     }
     const first_type = vectors.len::<HeaderType>(&(*state).headers.types);
     for slot in 0..count + 1 {
         try save_header_type(header, slot, record_start, scratch, state);
     }
-    const return_type = (*vectors.get::<HeaderType>(&(*state).headers.types, first_type)).ty;
+    const native_result = (*vectors.get::<HeaderType>(&(*state).headers.types, first_type)).ty;
+    const return_type = if throws {
+        const module = node_text(s, tree, selection.import_alias);
+        const declaration = cpp_exception_aggregate(s, tree, selection.import_alias, module, "CppError");
+        if declaration == tree.len() - 1 {
+            return Result.Err(at_node(s, tree, selection.node, ProblemKind.HeaderThrowing));
+        }
+        const error = try state.intern(Shape.Nominal(declaration, END));
+        try state.intern(Shape.Result(native_result, error))
+    } else { native_result };
     var parameters = END;
     for offset in 0..count {
         const param = *vectors.get::<HeaderType>(&(*state).headers.types, first_type + count - offset);
@@ -1376,6 +1428,7 @@ fn bind_header_function(
         HeaderBinding {
             selection: selection.node,
             alias: selection.alias,
+            raw: selection.node,
             symbol: saved_symbol,
             decl_file: origin.file,
             decl_line: origin.line,
@@ -1385,6 +1438,7 @@ fn bind_header_function(
             end: first_type + count + 1,
             result: return_type,
             parameters,
+            throws,
         },
     );
     return Result.Ok();
@@ -1593,12 +1647,20 @@ fn apply_header_call(
 }
 
 fn header_function_at(state: &State, node: usize) -> bool {
+    return match header_raw_function(state, node) {
+        Option.Some(_) => true,
+        Option.None => false,
+    };
+}
+
+fn header_raw_function(state: &State, node: usize) -> Option<usize> {
     for index in 0..vectors.len::<HeaderBinding>(&(*state).headers.functions) {
-        if (*vectors.get::<HeaderBinding>(&(*state).headers.functions, index)).selection == node {
-            return true;
+        const binding = *vectors.get::<HeaderBinding>(&(*state).headers.functions, index);
+        if binding.selection == node {
+            return Option.Some(binding.raw);
         }
     }
-    return false;
+    return Option.None();
 }
 
 fn lower_header_functions(tree: &parser.Tree, state: &mut State) -> Result<void, Problem> {
