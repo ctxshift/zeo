@@ -31,7 +31,7 @@ fn proof_with_lean(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, 
     } else {
         try proof_candidate_snapshot(heap, paths, &mut (*run).previous);
     }
-    try lean_init(heap, &mut (*run).tool, paths, pool.get(opts.lean), proof_support(opts), report, detail);
+    try lean_init(heap, &mut (*run).tool, paths, pool.get(opts.lean), proof_support(opts), stages, report, detail);
     try lean_compile(heap, &(*run).tool, paths.stage, "Model", try proof_view(&(*model).definitions), stages, ProofStageKind.Input, &mut out, detail);
     try lean_compile(heap, &(*run).tool, paths.stage, "Obligations", try proof_view(&(*exported).obligations), stages, ProofStageKind.Input, &mut out, detail);
     if opts.action == ProofAction.Suggest {
@@ -247,7 +247,7 @@ fn proof_revalidate_tool(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOpt
     return Result.Ok();
 }
 
-fn proof_revalidate_terms(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, paths: VerifyLocation, run: &ProofRun) -> Result<void, ProofError> {
+fn proof_revalidate_terms(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, paths: VerifyLocation, run: &ProofRun, details: &mut strings.StringBuilder) -> Result<void, ProofError> {
     var current = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move current);
     var path = try strings.heap(heap, 0).map_err(proof_alloc);
@@ -258,10 +258,23 @@ fn proof_revalidate_terms(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOp
     } else {
         for index in 0..vectors.len::<ProofReceipt>(&(*run).receipts) {
             const receipt = *vectors.get::<ProofReceipt>(&(*run).receipts, index);
-            const file = try proof_path(&mut path, pool.get(opts.proofs), (*run).data.get(receipt.name));
+            const name = (*run).data.get(receipt.name);
+            const file = try proof_path(&mut path, pool.get(opts.proofs), name);
             strings.clear(&mut current);
-            try proof_file_hash(heap, file, false, &mut current);
-            if !equals(try proof_view(&current), (*run).data.get(receipt.digest)) { return Result.Err(ProofError.InputChanged); }
+            var changed = false;
+            match proof_file_hash(heap, file, false, &mut current) {
+                Result.Ok => {
+                    if !equals(try proof_view(&current), (*run).data.get(receipt.digest)) {
+                        changed = true;
+                    } else {}
+                },
+                Result.Err(_) => { changed = true; },
+            }
+            if changed {
+                strings.clear(details);
+                try proof_write::<comptime 3>(details, ["proof input ", name, " changed during verification"]);
+                return Result.Err(ProofError.InputChanged);
+            } else {}
         }
     }
     return Result.Ok();

@@ -140,7 +140,9 @@ fn argument_takes_value(option: Text) -> bool {
         equals(option, "-o") || equals(option, "--runtime-root") || equals(option, "--cache-dir") ||
         equals(option, "--filter") || equals(option, "--jobs") || equals(option, "--test-name") || equals(option, "--profile") ||
         equals(option, "--float-mode") || equals(option, "--linker") ||
-        equals(option, "--kind") || equals(option, "--link-input") || equals(option, "--backend");
+        equals(option, "--kind") || equals(option, "--link-input") || equals(option, "--backend") ||
+        equals(option, "--laws") || equals(option, "--proofs") || equals(option, "--lean") ||
+        equals(option, "--output") || equals(option, "--c-input") || equals(option, "--backend-input");
 }
 
 fn command_arguments(heap: &HeapAllocator, count: usize, command: Text, scratch: &mut Buffer) -> Result<Arguments, Text<'static>> {
@@ -368,6 +370,17 @@ fn run(heap: &HeapAllocator, count: usize) -> Exit {
         };
         return package_command(heap, arguments, format, command, 3, Option.None());
     }
+    if stage == Stage.Proof && proof_path_kind(path) == ProofPathKind.Directory {
+        const program = match resolver.resolve_verify_directory(path, format, heap) {
+            Result.Ok(value) => move value,
+            Result.Err(problem) => return resolution_error(heap, problem, format),
+        };
+        defer resolver.release_program(move program);
+        return match checker.check_program(&program, heap, format, checker.Mode.Proof, Option.None()) {
+            Result.Ok(accepted) => if accepted { Exit.Success } else { Exit.Failure },
+            Result.Err(problem) => error(heap, problem.kind.message(), format),
+        };
+    } else {}
     if !bytes.ends_with(core.text.bytes(path), b".zeo") {
         diagnostic.report(
             heap,

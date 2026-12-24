@@ -2,7 +2,7 @@ use core;
 use core.string_builder as strings;
 use core.vector as vectors;
 
-derive(Eq) enum ProofStageKind { Input, Module, Candidate }
+derive(Eq) enum ProofStageKind { Input, Module, Candidate, Olean }
 
 struct ProofStageFile {
     name: ProofText,
@@ -65,13 +65,50 @@ fn proof_stage_write(heap: &HeapAllocator, stage: Text, stages: &mut ProofStages
     return proof_push::<ProofStageFile>(&mut (*stages).files, ProofStageFile { name: stored, data: contents, kind });
 }
 
+fn proof_stage_record_olean(heap: &HeapAllocator, stage: Text, stages: &mut ProofStages, relative_name: Text) -> Result<void, ProofError> {
+    var scratch = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move scratch);
+    var digest = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move digest);
+    const full = try proof_path(&mut scratch, stage, relative_name);
+    if proof_path_kind(full) != ProofPathKind.File { return Result.Err(ProofError.StageChanged); }
+    match proof_file_hash(heap, full, false, &mut digest) {
+        Result.Ok => {},
+        Result.Err(_) => { return Result.Err(ProofError.StageChanged); },
+    }
+    const hash = try proof_view(&digest);
+    for index in 0..vectors.len::<ProofStageFile>(&(*stages).files) {
+        const entry = *vectors.get::<ProofStageFile>(&(*stages).files, index);
+        if entry.kind == ProofStageKind.Olean && equals((*stages).data.get(entry.name), relative_name) {
+            const contents = try (*stages).data.put(hash);
+            *vectors.get_mut::<ProofStageFile>(&mut (*stages).files, index) = ProofStageFile { name: entry.name, data: contents, kind: ProofStageKind.Olean };
+            return Result.Ok();
+        }
+    }
+    const stored = try (*stages).data.put(relative_name);
+    const contents = try (*stages).data.put(hash);
+    return proof_push::<ProofStageFile>(&mut (*stages).files, ProofStageFile { name: stored, data: contents, kind: ProofStageKind.Olean });
+}
+
 fn proof_stage_check(heap: &HeapAllocator, stage: Text, stages: &ProofStages) -> Result<void, ProofError> {
     var scratch = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move scratch);
+    var digest = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move digest);
     for index in 0..vectors.len::<ProofStageFile>(&(*stages).files) {
         const entry = *vectors.get::<ProofStageFile>(&(*stages).files, index);
         const path = try proof_name::<comptime 4>(&mut scratch, [stage, "/", proof_stage_directory(entry.kind), (*stages).data.get(entry.name)]);
-        try proof_stage_file_check(heap, path, (*stages).data.get(entry.data));
+        if entry.kind == ProofStageKind.Olean {
+            if proof_path_kind(path) != ProofPathKind.File { return Result.Err(ProofError.StageChanged); }
+            strings.clear(&mut digest);
+            match proof_file_hash(heap, path, false, &mut digest) {
+                Result.Ok => {},
+                Result.Err(_) => { return Result.Err(ProofError.StageChanged); },
+            }
+            if !equals(try proof_view(&digest), (*stages).data.get(entry.data)) { return Result.Err(ProofError.StageChanged); }
+        } else {
+            try proof_stage_file_check(heap, path, (*stages).data.get(entry.data));
+        }
     }
     return Result.Ok();
 }

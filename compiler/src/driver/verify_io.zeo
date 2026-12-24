@@ -218,3 +218,402 @@ fn proof_path_kind(path: Text) -> ProofPathKind {
         _ => ProofPathKind.Failed,
     };
 }
+
+fn is_standalone_paired_law_file(heap: &HeapAllocator, path: Text) -> bool {
+    if core.bytes.ends_with(core.text.bytes(path), b"_law.zeo") {
+        return true;
+    } else {}
+    var target = match core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return false,
+    };
+    defer core.mem.release(move target);
+    return match proof_real(path, &mut target) {
+        Result.Ok(resolved) => core.bytes.ends_with(core.text.bytes(resolved), b"_law.zeo"),
+        Result.Err(_) => false,
+    };
+}
+
+fn proof_is_ascii_alpha(byte: u8) -> bool {
+    return (byte >= b'A' && byte <= b'Z') || (byte >= b'a' && byte <= b'z');
+}
+
+fn proof_is_absolute_path(path: Text) -> bool {
+    const data = core.text.bytes(path);
+    const n = core.mem.len(data);
+    if n == 0 { return false; } else {}
+    comptime if core.comptime.is_windows() {
+        if n >= 3 && proof_is_ascii_alpha(data[0]) && data[1] == b':' && (data[2] == b'/' || data[2] == b'\\') {
+            return true;
+        } else {}
+        return n >= 2 && (data[0] == b'/' || data[0] == b'\\') && (data[1] == b'/' || data[1] == b'\\');
+    } else {
+        return data[0] == b'/';
+    }
+}
+
+fn proof_normalize_slashes(raw: Text, out: &mut strings.StringBuilder) -> Result<void, ProofError> {
+    strings.clear(out);
+    const data = core.text.bytes(raw);
+    const n = core.mem.len(data);
+    var start: usize = 0;
+    comptime if core.comptime.is_windows() {
+        if n >= 8 &&
+            (data[0] == b'\\' || data[0] == b'/') &&
+            (data[1] == b'\\' || data[1] == b'/') &&
+            data[2] == b'?' &&
+            (data[3] == b'\\' || data[3] == b'/') &&
+            (data[4] == b'U' || data[4] == b'u') &&
+            (data[5] == b'N' || data[5] == b'n') &&
+            (data[6] == b'C' || data[6] == b'c') &&
+            (data[7] == b'\\' || data[7] == b'/') {
+            try proof_write::<comptime 1>(out, ["//"]);
+            start = 8;
+        } else if n >= 4 &&
+            (data[0] == b'\\' || data[0] == b'/') &&
+            (data[1] == b'\\' || data[1] == b'/') &&
+            data[2] == b'?' &&
+            (data[3] == b'\\' || data[3] == b'/') {
+            start = 4;
+        } else {}
+    }
+    var run = start;
+    for index in start..n {
+        if data[index] == b'\\' {
+            if index > run {
+                try proof_write::<comptime 1>(out, [proof_part(raw, run, index)]);
+            } else {}
+            try proof_write::<comptime 1>(out, ["/"]);
+            run = index + 1;
+        } else {}
+    }
+    if n > run {
+        try proof_write::<comptime 1>(out, [proof_part(raw, run, n)]);
+    } else {}
+    return Result.Ok();
+}
+
+fn proof_collapse_path(heap: &HeapAllocator, slashed: Text, out: &mut strings.StringBuilder) -> Result<void, ProofError> {
+    strings.clear(out);
+    const data = core.text.bytes(slashed);
+    const n = core.mem.len(data);
+    var root_end: usize = 0;
+    var root_text = "";
+    comptime if core.comptime.is_windows() {
+        if n >= 2 && proof_is_ascii_alpha(data[0]) && data[1] == b':' {
+            root_text = proof_part(slashed, 0, 2);
+            root_end = if n >= 3 && data[2] == b'/' { 3 } else { 2 };
+        } else if n >= 2 && data[0] == b'/' && data[1] == b'/' {
+            const server_end = proof_find(slashed, b'/', 2);
+            if server_end < n {
+                const share_end = proof_find(slashed, b'/', server_end + 1);
+                root_text = proof_part(slashed, 0, share_end);
+                root_end = if share_end < n { share_end + 1 } else { share_end };
+            } else {
+                root_text = slashed;
+                root_end = n;
+            }
+        } else if n >= 1 && data[0] == b'/' {
+            root_end = 1;
+        } else {}
+    } else {
+        if n >= 1 && data[0] == b'/' {
+            root_end = 1;
+        } else {}
+    }
+    var pool = try ProofPool.new(heap);
+    defer ProofPool.close(move pool);
+    var parts = try vectors.heap::<ProofText>(heap, 0).map_err(proof_alloc);
+    defer vectors.release::<ProofText>(move parts);
+    var pos = root_end;
+    while pos < n {
+        while pos < n && data[pos] == b'/' { pos += 1; }
+        if pos >= n { break; } else {}
+        const stop = proof_find(slashed, b'/', pos);
+        const seg = proof_part(slashed, pos, stop);
+        pos = stop + 1;
+        if equals(seg, ".") {
+            continue;
+        } else if equals(seg, "..") {
+            const count = vectors.len::<ProofText>(&parts);
+            if count > 0 {
+                _ = vectors.pop::<ProofText>(&mut parts);
+            } else {}
+            continue;
+        } else {}
+        const stored = try pool.put(seg);
+        try proof_push::<ProofText>(&mut parts, stored);
+    }
+    if !equals(root_text, "") {
+        try proof_write::<comptime 1>(out, [root_text]);
+    } else {}
+    const count = vectors.len::<ProofText>(&parts);
+    if count == 0 {
+        if equals(root_text, "") {
+            try proof_write::<comptime 1>(out, ["/"]);
+        } else {
+            try proof_write::<comptime 1>(out, ["/"]);
+        }
+        return Result.Ok();
+    } else {}
+    for index in 0..count {
+        try proof_write::<comptime 2>(out, ["/", pool.get(*vectors.get::<ProofText>(&parts, index))]);
+    }
+    return Result.Ok();
+}
+
+fn proof_normalize_path(heap: &HeapAllocator, input: Text, out: &mut strings.StringBuilder) -> Result<void, ProofError> {
+    var joined = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move joined);
+    var slashed = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move slashed);
+    var collapsed = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move collapsed);
+    if proof_is_absolute_path(input) {
+        try proof_write::<comptime 1>(&mut joined, [input]);
+    } else {
+        var cwd_buf = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(proof_alloc);
+        defer core.mem.release(move cwd_buf);
+        const cwd = try process.current_directory(&mut cwd_buf).map_err(proof_process_error);
+        try proof_write::<comptime 3>(&mut joined, [cwd, "/", input]);
+    }
+    try proof_normalize_slashes(try proof_view(&joined), &mut slashed);
+    try proof_collapse_path(heap, try proof_view(&slashed), &mut collapsed);
+
+    var pool = try ProofPool.new(heap);
+    defer ProofPool.close(move pool);
+    var tail = try vectors.heap::<ProofText>(heap, 0).map_err(proof_alloc);
+    defer vectors.release::<ProofText>(move tail);
+    var real_buf = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(proof_alloc);
+    defer core.mem.release(move real_buf);
+    var probe = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move probe);
+    try proof_write::<comptime 1>(&mut probe, [try proof_view(&collapsed)]);
+    while true {
+        const candidate = try proof_view(&probe);
+        match proof_real(candidate, &mut real_buf) {
+            Result.Ok(resolved) => {
+                try proof_normalize_slashes(resolved, &mut slashed);
+                try proof_collapse_path(heap, try proof_view(&slashed), out);
+                var idx = vectors.len::<ProofText>(&tail);
+                while idx > 0 {
+                    idx -= 1;
+                    const cur = try proof_view(&*out);
+                    const cur_len = proof_len(cur);
+                    if cur_len == 0 || core.text.bytes(cur)[cur_len - 1] != b'/' {
+                        try proof_write::<comptime 1>(out, ["/"]);
+                    } else {}
+                    try proof_write::<comptime 1>(out, [pool.get(*vectors.get::<ProofText>(&tail, idx))]);
+                }
+                return Result.Ok();
+            },
+            Result.Err(_) => {},
+        }
+        const cand_len = proof_len(candidate);
+        var last_slash = cand_len;
+        const cbytes = core.text.bytes(candidate);
+        while last_slash > 0 && cbytes[last_slash - 1] != b'/' {
+            last_slash -= 1;
+        }
+        if last_slash <= 1 || (core.comptime.is_windows() && last_slash == 3 && cand_len >= 2 && cbytes[1] == b':') {
+            break;
+        } else {}
+        const seg = proof_part(candidate, last_slash, cand_len);
+        const stored = try pool.put(seg);
+        try proof_push::<ProofText>(&mut tail, stored);
+        const keep = last_slash - 1;
+        strings.clear(&mut slashed);
+        try proof_write::<comptime 1>(&mut slashed, [proof_part(candidate, 0, keep)]);
+        strings.clear(&mut probe);
+        try proof_write::<comptime 1>(&mut probe, [try proof_view(&slashed)]);
+    }
+    strings.clear(out);
+    return proof_write::<comptime 1>(out, [try proof_view(&collapsed)]);
+}
+
+fn proof_trim_win_component<'a>(part: Text<'a>) -> Text<'a> {
+    comptime if core.comptime.is_windows() {
+        const data = core.text.bytes(part);
+        var end = core.mem.len(data);
+        while end > 0 && (data[end - 1] == b' ' || data[end - 1] == b'.') {
+            end -= 1;
+        }
+        return proof_part(part, 0, end);
+    } else {
+        return part;
+    }
+}
+
+fn proof_component_eq(left: Text, right: Text) -> bool {
+    comptime if core.comptime.is_windows() {
+        return proof_equal_case(proof_trim_win_component(left), proof_trim_win_component(right));
+    } else {
+        return equals(left, right);
+    }
+}
+
+fn proof_path_within(candidate: Text, root: Text) -> bool {
+    const cdata = core.text.bytes(candidate);
+    const cn = core.mem.len(cdata);
+    const rdata = core.text.bytes(root);
+    const rn = core.mem.len(rdata);
+    var cpos: usize = 0;
+    var rpos: usize = 0;
+    while true {
+        while rpos < rn && rdata[rpos] == b'/' { rpos += 1; }
+        if rpos >= rn { return true; } else {}
+        const rstop = proof_find(root, b'/', rpos);
+        const rseg = proof_part(root, rpos, rstop);
+        rpos = rstop + 1;
+        while cpos < cn && cdata[cpos] == b'/' { cpos += 1; }
+        if cpos >= cn { return false; } else {}
+        const cstop = proof_find(candidate, b'/', cpos);
+        const cseg = proof_part(candidate, cpos, cstop);
+        cpos = cstop + 1;
+        if !proof_component_eq(cseg, rseg) {
+            return false;
+        } else {}
+    }
+    return true;
+}
+
+fn proof_artifact_name(index: usize) -> Text<'static> {
+    return match index {
+        0 => "report.json",
+        1 => "manifest.json",
+        2 => ".zeo-verify.lock",
+        3 => "Model.lean",
+        4 => "Obligations.lean",
+        5 => "Proofs.lean",
+        6 => "Audit.lean",
+        7 => "CheckedIR.lean",
+        8 => "Equivalence.lean",
+        9 => "EquivalenceProofs.lean",
+        10 => "EquivalenceAudit.lean",
+        11 => "Emitted.c",
+        _ => "Function.x64.bin",
+    };
+}
+
+fn proof_has_prefix_case(value: Text, prefix: Text) -> bool {
+    const size = proof_len(value);
+    const need = proof_len(prefix);
+    return size >= need && proof_equal_case(proof_part(value, 0, need), prefix);
+}
+
+fn proof_check_input_alias(heap: &HeapAllocator, output_norm: Text, output_raw: Text, input_path: Text) -> Result<void, ProofError> {
+    var input_norm_buf = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move input_norm_buf);
+    try proof_normalize_path(heap, input_path, &mut input_norm_buf);
+    const input_norm = try proof_view(&input_norm_buf);
+    if proof_path_within(input_norm, output_norm) {
+        return Result.Err(ProofError.InputAlias);
+    } else {}
+    if proof_path_kind(input_path) == ProofPathKind.File {
+        const input_id: Option<resolver.FileIdentity> = match resolver.source_identity(input_path) {
+            Result.Ok(id) => Option.Some(id),
+            Result.Err(_) => Option.None(),
+        };
+        match input_id {
+            Option.Some(id) => try proof_check_artifact_ids(heap, output_raw, id),
+            Option.None => {},
+        }
+    } else {}
+    return Result.Ok();
+}
+
+fn proof_check_artifact_ids(heap: &HeapAllocator, output_raw: Text, input_id: resolver.FileIdentity) -> Result<void, ProofError> {
+    var artifact_buf = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move artifact_buf);
+    for index in 0..13 {
+        const artifact = try proof_path(&mut artifact_buf, output_raw, proof_artifact_name(index));
+        if proof_path_kind(artifact) != ProofPathKind.File { continue; } else {}
+        match resolver.source_identity(artifact) {
+            Result.Ok(art_id) => {
+                if input_id == art_id {
+                    return Result.Err(ProofError.InputAlias);
+                } else {}
+            },
+            Result.Err(_) => {},
+        }
+    }
+    return Result.Ok();
+}
+
+fn proof_require_disjoint_inputs(
+    heap: &HeapAllocator,
+    pool: &ProofPool,
+    opts: VerifyOptions,
+    comptime_inputs: &vectors.Vec<ProofComptimeInput>,
+) -> Result<void, ProofError> {
+    const output_raw = pool.get(opts.output);
+    var output_norm_buf = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move output_norm_buf);
+    try proof_normalize_path(heap, output_raw, &mut output_norm_buf);
+    const output_norm = try proof_view(&output_norm_buf);
+
+    const input_path = pool.get(opts.input);
+    try proof_check_input_alias(heap, output_norm, output_raw, input_path);
+    if proof_has_suffix(input_path, ".toml") {
+        var sibling = try strings.heap(heap, 0).map_err(proof_alloc);
+        defer strings.release(move sibling);
+        const parent = proof_parent(input_path);
+        const lock_path = try proof_path(&mut sibling, parent, "package.lock");
+        try proof_check_input_alias(heap, output_norm, output_raw, lock_path);
+        if opts.packages.size != 0 {
+            try proof_check_input_alias(heap, output_norm, output_raw, pool.get(opts.packages));
+        } else {
+            const cache_path = try proof_path(&mut sibling, parent, ".zeo-packages");
+            try proof_check_input_alias(heap, output_norm, output_raw, cache_path);
+        }
+    } else {}
+    if opts.laws.size != 0 {
+        try proof_check_input_alias(heap, output_norm, output_raw, pool.get(opts.laws));
+    } else {}
+    if opts.c_input.size != 0 {
+        try proof_check_input_alias(heap, output_norm, output_raw, pool.get(opts.c_input));
+    } else {}
+    if opts.backend_input.size != 0 {
+        try proof_check_input_alias(heap, output_norm, output_raw, pool.get(opts.backend_input));
+    } else {}
+    for index in 0..vectors.len::<ProofComptimeInput>(comptime_inputs) {
+        const item = *vectors.get::<ProofComptimeInput>(comptime_inputs, index);
+        try proof_check_input_alias(heap, output_norm, output_raw, pool.get(item.path));
+    }
+    if opts.proofs.size != 0 {
+        const proofs_dir = pool.get(opts.proofs);
+        try proof_check_input_alias(heap, output_norm, output_raw, proofs_dir);
+        if proof_path_kind(proofs_dir) == ProofPathKind.Directory {
+            try proof_check_proofs_dir(heap, output_norm, output_raw, proofs_dir);
+        } else {}
+    } else {}
+    return Result.Ok();
+}
+
+fn proof_check_proofs_dir(heap: &HeapAllocator, output_norm: Text, output_raw: Text, proofs_dir: Text) -> Result<void, ProofError> {
+    var dir = match file.open_directory(proofs_dir) {
+        Result.Ok(listing) => move listing,
+        Result.Err(_) => return Result.Ok(),
+    };
+    defer file.close_directory(move dir);
+    var entry_buf = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(proof_alloc);
+    defer core.mem.release(move entry_buf);
+    var entry_path = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move entry_path);
+    while true {
+        const next = match file.next_entry(&mut dir, &mut entry_buf) {
+            Result.Ok(found) => found,
+            Result.Err(_) => break,
+        };
+        const name = match next {
+            Option.None => break,
+            Option.Some(value) => value,
+        };
+        if proof_has_suffix(name, ".lean") &&
+            (proof_has_prefix_case(name, "law-") || proof_has_prefix_case(name, "contract-")) {
+            const full = try proof_path(&mut entry_path, proofs_dir, name);
+            try proof_check_input_alias(heap, output_norm, output_raw, full);
+        } else {}
+    }
+    return Result.Ok();
+}

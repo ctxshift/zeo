@@ -41,7 +41,7 @@ pub fn append_verification_project(program: &Program, heap: &HeapAllocator, out:
     const pool = &(*program).pool;
     const primary = *vectors.get::<Target>(&(*program).selected, 0);
     const package = *vectors.get::<Package>(&(*program).graph.entries, primary.owner);
-    try verification_write::<comptime 5>(out, ["proof-target\t", get(pool, primary.name), "\t", get(pool, primary.kind), "\n"]);
+    try verification_write::<comptime 7>(out, ["proof-target\t", get(pool, primary.name), "\t", get(pool, primary.kind), "\t", get(pool, primary.platform), "\n"]);
     try verification_write::<comptime 5>(out, ["proof-project\t{\"resolution_sha256\":\"", try digest_hex(&resolution),
         "\",\"source_snapshot_sha256\":\"", try digest_hex(&snapshot), "\",\"root_package\":"]);
     try verification_quote(out, &mut storage_buffer, get(pool, package.id));

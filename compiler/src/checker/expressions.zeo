@@ -827,7 +827,7 @@ fn value_type(s: Text, tree: &parser.Tree, node: usize, state: &mut State) -> Re
         s,
         tree,
         node,
-        if has_external_types(s, tree) {
+        if (tree.file_count() == 0 && has_external_types(s, tree)) || has_foreign_imports(s, tree) {
             ProblemKind.Unsupported
         } else {
             ProblemKind.UnknownValue

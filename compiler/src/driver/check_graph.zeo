@@ -91,6 +91,10 @@ fn check_loose_graph_input(
     if dirname {
         return check_loose_graph_directory(heap, arguments, path_index, path, scratch, inspection, graph);
     }
+    if is_standalone_paired_law_file(heap, path) {
+        diagnostic.report(heap, diagnostic.on_path(path, "verify a paired law file through its implementation or package target"), arguments.format);
+        return Exit.Failure;
+    }
     if !bytes.ends_with(core.text.bytes(path), b".zeo") {
         diagnostic.report(heap, diagnostic.on_path(path, "expected a source file, directory, or package manifest"), arguments.format);
         return Exit.Failure;

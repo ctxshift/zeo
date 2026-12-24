@@ -686,6 +686,10 @@ fn native_build(heap: &HeapAllocator, parsed: BuildRequest, format: diagnostic.F
         const stem = native_basename(native_trim_directory(request.path));
         return native_output(heap, request, format, stem, Option.Some(&program), Option.None(), &prefix, timings);
     }
+    if (request.mode == BuildMode.Build || request.mode == BuildMode.EmitC || request.mode == BuildMode.Run) && is_standalone_paired_law_file(heap, request.path) {
+        diagnostic.report(heap, diagnostic.on_path(request.path, "verify a paired law file through its implementation or package target"), format);
+        return Result.Ok(Exit.Failure);
+    } else {}
     if !bytes.ends_with(core.text.bytes(request.path), b".zeo") {
         return Result.Err(NativeError.Input);
     }

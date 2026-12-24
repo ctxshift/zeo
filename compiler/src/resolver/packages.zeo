@@ -438,7 +438,7 @@ fn validate_target_overlap(
         const physical = get(pool, target.physical);
         const previous = get(pool, other.physical);
         if (other.law || target.law) && (same(get(pool, target.name), get(pool, other.name)) || within_module(root, prior) || within_module(prior, root) || below_directory(physical, previous) || below_directory(previous, physical)) {
-            return Result.Err(Error.Manifest);
+            return Result.Err(Error.LawTargetOverlap);
         }
         if !other.law && !target.law && other.integration != target.integration && same(root, prior) {
             return Result.Err(Error.IntegrationRootOverlap);

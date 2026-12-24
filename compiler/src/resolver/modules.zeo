@@ -154,8 +154,11 @@ fn select_targets<'a>(
             continue;
         }
         if named {
-            if !same(get(pool, target.name), request.target) || (target.law && request.mode != Mode.Law) {
+            if !same(get(pool, target.name), request.target) {
                 continue;
+            }
+            if target.law && request.mode != Mode.Law {
+                return Result.Err(Error.LawTargetMode);
             }
             try append::<Target>(chosen, target);
             units = !target.integration;
@@ -749,10 +752,14 @@ fn require_pair(
     try strings.append(&mut message, if unit {
         ": unit-test sidecar needs paired implementation file "
     } else {
-        ": paired declaration file requires its exact-case implementation sibling "
+        ": paired law file requires '"
     }).map_err(storage);
     try strings.append(&mut message, fragment(name, 0, length(name) - length(suffix))).map_err(storage);
-    try strings.append(&mut message, ".zeo").map_err(storage);
+    try strings.append(&mut message, if unit {
+        ".zeo"
+    } else {
+        ".zeo' in the same directory with exact case"
+    }).map_err(storage);
     diagnostic.report(heap, diagnostic.plain(try strings.view(&message).map_err(text_error)), format);
     return Result.Err(Error.Reported);
 }

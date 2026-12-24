@@ -38,20 +38,22 @@ fn proof_semantic_name(index: usize) -> Text<'static> {
     };
 }
 
-fn verify_inputs(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, paths: VerifyLocation, details: &mut strings.StringBuilder, diagnostics: &mut strings.StringBuilder, extra: &mut strings.StringBuilder) -> Result<void, ProofError> {
+fn verify_inputs(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, comptime_inputs: &vectors.Vec<ProofComptimeInput>, paths: VerifyLocation, details: &mut strings.StringBuilder, diagnostics: &mut strings.StringBuilder, extra: &mut strings.StringBuilder) -> Result<void, ProofError> {
     var inputs = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move inputs);
     var semantics = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move semantics);
     var base = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move base);
+    var comptime_json = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move comptime_json);
     var law_data = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move law_data);
     var checked = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move checked);
     const mode = if opts.action == ProofAction.Export { ProofSemanticsMode.Export } else { ProofSemanticsMode.Stage };
     try proof_semantics(heap, paths, &mut semantics, mode, proof_support(opts));
-    try proof_base_inputs(heap, pool, opts, paths, &mut inputs, &mut base);
+    try proof_base_inputs(heap, pool, opts, comptime_inputs, paths, &mut inputs, &mut base, &mut comptime_json);
     const profile = try proof_effective_profile(heap, opts, paths.source, try proof_view(&inputs));
     if opts.laws.size != 0 {
         try proof_read_file(heap, &mut law_data, pool.get(opts.laws), PROOF_LAW_MANIFEST_LIMIT);
@@ -60,15 +62,94 @@ fn verify_inputs(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, pa
         const loaded = try core.text.validate(core.mem.slice_from_array(&digest)).map_err(proof_utf8);
         if !equals(loaded, proof_col(try proof_view(&base), 2)) { return Result.Err(ProofError.InputChanged); }
     }
-    try verify_frontend(heap, pool, opts, paths, &mut checked, details);
+    try verify_frontend(heap, pool, opts, comptime_inputs, paths, &mut checked, details);
     const checked_text = try proof_view(&checked);
     var program = try proof_program(heap, checked_text, paths.input, !equals(paths.paired, ""));
     defer release_proof_program(move program);
 
-    return verify_checked(heap, pool, opts, paths, &program, profile, try proof_view(&inputs), try proof_view(&base), try proof_view(&semantics), try proof_view(&law_data), details, diagnostics, extra);
+    return verify_checked(heap, pool, opts, comptime_inputs, paths, &program, profile, try proof_view(&inputs), try proof_view(&base), try proof_view(&comptime_json), try proof_view(&semantics), try proof_view(&law_data), details, diagnostics, extra);
 }
 
-fn verify_checked(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, paths: VerifyLocation, program: &ProofProgram, profile: resolver.VerificationProfile, inputs: Text, base: Text, semantics: Text, laws: Text, details: &mut strings.StringBuilder, diagnostics: &mut strings.StringBuilder, extra: &mut strings.StringBuilder) -> Result<void, ProofError> {
+fn proof_is_u32_literal(text: Text) -> bool {
+    const data = core.text.bytes(text);
+    const n = core.mem.len(data);
+    if n == 0 { return false; } else {}
+    var value: u64 = 0;
+    for index in 0..n {
+        const b = data[index];
+        if b < b'0' || b > b'9' { return false; } else {}
+        value = value * 10 + core.num.assert_exact(u64, b - b'0');
+        if value > 4294967295 { return false; } else {}
+    }
+    return true;
+}
+
+fn proof_validate_backend_expr(program: &ProofProgram, node_id: usize, param_binding: usize, remaining: usize) -> Result<void, ProofError> {
+    const expr = try proof_node(program, node_id);
+    if !equals(expr.ty, "u32") { return Result.Err(ProofError.BackendUnsupported); } else {}
+    if equals(expr.op, "local") {
+        if expr.child(0) == param_binding { return Result.Ok(); } else { return Result.Err(ProofError.BackendUnsupported); }
+    } else if equals(expr.op, "integer") {
+        if proof_is_u32_literal(expr.arg(0)) { return Result.Ok(); } else { return Result.Err(ProofError.BackendUnsupported); }
+    } else if equals(expr.op, "binary") && remaining > 0 {
+        const op = expr.arg(0);
+        if !equals(op, "&") && !equals(op, "|") && !equals(op, "^") {
+            return Result.Err(ProofError.BackendUnsupported);
+        } else {}
+        const rhs = try proof_node(program, expr.child(2));
+        if !equals(rhs.ty, "u32") || !equals(rhs.op, "integer") || !proof_is_u32_literal(rhs.arg(0)) {
+            return Result.Err(ProofError.BackendUnsupported);
+        } else {}
+        return proof_validate_backend_expr(program, expr.child(1), param_binding, remaining - 1);
+    } else {
+        return Result.Err(ProofError.BackendUnsupported);
+    }
+}
+
+fn proof_validate_backend(program: &ProofProgram, exported: &ProofExport) -> Result<void, ProofError> {
+    if vectors.len::<ProofRoot>(&(*exported).roots) != 1 {
+        return Result.Err(ProofError.BackendUnsupported);
+    } else {}
+    const root = *vectors.get::<ProofRoot>(&(*exported).roots, 0);
+    const root_source = (*exported).pool.get(root.source);
+    const root_decl = (*exported).pool.get(root.declaration);
+    var found = empty_proof_text();
+    for index in 0..vectors.len::<ProofText>(&(*program).functions) {
+        const entry = *vectors.get::<ProofText>(&(*program).functions, index);
+        const cand = try proof_function_row(program, entry);
+        if equals(cand.source, root_source) && equals(cand.name, root_decl) {
+            if found.size != 0 { return Result.Err(ProofError.BackendUnsupported); } else {}
+            found = entry;
+        } else {}
+    }
+    if found.size == 0 { return Result.Err(ProofError.BackendUnsupported); } else {}
+    const func = try proof_function_row(program, found);
+    if !equals(func.kind, "zeo") || !equals(func.result, "u32") || func.params == PROOF_NONE {
+        return Result.Err(ProofError.BackendUnsupported);
+    } else {}
+    const param = try proof_node(program, func.params);
+    if param.next != PROOF_NONE || !equals(param.ty, "u32") {
+        return Result.Err(ProofError.BackendUnsupported);
+    } else {}
+    const body = try proof_node(program, func.body);
+    if !equals(body.op, "block") || !equals(body.arg(1), "-") || !equals(body.arg(2), "-") || body.child(0) == PROOF_NONE {
+        return Result.Err(ProofError.BackendUnsupported);
+    } else {}
+    const stmt = try proof_node(program, body.child(0));
+    if stmt.next != PROOF_NONE || !equals(stmt.op, "return") || !equals(stmt.arg(1), "-") || !equals(stmt.arg(2), "-") ||
+        !equals(stmt.arg(3), "normal") || stmt.child(0) == PROOF_NONE {
+        return Result.Err(ProofError.BackendUnsupported);
+    } else {}
+    return proof_validate_backend_expr(program, stmt.child(0), param.child(0), 64);
+}
+
+fn verify_checked(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, comptime_inputs: &vectors.Vec<ProofComptimeInput>, paths: VerifyLocation, program: &ProofProgram, profile: resolver.VerificationProfile, inputs: Text, base: Text, comptime_json: Text, semantics: Text, laws: Text, details: &mut strings.StringBuilder, diagnostics: &mut strings.StringBuilder, extra: &mut strings.StringBuilder) -> Result<void, ProofError> {
+    if (*program).target_row.size != 0 {
+        const target_platform = proof_col(proof_row(program, (*program).target_row), 3);
+        if !equals(target_platform, "") && !equals(target_platform, "host") {
+            return Result.Err(ProofError.HostedTarget);
+        } else {}
+    } else {}
     var sources = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move sources);
     try proof_sources(heap, paths, program, &mut sources);
@@ -84,11 +165,14 @@ fn verify_checked(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, p
     var artifacts = try new_proof_artifacts(heap);
     defer release_proof_artifacts(move artifacts);
     try proof_translation(&mut exported, &mut artifacts, &model, program, heap);
+    if opts.prove_backend {
+        try proof_validate_backend(program, &exported);
+    } else {}
     var manifest = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move manifest);
     const exe_digest = proof_col(base, 0);
     try proof_write::<comptime 3>(&mut manifest, ["{\"zeo_executable_sha256\":\"", exe_digest, "\","]);
-    try proof_manifest(heap, &mut manifest, opts, paths, program, &model, &exported, &artifacts, profile, inputs, try proof_view(&sources), semantics, base);
+    try proof_manifest(heap, &mut manifest, opts, paths, program, &model, &exported, &artifacts, profile, inputs, comptime_json, try proof_view(&sources), semantics, base);
     const manifest_text = try proof_view(&manifest);
     const hash = resolver.native_text_digest(manifest_text);
     const snapshot = try core.text.validate(core.mem.slice_from_array(&hash)).map_err(proof_utf8);
@@ -113,10 +197,10 @@ fn verify_checked(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, p
         try proof_write::<comptime 1>(&mut report, ["}"]);
     }
     if opts.action != ProofAction.Export { try proof_revalidate_tool(heap, pool, opts, &run.tool); }
-    try proof_revalidate(heap, pool, opts, paths, program, inputs, base, details);
+    try proof_revalidate(heap, pool, opts, comptime_inputs, paths, program, inputs, base, comptime_json, details);
     if opts.action != ProofAction.Export {
         try proof_stage_check(heap, paths.stage, &stages);
-        try proof_revalidate_terms(heap, pool, opts, paths, &run);
+        try proof_revalidate_terms(heap, pool, opts, paths, &run, details);
     }
     strings.clear(&mut sources);
     const final_mode = if opts.action == ProofAction.Export { ProofSemanticsMode.Export } else { ProofSemanticsMode.Revalidate };
@@ -151,11 +235,41 @@ fn proof_recheck_error(err: ProofError) -> ProofError {
     return if err == ProofError.File { ProofError.InputChanged } else { err };
 }
 
-fn proof_revalidate(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, paths: VerifyLocation, program: &ProofProgram, inputs: Text, base: Text, details: &mut strings.StringBuilder) -> Result<void, ProofError> {
+fn proof_revalidate(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, comptime_inputs: &vectors.Vec<ProofComptimeInput>, paths: VerifyLocation, program: &ProofProgram, inputs: Text, base: Text, comptime_json: Text, details: &mut strings.StringBuilder) -> Result<void, ProofError> {
     var first = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move first);
     var second = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move second);
+    var comptime_now = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move comptime_now);
+    if opts.laws.size != 0 {
+        var laws_now = try strings.heap(heap, 0).map_err(proof_alloc);
+        defer strings.release(move laws_now);
+        match proof_file_hash(heap, pool.get(opts.laws), false, &mut laws_now) {
+            Result.Ok => {
+                if !equals(try proof_view(&laws_now), proof_col(base, 2)) {
+                    strings.clear(details);
+                    return Result.Err(ProofError.LawsChanged);
+                } else {}
+            },
+            Result.Err(_) => {
+                strings.clear(details);
+                return Result.Err(ProofError.LawsChanged);
+            },
+        }
+    } else {}
+    match proof_comptime_json(heap, pool, comptime_inputs, &mut comptime_now) {
+        Result.Ok => {
+            if !equals(try proof_view(&comptime_now), comptime_json) {
+                strings.clear(details);
+                return Result.Err(ProofError.ComptimeChanged);
+            } else {}
+        },
+        Result.Err(_) => {
+            strings.clear(details);
+            return Result.Err(ProofError.ComptimeChanged);
+        },
+    }
     if opts.laws.size == 0 && !opts.contracts && proof_has_suffix(paths.source, ".zeo") {
         const pair = match proof_pair(heap, paths.source, &mut second, &mut first) {
             Result.Ok(value) => value,
@@ -169,7 +283,7 @@ fn proof_revalidate(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions,
         strings.clear(&mut first);
         strings.clear(&mut second);
     } else {}
-    match verify_frontend(heap, pool, opts, paths, &mut first, details) {
+    match verify_frontend(heap, pool, opts, comptime_inputs, paths, &mut first, details) {
         Result.Ok => {},
         Result.Err(err) => {
             const mapped = proof_recheck_error(err);
@@ -179,7 +293,8 @@ fn proof_revalidate(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions,
     }
     if !equals(try proof_view(&first), (*program).data.get((*program).checked)) { return Result.Err(ProofError.InputChanged); } else {}
     strings.clear(&mut first);
-    match proof_base_inputs(heap, pool, opts, paths, &mut first, &mut second) {
+    strings.clear(&mut comptime_now);
+    match proof_base_inputs(heap, pool, opts, comptime_inputs, paths, &mut first, &mut second, &mut comptime_now) {
         Result.Ok => {},
         Result.Err(err) => {
             const mapped = proof_recheck_error(err);
@@ -246,14 +361,56 @@ fn proof_semantics(heap: &HeapAllocator, paths: VerifyLocation, out: &mut string
     return proof_write::<comptime 1>(out, ["}}"]);
 }
 
-fn proof_base_inputs(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, paths: VerifyLocation, inputs: &mut strings.StringBuilder, hashes: &mut strings.StringBuilder) -> Result<void, ProofError> {
+fn proof_comptime_json(heap: &HeapAllocator, pool: &ProofPool, comptime_inputs: &vectors.Vec<ProofComptimeInput>, out: &mut strings.StringBuilder) -> Result<void, ProofError> {
+    strings.clear(out);
+    const count = vectors.len::<ProofComptimeInput>(comptime_inputs);
+    if count == 0 {
+        return proof_write::<comptime 1>(out, ["{}"]);
+    } else {}
+    var order = try vectors.heap::<usize>(heap, 0).map_err(proof_alloc);
+    defer vectors.release::<usize>(move order);
+    for index in 0..count {
+        const entry = *vectors.get::<ProofComptimeInput>(comptime_inputs, index);
+        const name = pool.get(entry.name);
+        try proof_push::<usize>(&mut order, index);
+        var at = index;
+        while at != 0 {
+            const before = *vectors.get::<usize>(&order, at - 1);
+            const prior = *vectors.get::<ProofComptimeInput>(comptime_inputs, before);
+            if core.text.compare(pool.get(prior.name), name) <= 0 { break; } else {}
+            *vectors.get_mut::<usize>(&mut order, at) = before;
+            *vectors.get_mut::<usize>(&mut order, at - 1) = index;
+            at -= 1;
+        }
+    }
+    var digest = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move digest);
+    try proof_write::<comptime 1>(out, ["{"]);
+    for index in 0..count {
+        const entry = *vectors.get::<ProofComptimeInput>(comptime_inputs, *vectors.get::<usize>(&order, index));
+        if index != 0 { try proof_write::<comptime 1>(out, [","]); } else {}
+        try proof_escape(out, pool.get(entry.name), false);
+        try proof_write::<comptime 1>(out, [":\""]);
+        strings.clear(&mut digest);
+        try proof_file_hash(heap, pool.get(entry.path), false, &mut digest);
+        try proof_write::<comptime 2>(out, [try proof_view(&digest), "\""]);
+    }
+    return proof_write::<comptime 1>(out, ["}"]);
+}
+
+fn proof_base_inputs(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, comptime_inputs: &vectors.Vec<ProofComptimeInput>, paths: VerifyLocation, inputs: &mut strings.StringBuilder, hashes: &mut strings.StringBuilder, comptime_json: &mut strings.StringBuilder) -> Result<void, ProofError> {
     var temp = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move temp);
     var path = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move path);
     try proof_file_hash(heap, paths.exe, false, hashes);
     try proof_write::<comptime 1>(hashes, ["\t"]);
-    try proof_file_hash(heap, paths.source, false, hashes);
+    if proof_path_kind(paths.source) == ProofPathKind.Directory {
+        try proof_write::<comptime 1>(hashes, ["dir"]);
+    } else {
+        try proof_file_hash(heap, paths.source, false, hashes);
+    }
+    try proof_comptime_json(heap, pool, comptime_inputs, comptime_json);
     if !equals(paths.paired, "") {
         try proof_write::<comptime 1>(hashes, ["\t"]);
         try proof_file_hash(heap, paths.paired, false, hashes);
@@ -329,7 +486,7 @@ fn proof_source_name<'a>(program: &'a ProofProgram, entry: ProofInput<'a>) -> Te
     return if (*program).paired { native_basename(entry.path) } else { entry.logical };
 }
 
-fn proof_manifest(heap: &HeapAllocator, out: &mut strings.StringBuilder, opts: VerifyOptions, paths: VerifyLocation, program: &ProofProgram, model: &ProofModel, exported: &ProofExport, artifacts: &ProofArtifacts, profile: resolver.VerificationProfile, inputs: Text, sources: Text, semantics: Text, base: Text) -> Result<void, ProofError> {
+fn proof_manifest(heap: &HeapAllocator, out: &mut strings.StringBuilder, opts: VerifyOptions, paths: VerifyLocation, program: &ProofProgram, model: &ProofModel, exported: &ProofExport, artifacts: &ProofArtifacts, profile: resolver.VerificationProfile, inputs: Text, comptime_json: Text, sources: Text, semantics: Text, base: Text) -> Result<void, ProofError> {
     try proof_write::<comptime 3>(out, ["\"schema\":\"zeo-lean-export-v2\",\"state\":\"exported\",\"laws\":[", try proof_view(&(*exported).laws), "]"]);
     if opts.contracts {
         try proof_write::<comptime 3>(out, [",\"contracts\":[", try proof_view(&(*exported).contracts), "],\"contract_mode\":"]);
@@ -341,7 +498,7 @@ fn proof_manifest(heap: &HeapAllocator, out: &mut strings.StringBuilder, opts: V
     try proof_manifest_functions(heap, out, program, model);
     try proof_write::<comptime 4>(out, [",\"types\":[],\"sources\":", sources, ",", proof_dependencies(semantics)]);
     try proof_write::<comptime 1>(out, [","]);
-    try proof_configuration(out, program, paths, opts, profile);
+    try proof_configuration(out, program, paths, opts, profile, comptime_json);
     try proof_write::<comptime 1>(out, [",\"project\":"]);
     try proof_project(heap, out, paths, program, inputs);
     if opts.laws.size != 0 {

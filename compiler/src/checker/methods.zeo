@@ -818,10 +818,16 @@ fn method_call(
                     ProblemKind.UnknownVariant
                 } else if issue.kind == ProblemKind.TypeArity || issue.kind == ProblemKind.NominalTypeArity {
                     ProblemKind.UnknownCall
-                } else {
+                } else if (tree.file_count() == 0 && has_external_types(s, tree)) || has_foreign_imports(s, tree) {
                     ProblemKind.Unsupported
+                } else {
+                    ProblemKind.UnknownValue
                 };
-                return Result.Err(at_node(s, tree, head, kind));
+                var problem = at_node(s, tree, head, kind);
+                if kind == ProblemKind.UnknownValue {
+                    problem.subject = tree.node(base).span;
+                } else {}
+                return Result.Err(problem);
             },
         }
     } else {

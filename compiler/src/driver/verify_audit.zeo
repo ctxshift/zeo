@@ -84,6 +84,7 @@ fn proof_audit_run(heap: &HeapAllocator, tool: &LeanTool, paths: VerifyLocation,
     try proof_audit_source(&mut audit, pool, goals, first, end, mode);
     const audit_name = if mode == ProofModuleMode.Translation { "EquivalenceAudit" } else { "Audit" };
     try lean_compile(heap, tool, paths.stage, audit_name, try proof_view(&audit), stages, role, &mut output, detail);
+    try proof_stage_check(heap, paths.stage, &*stages);
     const payload = try proof_audit_marker(try proof_view(&output));
     const parsed = try proof_json(heap, payload);
     defer json.release(move parsed);

@@ -432,6 +432,8 @@ fn load_imports(
                                 return Result.Err(missing_module_diagnostic(heap, &*state, &*pool, entry, empty_dir));
                             } else if problem == Error.ModuleCycle {
                                 return Result.Err(module_cycle_diagnostic(heap, &*state, &*pool, entry));
+                            } else if problem == Error.ProofModule {
+                                return Result.Err(proof_module_diagnostic(heap, &*state, &*pool, entry));
                             } else {}
                             return Result.Err(problem);
                         },
@@ -944,6 +946,30 @@ fn module_cycle_diagnostic(
         Result.Err(_) => return Error.ModuleCycle,
     };
     diagnostic.report(heap, diagnostic.at_span(span, "E0204", Error.message(Error.ModuleCycle)), format);
+    return Error.Reported;
+}
+
+fn proof_module_diagnostic(
+    heap: &HeapAllocator,
+    state: &Modules,
+    pool: &TextPool,
+    entry: Import,
+) -> Error {
+    const format = match (*state).diagnostics {
+        Option.Some(value) => value,
+        Option.None => return Error.ProofModule,
+    };
+    const file = *vectors.get::<Source>(&(*state).files, entry.file);
+    const path = match file.physical_path {
+        Option.Some(id) => get(pool, id),
+        Option.None => get(pool, file.logical_path),
+    };
+    const view = source.from_text(source.SourceId.new(path), get(&(*state).texts, file.text));
+    const span = match source.span(view, entry.span.start, entry.span.end) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return Error.ProofModule,
+    };
+    diagnostic.report(heap, diagnostic.at_span(span, "E0204", Error.message(Error.ProofModule)), format);
     return Error.Reported;
 }
 

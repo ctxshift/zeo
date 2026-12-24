@@ -66,6 +66,10 @@ fn emit_c(
     if equals(path, "package.toml") || bytes.ends_with(core.text.bytes(path), b"/package.toml") || bytes.ends_with(core.text.bytes(path), b"\\package.toml") {
         return package_command(heap, arguments, format, PackageCommand.Checked, first, Option.Some(output));
     }
+    if is_standalone_paired_law_file(heap, path) {
+        diagnostic.report(heap, diagnostic.on_path(path, "verify a paired law file through its implementation or package target"), format);
+        return Exit.Failure;
+    }
     if first != arguments.count || !bytes.ends_with(core.text.bytes(path), b".zeo") {
         return error(heap, "expected a loose .zeo source with C emission options", format);
     }

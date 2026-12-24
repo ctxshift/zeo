@@ -19,6 +19,11 @@ fn proof_action_name(action: ProofAction) -> Text<'static> {
     };
 }
 
+struct ProofComptimeInput {
+    name: ProofText,
+    path: ProofText,
+}
+
 struct VerifyOptions {
     action: ProofAction,
     json_diagnostics: bool,
@@ -29,11 +34,17 @@ struct VerifyOptions {
     target: ProofText,
     packages: ProofText,
     lean: ProofText,
+    native_target: ProofText,
+    c_input: ProofText,
+    backend_input: ProofText,
     profile: resolver.VerificationProfileKind,
     checks_on: bool,
+    checks_off: bool,
     contracts: bool,
     total: bool,
     locked: bool,
+    validate_c: bool,
+    prove_backend: bool,
 }
 
 struct VerifyLocation<'a> {
@@ -51,7 +62,7 @@ fn verify_command(heap: &HeapAllocator, args: Arguments, format: diagnostic.Form
     return match verify_options(heap, args) {
         Result.Ok => Exit.Success,
         Result.Err(problem) if problem == ProofError.Reported => Exit.Failure,
-        Result.Err(problem) if problem == ProofError.CheckUsage || problem == ProofError.VerifyUsage => {
+        Result.Err(problem) if problem == ProofError.CheckUsage || problem == ProofError.VerifyUsage || problem == ProofError.BackendRequiresCheck => {
             _ = error(heap, problem.message(), format);
             Exit.Child(2)
         },
@@ -77,11 +88,23 @@ fn verify_options(heap: &HeapAllocator, args: Arguments) -> Result<void, ProofEr
     if args.count < 6 { return Result.Err(ProofError.VerifyUsage); }
     var pool = try ProofPool.new(heap);
     defer ProofPool.close(move pool);
-    const options = try parse_verify_options(heap, args, &mut pool);
-    return verify_paths(heap, &pool, options);
+    var comptime_inputs = try vectors.heap::<ProofComptimeInput>(heap, 0).map_err(proof_alloc);
+    defer vectors.release::<ProofComptimeInput>(move comptime_inputs);
+    const options = try parse_verify_options(heap, args, &mut pool, &mut comptime_inputs);
+    return verify_paths(heap, &pool, options, &comptime_inputs);
 }
 
-fn parse_verify_options(heap: &HeapAllocator, args: Arguments, pool: &mut ProofPool) -> Result<VerifyOptions, ProofError> {
+fn proof_host_triple() -> Text<'static> {
+    comptime if core.comptime.is_windows() {
+        comptime if core.comptime.is_aarch64() { return "aarch64-windows"; } else { return "x86_64-windows"; }
+    } else if core.comptime.is_macos() {
+        comptime if core.comptime.is_aarch64() { return "aarch64-macos"; } else { return "x86_64-macos"; }
+    } else {
+        comptime if core.comptime.is_aarch64() { return "aarch64-linux"; } else { return "x86_64-linux"; }
+    }
+}
+
+fn parse_verify_options(heap: &HeapAllocator, args: Arguments, pool: &mut ProofPool, comptime_inputs: &mut vectors.Vec<ProofComptimeInput>) -> Result<VerifyOptions, ProofError> {
     var text = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(proof_alloc);
     defer core.mem.release(move text);
     var value = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(proof_alloc);
@@ -90,28 +113,35 @@ fn parse_verify_options(heap: &HeapAllocator, args: Arguments, pool: &mut ProofP
     const action = if equals(mode, "export") { ProofAction.Export } else if equals(mode, "check") { ProofAction.Check }
         else if equals(mode, "suggest") { ProofAction.Suggest } else { return Result.Err(ProofError.VerifyUsage); };
     const empty = empty_proof_text();
-    const input = try pool.put(try args.read(3, &mut value).map_err(proof_argument));
     var options = VerifyOptions {
-        action, json_diagnostics: proof_json_diagnostics(args.format), input, output: empty, laws: empty, proofs: empty, target: empty, packages: empty,
-        lean: empty, profile: resolver.VerificationProfileKind.Iteration, checks_on: false, contracts: false, total: false, locked: false,
+        action, json_diagnostics: proof_json_diagnostics(args.format), input: empty, output: empty, laws: empty, proofs: empty, target: empty, packages: empty,
+        lean: empty, native_target: empty, c_input: empty, backend_input: empty,
+        profile: resolver.VerificationProfileKind.Iteration, checks_on: false, checks_off: false, contracts: false, total: false, locked: false,
+        validate_c: false, prove_backend: false,
     };
     var profile_seen = false;
-    var index: usize = 4;
+    var index: usize = 3;
     while index < args.count {
         const flag = try args.read(index, &mut text).map_err(proof_argument);
         index += 1;
         if equals(flag, "--contracts") { options.contracts = true; continue; }
         if equals(flag, "--total") { options.total = true; continue; }
         if equals(flag, "--locked") { options.locked = true; continue; }
+        if equals(flag, "--validate-c") { options.validate_c = true; continue; }
+        if equals(flag, "--prove-backend") { options.prove_backend = true; continue; }
+        if !core.bytes.starts_with(core.text.bytes(flag), b"-") {
+            if options.input.size != 0 { return Result.Err(ProofError.VerifyUsage); } else {}
+            options.input = try pool.put(flag);
+            continue;
+        } else {}
         if index == args.count { return Result.Err(ProofError.VerifyUsage); }
         const raw = try args.read(index, &mut value).map_err(proof_argument);
         if equals(raw, "") || core.bytes.starts_with(core.text.bytes(raw), b"--") { return Result.Err(ProofError.VerifyUsage); }
         index += 1;
         if equals(flag, "--runtime-checks") {
-            if options.checks_on { return Result.Err(ProofError.VerifyUsage); }
+            if options.checks_on || options.checks_off { return Result.Err(ProofError.VerifyUsage); }
             if !equals(raw, "on") && !equals(raw, "off") { return Result.Err(ProofError.CheckUsage); }
-            if !equals(raw, "on") { return Result.Err(ProofError.VerifyChecks); }
-            options.checks_on = true;
+            if equals(raw, "on") { options.checks_on = true; } else { options.checks_off = true; }
             continue;
         }
         if equals(flag, "--profile") {
@@ -123,6 +153,21 @@ fn parse_verify_options(heap: &HeapAllocator, args: Arguments, pool: &mut ProofP
                 else { return Result.Err(ProofError.VerifyProfile); };
             continue;
         }
+        if equals(flag, "--comptime-input") {
+            const eq = proof_find(raw, b'=', 0);
+            const raw_len = proof_len(raw);
+            if eq == 0 || eq + 1 >= raw_len { return Result.Err(ProofError.VerifyUsage); } else {}
+            const cname = proof_part(raw, 0, eq);
+            const cpath = proof_part(raw, eq + 1, raw_len);
+            for prior in 0..vectors.len::<ProofComptimeInput>(&*comptime_inputs) {
+                const existing = *vectors.get::<ProofComptimeInput>(&*comptime_inputs, prior);
+                if equals(pool.get(existing.name), cname) { return Result.Err(ProofError.VerifyUsage); } else {}
+            }
+            const stored_name = try pool.put(cname);
+            const stored_path = try pool.put(cpath);
+            try proof_push::<ProofComptimeInput>(comptime_inputs, ProofComptimeInput { name: stored_name, path: stored_path });
+            continue;
+        }
         const stored = try pool.put(raw);
         if equals(flag, "-o") || equals(flag, "--output") { options.output = stored; }
         else if equals(flag, "--laws") { options.laws = stored; }
@@ -130,9 +175,15 @@ fn parse_verify_options(heap: &HeapAllocator, args: Arguments, pool: &mut ProofP
         else if equals(flag, "--target") { options.target = stored; }
         else if equals(flag, "--package-cache") { options.packages = stored; }
         else if equals(flag, "--lean") { options.lean = stored; }
+        else if equals(flag, "--native-target") { options.native_target = stored; }
+        else if equals(flag, "--c-input") { options.c_input = stored; }
+        else if equals(flag, "--backend-input") { options.backend_input = stored; }
         else { return Result.Err(ProofError.VerifyUsage); }
     }
-    if options.output.size == 0 || (action == ProofAction.Check && options.proofs.size == 0) ||
+    if options.prove_backend && action != ProofAction.Check {
+        return Result.Err(ProofError.BackendRequiresCheck);
+    } else {}
+    if options.input.size == 0 || options.output.size == 0 || (action == ProofAction.Check && options.proofs.size == 0) ||
         (action != ProofAction.Check && options.proofs.size != 0) ||
         (options.total && !options.contracts) || (options.contracts && options.laws.size != 0) ||
         (action == ProofAction.Export && options.lean.size != 0) {
@@ -141,7 +192,8 @@ fn parse_verify_options(heap: &HeapAllocator, args: Arguments, pool: &mut ProofP
     return Result.Ok(options);
 }
 
-fn verify_paths(heap: &HeapAllocator, options_pool: &ProofPool, options: VerifyOptions) -> Result<void, ProofError> {
+fn verify_paths(heap: &HeapAllocator, options_pool: &ProofPool, options: VerifyOptions, comptime_inputs: &vectors.Vec<ProofComptimeInput>) -> Result<void, ProofError> {
+    try proof_require_disjoint_inputs(heap, options_pool, options, comptime_inputs);
     const requested = options_pool.get(options.output);
     try file.create_directory_all(requested).map_err(proof_file_error);
     var storage = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(proof_alloc);
@@ -151,19 +203,24 @@ fn verify_paths(heap: &HeapAllocator, options_pool: &ProofPool, options: VerifyO
     defer strings.release(move path);
     const lock = try proof_lock(try proof_path(&mut path, output, ".zeo-verify.lock"));
     defer proof_unlock(move lock);
+    var verify_dir_buf = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move verify_dir_buf);
+    const verify_dir = try proof_path(&mut verify_dir_buf, output, ".zeo-verify");
+    if proof_path_kind(verify_dir) == ProofPathKind.Directory { _ = proof_cleanup(heap, verify_dir); } else {}
+    try file.create_directory_all(verify_dir).map_err(proof_file_error);
     var private_path = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move private_path);
-    const stage = try native_stage(&mut private_path, try proof_name::<comptime 2>(&mut path, [output, "/"]), heap).map_err(proof_native_error);
-    defer ignore_proof_cleanup(heap, stage);
+    const stage = try native_stage(&mut private_path, try proof_name::<comptime 2>(&mut path, [verify_dir, "/"]), heap).map_err(proof_native_error);
+    defer ignore_proof_stage_cleanup(heap, stage, verify_dir);
     if options.action == ProofAction.Suggest { _ = proof_legacy_candidates(heap, output, stage); }
-    try proof_publish(heap, stage, output, "report.json", "{\"state\":\"in_progress\",\"used_axioms\":null}\n");
+    try proof_publish(heap, stage, output, "report.json", "{\"state\": \"in_progress\", \"used_axioms\": null}\n");
     var details = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move details);
     var diagnostics = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move diagnostics);
     var extra = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move extra);
-    match verify_attempt(heap, options_pool, options, stage, output, &mut details, &mut diagnostics, &mut extra) {
+    match verify_attempt(heap, options_pool, options, comptime_inputs, stage, output, &mut details, &mut diagnostics, &mut extra) {
         Result.Ok => { return Result.Ok(); },
         Result.Err(problem) => {
             const message = try proof_view(&details);
@@ -274,6 +331,10 @@ fn proof_forward_diagnostic(heap: &HeapAllocator, message: Text, structured: boo
 }
 
 fn ignore_proof_cleanup(heap: &HeapAllocator, stage: Text) -> void { _ = proof_cleanup(heap, stage); }
+fn ignore_proof_stage_cleanup(heap: &HeapAllocator, stage: Text, verify_dir: Text) -> void {
+    _ = proof_cleanup(heap, stage);
+    _ = proof_cleanup(heap, verify_dir);
+}
 
 fn proof_lower(byte: u8) -> u8 {
     return if byte >= b'A' && byte <= b'Z' { byte + 32 } else { byte };
@@ -360,7 +421,10 @@ fn proof_semantics_root<'a>(heap: &HeapAllocator, exe: Text, out: &'a mut string
     }
 }
 
-fn verify_attempt(heap: &HeapAllocator, pool: &ProofPool, options: VerifyOptions, stage: Text, output: Text, details: &mut strings.StringBuilder, diagnostics: &mut strings.StringBuilder, extra: &mut strings.StringBuilder) -> Result<void, ProofError> {
+fn verify_attempt(heap: &HeapAllocator, pool: &ProofPool, options: VerifyOptions, comptime_inputs: &vectors.Vec<ProofComptimeInput>, stage: Text, output: Text, details: &mut strings.StringBuilder, diagnostics: &mut strings.StringBuilder, extra: &mut strings.StringBuilder) -> Result<void, ProofError> {
+    if options.native_target.size != 0 && !equals(pool.get(options.native_target), proof_host_triple()) {
+        return Result.Err(ProofError.HostedTarget);
+    } else {}
     var source_path = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(proof_alloc);
     defer core.mem.release(move source_path);
     var image = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(proof_alloc);
@@ -381,7 +445,8 @@ fn verify_attempt(heap: &HeapAllocator, pool: &ProofPool, options: VerifyOptions
     };
     const manifest = equals(native_basename(source), "package.toml");
     const loose = proof_has_suffix(source, ".zeo");
-    if !manifest && !loose { return Result.Err(ProofError.VerifyUsage); }
+    const dir_input = proof_path_kind(source) == ProofPathKind.Directory;
+    if !manifest && !loose && !dir_input { return Result.Err(ProofError.VerifyUsage); }
     if !manifest && (options.locked || options.target.size != 0 || options.packages.size != 0) { return Result.Err(ProofError.VerifyUsage); }
     const inline = loose && !options.contracts && options.laws.size == 0;
     if inline && !equals(native_basename(requested), native_basename(source)) { return Result.Err(ProofError.PairCase); }
@@ -390,10 +455,10 @@ fn verify_attempt(heap: &HeapAllocator, pool: &ProofPool, options: VerifyOptions
     const exe = try process.current_exe(&mut image).map_err(proof_process_error);
     const semantics = try proof_semantics_root(heap, exe, &mut semantics_path);
     const paths = VerifyLocation { source, identity, input, stage, output, exe, paired: pair, semantics };
-    return verify_inputs(heap, pool, options, paths, details, diagnostics, extra);
+    return verify_inputs(heap, pool, options, comptime_inputs, paths, details, diagnostics, extra);
 }
 
-fn verify_frontend(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, paths: VerifyLocation, output: &mut strings.StringBuilder, details: &mut strings.StringBuilder) -> Result<void, ProofError> {
+fn verify_frontend(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, comptime_inputs: &vectors.Vec<ProofComptimeInput>, paths: VerifyLocation, output: &mut strings.StringBuilder, details: &mut strings.StringBuilder) -> Result<void, ProofError> {
     var out_path = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move out_path);
     var err_path = try strings.heap(heap, 0).map_err(proof_alloc);
@@ -429,8 +494,14 @@ fn verify_frontend(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, 
                 try proof_write::<comptime 2>(&mut command, [requested, "\0"]);
             }
         }
-    } else if isolate {
-        try proof_write::<comptime 1>(&mut command, ["--without-laws\0"]);
+    } else {
+        if isolate {
+            try proof_write::<comptime 1>(&mut command, ["--without-laws\0"]);
+        } else {}
+        for index in 0..vectors.len::<ProofComptimeInput>(comptime_inputs) {
+            const item = *vectors.get::<ProofComptimeInput>(comptime_inputs, index);
+            try proof_write::<comptime 5>(&mut command, ["--comptime-input\0", pool.get(item.name), "=", pool.get(item.path), "\0"]);
+        }
     }
     const code = try proof_process_run(heap, try proof_view(&command), stdout_path, stderr_path, PROOF_TOOL_TIMEOUT_MS, false, output, details);
     if code != 0 {

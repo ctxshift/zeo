@@ -107,13 +107,14 @@ fn proof_effective_profile(heap: &HeapAllocator, opts: VerifyOptions, source: Te
         if !equals(loaded, try proof_json_text(&values, member, false)) { return Result.Err(ProofError.InputChanged); }
     }
     var profile = try resolver.verification_profile(heap, try proof_view(&manifest), opts.profile).map_err(proof_profile_error);
+    if opts.checks_off { return Result.Err(ProofError.VerifyChecks); }
     if opts.checks_on { profile.runtime_checks = true; }
     if !profile.runtime_checks { return Result.Err(ProofError.VerifyChecks); }
     return Result.Ok(profile);
 }
 
 fn proof_configuration(
-    out: &mut strings.StringBuilder, program: &ProofProgram, paths: VerifyLocation, opts: VerifyOptions, profile: resolver.VerificationProfile,
+    out: &mut strings.StringBuilder, program: &ProofProgram, paths: VerifyLocation, opts: VerifyOptions, profile: resolver.VerificationProfile, comptime_json: Text,
 ) -> Result<void, ProofError> {
     const limits = checker.default_limits();
     const target = checker.host_target();
@@ -143,5 +144,5 @@ fn proof_configuration(
     } else {
         try proof_write::<comptime 1>(out, ["null"]);
     }
-    return proof_write::<comptime 1>(out, [",\"comptime_input_sha256\":{}"]);
+    return proof_write::<comptime 2>(out, [",\"comptime_input_sha256\":", comptime_json]);
 }
