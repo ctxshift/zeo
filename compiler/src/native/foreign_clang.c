@@ -53,6 +53,7 @@ extern uint32_t zdev_source_identity(uint8_t *path, uintptr_t length, uint8_t *o
     X(String, getFileName, (void *)) \
     X(unsigned, visitChildren, (Cursor, Visitor, void *)) \
     X(String, getCursorSpelling, (Cursor)) \
+    X(String, getCursorUSR, (Cursor)) \
     X(unsigned, Cursor_isMacroFunctionLike, (Cursor)) \
     X(Evaluation, Cursor_Evaluate, (Cursor)) \
     X(unsigned, EvalResult_getKind, (Evaluation)) \
@@ -69,6 +70,7 @@ extern uint32_t zdev_source_identity(uint8_t *path, uintptr_t length, uint8_t *o
     X(unsigned, equalCursors, (Cursor, Cursor)) \
     X(unsigned, getCursorLinkage, (Cursor)) \
     X(unsigned, getCursorAvailability, (Cursor)) \
+    X(unsigned, isExpression, (unsigned)) \
     X(Type, getCursorType, (Cursor)) \
     X(Type, getCanonicalType, (Type)) \
     X(unsigned, isConstQualifiedType, (Type)) \
@@ -109,6 +111,7 @@ extern uint32_t zdev_source_identity(uint8_t *path, uintptr_t length, uint8_t *o
     X(unsigned, Cursor_isAnonymousRecordDecl, (Cursor)) \
     X(unsigned, getCXXAccessSpecifier, (Cursor)) \
     X(Type, getArrayElementType, (Type)) \
+    X(Type, Type_getTemplateArgumentAsType, (Type, unsigned)) \
     X(long long, getArraySize, (Type)) \
     X(String, getTypeSpelling, (Type)) \
     X(const char *, getCString, (String)) \
@@ -171,6 +174,7 @@ typedef struct {
     int argc;
     char standard[16];
     Type selected;
+    int selected_arity;
     Type constant_type;
     Cursor declaration;
     ValueRecord *records;
@@ -535,8 +539,11 @@ typedef struct {
     uintptr_t name_len;
     const uint8_t *signature;
     uintptr_t signature_len;
+    Type signature_type;
     Cursor cursor;
     int infer_name;
+    int arity;
+    int rank;
     enum Status status;
 } Lookup;
 
@@ -656,18 +663,35 @@ static int qualified_equal(const Api *api, Cursor cursor, const uint8_t *text, s
     int matches = value && strlen(value) == length - start && !memcmp(text + start, value, length - start);
     api->disposeString(spelling);
     size_t prefix = start >= 2 ? start - 2 : 0;
-    return matches && qualified_equal(api, api->getCursorSemanticParent(cursor), text, prefix);
+    Cursor parent = api->getCursorSemanticParent(cursor);
+    if (matches && qualified_equal(api, parent, text, prefix)) return 1;
+    return cursor.kind == DECL_NAMESPACE && api->Cursor_isInlineNamespace(cursor)
+        && qualified_equal(api, parent, text, length);
 }
 
-static int signature_matches(const Api *api, Type function, const uint8_t *signature, size_t length) {
-    if (!length) return 1;
-    if (length < 2 || signature[0] != '(' || signature[length - 1] != ')') return 0;
-    size_t start = 1;
+static int signature_arity(const Api *api, Type function, const Lookup *lookup) {
     int count = api->getNumArgTypes(function);
-    if (count < 0) return 0;
-    if (count == 0)
-        return !trim((Spelling){(const char *)signature + 1, length - 2}).length
-            || word_is(trim((Spelling){(const char *)signature + 1, length - 2}), "void");
+    const uint8_t *signature = lookup->signature;
+    size_t length = lookup->signature_len;
+    if (!length) return count;
+    if (lookup->signature_type.kind) {
+        int arity = api->getNumArgTypes(lookup->signature_type);
+        if (arity < 0 || arity > count) return -1;
+        for (int index = 0; index < arity; ++index) {
+            String actual = api->getTypeSpelling(api->getCanonicalType(api->getArgType(function, (unsigned)index)));
+            String expected = api->getTypeSpelling(api->getArgType(lookup->signature_type, (unsigned)index));
+            const char *spelling = api->getCString(expected);
+            int matches = spelling && parameter_matches(api->getCString(actual), (Spelling){spelling, strlen(spelling)});
+            api->disposeString(expected);
+            api->disposeString(actual);
+            if (!matches) return -1;
+        }
+        return arity;
+    }
+    if (count < 0 || length < 2 || signature[0] != '(' || signature[length - 1] != ')') return -1;
+    Spelling contents = trim((Spelling){(const char *)signature + 1, length - 2});
+    if (!contents.length || word_is(contents, "void")) return 0;
+    size_t start = 1;
     for (int index = 0; index < count; ++index) {
         size_t end = start;
         unsigned depth = 0;
@@ -680,7 +704,7 @@ static int signature_matches(const Api *api, Type function, const uint8_t *signa
                 --depth;
             }
         }
-        if (end >= length || signature[end] != (index + 1 == count ? ')' : ',')) return 0;
+        if (end >= length || (signature[end] != ',' && end != length - 1)) return -1;
         Type type = api->getArgType(function, (unsigned)index);
         String spelling = api->getTypeSpelling(type);
         String canonical = api->getTypeSpelling(api->getCanonicalType(type));
@@ -689,10 +713,31 @@ static int signature_matches(const Api *api, Type function, const uint8_t *signa
             || parameter_matches(api->getCString(canonical), expected);
         api->disposeString(spelling);
         api->disposeString(canonical);
-        if (!matches) return 0;
-        start = end + (index + 1 < count);
+        if (!matches) return -1;
+        if (end == length - 1) return index + 1;
+        start = end + 1;
     }
-    return start == length - 1;
+    return -1;
+}
+
+static unsigned find_default_expression(Cursor cursor, Cursor parent, void *opaque) {
+    (void)parent;
+    const Api *api = opaque;
+    return api->isExpression(cursor.kind) ? BREAK : NEXT;
+}
+
+static int supports_cpp_arity(const Api *api, Cursor function, int arity, int count) {
+    Cursor definition = api->getCursorDefinition(function);
+    for (int i = arity; i < count; ++i) {
+        Cursor parameter = api->Cursor_getArgument(function, (unsigned)i);
+        if (api->visitChildren(parameter, find_default_expression, (void *)api)) continue;
+        if (!api->Cursor_isNull(definition) && !api->equalCursors(definition, function)) {
+            parameter = api->Cursor_getArgument(definition, (unsigned)i);
+            if (api->visitChildren(parameter, find_default_expression, (void *)api)) continue;
+        }
+        return 0;
+    }
+    return 1;
 }
 
 static int match_function_name(const Lookup *lookup, Cursor cursor) {
@@ -715,15 +760,28 @@ static unsigned find_function(Cursor cursor, Cursor parent, void *opaque) {
             || cursor.kind == DECL_LINKAGE)) return CHILDREN;
         return NEXT;
     }
-    if (!match_function_name(lookup, cursor)
-        || !signature_matches(api, api->getCursorType(cursor), lookup->signature, lookup->signature_len)) return NEXT;
+    if (!match_function_name(lookup, cursor)) return NEXT;
+    Type type = api->getCursorType(cursor);
+    int arity = signature_arity(api, type, lookup);
+    int count = api->getNumArgTypes(type);
+    if ((arity < 0 && lookup->signature_len) || (arity != count &&
+        (!lookup->header->cpp || !supports_cpp_arity(api, cursor, arity, count))))
+        return NEXT;
+    int rank = 0;
+    if (lookup->signature_len && lookup->header->cpp)
+        rank = 2 * !api->isFunctionTypeVariadic(type) + (arity == count);
+    if (rank < lookup->rank) return NEXT;
     Cursor canonical = api->getCanonicalCursor(cursor);
-    if (lookup->status == OK && !api->equalCursors(canonical, lookup->cursor)) {
+    if (rank == lookup->rank && lookup->status != MISSING && !api->equalCursors(canonical, lookup->cursor)) {
         lookup->status = AMBIGUOUS;
-        return BREAK;
+        return NEXT;
     }
-    lookup->cursor = canonical;
-    lookup->status = OK;
+    if (rank > lookup->rank || lookup->status == MISSING) {
+        lookup->cursor = canonical;
+        lookup->status = OK;
+        lookup->rank = rank;
+        lookup->arity = arity;
+    }
     return NEXT;
 }
 
@@ -1665,9 +1723,34 @@ uint32_t zdev_foreign_inspect_record(uint8_t *opaque, uintptr_t id) {
     return status;
 }
 
+static int std_template(const Api *api, Type type, const char *name) {
+    if (type.kind != CLANG_RECORD) return 0;
+    Cursor declaration = api->getTypeDeclaration(type);
+    if (!cursor_name_is(api, declaration, name)) return 0;
+    Cursor scope = api->getCursorSemanticParent(declaration);
+    while (scope.kind == DECL_NAMESPACE && api->Cursor_isInlineNamespace(scope))
+        scope = api->getCursorSemanticParent(scope);
+    return scope.kind == DECL_NAMESPACE && cursor_name_is(api, scope, "std")
+        && api->getCursorSemanticParent(scope).kind == DECL_UNIT;
+}
+
+static int std_string_view(const Api *api, Type type) {
+    if (type.kind == CLANG_LVALUE_REF) {
+        type = api->getPointeeType(type);
+        if (!api->isConstQualifiedType(type)) return 0;
+    }
+    if (!std_template(api, type, "basic_string_view")) return 0;
+    Type element = api->Type_getTemplateArgumentAsType(type, 0);
+    Type traits = api->getCanonicalType(api->Type_getTemplateArgumentAsType(type, 1));
+    return (element.kind == CLANG_CHAR_S || element.kind == CLANG_CHAR_U)
+        && std_template(api, traits, "char_traits")
+        && api->Type_getTemplateArgumentAsType(traits, 0).kind == element.kind;
+}
+
 static uint32_t function_abi_type(Header *header, Type type, Cursor origin) {
     const Api *api = &header->api;
     Type canonical = api->getCanonicalType(type);
+    if (header->cpp && std_string_view(api, canonical)) return ABI_TEXT;
     if (header->cpp && canonical.kind == CLANG_LVALUE_REF) {
         Type pointee = api->getPointeeType(type);
         if (api->isConstQualifiedType(pointee) && api->getCanonicalType(pointee).kind == CLANG_RECORD) {
@@ -2191,6 +2274,139 @@ typedef struct {
     Cursor function;
 } SpecializationLookup;
 
+static Unit parse_cpp_probe(const Header *header, const char *body) {
+    static const char suffix[] = ".zeo-cpp-probe.cpp";
+    const Api *api = &header->api;
+    size_t length = strlen(header->path);
+    if (strpbrk(header->path, "\"\r\n")) return NULL;
+    char *path = malloc(length + sizeof suffix);
+    size_t capacity = length + strlen(body) + 16;
+    char *source = malloc(capacity);
+    Unit unit = NULL;
+    if (path && source) {
+        memcpy(path, header->path, length);
+        memcpy(path + length, suffix, sizeof suffix);
+        int used = snprintf(source, capacity, "#include \"%s\"\n%s", header->path, body);
+        UnsavedFile file = {path, source, (unsigned long)used};
+        api->parseTranslationUnit2(header->index, path, header->args, header->argc, &file, 1, 0, &unit);
+    }
+    free(path);
+    free(source);
+    return unit;
+}
+
+typedef struct { const Api *api; Type type; } SignatureProbe;
+
+static unsigned find_probe_signature(Cursor cursor, Cursor parent, void *opaque) {
+    (void)parent;
+    SignatureProbe *probe = opaque;
+    const Api *api = probe->api;
+    if (cursor.kind != DECL_TYPE_ALIAS || !cursor_name_is(api, cursor, "zdev_probe_signature")) return NEXT;
+    probe->type = api->getCanonicalType(api->getTypedefDeclUnderlyingType(cursor));
+    return BREAK;
+}
+
+static Unit cpp_signature_probe(const Header *header, Lookup *lookup) {
+    const Api *api = &header->api;
+    size_t capacity = lookup->signature_len + 40;
+    char *body = malloc(capacity);
+    if (!body) return NULL;
+    snprintf(body, capacity, "using zdev_probe_signature = void%.*s;\n",
+             (int)lookup->signature_len, lookup->signature);
+    Unit unit = parse_cpp_probe(header, body);
+    free(body);
+    if (!unit || has_errors(api, unit)) return unit;
+    SignatureProbe probe = {0};
+    probe.api = api;
+    api->visitChildren(api->getTranslationUnitCursor(unit), find_probe_signature, &probe);
+    lookup->signature_type = probe.type;
+    return unit;
+}
+
+typedef struct { const Api *api; const char *usr; int found; } CallProbe;
+
+static unsigned find_probe_call(Cursor cursor, Cursor parent, void *opaque) {
+    (void)parent;
+    CallProbe *probe = opaque;
+    const Api *api = probe->api;
+    if (cursor.kind == EXPR_DECL_REF) {
+        Cursor reference = api->getCursorReferenced(cursor);
+        if (reference.kind == DECL_FUNCTION) {
+            String usr = api->getCursorUSR(reference);
+            const char *spelling = api->getCString(usr);
+            probe->found = spelling && !strcmp(spelling, probe->usr);
+            api->disposeString(usr);
+            if (probe->found) return BREAK;
+        }
+    }
+    return CHILDREN;
+}
+
+static unsigned find_probe_body(Cursor cursor, Cursor parent, void *opaque) {
+    (void)parent;
+    CallProbe *probe = opaque;
+    if (cursor.kind != DECL_FUNCTION || !cursor_name_is(probe->api, cursor, "zdev_probe_call")) return NEXT;
+    probe->api->visitChildren(cursor, find_probe_call, probe);
+    return BREAK;
+}
+
+static size_t qualified_name(const Api *api, Cursor cursor, uint8_t *out, size_t capacity);
+
+static int validate_cpp_prefix(Header *header, const Lookup *lookup, Type type) {
+    const Api *api = &header->api;
+    char name[32768];
+    if (header->specialization_name) {
+        snprintf(name, sizeof name, "%s", header->specialization_name);
+    } else {
+        size_t length = qualified_name(api, lookup->cursor, (uint8_t *)name, sizeof name - 1);
+        if (length == SIZE_MAX) return 0;
+        name[length] = 0;
+    }
+    size_t capacity = strlen(name) + 152;
+    for (int i = 0; i < lookup->arity; ++i) {
+        String spelling = api->getTypeSpelling(api->getCanonicalType(api->getArgType(type, (unsigned)i)));
+        const char *parameter = api->getCString(spelling);
+        if (parameter) capacity += strlen(parameter) + 22;
+        api->disposeString(spelling);
+    }
+    char *body = malloc(capacity);
+    if (!body) return 0;
+    size_t used = snprintf(body, capacity,
+        "template<class T> T zdev_probe_arg();\nvoid zdev_probe_call() { (void)(::%s(", name);
+    for (int i = 0; i < lookup->arity; ++i) {
+        String spelling = api->getTypeSpelling(api->getCanonicalType(api->getArgType(type, (unsigned)i)));
+        const char *parameter = api->getCString(spelling);
+        used += snprintf(body + used, capacity - used, "%szdev_probe_arg<%s>()", i ? ", " : "", parameter ? parameter : "void");
+        api->disposeString(spelling);
+    }
+    snprintf(body + used, capacity - used, ")); }\n");
+    Unit unit = parse_cpp_probe(header, body);
+    free(body);
+    if (!unit) return 0;
+    String usr = api->getCursorUSR(lookup->cursor);
+    CallProbe probe = {api, api->getCString(usr), 0};
+    if (!has_errors(api, unit) && probe.usr) {
+        api->visitChildren(api->getTranslationUnitCursor(unit), find_probe_body, &probe);
+        if (!probe.found)
+            snprintf(header->record_error, sizeof header->record_error, "C++ call '%s' resolves to a different overload", name);
+    } else {
+        for (unsigned i = 0; i < api->getNumDiagnostics(unit); ++i) {
+            Diagnostic diagnostic = api->getDiagnostic(unit, i);
+            if (api->getDiagnosticSeverity(diagnostic) >= ERROR_DIAGNOSTIC) {
+                String spelling = api->getDiagnosticSpelling(diagnostic);
+                const char *message = api->getCString(spelling);
+                if (message) snprintf(header->record_error, sizeof header->record_error, "%s", message);
+                api->disposeString(spelling);
+            }
+            api->disposeDiagnostic(diagnostic);
+            if (header->record_error[0]) break;
+        }
+    }
+    api->disposeString(usr);
+    api->disposeTranslationUnit(unit);
+    return probe.found;
+}
+
 static unsigned find_specialized_function(Cursor cursor, Cursor parent, void *opaque) {
     (void)parent;
     SpecializationLookup *lookup = opaque;
@@ -2219,7 +2435,7 @@ static uint32_t select_cpp_specialization(Header *header, Lookup *selection) {
         if (!c || (!word_byte(c) && !strchr(":<>, +-*&", c))) return TYPE;
     }
     char *path = malloc(path_len + sizeof suffix);
-    size_t capacity = path_len + name_len + 128;
+    size_t capacity = path_len + name_len + selection->signature_len + 384;
     char *source = malloc(capacity);
     char *name = malloc(name_len + 1);
     if (!path || !source || !name) {
@@ -2232,8 +2448,19 @@ static uint32_t select_cpp_specialization(Header *header, Lookup *selection) {
     memcpy(path + path_len, suffix, sizeof suffix);
     memcpy(name, selection->name, name_len);
     name[name_len] = 0;
-    int used = snprintf(source, capacity, "#include \"%s\"\nnamespace { auto zdev_specialization = &::%s; }\n",
-                        header->path, name);
+    Spelling parameters = {"", 0};
+    if (selection->signature_len >= 2)
+        parameters = trim((Spelling){(const char *)selection->signature + 1, selection->signature_len - 2});
+    if (word_is(parameters, "void")) parameters.length = 0;
+    int used = selection->signature_len
+        ? snprintf(source, capacity,
+            "#include \"%s\"\nnamespace {\n"
+            "template<class... P> struct zdev_probe_overload {\n"
+            "template<class R> static auto select(R (*p)(P...)) -> R (*)(P...) { return p; }\n};\n"
+            "auto zdev_specialization = zdev_probe_overload<%.*s>::select(&::%s);\n}\n",
+            header->path, (int)parameters.length, parameters.data, name)
+        : snprintf(source, capacity, "#include \"%s\"\nnamespace { auto zdev_specialization = &::%s; }\n",
+            header->path, name);
     UnsavedFile unsaved = {path, source, (unsigned long)used};
     if (header->probe) api->disposeTranslationUnit(header->probe);
     header->probe = NULL;
@@ -2242,9 +2469,12 @@ static uint32_t select_cpp_specialization(Header *header, Lookup *selection) {
         && !has_errors(api, header->probe)) {
         SpecializationLookup lookup = {api, api->getFile(header->probe, path), api->getNullCursor()};
         api->visitChildren(api->getTranslationUnitCursor(header->probe), find_specialized_function, &lookup);
-        if (!cursor_missing(api, lookup.function) &&
-            signature_matches(api, api->getCursorType(lookup.function), selection->signature, selection->signature_len)) {
+        Type type = api->getCursorType(lookup.function);
+        int arity = signature_arity(api, type, selection);
+        if (!cursor_missing(api, lookup.function) && arity >= 0
+            && supports_cpp_arity(api, lookup.function, arity, api->getNumArgTypes(type))) {
             selection->cursor = lookup.function;
+            selection->arity = arity;
             header->specialization_name = name;
             name = NULL;
             status = OK;
@@ -2395,25 +2625,45 @@ uint32_t zdev_foreign_select(uint8_t *opaque, uint8_t *name, uintptr_t length,
     free(header->specialization_name);
     header->specialization_name = NULL;
     api->visitChildren(api->getTranslationUnitCursor(header->unit), find_function, &lookup);
+    Unit signature_unit = NULL;
+    if (lookup.status == MISSING && header->cpp && signature_len) {
+        signature_unit = cpp_signature_probe(header, &lookup);
+        if (lookup.signature_type.kind)
+            api->visitChildren(api->getTranslationUnitCursor(header->unit), find_function, &lookup);
+    }
     if (lookup.status == MISSING && header->cpp && memchr(lookup.name, '<', lookup.name_len))
         lookup.status = select_cpp_specialization(header, &lookup);
+    if (signature_unit) api->disposeTranslationUnit(signature_unit);
+    if (header->cpp && signature_len && (lookup.status == MISSING || lookup.status == AMBIGUOUS)) {
+        const char *message = lookup.status == AMBIGUOUS ? "ambiguous C++ overload"
+            : !lookup.signature_type.kind ? "invalid C++ signature" : "no C++ overload matches";
+        snprintf(header->record_error, sizeof header->record_error, "%s '%.*s%.*s'", message,
+                 (int)lookup.name_len, lookup.name, (int)signature_len, signature);
+        return RECORD_SELECTION_REQUIRED;
+    }
     if (lookup.status != OK) return lookup.status;
     if (!header->cpp && api->getCursorLinkage(lookup.cursor) != EXTERNAL_LINKAGE) return TYPE;
     Type function = api->getCursorType(lookup.cursor);
     unsigned convention = api->getFunctionTypeCallingConv(function);
     int count = api->getNumArgTypes(function);
+    if (header->cpp && api->isFunctionTypeVariadic(function)) {
+        snprintf(header->record_error, sizeof header->record_error, "variadic C++ functions are unsupported");
+        return RECORD_SELECTION_REQUIRED;
+    }
     if (count < 0 || function.kind == CLANG_FUNCTION_NOPROTO || api->isFunctionTypeVariadic(function)
         || (convention != CALL_C && convention != CALL_WIN64))
         return TYPE;
     if (header->cpp) {
         if (api->getCursorAvailability(lookup.cursor) >= AVAILABILITY_UNAVAILABLE) return UNAVAILABLE;
+        if (lookup.arity < count && !validate_cpp_prefix(header, &lookup, function)) goto unsupported;
     }
     if (!function_abi_type(header, api->getResultType(function), lookup.cursor)) goto unsupported;
-    for (int i = 0; i < count; ++i) {
+    for (int i = 0; i < lookup.arity; ++i) {
         if (function_abi_type(header, api->getArgType(function, (unsigned)i), api->Cursor_getArgument(lookup.cursor, (unsigned)i)) <= ABI_VOID)
             goto unsupported;
     }
     header->selected = function;
+    header->selected_arity = lookup.arity;
     header->declaration = lookup.cursor;
     return OK;
 unsupported:
@@ -2425,13 +2675,19 @@ unsupported:
 uint32_t zdev_foreign_may_throw(uint8_t *opaque) {
     const Header *header = (Header *)opaque;
     if (!header->cpp) return 0;
+    if (header->selected_arity < header->api.getNumArgTypes(header->selected)) return 1;
     int exception = header->api.getExceptionSpecificationType(header->selected);
     return exception != EXCEPTION_EMPTY && exception != EXCEPTION_NOEXCEPT && exception != EXCEPTION_NOTHROW;
 }
 
 uintptr_t zdev_foreign_arity(uint8_t *opaque) {
-    Header *header = (Header *)opaque;
-    return (uintptr_t)header->api.getNumArgTypes(header->selected);
+    const Header *header = (Header *)opaque;
+    return (uintptr_t)header->selected_arity;
+}
+
+uint32_t zdev_foreign_uses_defaults(uint8_t *opaque) {
+    const Header *header = (Header *)opaque;
+    return header->selected_arity < header->api.getNumArgTypes(header->selected);
 }
 
 static Type selected_type(const Header *header, uintptr_t slot) {

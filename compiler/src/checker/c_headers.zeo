@@ -179,6 +179,10 @@ fn c_header_callback_types(
 
 fn c_header_group_types(w: &mut CWriter, input: CheckInput, tree: &parser.Tree, state: &State, heap: &HeapAllocator, leader: usize) -> Result<void, Problem> {
     try w.put("#include <string.h>\n");
+    if (*vectors.get::<HeaderImport>(&(*state).headers.imports, leader)).language == HeaderLanguage.Cpp {
+        try w.put("typedef struct { const uint8_t *data; uintptr_t length; } zeo_slice;\n");
+        try w.put("template<class View> static inline zeo_slice zdev_header_view(const View& value) { return {reinterpret_cast<const uint8_t *>(value.data()), value.size()}; }\n");
+    }
     const count = vectors.len::<Shape>(&(*state).shapes);
     var types = try core.mem.allocate_heap(heap, count, 0).map_err(storage);
     defer core.mem.release(move types);
@@ -294,13 +298,15 @@ fn c_header_function(
     } else if returns_record {
         try c_header_spelling(w, headers, binding.first);
         try w.put(" native_result = ");
+    } else if state.shape(result) == Shape.Text {
+        try w.put("zdev_header_view(");
     } else if result != VOID {
         try w.put("(");
         try c_type(w, input, tree, state, result);
         try w.put(")(");
         if reference_result { try w.put("std::addressof("); }
     }
-    if language == HeaderLanguage.Cpp {
+    if language == HeaderLanguage.Cpp && !binding.uses_defaults {
         try w.put("(static_cast<");
         try c_header_prototype(w, headers, binding, result_alias);
         try w.put(if binding.throws { ">(&" } else { " noexcept>(&" });
@@ -310,6 +316,9 @@ fn c_header_function(
         try w.put(symbol);
         try w.put("))");
     } else {
+        if language == HeaderLanguage.Cpp && !core.bytes.starts_with(core.text.bytes(symbol), b"::") {
+            try w.put("::");
+        }
         try w.put(symbol);
     }
     try w.put("(");
@@ -321,7 +330,10 @@ fn c_header_function(
         match header_record_of(info.ty, state) {
             Option.Some(_) => try w.ids("zc@", index, 0, 0, 0),
             Option.None => {
-                if info.reference {
+                if state.shape(info.ty) == Shape.Text {
+                    const parameter = index - binding.first;
+                    try w.ids("(zl@.data ? ::std::string_view(reinterpret_cast<const char *>(zl@.data), zl@.length) : ::std::string_view{})", parameter, parameter, parameter, 0);
+                } else if info.reference {
                     try w.put("*reinterpret_cast<std::remove_reference_t<");
                     try c_header_spelling(w, headers, index);
                     try w.ids("> *>(zl@)", index - binding.first, 0, 0, 0);
@@ -338,6 +350,8 @@ fn c_header_function(
         try w.put(")");
     } else if returns_record {
         try w.ids(";\nzeo_type_@ result; memcpy(&result, &native_result, sizeof result);\nreturn result", binding.result, 0, 0, 0);
+    } else if state.shape(result) == Shape.Text {
+        try w.put(")");
     } else if result != VOID {
         if reference_result { try w.put(")"); }
         try w.put(")");

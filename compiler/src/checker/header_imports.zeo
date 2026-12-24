@@ -79,6 +79,7 @@ extern C fn zdev_foreign_param_name(
 ) -> usize;
 
 extern C fn zdev_foreign_arity(header: RawPointer) -> usize;
+extern C fn zdev_foreign_uses_defaults(header: RawPointer) -> u32;
 extern C fn zdev_foreign_may_throw(header: RawPointer) -> u32;
 
 extern C fn zdev_foreign_type(header: RawPointer, slot: usize) -> u32;
@@ -165,6 +166,7 @@ struct HeaderBinding {
     result: usize,
     parameters: usize,
     throws: bool,
+    uses_defaults: bool,
 }
 
 struct HeaderType {
@@ -671,6 +673,7 @@ fn cpp_adapter_leader(
 
 fn same_cpp_header_function(headers: &HeaderBindings, left: HeaderBinding, right: HeaderBinding) -> Result<bool, Problem> {
     if left.end - left.first != right.end - right.first ||
+        left.uses_defaults != right.uses_defaults ||
         !same(try header_text(headers, left.symbol), try header_text(headers, right.symbol)) {
         return Result.Ok(false);
     }
@@ -1399,10 +1402,12 @@ fn bind_header_function(
     const origin = try header_origin(header, scratch, &mut (*state).headers);
     const count: usize;
     const throws: bool;
+    const uses_defaults: bool;
     // SAFETY: Selection succeeded and the header remains live.
     unsafe {
         count = zdev_foreign_arity((*header).handle);
         throws = zdev_foreign_may_throw((*header).handle) != 0;
+        uses_defaults = zdev_foreign_uses_defaults((*header).handle) != 0;
     }
     const first_type = vectors.len::<HeaderType>(&(*state).headers.types);
     for slot in 0..count + 1 {
@@ -1439,6 +1444,7 @@ fn bind_header_function(
             result: return_type,
             parameters,
             throws,
+            uses_defaults,
         },
     );
     return Result.Ok();
@@ -1465,6 +1471,8 @@ fn save_header_type(
     }
     const ty = if code == HEADER_CALLBACK {
         try header_callback_type(header, slot, state)
+    } else if code == HEADER_TEXT {
+        try state.intern(Shape.Text)
     } else if code == HEADER_RECORD {
         const id: usize;
         unsafe { id = zdev_foreign_slot_record((*header).handle, slot); }
