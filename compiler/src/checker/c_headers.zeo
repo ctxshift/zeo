@@ -25,6 +25,7 @@ fn c_header_units(
     input: CheckInput,
     tree: &parser.Tree,
     state: &State,
+    heap: &HeapAllocator,
     directory: Text,
 ) -> Result<void, Problem> {
     const headers = &(*state).headers;
@@ -35,19 +36,27 @@ fn c_header_units(
             Option.None => {
             },
         }
-        try w.put("#include <stdbool.h>\n#include <stdint.h>\n#include \"");
+        try w.put("#include <stdbool.h>\n#include <stdint.h>\n");
+        if item.language == HeaderLanguage.Cpp { try w.put("#include <memory>\n#include <type_traits>\n"); }
+        if item.cpp_c_adapter { try w.put("#include <type_traits>\nextern \"C\" {\n"); }
+        try w.put("#include \"");
         try w.put(try header_text(headers, item.path));
         try w.put("\"\n");
-        try c_header_callback_types(w, input, tree, state, item);
+        if item.cpp_c_adapter { try w.put("}\n"); }
+        if item.record_start == item.record_end {
+            try c_header_callback_types(w, input, tree, state, item);
+        } else {
+            try c_header_record_types(w, input, tree, state, heap, item);
+        }
         for function in item.first..item.end {
             const binding = *vectors.get::<HeaderBinding>(&headers.functions, function);
-            try c_header_function(w, input, tree, state, binding, item.language);
+            try c_header_function(w, input, tree, state, binding, item.language, item.cpp_c_adapter);
         }
         try c_unit_path(
             path,
             directory,
             "zeo_header_",
-            header_extension(item.language),
+            header_extension(item),
             Option.Some(index),
         );
         try c_save(w, try strings.view(&(*path).text).map_err(package_text_storage));
@@ -55,8 +64,8 @@ fn c_header_units(
     return Result.Ok();
 }
 
-fn header_extension(language: HeaderLanguage) -> Text<'static> {
-    return if language == HeaderLanguage.Cpp {
+fn header_extension(item: HeaderImport) -> Text<'static> {
+    return if item.language == HeaderLanguage.Cpp || item.cpp_c_adapter {
         ".cpp"
     } else {
         ".c"
@@ -91,7 +100,7 @@ fn validate_header_outputs(
             path,
             output.directory,
             "zeo_header_",
-            header_extension(item.language),
+            header_extension(item),
             Option.Some(index),
             headers,
         );
@@ -156,6 +165,34 @@ fn c_header_callback_types(
     return Result.Ok();
 }
 
+fn c_header_record_types(w: &mut CWriter, input: CheckInput, tree: &parser.Tree, state: &State, heap: &HeapAllocator, item: HeaderImport) -> Result<void, Problem> {
+    try w.put("#include <string.h>\n");
+    const count = vectors.len::<Shape>(&(*state).shapes);
+    var types = try core.mem.allocate_heap(heap, count, 0).map_err(storage);
+    defer core.mem.release(move types);
+    var frames = try core.mem.allocate_heap(heap, 1, 0).map_err(storage);
+    defer core.mem.release(move frames);
+    for function in item.first..item.end {
+        const binding = *vectors.get::<HeaderBinding>(&(*state).headers.functions, function);
+        for slot in binding.first..binding.end {
+            const ty = (*vectors.get::<HeaderType>(&(*state).headers.types, slot)).ty;
+            try c_forward(w, input, tree, state, ty, &mut types);
+            try c_define_type(w, input, tree, state, ty, &mut types, &mut frames);
+        }
+    }
+    return Result.Ok();
+}
+
+fn c_header_record_abi(w: &mut CWriter, headers: &HeaderBindings, slot: usize, ty: usize, cpp_unit: bool) -> Result<void, Problem> {
+    try w.put(if cpp_unit { "static_assert(sizeof(" } else { "_Static_assert(sizeof(" });
+    try c_header_spelling(w, headers, slot);
+    try w.ids(") == sizeof(zeo_type_@) && ", ty, 0, 0, 0);
+    try w.put(if cpp_unit { "alignof(" } else { "_Alignof(" });
+    try c_header_spelling(w, headers, slot);
+    try w.put(if cpp_unit { ") == alignof(" } else { ") == _Alignof(" });
+    return w.ids("zeo_type_@), \"C header record layout changed\");\n", ty, 0, 0, 0);
+}
+
 fn c_header_function(
     w: &mut CWriter,
     input: CheckInput,
@@ -163,6 +200,7 @@ fn c_header_function(
     state: &State,
     binding: HeaderBinding,
     language: HeaderLanguage,
+    cpp_c_adapter: bool,
 ) -> Result<void, Problem> {
     const headers = &(*state).headers;
     const item = try c_find_function(input, tree, state, binding.selection, END);
@@ -172,8 +210,21 @@ fn c_header_function(
     } else {
         false
     };
+    for index in binding.first..binding.end {
+        const ty = (*vectors.get::<HeaderType>(&headers.types, index)).ty;
+        match header_record_of(ty, state) {
+            Option.Some(_) => try c_header_record_abi(w, headers, index, ty, cpp_c_adapter || language == HeaderLanguage.Cpp),
+            Option.None => {},
+        }
+    }
     if language == HeaderLanguage.Cpp {
         try w.put("extern \"C\" ");
+    } else if cpp_c_adapter {
+        try w.put("static_assert(std::is_same_v<decltype(&");
+        try w.put(symbol);
+        try w.put("), ");
+        try c_header_prototype(w, headers, binding, result_alias);
+        try w.put(">, \"C header signature changed\");\nextern \"C\" ");
     } else {
         try w.put("_Static_assert(_Generic(&");
         try w.put(symbol);
@@ -183,10 +234,37 @@ fn c_header_function(
     }
     try c_signature(CSignature.Definition, w, input, tree, state, item);
     try w.put(" {\n");
-    if binding.result != VOID {
+    for index in binding.first + 1..binding.end {
+        const info = *vectors.get::<HeaderType>(&headers.types, index);
+        match header_record_of(info.ty, state) {
+            Option.Some(_) => {
+                if language == HeaderLanguage.Cpp {
+                    try w.ids("const auto zc@ = __builtin_bit_cast(std::remove_cv_t<std::remove_reference_t<", index, 0, 0, 0);
+                    try c_header_spelling(w, headers, index);
+                    try w.ids(">>, zl@);\n", index - binding.first, 0, 0, 0);
+                } else {
+                    try c_header_spelling(w, headers, index);
+                    try w.ids(" zc@; memcpy(&zc@, &zl@, sizeof zc@);\n", index, index, index - binding.first, index);
+                }
+            },
+            Option.None => {},
+        }
+    }
+    const returns_record = match header_record_of(binding.result, state) {
+        Option.Some(_) => true,
+        Option.None => false,
+    };
+    const reference_result = (*vectors.get::<HeaderType>(&headers.types, binding.first)).reference;
+    if returns_record && language == HeaderLanguage.Cpp {
+        try w.ids("return __builtin_bit_cast(zeo_type_@, ", binding.result, 0, 0, 0);
+    } else if returns_record {
+        try c_header_spelling(w, headers, binding.first);
+        try w.put(" native_result = ");
+    } else if binding.result != VOID {
         try w.put("return (");
         try c_type(w, input, tree, state, binding.result);
         try w.put(")(");
+        if reference_result { try w.put("std::addressof("); }
     }
     if language == HeaderLanguage.Cpp {
         try w.put("(static_cast<");
@@ -205,12 +283,29 @@ fn c_header_function(
         if index != binding.first + 1 {
             try w.put(", ");
         }
-        try w.put("(");
-        try c_header_spelling(w, headers, index);
-        try w.ids(")zl@", index - binding.first, 0, 0, 0);
+        const info = *vectors.get::<HeaderType>(&headers.types, index);
+        match header_record_of(info.ty, state) {
+            Option.Some(_) => try w.ids("zc@", index, 0, 0, 0),
+            Option.None => {
+                if info.reference {
+                    try w.put("*reinterpret_cast<std::remove_reference_t<");
+                    try c_header_spelling(w, headers, index);
+                    try w.ids("> *>(zl@)", index - binding.first, 0, 0, 0);
+                } else {
+                    try w.put("(");
+                    try c_header_spelling(w, headers, index);
+                    try w.ids(")zl@", index - binding.first, 0, 0, 0);
+                }
+            },
+        }
     }
     try w.put(")");
-    if binding.result != VOID {
+    if returns_record && language == HeaderLanguage.Cpp {
+        try w.put(")");
+    } else if returns_record {
+        try w.ids(";\nzeo_type_@ result; memcpy(&result, &native_result, sizeof result);\nreturn result", binding.result, 0, 0, 0);
+    } else if binding.result != VOID {
+        if reference_result { try w.put(")"); }
         try w.put(")");
     }
     return w.put(";\n}\n");

@@ -48,6 +48,7 @@ extern uint32_t zdev_source_identity(uint8_t *path, uintptr_t length, uint8_t *o
     X(void, disposeDiagnostic, (Diagnostic)) \
     X(Cursor, getTranslationUnitCursor, (Unit)) \
     X(void, getInclusions, (Unit, InclusionVisitor, void *)) \
+    X(void *, getFile, (Unit, const char *)) \
     X(String, getFileName, (void *)) \
     X(unsigned, visitChildren, (Cursor, Visitor, void *)) \
     X(String, getCursorSpelling, (Cursor)) \
@@ -83,6 +84,7 @@ extern uint32_t zdev_source_identity(uint8_t *path, uintptr_t length, uint8_t *o
     X(unsigned, Cursor_isAnonymous, (Cursor)) \
     X(Cursor, getCursorLexicalParent, (Cursor)) \
     X(Cursor, getCursorReferenced, (Cursor)) \
+    X(Cursor, getSpecializedCursorTemplate, (Cursor)) \
     X(unsigned, getNumOverloadedDecls, (Cursor)) \
     X(Cursor, getOverloadedDecl, (Cursor, unsigned)) \
     X(Cursor, getCursorDefinition, (Cursor)) \
@@ -100,6 +102,13 @@ extern uint32_t zdev_source_identity(uint8_t *path, uintptr_t length, uint8_t *o
     X(unsigned, getFunctionTypeCallingConv, (Type)) \
     X(int, getExceptionSpecificationType, (Type)) \
     X(long long, Type_getSizeOf, (Type)) \
+    X(long long, Type_getAlignOf, (Type)) \
+    X(long long, Cursor_getOffsetOfField, (Cursor)) \
+    X(unsigned, Cursor_isBitField, (Cursor)) \
+    X(unsigned, Cursor_isAnonymousRecordDecl, (Cursor)) \
+    X(unsigned, getCXXAccessSpecifier, (Cursor)) \
+    X(Type, getArrayElementType, (Type)) \
+    X(long long, getArraySize, (Type)) \
     X(String, getTypeSpelling, (Type)) \
     X(const char *, getCString, (String)) \
     X(void, disposeString, (String))
@@ -112,29 +121,40 @@ typedef struct {
 
 enum Status {
     OK = 1, LIBRARY, HEADER, MISSING, AMBIGUOUS, TYPE, THROWING, ALLOCATION, UNAVAILABLE,
-    FUNCTION_MACRO, MACRO_CONTEXT, CONSTANT_VALUE, POINTER_ADDRESS, CALLBACK_TYPE, CONSTANT_STRING, MACRO_UNDEFINED
+    FUNCTION_MACRO, MACRO_CONTEXT, CONSTANT_VALUE, POINTER_ADDRESS, CALLBACK_TYPE, CONSTANT_STRING, MACRO_UNDEFINED,
+    RECORD_INVALID, RECORD_SELECTION_REQUIRED
 };
-enum Abi { ABI_VOID = 1, ABI_BOOL, ABI_I8, ABI_I16, ABI_I32, ABI_I64, ABI_U8, ABI_U16, ABI_U32, ABI_U64, ABI_F32, ABI_F64, ABI_POINTER, ABI_ISIZE, ABI_USIZE, ABI_CALLBACK, ABI_TEXT };
+enum Abi { ABI_VOID = 1, ABI_BOOL, ABI_I8, ABI_I16, ABI_I32, ABI_I64, ABI_U8, ABI_U16, ABI_U32, ABI_U64, ABI_F32, ABI_F64, ABI_POINTER, ABI_ISIZE, ABI_USIZE, ABI_CALLBACK, ABI_TEXT, ABI_RECORD, ABI_ARRAY };
 /* Public CXCursorKind, CXTypeKind and CXCursor_ExceptionSpecificationKind values. */
 enum {
-    DECL_UNEXPOSED = 1, DECL_STRUCT = 2, DECL_CLASS = 4, DECL_ENUM = 5, DECL_ENUM_CONSTANT = 7,
+    DECL_UNEXPOSED = 1, DECL_STRUCT = 2, DECL_UNION = 3, DECL_CLASS = 4, DECL_ENUM = 5, DECL_FIELD = 6, DECL_ENUM_CONSTANT = 7,
     DECL_FUNCTION = 8, DECL_VARIABLE = 9, DECL_TYPEDEF = 20, DECL_NAMESPACE = 22, DECL_LINKAGE = 23,
     DECL_NAMESPACE_ALIAS = 33, DECL_USING_DIRECTIVE = 34, DECL_USING_DECL = 35, DECL_TYPE_ALIAS = 36,
     REF_TYPE = 43, REF_BASE_SPEC = 44, REF_NAMESPACE = 46, REF_OVERLOADED_DECL = 49,
-    EXPR_UNEXPOSED = 100, EXPR_PAREN = 111,
-    DECL_UNIT = 350, MACRO_DEFINITION = 501, MACRO_EXPANSION = 502, DETAILED_PREPROCESSING = 1,
+    EXPR_UNEXPOSED = 100, EXPR_DECL_REF = 101, EXPR_PAREN = 111,
+    DECL_UNIT = 350, ATTR_PACKED = 408, ATTR_ALIGNED = 441,
+    MACRO_DEFINITION = 501, MACRO_EXPANSION = 502, DETAILED_PREPROCESSING = 1,
     TOKEN_IDENTIFIER = 2,
     EVAL_INT = 1, EVAL_FLOAT = 2, EVAL_STRING = 4,
     ERROR_DIAGNOSTIC = 3, AVAILABILITY_UNAVAILABLE = 2, EXTERNAL_LINKAGE = 4, CALL_C = 1, CALL_WIN64 = 10,
-    BREAK = 0, NEXT = 1, CHILDREN = 2,
+    BREAK = 0, NEXT = 1, CHILDREN = 2, ACCESS_PUBLIC = 1,
     EXCEPTION_EMPTY = 1, EXCEPTION_NOEXCEPT = 4, EXCEPTION_NOTHROW = 9,
     CLANG_VOID = 2, CLANG_BOOL = 3, CLANG_CHAR_U = 4, CLANG_UCHAR = 5,
     CLANG_CHAR32 = 7, CLANG_USHORT = 8, CLANG_UINT = 9, CLANG_ULONG = 10, CLANG_ULONG_LONG = 11,
     CLANG_CHAR_S = 13, CLANG_SCHAR = 14, CLANG_WCHAR = 15, CLANG_SHORT = 16, CLANG_INT = 17,
     CLANG_LONG = 18, CLANG_LONG_LONG = 19, CLANG_FLOAT = 21, CLANG_DOUBLE = 22, CLANG_POINTER = 101,
-    CLANG_ENUM = 106, CLANG_TYPEDEF = 107, CLANG_ELABORATED = 119,
-    CLANG_FUNCTION_NOPROTO = 110, CLANG_FUNCTION_PROTO = 111
+    CLANG_LVALUE_REF = 103, CLANG_RECORD = 105, CLANG_ENUM = 106, CLANG_TYPEDEF = 107, CLANG_ELABORATED = 119,
+    CLANG_FUNCTION_NOPROTO = 110, CLANG_FUNCTION_PROTO = 111, CLANG_CONSTANT_ARRAY = 112,
+    CLANG_INCOMPLETE_ARRAY = 114
 };
+
+typedef struct {
+    Cursor cursor;
+    char *name;
+    Cursor *fields;
+    size_t field_count;
+    int selected;
+} ValueRecord;
 
 typedef struct {
     Library library;
@@ -144,6 +164,7 @@ typedef struct {
     Unit probe;
     char *path;
     char *constant_string;
+    char *specialization_name;
     char *directories;
     const char **args;
     int argc;
@@ -151,6 +172,13 @@ typedef struct {
     Type selected;
     Type constant_type;
     Cursor declaration;
+    ValueRecord *records;
+    size_t record_count;
+    size_t record_capacity;
+    char record_error[1024];
+    Unit completion_unit;
+    Cursor *completion_items;
+    size_t completion_count;
     int cpp;
 } Header;
 
@@ -263,12 +291,20 @@ static int load_api(Header *header) {
 
 void zdev_foreign_close(uint8_t *opaque) {
     Header *header = (Header *)opaque;
+    for (size_t i = 0; i < header->record_count; ++i) {
+        free(header->records[i].fields);
+        free(header->records[i].name);
+    }
+    free(header->records);
+    free(header->completion_items);
+    if (header->completion_unit) header->api.disposeTranslationUnit(header->completion_unit);
     if (header->probe) header->api.disposeTranslationUnit(header->probe);
     if (header->unit) header->api.disposeTranslationUnit(header->unit);
     if (header->index) header->api.disposeIndex(header->index);
     if (header->library) CLOSE(header->library);
     free(header->path);
     free(header->constant_string);
+    free(header->specialization_name);
     free(header->args);
     free(header->directories);
     free(header);
@@ -371,6 +407,34 @@ static int has_errors(const Api *api, Unit unit) {
         if (severity >= ERROR_DIAGNOSTIC) return 1;
     }
     return 0;
+}
+
+static unsigned find_fixed_c_enum(Cursor cursor, Cursor parent, void *opaque) {
+    (void)parent;
+    if (cursor.kind != DECL_ENUM) return NEXT;
+    Header *header = opaque;
+    const Api *api = &header->api;
+    Token *tokens = NULL;
+    unsigned count = 0;
+    api->tokenize(header->unit, api->getCursorExtent(cursor), &tokens, &count);
+    unsigned found = NEXT;
+    for (unsigned i = 0; i < count; ++i) {
+        String spelling = api->getTokenSpelling(header->unit, tokens[i]);
+        const char *text = api->getCString(spelling);
+        int colon = text && strcmp(text, ":") == 0;
+        int body = text && strcmp(text, "{") == 0;
+        api->disposeString(spelling);
+        if (colon) found = BREAK;
+        if (colon || body) break;
+    }
+    if (tokens) api->disposeTokens(header->unit, tokens, count);
+    return found;
+}
+
+uint32_t zdev_foreign_c_adapter_cpp(uint8_t *opaque) {
+    Header *header = (Header *)opaque;
+    return !header->cpp &&
+        header->api.visitChildren(header->api.getTranslationUnitCursor(header->unit), find_fixed_c_enum, header);
 }
 
 uint8_t *zdev_foreign_open(uint8_t *source, uintptr_t source_len, uint8_t *name, uintptr_t name_len,
@@ -1300,6 +1364,338 @@ static uint32_t abi_type(const Header *header, Type original, Cursor origin) {
     return 0;
 }
 
+static Type unalias_type(const Api *api, Type type) {
+    while (type.kind == CLANG_ELABORATED || type.kind == CLANG_TYPEDEF) {
+        type = type.kind == CLANG_ELABORATED ? api->Type_getNamedType(type)
+                                           : api->getTypedefDeclUnderlyingType(api->getTypeDeclaration(type));
+    }
+    return type;
+}
+
+static const char record_layout_error[] = "non-natural C layout (packed, explicitly aligned, or incompatible size, alignment, or field offset)";
+
+static int natural_type_layout(const Api *api, Type type) {
+    Type canonical = api->getCanonicalType(type);
+    return api->Type_getSizeOf(type) == api->Type_getSizeOf(canonical)
+        && api->Type_getAlignOf(type) == api->Type_getAlignOf(canonical);
+}
+
+static Cursor record_cursor(const Api *api, Type type) {
+    Cursor declaration = api->getTypeDeclaration(api->getCanonicalType(type));
+    return api->getCursorDefinition(declaration);
+}
+
+static size_t find_value_record(const Header *header, Cursor declaration) {
+    for (size_t i = 0; i < header->record_count; ++i)
+        if (header->api.equalCursors(header->records[i].cursor, declaration)) return i + 1;
+    return 0;
+}
+
+static size_t add_value_record(Header *header, Cursor cursor, const char *name) {
+    if (header->record_count == header->record_capacity) {
+        if (header->record_capacity > SIZE_MAX / (2 * sizeof(ValueRecord))) return 0;
+        size_t capacity = header->record_capacity ? 2 * header->record_capacity : 8;
+        ValueRecord *records = realloc(header->records, capacity * sizeof(*records));
+        if (!records) return 0;
+        header->records = records;
+        header->record_capacity = capacity;
+    }
+    size_t length = strlen(name);
+    char *saved = malloc(length + 1);
+    if (!saved) return 0;
+    memcpy(saved, name, length + 1);
+    header->records[header->record_count++] = (ValueRecord){ .cursor = cursor, .name = saved };
+    return header->record_count;
+}
+
+typedef struct {
+    Header *header;
+    const uint8_t *name;
+    size_t length;
+    Cursor found;
+    uint32_t status;
+} RecordLookup;
+
+static unsigned find_record_declaration(Cursor cursor, Cursor parent, void *opaque) {
+    (void)parent;
+    RecordLookup *lookup = opaque;
+    const Api *api = &lookup->header->api;
+    if (cursor.kind != DECL_STRUCT && cursor.kind != DECL_UNION && cursor.kind != DECL_TYPEDEF &&
+        (!lookup->header->cpp || (cursor.kind != DECL_CLASS && cursor.kind != DECL_TYPE_ALIAS))) {
+        return lookup->header->cpp && cursor.kind == DECL_NAMESPACE ? CHILDREN : NEXT;
+    }
+    int matches = lookup->header->cpp ? qualified_equal(api, cursor, lookup->name, lookup->length)
+                                      : cursor_name_eq(api, cursor, (const char *)lookup->name, lookup->length);
+    if (!matches) return NEXT;
+    Type type = api->getCursorType(cursor);
+    Type canonical = api->getCanonicalType(type);
+    if (canonical.kind != CLANG_RECORD) return NEXT;
+    Cursor declaration = api->getTypeDeclaration(canonical);
+    if (declaration.kind == DECL_UNION) {
+        snprintf(lookup->header->record_error, sizeof lookup->header->record_error,
+                 "C unions cannot be imported as value structs");
+        lookup->status = RECORD_INVALID;
+        return BREAK;
+    }
+    if (!natural_type_layout(api, type)) {
+        snprintf(lookup->header->record_error, sizeof lookup->header->record_error, "%s", record_layout_error);
+        lookup->status = RECORD_INVALID;
+        return BREAK;
+    }
+    Cursor definition = api->getCursorDefinition(declaration);
+    if (cursor_missing(api, definition)) return NEXT;
+    if (lookup->status == OK && !api->equalCursors(lookup->found, definition)) {
+        lookup->status = AMBIGUOUS;
+        return BREAK;
+    }
+    lookup->found = definition;
+    lookup->status = OK;
+    return NEXT;
+}
+
+uint32_t zdev_foreign_select_record(uint8_t *opaque, uint8_t *name, uintptr_t length, uintptr_t *id) {
+    Header *header = (Header *)opaque;
+    const Api *api = &header->api;
+    if (header->cpp && length >= 2 && name[0] == ':' && name[1] == ':') {
+        name += 2;
+        length -= 2;
+    }
+    snprintf(header->record_error, sizeof header->record_error,
+             "value selection requires a complete C struct definition");
+    RecordLookup lookup = { .header = header, .name = name, .length = length, .status = RECORD_INVALID };
+    api->visitChildren(api->getTranslationUnitCursor(header->unit), find_record_declaration, &lookup);
+    if (lookup.status != OK) return lookup.status;
+    size_t record = find_value_record(header, lookup.found);
+    if (!record) {
+        if (length >= sizeof header->record_error) return TYPE;
+        char spelling[sizeof header->record_error];
+        memcpy(spelling, name, length);
+        spelling[length] = 0;
+        record = add_value_record(header, lookup.found, spelling);
+        if (!record) return ALLOCATION;
+    }
+    header->records[record - 1].selected = 1;
+    header->declaration = lookup.found;
+    *id = record;
+    return OK;
+}
+
+static uint32_t inspect_record(Header *header, size_t id, unsigned depth);
+
+static uint32_t inspect_record_field_type(Header *header, Type type, unsigned depth) {
+    const Api *api = &header->api;
+    if (depth > 128) return TYPE;
+    if (!natural_type_layout(api, type)) {
+        snprintf(header->record_error, sizeof header->record_error, "%s", record_layout_error);
+        return RECORD_INVALID;
+    }
+    Type canonical = api->getCanonicalType(type);
+    if (canonical.kind == CLANG_CONSTANT_ARRAY && api->getArraySize(canonical) > 0)
+        return inspect_record_field_type(header, api->getArrayElementType(unalias_type(api, type)), depth + 1);
+    if (canonical.kind == CLANG_INCOMPLETE_ARRAY) {
+        snprintf(header->record_error, sizeof header->record_error, "flexible array members are unsupported");
+        return RECORD_INVALID;
+    }
+    if (canonical.kind == CLANG_RECORD) {
+        Cursor cursor = record_cursor(api, type);
+        if (cursor.kind != DECL_STRUCT && (!header->cpp || cursor.kind != DECL_CLASS)) {
+            snprintf(header->record_error, sizeof header->record_error,
+                     "nested values require complete C structs; C unions are unsupported");
+            return RECORD_INVALID;
+        }
+        size_t id = find_value_record(header, cursor);
+        if (!id) {
+            String spelling = api->getTypeSpelling(type);
+            const char *name = api->getCString(spelling);
+            if (name) {
+                if (strncmp(name, "struct ", 7) == 0) name += 7;
+                if (word_byte(*name) && strspn(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") == strlen(name))
+                    id = add_value_record(header, cursor, name);
+            }
+            api->disposeString(spelling);
+            if (!id) {
+                snprintf(header->record_error, sizeof header->record_error,
+                         "nested C struct needs an explicit value selection with a unique name");
+                return RECORD_INVALID;
+            }
+        }
+        return inspect_record(header, id, depth + 1);
+    }
+    if (abi_type(header, type, api->getNullCursor()) > ABI_VOID) return OK;
+    snprintf(header->record_error, sizeof header->record_error, "unsupported C type in a value struct field");
+    return RECORD_INVALID;
+}
+
+typedef struct {
+    Header *header;
+    CursorVec fields;
+    size_t size;
+    size_t alignment;
+    unsigned depth;
+    uint32_t status;
+} RecordInspection;
+
+static unsigned inspect_record_child(Cursor cursor, Cursor parent, void *opaque) {
+    (void)parent;
+    RecordInspection *inspection = opaque;
+    Header *header = inspection->header;
+    const Api *api = &header->api;
+    if (api->Cursor_isAnonymousRecordDecl(cursor)) {
+        snprintf(header->record_error, sizeof header->record_error, "anonymous fields are unsupported");
+        goto invalid;
+    }
+    if (cursor.kind == ATTR_PACKED || cursor.kind == ATTR_ALIGNED) goto layout_error;
+    if (cursor.kind != DECL_FIELD) return NEXT;
+    if (header->cpp && api->getCXXAccessSpecifier(cursor) != ACCESS_PUBLIC) {
+        snprintf(header->record_error, sizeof header->record_error, "C++ value fields must be public");
+        goto invalid;
+    }
+    if (api->Cursor_isBitField(cursor)) {
+        String name = api->getCursorSpelling(cursor);
+        const char *spelling = api->getCString(name);
+        snprintf(header->record_error, sizeof header->record_error, "bitfield '%s' is unsupported", spelling ? spelling : "");
+        api->disposeString(name);
+        goto invalid;
+    }
+    Type type = api->getCursorType(cursor);
+    inspection->status = inspect_record_field_type(header, type, inspection->depth + 1);
+    if (inspection->status != OK) return BREAK;
+    Type canonical = api->getCanonicalType(type);
+    long long size = api->Type_getSizeOf(canonical);
+    long long alignment = api->Type_getAlignOf(canonical);
+    long long offset = api->Cursor_getOffsetOfField(cursor);
+    if (size <= 0 || alignment <= 0 || offset < 0) goto layout_error;
+    size_t align = (size_t)alignment;
+    size_t remainder = inspection->size % align;
+    size_t padding = remainder ? align - remainder : 0;
+    if (inspection->size > SIZE_MAX - padding) goto layout_error;
+    size_t natural = inspection->size + padding;
+    if (offset % 8 || (uint64_t)(offset / 8) != natural || (uint64_t)size > SIZE_MAX - natural) goto layout_error;
+    inspection->size = natural + (size_t)size;
+    if (align > inspection->alignment) inspection->alignment = align;
+    if (!cursor_vec_push(&inspection->fields, cursor)) {
+        inspection->status = ALLOCATION;
+        return BREAK;
+    }
+    return NEXT;
+layout_error:
+    snprintf(header->record_error, sizeof header->record_error, "%s", record_layout_error);
+invalid:
+    inspection->status = RECORD_INVALID;
+    return BREAK;
+}
+
+static int cpp_value_traits(Header *header, const char *name) {
+    static const char suffix[] = ".zeo-value-traits.cpp";
+    const Api *api = &header->api;
+    size_t path_len = strlen(header->path);
+    size_t name_len = strlen(name);
+    if (path_len > 32768 || name_len > 32768 || strpbrk(header->path, "\"\r\n")) return 0;
+    for (size_t i = 0; i < name_len; ++i)
+        if (!word_byte(name[i]) && !strchr(":<>, +-*&", name[i])) return 0;
+    char *path = malloc(path_len + sizeof suffix);
+    size_t capacity = path_len + name_len + 256;
+    char *source = malloc(capacity);
+    if (!path || !source) {
+        free(path);
+        free(source);
+        return 0;
+    }
+    memcpy(path, header->path, path_len);
+    memcpy(path + path_len, suffix, sizeof suffix);
+    int used = snprintf(source, capacity,
+        "#include \"%s\"\nnamespace { using zdev_value = ::%s; "
+        "static_assert(__is_class(zdev_value) && __is_trivially_copyable(zdev_value) && __is_standard_layout(zdev_value)); }\n",
+        header->path, name);
+    UnsavedFile unsaved = {path, source, (unsigned long)used};
+    Unit unit = NULL;
+    int valid = !api->parseTranslationUnit2(header->index, path, header->args, header->argc, &unsaved, 1, 0, &unit)
+        && !has_errors(api, unit);
+    if (unit) api->disposeTranslationUnit(unit);
+    free(source);
+    free(path);
+    return valid;
+}
+
+static uint32_t inspect_record(Header *header, size_t id, unsigned depth) {
+    if (depth > 128) return TYPE;
+    if (header->records[id - 1].fields) return OK;
+    const Api *api = &header->api;
+    Cursor cursor = header->records[id - 1].cursor;
+    if (header->cpp && !cpp_value_traits(header, header->records[id - 1].name)) {
+        snprintf(header->record_error, sizeof header->record_error,
+                 "C++ value types must be trivially copyable and standard-layout");
+        return RECORD_INVALID;
+    }
+    RecordInspection inspection = { .header = header, .alignment = 1, .depth = depth, .status = OK };
+    api->visitChildren(cursor, inspect_record_child, &inspection);
+    if (inspection.status == OK) {
+        Type type = api->getCursorType(cursor);
+        size_t remainder = inspection.size % inspection.alignment;
+        size_t padding = remainder ? inspection.alignment - remainder : 0;
+        if (!inspection.fields.len) {
+            snprintf(header->record_error, sizeof header->record_error, "value structs require at least one named field");
+            inspection.status = RECORD_INVALID;
+        } else if (inspection.size > SIZE_MAX - padding ||
+                   (uint64_t)api->Type_getSizeOf(type) != inspection.size + padding ||
+                   (uint64_t)api->Type_getAlignOf(type) != inspection.alignment) {
+            snprintf(header->record_error, sizeof header->record_error, "%s", record_layout_error);
+            inspection.status = RECORD_INVALID;
+        }
+    }
+    if (inspection.status == OK) {
+        header->records[id - 1].fields = inspection.fields.items;
+        header->records[id - 1].field_count = inspection.fields.len;
+    } else {
+        free(inspection.fields.items);
+    }
+    return inspection.status;
+}
+
+uint32_t zdev_foreign_inspect_record(uint8_t *opaque, uintptr_t id) {
+    Header *header = (Header *)opaque;
+    uint32_t status = inspect_record(header, id, 0);
+    if (header->cpp && status == RECORD_INVALID && !strcmp(header->record_error, record_layout_error))
+        snprintf(header->record_error, sizeof header->record_error, "C++ value type does not have natural C field layout");
+    return status;
+}
+
+static uint32_t function_abi_type(Header *header, Type type, Cursor origin) {
+    const Api *api = &header->api;
+    Type canonical = api->getCanonicalType(type);
+    if (header->cpp && canonical.kind == CLANG_LVALUE_REF) {
+        Type pointee = api->getPointeeType(type);
+        if (api->isConstQualifiedType(pointee) && api->getCanonicalType(pointee).kind == CLANG_RECORD) {
+            size_t id = find_value_record(header, record_cursor(api, pointee));
+            if (id && header->records[id - 1].selected && origin.kind != DECL_FUNCTION) return ABI_RECORD;
+            return ABI_POINTER;
+        }
+    }
+    if (canonical.kind == CLANG_RECORD) {
+        if (!natural_type_layout(api, type)) {
+            snprintf(header->record_error, sizeof header->record_error, "%s", record_layout_error);
+            return 0;
+        }
+        size_t id = find_value_record(header, record_cursor(api, type));
+        if (id && header->records[id - 1].selected) return ABI_RECORD;
+        String spelling = api->getTypeSpelling(type);
+        const char *name = api->getCString(spelling);
+        if (!name) name = "";
+        if (strncmp(name, "struct ", 7) == 0) name += 7;
+        if (header->cpp) {
+            const char *message = cpp_value_traits(header, name) ? "requires a value selection"
+                                                               : "must be trivially copyable and standard-layout";
+            snprintf(header->record_error, sizeof header->record_error, "C++ value type '%s' %s", name, message);
+        } else {
+            snprintf(header->record_error, sizeof header->record_error,
+                     "C struct '%s' needs an explicit 'value %s;' selection for use by value", name, name);
+        }
+        api->disposeString(spelling);
+        return 0;
+    }
+    return abi_type(header, type, origin);
+}
+
 static unsigned find_constant(Cursor cursor, Cursor parent, void *opaque) {
     (void)parent;
     Lookup *lookup = opaque;
@@ -1784,6 +2180,77 @@ uint32_t zdev_foreign_constant(uint8_t *opaque, uint8_t *text, uintptr_t length,
     return status;
 }
 
+typedef struct {
+    const Api *api;
+    void *file;
+    Cursor function;
+} SpecializationLookup;
+
+static unsigned find_specialized_function(Cursor cursor, Cursor parent, void *opaque) {
+    (void)parent;
+    SpecializationLookup *lookup = opaque;
+    const Api *api = lookup->api;
+    void *file = NULL;
+    api->getSpellingLocation(api->getCursorLocation(cursor), &file, NULL, NULL, NULL);
+    if (file != lookup->file) return NEXT;
+    if (cursor.kind == EXPR_DECL_REF) {
+        Cursor function = api->getCursorReferenced(cursor);
+        if (function.kind == DECL_FUNCTION && !cursor_missing(api, api->getSpecializedCursorTemplate(function))) {
+            lookup->function = function;
+            return BREAK;
+        }
+    }
+    return CHILDREN;
+}
+
+static uint32_t select_cpp_specialization(Header *header, Lookup *selection) {
+    static const char suffix[] = ".zeo-specialization.cpp";
+    const Api *api = &header->api;
+    size_t path_len = strlen(header->path);
+    size_t name_len = selection->name_len;
+    if (path_len > 32768 || name_len > 32768 || strpbrk(header->path, "\"\r\n")) return TYPE;
+    for (size_t i = 0; i < name_len; ++i) {
+        char c = (char)selection->name[i];
+        if (!c || (!word_byte(c) && !strchr(":<>, +-*&", c))) return TYPE;
+    }
+    char *path = malloc(path_len + sizeof suffix);
+    size_t capacity = path_len + name_len + 128;
+    char *source = malloc(capacity);
+    char *name = malloc(name_len + 1);
+    if (!path || !source || !name) {
+        free(path);
+        free(source);
+        free(name);
+        return ALLOCATION;
+    }
+    memcpy(path, header->path, path_len);
+    memcpy(path + path_len, suffix, sizeof suffix);
+    memcpy(name, selection->name, name_len);
+    name[name_len] = 0;
+    int used = snprintf(source, capacity, "#include \"%s\"\nnamespace { auto zdev_specialization = &::%s; }\n",
+                        header->path, name);
+    UnsavedFile unsaved = {path, source, (unsigned long)used};
+    if (header->probe) api->disposeTranslationUnit(header->probe);
+    header->probe = NULL;
+    uint32_t status = MISSING;
+    if (!api->parseTranslationUnit2(header->index, path, header->args, header->argc, &unsaved, 1, 0, &header->probe)
+        && !has_errors(api, header->probe)) {
+        SpecializationLookup lookup = {api, api->getFile(header->probe, path), api->getNullCursor()};
+        api->visitChildren(api->getTranslationUnitCursor(header->probe), find_specialized_function, &lookup);
+        if (!cursor_missing(api, lookup.function) &&
+            signature_matches(api, api->getCursorType(lookup.function), selection->signature, selection->signature_len)) {
+            selection->cursor = lookup.function;
+            header->specialization_name = name;
+            name = NULL;
+            status = OK;
+        }
+    }
+    free(path);
+    free(source);
+    free(name);
+    return status;
+}
+
 uint32_t zdev_foreign_select(uint8_t *opaque, uint8_t *name, uintptr_t length,
                             uint8_t *signature, uintptr_t signature_len, uint32_t infer_name) {
     Header *header = (Header *)opaque;
@@ -1800,7 +2267,12 @@ uint32_t zdev_foreign_select(uint8_t *opaque, uint8_t *name, uintptr_t length,
     lookup.infer_name = infer_name != 0;
     lookup.status = MISSING;
     Api *api = &header->api;
+    header->record_error[0] = 0;
+    free(header->specialization_name);
+    header->specialization_name = NULL;
     api->visitChildren(api->getTranslationUnitCursor(header->unit), find_function, &lookup);
+    if (lookup.status == MISSING && header->cpp && memchr(lookup.name, '<', lookup.name_len))
+        lookup.status = select_cpp_specialization(header, &lookup);
     if (lookup.status != OK) return lookup.status;
     if (!header->cpp && api->getCursorLinkage(lookup.cursor) != EXTERNAL_LINKAGE) return TYPE;
     Type function = api->getCursorType(lookup.cursor);
@@ -1815,12 +2287,18 @@ uint32_t zdev_foreign_select(uint8_t *opaque, uint8_t *name, uintptr_t length,
         if (exception != EXCEPTION_EMPTY && exception != EXCEPTION_NOEXCEPT && exception != EXCEPTION_NOTHROW)
             return THROWING;
     }
-    if (!abi_type(header, api->getResultType(function), lookup.cursor)) return TYPE;
-    for (int i = 0; i < count; ++i)
-        if (abi_type(header, api->getArgType(function, (unsigned)i), api->Cursor_getArgument(lookup.cursor, (unsigned)i)) <= ABI_VOID) return TYPE;
+    if (!function_abi_type(header, api->getResultType(function), lookup.cursor)) goto unsupported;
+    for (int i = 0; i < count; ++i) {
+        if (function_abi_type(header, api->getArgType(function, (unsigned)i), api->Cursor_getArgument(lookup.cursor, (unsigned)i)) <= ABI_VOID)
+            goto unsupported;
+    }
     header->selected = function;
     header->declaration = lookup.cursor;
     return OK;
+unsupported:
+    if (header->cpp && !header->record_error[0])
+        snprintf(header->record_error, sizeof header->record_error, "unsupported C++ type in selected function signature");
+    return header->record_error[0] ? RECORD_SELECTION_REQUIRED : TYPE;
 }
 
 uintptr_t zdev_foreign_arity(uint8_t *opaque) {
@@ -1837,7 +2315,12 @@ static Type selected_type(const Header *header, uintptr_t slot) {
 uint32_t zdev_foreign_type(uint8_t *opaque, uintptr_t slot) {
     Header *header = (Header *)opaque;
     Cursor origin = slot ? header->api.Cursor_getArgument(header->declaration, (unsigned)(slot - 1)) : header->declaration;
-    return abi_type(header, selected_type(header, slot), origin);
+    return function_abi_type(header, selected_type(header, slot), origin);
+}
+
+uint32_t zdev_foreign_is_reference(uint8_t *opaque, uintptr_t slot) {
+    Header *header = (Header *)opaque;
+    return header->api.getCanonicalType(selected_type(header, slot)).kind == CLANG_LVALUE_REF;
 }
 
 uintptr_t zdev_foreign_callback_arity(uint8_t *opaque, uintptr_t slot) {
@@ -1862,6 +2345,176 @@ static uintptr_t copy_output(const char *text, uint8_t *out, uintptr_t capacity)
     return length;
 }
 
+uintptr_t zdev_foreign_record_error(uint8_t *opaque, uint8_t *out, uintptr_t capacity) {
+    Header *header = (Header *)opaque;
+    return copy_output(header->record_error, out, capacity);
+}
+
+enum CompletionKind { COMPLETION_FUNCTION = 1, COMPLETION_ENUM, COMPLETION_MACRO, COMPLETION_RECORD };
+
+static unsigned completion_kind(Cursor cursor) {
+    switch (cursor.kind) {
+    case DECL_FUNCTION: return COMPLETION_FUNCTION;
+    case DECL_ENUM_CONSTANT: return COMPLETION_ENUM;
+    case MACRO_DEFINITION: return COMPLETION_MACRO;
+    case DECL_STRUCT: case DECL_TYPEDEF: return COMPLETION_RECORD;
+    default: return 0;
+    }
+}
+
+typedef struct {
+    Header *header;
+    void *file;
+    const uint8_t *prefix;
+    size_t length;
+    unsigned filter;
+    CursorVec items;
+    int failed;
+} CompletionLookup;
+
+static unsigned collect_completion_item(Cursor cursor, Cursor parent, void *opaque) {
+    (void)parent;
+    CompletionLookup *lookup = opaque;
+    const Api *api = &lookup->header->api;
+    if (cursor.kind == DECL_ENUM) return CHILDREN;
+    unsigned kind = completion_kind(cursor);
+    if (!kind || (lookup->filter && lookup->filter != kind)) return NEXT;
+    if (kind == COMPLETION_RECORD && api->getCanonicalType(api->getCursorType(cursor)).kind != CLANG_RECORD) return NEXT;
+    if (kind == COMPLETION_MACRO) {
+        void *file = NULL;
+        api->getSpellingLocation(api->getCursorLocation(cursor), &file, NULL, NULL, NULL);
+        if (!file || file != lookup->file || api->Cursor_isMacroFunctionLike(cursor)) return NEXT;
+    }
+    String spelling = api->getCursorSpelling(cursor);
+    const char *name = api->getCString(spelling);
+    int matches = name && *name && strlen(name) >= lookup->length &&
+        (!lookup->length || !memcmp(name, lookup->prefix, lookup->length));
+    api->disposeString(spelling);
+    if (matches && !cursor_vec_push(&lookup->items, cursor)) {
+        lookup->failed = 1;
+        return BREAK;
+    }
+    return NEXT;
+}
+
+uintptr_t zdev_foreign_completion(uint8_t *opaque, uint8_t *prefix, uintptr_t length, uint32_t filter) {
+    Header *header = (Header *)opaque;
+    const Api *api = &header->api;
+    if (header->completion_unit) return header->completion_count;
+    if (api->parseTranslationUnit2(header->index, header->path, header->args, header->argc,
+            NULL, 0, DETAILED_PREPROCESSING, &header->completion_unit)) return 0;
+    CompletionLookup lookup = { .header = header, .file = api->getFile(header->completion_unit, header->path),
+                                .prefix = prefix, .length = length, .filter = filter };
+    api->visitChildren(api->getTranslationUnitCursor(header->completion_unit), collect_completion_item, &lookup);
+    if (lookup.failed) {
+        free(lookup.items.items);
+        return 0;
+    }
+    header->completion_items = lookup.items.items;
+    header->completion_count = lookup.items.len;
+    return lookup.items.len;
+}
+
+uint32_t zdev_foreign_completion_item(uint8_t *opaque, uintptr_t index, uint8_t *out, uintptr_t capacity,
+                                      uintptr_t *length) {
+    Header *header = (Header *)opaque;
+    const Api *api = &header->api;
+    if (index >= header->completion_count) {
+        *length = 0;
+        return 0;
+    }
+    Cursor cursor = header->completion_items[index];
+    String name = api->getCursorSpelling(cursor);
+    *length = copy_output(api->getCString(name), out, capacity);
+    api->disposeString(name);
+    return completion_kind(cursor);
+}
+
+uint32_t zdev_foreign_record_candidate(uint8_t *opaque, uint8_t *name, uintptr_t length) {
+    Header *header = (Header *)opaque;
+    size_t prior = header->record_count;
+    const Api *api = &header->api;
+    RecordLookup lookup = { .header = header, .name = name, .length = length, .status = RECORD_INVALID };
+    api->visitChildren(api->getTranslationUnitCursor(header->unit), find_record_declaration, &lookup);
+    if (lookup.status != OK) return lookup.status;
+    size_t id = find_value_record(header, lookup.found);
+    if (id) return OK;
+    uint32_t status = zdev_foreign_select_record(opaque, name, length, &id);
+    if (status == OK) status = inspect_record(header, id, 0);
+    while (header->record_count > prior) {
+        ValueRecord *added = &header->records[--header->record_count];
+        free(added->fields);
+        free(added->name);
+    }
+    return status;
+}
+
+uintptr_t zdev_foreign_record_count(uint8_t *opaque) {
+    return ((Header *)opaque)->record_count;
+}
+
+uintptr_t zdev_foreign_slot_record(uint8_t *opaque, uintptr_t slot) {
+    Header *header = (Header *)opaque;
+    const Api *api = &header->api;
+    Type type = selected_type(header, slot);
+    if (api->getCanonicalType(type).kind == CLANG_LVALUE_REF) type = api->getPointeeType(type);
+    return find_value_record(header, record_cursor(api, type));
+}
+
+uintptr_t zdev_foreign_record_name(uint8_t *opaque, uintptr_t id, uint8_t *out, uintptr_t capacity) {
+    return copy_output(((Header *)opaque)->records[id - 1].name, out, capacity);
+}
+
+uintptr_t zdev_foreign_record_field_count(uint8_t *opaque, uintptr_t id) {
+    return ((Header *)opaque)->records[id - 1].field_count;
+}
+
+uintptr_t zdev_foreign_record_field_name(uint8_t *opaque, uintptr_t id, uintptr_t field,
+                                         uint8_t *out, uintptr_t capacity) {
+    Header *header = (Header *)opaque;
+    const Api *api = &header->api;
+    String name = api->getCursorSpelling(header->records[id - 1].fields[field]);
+    uintptr_t length = copy_output(api->getCString(name), out, capacity);
+    api->disposeString(name);
+    return length;
+}
+
+static Type record_field_type(const Header *header, uintptr_t id, uintptr_t field, uintptr_t depth) {
+    const Api *api = &header->api;
+    Type type = api->getCursorType(header->records[id - 1].fields[field]);
+    for (uintptr_t i = 0; i < depth; ++i)
+        type = api->getArrayElementType(unalias_type(api, type));
+    return type;
+}
+
+uint32_t zdev_foreign_record_field_type(uint8_t *opaque, uintptr_t id, uintptr_t field, uintptr_t depth,
+                                       uintptr_t *argument) {
+    Header *header = (Header *)opaque;
+    const Api *api = &header->api;
+    Type type = record_field_type(header, id, field, depth);
+    Type canonical = api->getCanonicalType(type);
+    if (canonical.kind == CLANG_RECORD) {
+        *argument = find_value_record(header, record_cursor(api, type));
+        return ABI_RECORD;
+    }
+    if (canonical.kind == CLANG_CONSTANT_ARRAY) {
+        *argument = (uintptr_t)api->getArraySize(canonical);
+        return ABI_ARRAY;
+    }
+    uint32_t abi = abi_type(header, type, api->getNullCursor());
+    if (abi == ABI_CALLBACK) *argument = (uintptr_t)callback_arity(header, callback_function(api, type));
+    return abi;
+}
+
+uint32_t zdev_foreign_record_field_callback_type(uint8_t *opaque, uintptr_t id, uintptr_t field, uintptr_t depth,
+                                                uintptr_t argument) {
+    Header *header = (Header *)opaque;
+    const Api *api = &header->api;
+    Type function = callback_function(api, record_field_type(header, id, field, depth));
+    Type type = argument ? api->getArgType(function, (unsigned)(argument - 1)) : api->getResultType(function);
+    return scalar_type(header, type, api->getNullCursor());
+}
+
 uintptr_t zdev_foreign_constant_string(uint8_t *opaque, uint8_t *out, uintptr_t capacity) {
     Header *header = (Header *)opaque;
     return copy_output(header->constant_string, out, capacity);
@@ -1884,6 +2537,7 @@ static size_t qualified_name(const Api *api, Cursor cursor, uint8_t *out, size_t
 
 uintptr_t zdev_foreign_name(uint8_t *opaque, uint8_t *out, uintptr_t capacity) {
     Header *header = (Header *)opaque;
+    if (header->specialization_name) return copy_output(header->specialization_name, out, capacity);
     size_t length = qualified_name(&header->api, header->declaration, out, capacity);
     return length == SIZE_MAX ? 0 : length;
 }

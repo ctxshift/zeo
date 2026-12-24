@@ -278,6 +278,19 @@ fn project_member(
                 element
             },
             Shape.Nominal(owner, args) => {
+                match header_record_of(base_type(&*state, ty), &*state) {
+                    Option.Some(record) => {
+                        const field = match try header_record_field(record, name, &*state) {
+                            Option.Some(found) => found.1,
+                            Option.None => return Result.Err(projection_problem(s, tree, node, ProblemKind.UnknownField)),
+                        };
+                        ty = field;
+                        offset += dot;
+                        if offset < length(selector) { offset += 1; } else {}
+                        continue;
+                    },
+                    Option.None => {},
+                }
                 if node_kind(s, tree, owner) == parser.Kind.Enum {
                     return Result.Err(projection_problem(s, tree, node, ProblemKind.FieldAccess));
                 }
@@ -434,6 +447,10 @@ fn record(
     state: &mut State,
 ) -> Result<usize, Problem> {
     const written = first_child(s, tree, node);
+    match try header_record_lookup(s, tree, written, node_text(s, tree, written), &*state) {
+        Option.Some(item) => return header_record_literal(s, tree, cx, node, written, item, state),
+        Option.None => {},
+    }
     var head = written;
     var args = END;
     if node_kind(s, tree, head) == parser.Kind.Specialize {
@@ -552,6 +569,33 @@ fn record(
     return Result.Ok(result);
 }
 
+fn header_record_literal(s: Text, tree: &parser.Tree, cx: Context, node: usize, head: usize, item: HeaderRecord, state: &mut State) -> Result<usize, Problem> {
+    const first = next_child(s, tree, node, head);
+    var initializer = first;
+    while initializer != node {
+        const name = name_node(s, tree, initializer);
+        const spelling = node_text(s, tree, name);
+        const field = match try header_record_field(item, spelling, &*state) {
+            Option.Some(found) => found,
+            Option.None => return Result.Err(at_node(s, tree, name, ProblemKind.UnknownField)),
+        };
+        var prior = first;
+        while prior != initializer {
+            if same(spelling, node_text(s, tree, name_node(s, tree, prior))) {
+                return Result.Err(at_node(s, tree, name, ProblemKind.DuplicateInitializer));
+            }
+            prior = next_child(s, tree, node, prior);
+        }
+        try expression(s, tree, cx, initializer - 1, field.1, state);
+        initializer = next_child(s, tree, node, initializer);
+    }
+    if child_count(s, tree, node, first) != item.end - item.first {
+        return Result.Err(at_node(s, tree, head, ProblemKind.MissingFields));
+    }
+    try state.row(RowKind.Call, node, item.selection, item.ty);
+    return Result.Ok(item.ty);
+}
+
 // Bound storage and call-stack use for recursively expanding generic layouts.
 const MAX_LAYOUT_DEPTH: usize = 128;
 
@@ -603,6 +647,10 @@ fn validate_layout(
 ) -> Result<void, Problem> {
     if depth > MAX_LAYOUT_DEPTH {
         return Result.Err(at_node(s, tree, at, ProblemKind.Unsupported));
+    }
+    match header_record_of(ty, &*state) {
+        Option.Some(_) => return Result.Ok(),
+        Option.None => {},
     }
     match state.shape(ty) {
         Shape.UnresolvedType(name, args, problem) => {

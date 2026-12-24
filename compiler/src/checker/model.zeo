@@ -175,6 +175,8 @@ pub derive(Eq) enum ProblemKind {
     HeaderMissing,
     HeaderOverload,
     HeaderType,
+    HeaderRecord,
+    HeaderCppAbi,
     HeaderFunctionMacro,
     HeaderMacroContext,
     HeaderMacroValue,
@@ -690,6 +692,8 @@ impl ProblemKind {
             ProblemKind.HeaderMissing => "E0001",
             ProblemKind.HeaderOverload => "E0205",
             ProblemKind.HeaderType => "E0001",
+            ProblemKind.HeaderRecord => "E0001",
+            ProblemKind.HeaderCppAbi => "E0205",
             ProblemKind.HeaderFunctionMacro => "E0205",
             ProblemKind.HeaderMacroContext => "E0205",
             ProblemKind.HeaderMacroValue => "E0205",
@@ -1207,6 +1211,8 @@ impl ProblemKind {
             ProblemKind.HeaderMissing => "selected foreign declaration was not found or is unsupported",
             ProblemKind.HeaderOverload => "C++ overloads need explicit binding support",
             ProblemKind.HeaderType => "selected declaration has an unsupported foreign binding",
+            ProblemKind.HeaderRecord => "unsupported C value struct",
+            ProblemKind.HeaderCppAbi => "unsupported C++ value ABI",
             ProblemKind.HeaderFunctionMacro => "function-like macros cannot be imported as constants",
             ProblemKind.HeaderMacroContext => "macro depends on its expansion context",
             ProblemKind.HeaderMacroValue => "macro is not a supported constant",
@@ -3551,7 +3557,37 @@ fn find_aggregate(s: Text, tree: &parser.Tree, site: usize, name: Text) -> usize
         }
         node = next_child(s, tree, root, node);
     }
-    return module_declaration;
+    if module_declaration != root { return module_declaration; }
+    const dot = path_dot(name);
+    if dot == length(name) { return root; }
+    const alias = fragment(name, 0, dot);
+    const type_name = fragment(name, dot + 1, length(name));
+    node = first_child(s, tree, root);
+    while node != root {
+        const kind = node_kind(s, tree, node);
+        if (kind == parser.Kind.CImport || kind == parser.Kind.CppImport) && same_file(tree, site, node) {
+            const local = first_child(s, tree, node);
+            if same(alias, node_text(s, tree, local)) {
+                const literal = next_child(s, tree, node, local);
+                var selection = next_child(s, tree, node, literal);
+                if selection == node && kind == parser.Kind.CppImport {
+                    return cpp_record_type_anchor(s, tree, local, name);
+                }
+                while selection != node {
+                    if c_value_selection(s, tree, selection) {
+                        const foreign = first_child(s, tree, selection);
+                        const renamed = next_child(s, tree, selection, foreign);
+                        const selected = if renamed != selection { renamed } else { foreign };
+                        const written = if selected == foreign { header_tail(node_text(s, tree, foreign)) } else { node_text(s, tree, selected) };
+                        if same(type_name, written) { return selection; }
+                    }
+                    selection = next_child(s, tree, node, selection);
+                }
+            }
+        }
+        node = next_child(s, tree, root, node);
+    }
+    return root;
 }
 
 fn same(a: Text, b: Text) -> bool {

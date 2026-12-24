@@ -3707,6 +3707,11 @@ fn flow_sequence(
         node
     };
     const fields = child_kind(s, tree, target, parser.Kind.Fields);
+    const imported = if record {
+        header_record_of(flow_call_row(node, RowKind.Call, &*state).ty, &*state)
+    } else {
+        Option.None()
+    };
     while child != node {
         const item = try flow_expression(s, tree, child, use_as, cx, value.version, flow, state);
         if item.stop != FlowStop.None {
@@ -3732,7 +3737,14 @@ fn flow_sequence(
         }
         value.version = item.version;
         const slot = if record {
-            flow_named_slot(s, tree, fields, node_text(s, tree, name_node(s, tree, child)))
+            const name = node_text(s, tree, name_node(s, tree, child));
+            match imported {
+                Option.Some(record) => match try header_record_field(record, name, &*state) {
+                    Option.Some(field) => field.0,
+                    Option.None => return Result.Err(checked_invariant()),
+                },
+                Option.None => flow_named_slot(s, tree, fields, name),
+            }
         } else {
             index
         };

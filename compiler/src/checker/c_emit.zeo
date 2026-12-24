@@ -1024,7 +1024,7 @@ fn emit_checked_c(
     if !split {
         try c_save_unit(&mut w, &mut path, output.directory, "program.c", Option.None());
     }
-    try c_header_units(&mut w, &mut path, input, tree, state, output.directory);
+    try c_header_units(&mut w, &mut path, input, tree, state, heap, output.directory);
     if output.layout != CLayout.SingleFile && vectors.len::<HeaderImport>(&(*state).headers.imports) != 0 {
         try c_save_header_imports_meta(input, tree, state, heap, &mut path, output.directory);
     }

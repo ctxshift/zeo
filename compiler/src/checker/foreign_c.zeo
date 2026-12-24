@@ -272,11 +272,14 @@ fn resolve_layout_type_arg(
     } else if kind == parser.Kind.Name {
         try named_type(s, tree, owner, item, node_text(s, tree, item), state)
     } else if kind == parser.Kind.Member {
-        match tree.bound(item) {
-            Option.Some(binding) if node_kind(s, tree, binding) == parser.Kind.Struct || node_kind(s, tree, binding) == parser.Kind.Enum => {
-                try state.intern(Shape.Nominal(binding, END))
+        match try header_record_lookup(s, tree, item, node_text(s, tree, item), &*state) {
+            Option.Some(record) => record.ty,
+            Option.None => match tree.bound(item) {
+                Option.Some(binding) if node_kind(s, tree, binding) == parser.Kind.Struct || node_kind(s, tree, binding) == parser.Kind.Enum => {
+                    try state.intern(Shape.Nominal(binding, END))
+                },
+                _ => return Result.Err(at_node(s, tree, item, err_kind)),
             },
-            _ => return Result.Err(at_node(s, tree, item, err_kind)),
         }
     } else if kind == parser.Kind.Specialize {
         const head = ungroup(s, tree, first_child(s, tree, item));

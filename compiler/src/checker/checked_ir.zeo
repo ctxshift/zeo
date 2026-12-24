@@ -801,11 +801,11 @@ fn lower_expression(
                     Option.Some(row) => match row.flow {
                         Option.Some(entry) => match entry {
                             FlowEntry.CheckedIntrinsic(op) => CheckedOperation.Intrinsic(op, checked_empty()),
-                            _ => return lower_member(s, tree, node, fact.ty, cx, state),
+                            _ => return lower_foreign_or_native_member(s, tree, node, fact.ty, cx, state),
                         },
-                        Option.None => return lower_member(s, tree, node, fact.ty, cx, state),
+                        Option.None => return lower_foreign_or_native_member(s, tree, node, fact.ty, cx, state),
                     },
-                    Option.None => return lower_member(s, tree, node, fact.ty, cx, state),
+                    Option.None => return lower_foreign_or_native_member(s, tree, node, fact.ty, cx, state),
                 },
             }
         },
@@ -1388,6 +1388,10 @@ fn lower_record(
     cx: Lowering,
     state: &mut State,
 ) -> Result<usize, Problem> {
+    match header_record_of(ty, &*state) {
+        Option.Some(record) => return lower_header_record(s, tree, node, ty, record, cx, state),
+        Option.None => {},
+    }
     const owner = match state.shape(ty) {
         Shape.Nominal(declaration, _) => declaration,
         _ => return Result.Err(at_node(s, tree, node, ProblemKind.LoweringInvariant)),
@@ -1435,6 +1439,39 @@ fn lower_record(
         tree.node(node).span,
         Option.None(),
     );
+}
+
+fn lower_foreign_or_native_member(s: Text, tree: &parser.Tree, node: usize, ty: usize, cx: Lowering, state: &mut State) -> Result<usize, Problem> {
+    const receiver = first_child(s, tree, node);
+    const actual = flow_info(&*state, cx.facts, ungroup(s, tree, receiver), FlowFactKind.Typed).ty;
+    const record = match header_record_of(base_type(&*state, actual), &*state) {
+        Option.Some(item) => item,
+        Option.None => return lower_member(s, tree, node, ty, cx, state),
+    };
+    const field = match try header_record_field(record, node_text(s, tree, node - 1), &*state) {
+        Option.Some(found) if found.1 == ty => found.0,
+        _ => return Result.Err(at_node(s, tree, node, ProblemKind.LoweringInvariant)),
+    };
+    const base = try lower_expression(s, tree, receiver, cx, state);
+    const address = try checked_dereference(tree, receiver, base, actual, state);
+    return checked_add(state, CheckedOperation.Field(address, field), ty, tree.node(node).span, Option.None());
+}
+
+fn lower_header_record(s: Text, tree: &parser.Tree, node: usize, ty: usize, record: HeaderRecord, cx: Lowering, state: &mut State) -> Result<usize, Problem> {
+    var fields = checked_empty();
+    var item = next_child(s, tree, node, first_child(s, tree, node));
+    while item != node {
+        const name = name_node(s, tree, item);
+        const field = match try header_record_field(record, node_text(s, tree, name), &*state) {
+            Option.Some(found) => found,
+            Option.None => return Result.Err(at_node(s, tree, name, ProblemKind.LoweringInvariant)),
+        };
+        const value = try lower_expression(s, tree, item - 1, cx, state);
+        const initializer = try checked_add(state, CheckedOperation.FieldValue(field.0, value), VOID, tree.node(item).span, Option.None());
+        fields = checked_append(state, fields, initializer);
+        item = next_child(s, tree, node, item);
+    }
+    return checked_add(state, CheckedOperation.Aggregate(fields), ty, tree.node(node).span, Option.None());
 }
 
 fn lower_initializers(

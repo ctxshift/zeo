@@ -3072,6 +3072,10 @@ fn render_type(
     form: TypeText,
     buffer: &mut strings.StringBuilder,
 ) -> Result<void, Problem> {
+    match header_record_of(ty, state) {
+        Option.Some(record) => return add(buffer, try header_text(&(*state).headers, record.name)),
+        Option.None => {},
+    }
     return match state.shape(ty) {
         Shape.Void => add(buffer, "void"),
         Shape.Never => add(buffer, "never"),
@@ -3547,6 +3551,14 @@ fn describe(
         },
         ProblemKind.HeaderTarget => describe_header_target((*state).target, message),
         ProblemKind.HeaderMissing => quoted(s, issue.span, "foreign selection '", "' was not found or is unsupported", message),
+        ProblemKind.HeaderRecord => {
+            try quoted(s, issue.subject, "foreign selection '", "': ", message);
+            add(message, try header_text(&(*state).headers, HeaderText { start: issue.expected, end: issue.actual }))
+        },
+        ProblemKind.HeaderCppAbi => {
+            try quoted(s, issue.subject, "foreign selection '", "': ", message);
+            add(message, try header_text(&(*state).headers, HeaderText { start: issue.expected, end: issue.actual }))
+        },
         ProblemKind.HeaderFunctionMacro => describe_header_selection(s, issue, message),
         ProblemKind.HeaderMacroContext => describe_header_selection(s, issue, message),
         ProblemKind.HeaderMacroValue => describe_header_selection(s, issue, message),

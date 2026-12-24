@@ -178,6 +178,9 @@ fn answer_header_query(
     if try answer_header_constant_query(s, tree, st, kind, byte, heap, output) {
         return Result.Ok(true);
     }
+    if try answer_header_record_query(s, tree, st, kind, byte, heap, output) {
+        return Result.Ok(true);
+    }
     var matched_binding = vectors.len::<HeaderBinding>(&(*st).headers.functions);
     for idx in 0..vectors.len::<HeaderBinding>(&(*st).headers.functions) {
         const binding = *vectors.get::<HeaderBinding>(&(*st).headers.functions, idx);
@@ -233,30 +236,101 @@ fn answer_header_query(
     } else {}
     var sig = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move sig);
-    const bname = try header_binding_name(s, tree, &(*st).headers, binding);
-    try add(&mut sig, "fn ");
-    try add(&mut sig, bname);
-    try add(&mut sig, "(");
-    for slot in binding.first + 1..binding.end {
-        if slot > binding.first + 1 {
-            try add(&mut sig, ", ");
-        } else {}
-        const entry = *vectors.get::<HeaderType>(&(*st).headers.types, slot);
-        const pname = try header_text(&(*st).headers, entry.param_name);
-        if length(pname) != 0 {
-            try add(&mut sig, pname);
-            try add(&mut sig, ": ");
-        } else {}
-        try render_type(s, tree, st, entry.ty, TypeText.Diagnostic, &mut sig);
-    }
-    try add(&mut sig, ") -> ");
-    try render_type(s, tree, st, binding.result, TypeText.Diagnostic, &mut sig);
+    try write_header_function_detail(s, tree, st, binding, &mut sig);
     const text = try strings.view(&sig).map_err(package_text_storage);
     if kind == EditorQueryKind.Signature {
         try add(output, text);
     } else {
         try write_hover(text, output);
     }
+    return Result.Ok(true);
+}
+
+fn write_header_function_detail(s: Text, tree: &parser.Tree, st: &State, binding: HeaderBinding, sig: &mut strings.StringBuilder) -> Result<void, Problem> {
+    const bname = try header_binding_name(s, tree, &(*st).headers, binding);
+    try add(sig, "fn ");
+    try add(sig, bname);
+    try add(sig, "(");
+    for slot in binding.first + 1..binding.end {
+        if slot > binding.first + 1 {
+            try add(sig, ", ");
+        } else {}
+        const entry = *vectors.get::<HeaderType>(&(*st).headers.types, slot);
+        const pname = try header_text(&(*st).headers, entry.param_name);
+        if length(pname) != 0 {
+            try add(sig, pname);
+            try add(sig, ": ");
+        } else {}
+        try render_header_editor_type(s, tree, st, entry.ty, sig);
+    }
+    try add(sig, ") -> ");
+    return render_header_editor_type(s, tree, st, binding.result, sig);
+}
+
+fn render_header_editor_type(s: Text, tree: &parser.Tree, state: &State, ty: usize, output: &mut strings.StringBuilder) -> Result<void, Problem> {
+    const callback = match state.shape(ty) {
+        Shape.Function(parameters, result) => (parameters, result),
+        _ => return render_type(s, tree, state, ty, TypeText.Diagnostic, output),
+    };
+    try add(output, "Callback<");
+    if callback.0 != END {
+        try render_list(s, tree, state, callback.0, TypeText.Diagnostic, output);
+        try add(output, ", ");
+    }
+    try render_type(s, tree, state, callback.1, TypeText.Diagnostic, output);
+    return add(output, ">");
+}
+
+fn answer_header_record_query(s: Text, tree: &parser.Tree, st: &State, kind: EditorQueryKind, byte: usize, heap: &HeapAllocator, output: &mut strings.StringBuilder) -> Result<bool, Problem> {
+    const headers = &(*st).headers;
+    if vectors.len::<HeaderRecord>(&headers.records) == 0 { return Result.Ok(false); }
+    for index in 0..vectors.len::<HeaderRecord>(&headers.records) {
+        const record = *vectors.get::<HeaderRecord>(&headers.records, index);
+        if span_contains(tree.node(record.selection).span, byte) {
+            match record.origin {
+                Option.Some(_) => return write_header_record_query(s, tree, st, kind, record, heap, output),
+                Option.None => {},
+            }
+        }
+    }
+    for node in 0..tree.len() {
+        const item = tree.node(node);
+        if (item.kind == parser.Kind.TypeName || item.kind == parser.Kind.Member) && span_contains(item.span, byte) {
+            match try header_record_lookup(s, tree, node, node_text(s, tree, node), st) {
+                Option.Some(record) => return write_header_record_query(s, tree, st, kind, record, heap, output),
+                Option.None => {},
+            }
+        }
+    }
+    return Result.Ok(false);
+}
+
+fn write_header_record_query(s: Text, tree: &parser.Tree, st: &State, kind: EditorQueryKind, record: HeaderRecord, heap: &HeapAllocator, output: &mut strings.StringBuilder) -> Result<bool, Problem> {
+    const headers = &(*st).headers;
+    if kind == EditorQueryKind.Definition {
+        const origin = match record.origin {
+            Option.Some(found) => found,
+            Option.None => return Result.Ok(false),
+        };
+        const path = try header_text(headers, origin.file);
+        const spelling = try header_text(headers, record.c_name);
+        try write_header_definition(heap, path, origin.line, origin.column, origin.offset, length(spelling), output);
+        return Result.Ok(true);
+    }
+    var detail = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move detail);
+    try add(&mut detail, "struct ");
+    try add(&mut detail, try header_text(headers, record.name));
+    try add(&mut detail, " { ");
+    for index in record.first..record.end {
+        if index != record.first { try add(&mut detail, ", "); }
+        const field = *vectors.get::<HeaderField>(&headers.fields, index);
+        try add(&mut detail, try header_text(headers, field.name));
+        try add(&mut detail, ": ");
+        try render_type(s, tree, st, field.ty, TypeText.Diagnostic, &mut detail);
+    }
+    try add(&mut detail, " }");
+    try write_hover(try strings.view(&detail).map_err(package_text_storage), output);
     return Result.Ok(true);
 }
 
@@ -303,7 +377,7 @@ fn write_header_constant_detail(
     try add(output, "const ");
     try add(output, try header_constant_name(s, tree, &(*state).headers, item));
     try add(output, ": ");
-    try render_type(s, tree, state, item.value.ty, TypeText.Diagnostic, output);
+    try render_header_editor_type(s, tree, state, item.value.ty, output);
     match item.value.data {
         FoldData.Boolean(value) => try add(output, if value { " = true" } else { " = false" }),
         FoldData.Integer(value) => {
@@ -1229,8 +1303,159 @@ fn inspect_completion_checked(
     defer release(move st);
     st.inspect_editor = true;
     st.completion_byte = global_byte;
+    if try c_selection_completion(input, tree, heap, global_byte, prefix, range_json, &mut st, output) {
+        return Result.Ok(true);
+    }
     _ = run_check_body(input, tree, heap, Mode.Analyze, diagnostic.Format.Captured(capture), &mut st, Inspection.Disabled, &mut scratch);
     return write_completion_results(input.text(), tree, &st, heap, prefix, range_json, output);
+}
+
+fn c_selection_completion(input: CheckInput, tree: &parser.Tree, heap: &HeapAllocator, byte: usize, prefix: Text, range: Text, state: &mut State, output: &mut strings.StringBuilder) -> Result<bool, Problem> {
+    const s = input.text();
+    const root = tree.len() - 1;
+    var declaration = first_child(s, tree, root);
+    while declaration != root {
+        const item = tree.node(declaration);
+        if item.kind == parser.Kind.CImport && span_contains(item.span, byte) {
+            const alias = first_child(s, tree, declaration);
+            const literal = next_child(s, tree, declaration, alias);
+            const end = tree.node(literal).span.end;
+            if byte < end { return Result.Ok(false); }
+            var scan = lexer.Scanner.new(fragment(s, end, byte));
+            const text = fragment(s, end, byte);
+            if !same(c_token(text, &mut scan), "{") { return Result.Ok(false); }
+            return c_complete_header(input, tree, heap, declaration, alias, literal, byte, prefix, range, state, output);
+        }
+        declaration = next_child(s, tree, root, declaration);
+    }
+    return Result.Ok(false);
+}
+
+fn c_complete_header(input: CheckInput, tree: &parser.Tree, heap: &HeapAllocator, declaration: usize, alias: usize, literal: usize, byte: usize, prefix: Text, range: Text, state: &mut State, output: &mut strings.StringBuilder) -> Result<bool, Problem> {
+    const s = input.text();
+    var selection = next_child(s, tree, declaration, literal);
+    var active = declaration;
+    while selection != declaration {
+        if span_contains(tree.node(selection).span, byte) {
+            active = selection;
+            break;
+        }
+        selection = next_child(s, tree, declaration, selection);
+    }
+    var filter: u32 = 0;
+    if active != declaration {
+        const start = tree.node(active).span.start;
+        const before = fragment(s, start, byte);
+        var scan = lexer.Scanner.new(before);
+        const word = c_token(before, &mut scan);
+        if same(word, "macro") { filter = 3; }
+        if same(word, "value") { filter = 4; }
+    }
+    const location = try located_span(input, tree, tree.node(literal).span, SourceLocation.Physical).map_err(test_span_error);
+    const origin = source.location(location).id.path();
+    var scratch = try core.mem.allocate_heap(heap, HEADER_PATH_CAPACITY, 0).map_err(storage);
+    defer core.mem.release(move scratch);
+    const token = lexer.Token { kind: lexer.Kind.TextLiteral, span: tree.node(literal).span };
+    const size = match lexer.decode(token, core.text.bytes(s), &mut scratch) {
+        Result.Ok(count) => count,
+        Result.Err(_) => return Result.Ok(false),
+    };
+    var paths = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move paths);
+    const config = try header_include_paths(input, tree, heap, literal, HeaderLanguage.C, &mut paths);
+    const header = try parse_header(origin, try header_buffer(&scratch, size), HeaderLanguage.C, try strings.view(&paths).map_err(package_text_storage), config.cpp_standard, s, tree, literal);
+    defer close_header(move header);
+    const record_start = vectors.len::<HeaderRecord>(&(*state).headers.records);
+    try collect_header_records(s, tree, declaration, alias, literal, active, &header, &mut scratch, state);
+    const bytes = core.text.bytes(prefix);
+    const count: usize;
+    unsafe { count = zdev_foreign_completion(header.handle, core.mem.raw_slice(bytes), core.mem.len(bytes), filter); }
+    var label = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move label);
+    var detail = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move detail);
+    var seen = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move seen);
+    try add(output, "{\"isIncomplete\":false,\"items\":[");
+    var first = true;
+    for index in 0..count {
+        var length: usize = 0;
+        const kind: u32;
+        {
+            const out = core.mem.slice_mut(&mut scratch);
+            unsafe { kind = zdev_foreign_completion_item(header.handle, index, core.mem.raw_slice_mut(&out), core.mem.len(out), core.mem.raw_ref_mut(&mut length)); }
+        }
+        if length == 0 { continue; }
+        strings.clear(&mut label);
+        try add(&mut label, try header_buffer(&scratch, length));
+        const name = try strings.view(&label).map_err(package_text_storage);
+        if c_selection_already_listed(s, tree, declaration, literal, active, name) ||
+            completion_seen(try strings.view(&seen).map_err(package_text_storage), name) { continue; }
+        strings.clear(&mut detail);
+        if !try c_complete_header_detail(s, tree, state, &header, &mut scratch, declaration, alias, name, kind, record_start, &mut detail) { continue; }
+        if !first { try add(output, ","); }
+        first = false;
+        try add(&mut seen, name);
+        try add(&mut seen, "\n");
+        try add(output, "{\"label\":");
+        try eq_quote(output, name);
+        try add(output, ",\"detail\":");
+        try eq_quote(output, try strings.view(&detail).map_err(package_text_storage));
+        try add(output, ",\"kind\":");
+        try number(output, if kind == 1 { 3 } else if kind == 4 { 22 } else { 21 });
+        try add(output, ",\"textEdit\":{\"range\":");
+        try add(output, range);
+        try add(output, ",\"newText\":");
+        strings.clear(&mut detail);
+        if kind == 3 && filter == 0 { try add(&mut detail, "macro "); }
+        if kind == 4 && filter == 0 { try add(&mut detail, "value "); }
+        try add(&mut detail, name);
+        try add(&mut detail, ";");
+        try eq_quote(output, try strings.view(&detail).map_err(package_text_storage));
+        try add(output, "}}");
+    }
+    try add(output, "]}");
+    return Result.Ok(true);
+}
+
+fn c_selection_already_listed(s: Text, tree: &parser.Tree, declaration: usize, literal: usize, active: usize, name: Text) -> bool {
+    var selection = next_child(s, tree, declaration, literal);
+    while selection != declaration {
+        if selection != active && same(name, node_text(s, tree, first_child(s, tree, selection))) { return true; }
+        selection = next_child(s, tree, declaration, selection);
+    }
+    return false;
+}
+
+fn c_complete_header_detail(s: Text, tree: &parser.Tree, state: &mut State, header: &ParsedHeader, scratch: &mut Buffer, declaration: usize, alias: usize, name: Text, kind: u32, record_start: usize, output: &mut strings.StringBuilder) -> Result<bool, Problem> {
+    if kind == 4 {
+        const bytes = core.text.bytes(name);
+        const status: u32;
+        unsafe { status = zdev_foreign_record_candidate((*header).handle, core.mem.raw_slice(bytes), core.mem.len(bytes)); }
+        if status != HEADER_OK { return Result.Ok(false); }
+        try add(output, "struct ");
+        try add(output, name);
+        return Result.Ok(true);
+    }
+    const selection = HeaderSelection { node: declaration, alias: declaration, name, signature: "", lookup: HeaderLookup.Exact };
+    if kind == 1 {
+        const first = vectors.len::<HeaderBinding>(&(*state).headers.functions);
+        match bind_header_function(s, tree, selection, record_start, header, scratch, state) {
+            Result.Ok => {},
+            Result.Err(_) => return Result.Ok(false),
+        }
+        const binding = *vectors.get::<HeaderBinding>(&(*state).headers.functions, first);
+        try write_header_function_detail(s, tree, &*state, binding, output);
+    } else {
+        const first = vectors.len::<HeaderConstant>(&(*state).headers.constants);
+        match bind_header_constant(s, tree, selection, alias, kind == 3, header, scratch, state) {
+            Result.Ok => {},
+            Result.Err(_) => return Result.Ok(false),
+        }
+        const item = *vectors.get::<HeaderConstant>(&(*state).headers.constants, first);
+        try write_header_constant_detail(s, tree, &*state, item, output);
+    }
+    return Result.Ok(true);
 }
 
 fn push_completion(
@@ -1749,23 +1974,7 @@ fn write_completion_results(
                 const binding = *vectors.get::<HeaderBinding>(&(*st).headers.functions, item.node);
                 const bname = try header_binding_name(s, tree, &(*st).headers, binding);
                 try add(&mut label_buf, bname);
-                try add(&mut detail_buf, "fn ");
-                try add(&mut detail_buf, bname);
-                try add(&mut detail_buf, "(");
-                var slot = binding.first + 1;
-                while slot < binding.end {
-                    if slot > binding.first + 1 { try add(&mut detail_buf, ", "); } else {}
-                    const entry = *vectors.get::<HeaderType>(&(*st).headers.types, slot);
-                    const pname = try header_text(&(*st).headers, entry.param_name);
-                    if length(pname) != 0 {
-                        try add(&mut detail_buf, pname);
-                        try add(&mut detail_buf, ": ");
-                    } else {}
-                    try render_type(s, tree, st, entry.ty, TypeText.Diagnostic, &mut detail_buf);
-                    slot += 1;
-                }
-                try add(&mut detail_buf, ") -> ");
-                try render_type(s, tree, st, binding.result, TypeText.Diagnostic, &mut detail_buf);
+                try write_header_function_detail(s, tree, st, binding, &mut detail_buf);
                 wire_kind = 3;
             },
             CompletionEntryKind.HeaderConst => {

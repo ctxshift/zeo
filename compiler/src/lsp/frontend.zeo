@@ -1867,6 +1867,15 @@ fn completion_feature(heap: &HeapAllocator, state: &Server, job: Job, output: &m
     defer strings.release(move probe_buf);
     const head_part = try part(text, 0, start);
     const tail_part = try part(text, end, total);
+    if contains_bytes(text, b"c import") && completion_after_member_ok(text, end) {
+        try append(&mut probe_buf, head_part);
+        try append(&mut probe_buf, "_zeo_editor_completion;");
+        try append(&mut probe_buf, tail_part);
+        if try run_completion_probe(heap, state, doc, cfg, try strings.view(&probe_buf).map_err(invalid), start, prefix, range_json, output) {
+            return Result.Ok();
+        } else {}
+        strings.clear(&mut probe_buf);
+    } else {}
     // Pass 2: replace identifier slice with marker.
     try append(&mut probe_buf, head_part);
     try append(&mut probe_buf, "_zeo_editor_completion");
