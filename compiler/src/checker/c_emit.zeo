@@ -30,6 +30,12 @@ pub struct COutput<'a> {
 
 resource struct CWriter {
     text: strings.StringBuilder,
+    line_prefix: strings.StringBuilder,
+    at_line_start: bool,
+    public_units: bool,
+    current_file: usize,
+    inlined_callees: vectors.Vec<usize>,
+    current_inlined_fn: usize,
     next: usize,
     dispatch_id: usize,
     cleanup_copy: usize,
@@ -43,13 +49,50 @@ resource struct CWriter {
 }
 
 impl CWriter {
-    fn put(self: &mut Self, text: Text) -> Result<void,
-    Problem> {
+    fn put_raw(self: &mut Self, text: Text) -> Result<void, Problem> {
         return add(&mut (*self).text, text);
     }
 
-    fn num(self: &mut Self, value: usize) -> Result<void,
-    Problem> {
+    fn emit_line_prefix(self: &mut Self) -> Result<void, Problem> {
+        if strings.len(&(*self).line_prefix) != 0 && (*self).at_line_start {
+            const prefix = try strings.view(&(*self).line_prefix).map_err(package_text_storage);
+            try add(&mut (*self).text, prefix);
+            (*self).at_line_start = false;
+        }
+        return Result.Ok();
+    }
+
+    fn put(self: &mut Self, text: Text) -> Result<void, Problem> {
+        if strings.len(&(*self).line_prefix) == 0 {
+            return add(&mut (*self).text, text);
+        }
+        const prefix = try strings.view(&(*self).line_prefix).map_err(package_text_storage);
+        const bytes = core.text.bytes(text);
+        const n = core.mem.len(bytes);
+        var start: usize = 0;
+        for i in 0..n {
+            if (*self).at_line_start && bytes[i] != b'\n' {
+                try add(&mut (*self).text, prefix);
+                (*self).at_line_start = false;
+            }
+            if bytes[i] == b'\n' {
+                try add(&mut (*self).text, fragment(text, start, i + 1));
+                start = i + 1;
+                (*self).at_line_start = true;
+            }
+        }
+        if start < n {
+            if (*self).at_line_start {
+                try add(&mut (*self).text, prefix);
+                (*self).at_line_start = false;
+            }
+            try add(&mut (*self).text, fragment(text, start, n));
+        }
+        return Result.Ok();
+    }
+
+    fn num(self: &mut Self, value: usize) -> Result<void, Problem> {
+        try self.emit_line_prefix();
         return number(&mut (*self).text, value);
     }
 
@@ -135,6 +178,56 @@ fn c_next(input: CheckInput, tree: &parser.Tree, state: &State, node: usize) -> 
     return (*state).checked.node_row(node).target;
 }
 
+fn c_call_symbol(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    callee: CheckedFunction,
+) -> Result<void, Problem> {
+    try c_symbol(w, input, tree, state, callee);
+    if (*w).public_units && callee.inline_fn && callee.async_task_ty == END {
+        const is_zeo = match callee.body {
+            CheckedBody.Zeo(_) => true,
+            _ => false,
+        };
+        if is_zeo {
+            const callee_file = match tree.file_of_node(callee.declaration) {
+                Option.Some(idx) => idx,
+                Option.None => 0,
+            };
+            const callee_idx = try c_find_function_index(input, tree, state, callee.declaration, callee.arguments);
+            if callee_file != (*w).current_file && callee_idx != (*w).current_inlined_fn {
+                return w.put("__inline");
+            }
+        }
+    }
+    return Result.Ok();
+}
+
+fn c_unique_public_symbol(
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    file_idx: usize,
+    fname: Text,
+) -> Result<bool, Problem> {
+    var matches: usize = 0;
+    for i in 0..(*state).checked.function_count() {
+        const other = try c_function(input, tree, state, i);
+        const other_file = match tree.file_of_node(other.declaration) {
+            Option.Some(idx) => idx,
+            Option.None => 0,
+        };
+        if other_file == file_idx && other.arguments == END && node_kind(input.text(), tree, other.declaration) == parser.Kind.Function {
+            if same(node_text(input.text(), tree, name_node(input.text(), tree, other.declaration)), fname) {
+                matches += 1;
+            }
+        }
+    }
+    return Result.Ok(matches == 1);
+}
+
 fn c_symbol(
     w: &mut CWriter,
     input: CheckInput,
@@ -145,13 +238,28 @@ fn c_symbol(
     if header_function_at(state, item.declaration) {
         return w.ids("zdev_header_@", item.declaration, 0, 0, 0);
     }
-    return match item.body {
-        CheckedBody.Zeo(_) => w.ids("zeo_fn_@_@", item.declaration, item.arguments, 0, 0),
-        _ => w.put(node_text(input.text(), tree, name_node(input.text(), tree, item.declaration))),
+    const is_zeo = match item.body {
+        CheckedBody.Zeo(_) => true,
+        _ => false,
     };
+    if !is_zeo {
+        return w.put(node_text(input.text(), tree, name_node(input.text(), tree, item.declaration)));
+    }
+    if (*w).public_units && item.arguments == END && node_kind(input.text(), tree, item.declaration) == parser.Kind.Function {
+        const file_idx = match tree.file_of_node(item.declaration) {
+            Option.Some(idx) => idx,
+            Option.None => 0,
+        };
+        const fname = node_text(input.text(), tree, name_node(input.text(), tree, item.declaration));
+        if try c_unique_public_symbol(input, tree, state, file_idx, fname) {
+            try w.ids("zeo_fn_f@_", file_idx, 0, 0, 0);
+            return w.put(fname);
+        }
+    }
+    return w.ids("zeo_fn_@_@", item.declaration, item.arguments, 0, 0);
 }
 
-derive(Eq) enum CSignature { Prototype, Definition }
+derive(Eq) enum CSignature { Prototype, Definition, InlinedPrototype, InlinedDefinition }
 
 fn c_signature(
     form: CSignature,
@@ -161,10 +269,16 @@ fn c_signature(
     state: &State,
     item: CheckedFunction,
 ) -> Result<void, Problem> {
+    if form == CSignature.InlinedPrototype || form == CSignature.InlinedDefinition {
+        try w.put("static inline ");
+    }
     const ret_ty = if item.async_task_ty != END { item.async_task_ty } else { item.result };
     try c_type(w, input, tree, state, ret_ty);
     try w.put(" ");
     try c_symbol(w, input, tree, state, item);
+    if form == CSignature.InlinedPrototype || form == CSignature.InlinedDefinition {
+        try w.put("__inline");
+    }
     try w.put("(");
     var ordinal: usize = 0;
     var param = c_optional(item.parameters.first);
@@ -178,7 +292,7 @@ fn c_signature(
             _ => return Result.Err(checked_invariant()),
         };
         try c_type(w, input, tree, state, node.ty);
-        if form == CSignature.Prototype {
+        if form == CSignature.Prototype || form == CSignature.InlinedPrototype {
             try w.ids(" zeo_v@", ordinal, 0, 0, 0);
         } else {
             try w.ids(" zl@", id, 0, 0, 0);
@@ -237,6 +351,37 @@ fn c_unit_path(path: &mut CWriter, directory: Text, name: Text, extension: Text,
     return Result.Ok();
 }
 
+fn new_c_writer(
+    heap: &HeapAllocator,
+    public_units: bool,
+    fast_float: bool,
+    strict_float: bool,
+    checks: bool,
+) -> Result<CWriter, Problem> {
+    var text = try strings.heap(heap, 0).map_err(storage);
+    errdefer strings.release(move text);
+    var line_prefix = try strings.heap(heap, 0).map_err(storage);
+    errdefer strings.release(move line_prefix);
+    var inlined_callees = try vectors.heap::<usize>(heap, 0).map_err(storage);
+    return Result.Ok(CWriter {
+        text: move text,
+        line_prefix: move line_prefix,
+        at_line_start: true,
+        public_units,
+        current_file: 0,
+        inlined_callees: move inlined_callees,
+        current_inlined_fn: NO_NODE,
+        next: 0, dispatch_id: 0, cleanup_copy: 0,
+        fast_float,
+        strict_float,
+        checks,
+        test_sites: false,
+        uses_heap_text: false,
+        in_async: false,
+        current_params: checked_empty(),
+    });
+}
+
 fn emit_checked_c(
     input: CheckInput,
     tree: &parser.Tree,
@@ -246,30 +391,15 @@ fn emit_checked_c(
 ) -> Result<void, Problem> {
     const floating = (*state).checked.floating;
     const wasm = output.wasm != WasmOutput.None;
-    var w = CWriter {
-        text: try strings.heap(heap, 0).map_err(storage),
-        next: 0, dispatch_id: 0, cleanup_copy: 0,
-        fast_float: output.fast_float,
-        strict_float: floating && !output.fast_float,
-        checks: output.checks,
-        test_sites: false,
-        uses_heap_text: false,
-        in_async: false,
-        current_params: checked_empty(),
-    };
+    const is_public_units = output.layout == CLayout.PublicUnits && vectors.len::<HeaderImport>(&(*state).headers.imports) == 0 && tree.file_count() != 0;
+    var w = try new_c_writer(heap, is_public_units, output.fast_float, floating && !output.fast_float, output.checks);
     defer strings.release(move w.text);
-    var path = CWriter {
-        text: try strings.heap(heap, 0).map_err(storage),
-        next: 0, dispatch_id: 0, cleanup_copy: 0,
-        fast_float: false,
-        strict_float: false,
-        checks: false,
-        test_sites: false,
-        uses_heap_text: false,
-        in_async: false,
-        current_params: checked_empty(),
-    };
+    defer strings.release(move w.line_prefix);
+    defer vectors.release::<usize>(move w.inlined_callees);
+    var path = try new_c_writer(heap, false, false, false, false);
     defer strings.release(move path.text);
+    defer strings.release(move path.line_prefix);
+    defer vectors.release::<usize>(move path.inlined_callees);
     try w.put("#ifndef ZEO_PROGRAM_H\n#define ZEO_PROGRAM_H\n");
     if wasm {
         try c_wasm_header(&mut w);
@@ -550,6 +680,9 @@ fn emit_checked_c(
         if tree.file_count() == 0 && c_loose_entry(input, tree, state, item) {
             entry = item.declaration;
         }
+        if is_public_units && item.private_fn {
+            continue;
+        }
         if wasm {
             try c_wasm_declaration(&mut w, item);
         } else if output.artifact == CArtifact.SharedLibrary {
@@ -597,10 +730,91 @@ fn emit_checked_c(
             0
         };
         for file_idx in 0..tree.file_count() {
-            try w.put(header_text);
+            strings.clear(&mut w.line_prefix);
+            w.at_line_start = true;
+            w.current_file = file_idx;
+            w.current_inlined_fn = NO_NODE;
+            vectors.clear::<usize>(&mut w.inlined_callees);
+            try w.put_raw(header_text);
+            for i in 0..count {
+                const item = try c_function(input, tree, state, i);
+                if !item.private_fn {
+                    continue;
+                }
+                const item_file = match tree.file_of_node(item.declaration) {
+                    Option.Some(idx) => idx,
+                    Option.None => 0,
+                };
+                if item_file != file_idx {
+                    continue;
+                }
+                try c_signature(CSignature.Prototype, &mut w, input, tree, state, item);
+                try w.put(";\n");
+                if item.async_task_ty != END {
+                    try w.put("bool ");
+                    try c_symbol(&mut w, input, tree, state, item);
+                    try w.put("_poll(");
+                    try c_symbol(&mut w, input, tree, state, item);
+                    try w.put("_frame *zeo_frame);\n");
+                }
+            }
+            for i in 0..count {
+                const item = try c_function(input, tree, state, i);
+                const item_file = match tree.file_of_node(item.declaration) {
+                    Option.Some(idx) => idx,
+                    Option.None => 0,
+                };
+                if item_file != file_idx {
+                    continue;
+                }
+                const body = match item.body {
+                    CheckedBody.Zeo(node) => node,
+                    CheckedBody.CExport(node) => node,
+                    CheckedBody.CImport => NO_NODE,
+                };
+                if body != NO_NODE {
+                    try c_collect_inlined_callees(&mut w.inlined_callees, input, tree, state, file_idx, body);
+                }
+            }
+            var scan_pos: usize = 0;
+            while scan_pos < vectors.len::<usize>(&w.inlined_callees) {
+                const callee_idx = *vectors.get::<usize>(&w.inlined_callees, scan_pos);
+                scan_pos += 1;
+                const callee = try c_function(input, tree, state, callee_idx);
+                match callee.body {
+                    CheckedBody.Zeo(callee_body) => try c_collect_inlined_callees(&mut w.inlined_callees, input, tree, state, file_idx, callee_body),
+                    _ => {},
+                }
+            }
+            for k in 0..vectors.len::<usize>(&w.inlined_callees) {
+                const callee_idx = *vectors.get::<usize>(&w.inlined_callees, k);
+                const callee = try c_function(input, tree, state, callee_idx);
+                try c_signature(CSignature.InlinedPrototype, &mut w, input, tree, state, callee);
+                try w.put(";\n");
+            }
+            for k in 0..vectors.len::<usize>(&w.inlined_callees) {
+                const callee_idx = *vectors.get::<usize>(&w.inlined_callees, k);
+                const callee = try c_function(input, tree, state, callee_idx);
+                const callee_body = match callee.body {
+                    CheckedBody.Zeo(node) => node,
+                    _ => continue,
+                };
+                w.next = 0;
+                w.test_sites = false;
+                w.current_inlined_fn = callee_idx;
+                w.current_params = callee.parameters;
+                try c_function_location(&mut w, input, tree, heap, callee);
+                try c_signature(CSignature.InlinedDefinition, &mut w, input, tree, state, callee);
+                try w.put(" {\n");
+                _ = try c_statement(&mut w, input, tree, state, callee_body, Option.None());
+                try w.put("}\n");
+                strings.clear(&mut w.line_prefix);
+                w.at_line_start = true;
+            }
+            w.current_inlined_fn = NO_NODE;
             if file_idx == entry_file {
                 if !wasm {
-                    try w.put("int zeo_process_argc;\nchar **zeo_process_argv;\n");
+                    try w.put_raw("#line 1 \"<zeo-generated>\"\nint zeo_process_argc = 0; char **zeo_process_argv = 0;\n");
                 } else {}
                 try c_statics(&mut w, input, tree, state, true);
                 if output.tests && length(output.test_name) != 0 {
@@ -608,7 +822,7 @@ fn emit_checked_c(
                 } else if output.wasm == WasmOutput.Command {
                     try c_wasm_entry(&mut w, input, tree, state, entry);
                 } else if !wasm && output.artifact == CArtifact.Executable && entry != NO_NODE {
-                    try w.put("#line 1 \"<zeo-generated>\"\n");
+                    try w.put_raw("#line 1 \"<zeo-generated>\"\n");
                     if uses_host_os {
                         try w.put("int main(int argc, char **argv) { zeo_process_argc = argc; zeo_process_argv = argv; ");
                     } else {
@@ -645,7 +859,7 @@ fn emit_checked_c(
                 w.next = 0;
                 const named_test = node_kind(input.text(), tree, item.declaration) == parser.Kind.Test;
                 w.test_sites = output.tests && named_test;
-                try c_function_location(&mut w, input, tree, item);
+                try c_function_location(&mut w, input, tree, heap, item);
                 if item.async_task_ty != END {
                     try c_signature(CSignature.Definition, &mut w, input, tree, state, item);
                     try w.put(" {\nreturn (");
@@ -667,7 +881,10 @@ fn emit_checked_c(
                         pi += 1;
                         param = c_next(input, tree, state, param);
                     }
-                    try w.put("};\n}\n#line 1 \"<zeo-generated>\"\nbool ");
+                    try w.put("};\n}\n");
+                    strings.clear(&mut w.line_prefix);
+                    w.at_line_start = true;
+                    try w.put_raw("#line 1 \"<zeo-generated>\"\nbool ");
                     try c_symbol(&mut w, input, tree, state, item);
                     try w.put("_poll(");
                     try c_symbol(&mut w, input, tree, state, item);
@@ -697,6 +914,8 @@ fn emit_checked_c(
                         try w.put("){0};\n");
                     } else {}
                     try w.put("}\n");
+                    strings.clear(&mut w.line_prefix);
+                    w.at_line_start = true;
                 }
             }
             try c_save_unit(&mut w, &mut path, output.directory, "zeo_file_", Option.Some(file_idx));
@@ -715,11 +934,10 @@ fn emit_checked_c(
         try c_single_test_entry(&mut w, input, tree, state);
     } else if output.tests {
         // The parent reads the plan before launching any test process.
-        var plan = CWriter {
-            text: try strings.heap(heap, 0).map_err(storage),
-            next: 0, dispatch_id: 0, cleanup_copy: 0, fast_float: false, strict_float: false, checks: false, test_sites: false, uses_heap_text: false, in_async: false, current_params: checked_empty(),
-        };
+        var plan = try new_c_writer(heap, false, false, false, false);
         defer strings.release(move plan.text);
+        defer strings.release(move plan.line_prefix);
+        defer vectors.release::<usize>(move plan.inlined_callees);
         try c_test_plan(&mut plan, input, tree, heap);
         try c_save_unit(&mut plan, &mut path, output.directory, ".test-plan", Option.None());
         try c_test_entry(&mut w, input, tree, state);
@@ -765,7 +983,7 @@ fn emit_checked_c(
             w.test_sites = output.tests && named_test;
             if item.async_task_ty != END {
                 if !split || output.layout == CLayout.PublicUnits {
-                    try c_function_location(&mut w, input, tree, item);
+                    try c_function_location(&mut w, input, tree, heap, item);
                 }
                 try c_signature(CSignature.Definition, &mut w, input, tree, state, item);
                 try w.put(" {\nreturn (");
@@ -804,7 +1022,7 @@ fn emit_checked_c(
                 try w.put("}\n");
             } else {
                 if !split || output.layout == CLayout.PublicUnits {
-                    try c_function_location(&mut w, input, tree, item);
+                    try c_function_location(&mut w, input, tree, heap, item);
                 }
                 try c_signature(CSignature.Definition, &mut w, input, tree, state, item);
                 try w.put(" {\n");
@@ -1382,30 +1600,263 @@ fn c_line_directive(
     return w.put("\"\n");
 }
 
-fn c_function_location(w: &mut CWriter, input: CheckInput, tree: &parser.Tree, item: CheckedFunction) -> Result<void, Problem> {
+fn c_push_inlined_callee(
+    callees: &mut vectors.Vec<usize>,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    file_idx: usize,
+    declaration: usize,
+    types: usize,
+) -> Result<void, Problem> {
+    const callee_idx = try c_find_function_index(input, tree, state, declaration, types);
+    const callee = try c_function(input, tree, state, callee_idx);
+    if !callee.inline_fn || callee.async_task_ty != END {
+        return Result.Ok();
+    }
+    const is_zeo = match callee.body {
+        CheckedBody.Zeo(_) => true,
+        _ => false,
+    };
+    if !is_zeo {
+        return Result.Ok();
+    }
+    const callee_file = match tree.file_of_node(callee.declaration) {
+        Option.Some(idx) => idx,
+        Option.None => 0,
+    };
+    if callee_file == file_idx {
+        return Result.Ok();
+    }
+    for i in 0..vectors.len::<usize>(&*callees) {
+        if *vectors.get::<usize>(&*callees, i) == callee_idx {
+            return Result.Ok();
+        }
+    }
+    return push::<usize>(callees, callee_idx);
+}
+
+fn c_collect_inlined_callees(
+    callees: &mut vectors.Vec<usize>,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    file_idx: usize,
+    index: usize,
+) -> Result<void, Problem> {
+    if index == NO_NODE {
+        return Result.Ok();
+    }
+    const node = try c_node(input, tree, state, index);
+    match node.operation {
+        CheckedOperation.Call(declaration, types, args) => {
+            try c_push_inlined_callee(callees, input, tree, state, file_idx, declaration, types);
+            try c_collect_inlined_seq(callees, input, tree, state, file_idx, args);
+        },
+        CheckedOperation.Return(value, _, _, mode) => {
+            if mode == ReturnMode.Tail {
+                match value {
+                    Option.Some(item) => {
+                        const inner = try c_node(input, tree, state, item);
+                        match inner.operation {
+                            CheckedOperation.Call(_, _, args) => try c_collect_inlined_seq(callees, input, tree, state, file_idx, args),
+                            _ => try c_collect_inlined_callees(callees, input, tree, state, file_idx, item),
+                        }
+                    },
+                    Option.None => {},
+                }
+            } else {
+                match value {
+                    Option.Some(item) => try c_collect_inlined_callees(callees, input, tree, state, file_idx, item),
+                    Option.None => {},
+                }
+            }
+        },
+        CheckedOperation.Block(items, _) => try c_collect_inlined_seq(callees, input, tree, state, file_idx, items),
+        CheckedOperation.Declare(_, init) => match init {
+            Option.Some(item) => try c_collect_inlined_callees(callees, input, tree, state, file_idx, item),
+            Option.None => {},
+        },
+        CheckedOperation.If(cond, yes, no) => {
+            try c_collect_inlined_callees(callees, input, tree, state, file_idx, cond);
+            try c_collect_inlined_callees(callees, input, tree, state, file_idx, yes);
+            match no {
+                Option.Some(other) => try c_collect_inlined_callees(callees, input, tree, state, file_idx, other),
+                Option.None => {},
+            }
+        },
+        CheckedOperation.Match(subject, arms, _) => {
+            try c_collect_inlined_callees(callees, input, tree, state, file_idx, subject);
+            try c_collect_inlined_seq(callees, input, tree, state, file_idx, arms);
+        },
+        CheckedOperation.Arm(_, guard, body) => {
+            match guard {
+                Option.Some(item) => try c_collect_inlined_callees(callees, input, tree, state, file_idx, item),
+                Option.None => {},
+            }
+            try c_collect_inlined_callees(callees, input, tree, state, file_idx, body);
+        },
+        CheckedOperation.While(cond, body) => {
+            try c_collect_inlined_callees(callees, input, tree, state, file_idx, cond);
+            try c_collect_inlined_callees(callees, input, tree, state, file_idx, body);
+        },
+        CheckedOperation.ForRange(_, lower, upper, body, _) => {
+            try c_collect_inlined_callees(callees, input, tree, state, file_idx, lower);
+            try c_collect_inlined_callees(callees, input, tree, state, file_idx, upper);
+            try c_collect_inlined_callees(callees, input, tree, state, file_idx, body);
+        },
+        CheckedOperation.Unsafe(body) => try c_collect_inlined_callees(callees, input, tree, state, file_idx, body),
+        CheckedOperation.Evaluate(value) => try c_collect_inlined_callees(callees, input, tree, state, file_idx, value),
+        CheckedOperation.Tail(value) => try c_collect_inlined_callees(callees, input, tree, state, file_idx, value),
+        CheckedOperation.Discard(value) => try c_collect_inlined_callees(callees, input, tree, state, file_idx, value),
+        CheckedOperation.Unary(_, value) => try c_collect_inlined_callees(callees, input, tree, state, file_idx, value),
+        CheckedOperation.Binary(_, left, right) => {
+            try c_collect_inlined_callees(callees, input, tree, state, file_idx, left);
+            try c_collect_inlined_callees(callees, input, tree, state, file_idx, right);
+        },
+        CheckedOperation.Assign(target, value) => {
+            try c_collect_inlined_callees(callees, input, tree, state, file_idx, target);
+            try c_collect_inlined_callees(callees, input, tree, state, file_idx, value);
+        },
+        CheckedOperation.CompoundAssign(_, target, value) => {
+            try c_collect_inlined_callees(callees, input, tree, state, file_idx, target);
+            try c_collect_inlined_callees(callees, input, tree, state, file_idx, value);
+        },
+        CheckedOperation.IndirectCall(callee, args) => {
+            try c_collect_inlined_callees(callees, input, tree, state, file_idx, callee);
+            try c_collect_inlined_seq(callees, input, tree, state, file_idx, args);
+        },
+        CheckedOperation.Intrinsic(_, args) => try c_collect_inlined_seq(callees, input, tree, state, file_idx, args),
+        CheckedOperation.Vector(_, _, args) => try c_collect_inlined_seq(callees, input, tree, state, file_idx, args),
+        CheckedOperation.Raw(_, args) => try c_collect_inlined_seq(callees, input, tree, state, file_idx, args),
+        CheckedOperation.Numeric(_, args) => try c_collect_inlined_seq(callees, input, tree, state, file_idx, args),
+        CheckedOperation.Aggregate(fields) => try c_collect_inlined_seq(callees, input, tree, state, file_idx, fields),
+        CheckedOperation.VariantFields(_, fields) => try c_collect_inlined_seq(callees, input, tree, state, file_idx, fields),
+        CheckedOperation.FieldValue(_, value) => try c_collect_inlined_callees(callees, input, tree, state, file_idx, value),
+        CheckedOperation.Field(base, _) => try c_collect_inlined_callees(callees, input, tree, state, file_idx, base),
+        CheckedOperation.Array(items, _) => try c_collect_inlined_seq(callees, input, tree, state, file_idx, items),
+        CheckedOperation.Repeat(value, _, _) => try c_collect_inlined_callees(callees, input, tree, state, file_idx, value),
+        CheckedOperation.Index(base, idx, _) => {
+            try c_collect_inlined_callees(callees, input, tree, state, file_idx, base);
+            try c_collect_inlined_callees(callees, input, tree, state, file_idx, idx);
+        },
+        CheckedOperation.SliceIndex(base, idx) => {
+            try c_collect_inlined_callees(callees, input, tree, state, file_idx, base);
+            try c_collect_inlined_callees(callees, input, tree, state, file_idx, idx);
+        },
+        CheckedOperation.Convert(_, _, value) => try c_collect_inlined_callees(callees, input, tree, state, file_idx, value),
+        CheckedOperation.Transfer(value) => try c_collect_inlined_callees(callees, input, tree, state, file_idx, value),
+        CheckedOperation.Borrow(value) => try c_collect_inlined_callees(callees, input, tree, state, file_idx, value),
+        CheckedOperation.BorrowTemporary(value) => try c_collect_inlined_callees(callees, input, tree, state, file_idx, value),
+        CheckedOperation.Reborrow(value) => try c_collect_inlined_callees(callees, input, tree, state, file_idx, value),
+        CheckedOperation.Dereference(value) => try c_collect_inlined_callees(callees, input, tree, state, file_idx, value),
+        CheckedOperation.Try(value, _, _) => try c_collect_inlined_callees(callees, input, tree, state, file_idx, value),
+        CheckedOperation.MapError(value, _) => try c_collect_inlined_callees(callees, input, tree, state, file_idx, value),
+        CheckedOperation.Variant(_, value) => match value {
+            Option.Some(item) => try c_collect_inlined_callees(callees, input, tree, state, file_idx, item),
+            Option.None => {},
+        },
+        CheckedOperation.VariantEqual(left, right) => {
+            try c_collect_inlined_callees(callees, input, tree, state, file_idx, left);
+            try c_collect_inlined_callees(callees, input, tree, state, file_idx, right);
+        },
+        CheckedOperation.RecordEqual(left, right) => {
+            try c_collect_inlined_callees(callees, input, tree, state, file_idx, left);
+            try c_collect_inlined_callees(callees, input, tree, state, file_idx, right);
+        },
+        CheckedOperation.StructuralOrder(_, left, right) => {
+            try c_collect_inlined_callees(callees, input, tree, state, file_idx, left);
+            try c_collect_inlined_callees(callees, input, tree, state, file_idx, right);
+        },
+        CheckedOperation.OrderCompare(_, value) => try c_collect_inlined_callees(callees, input, tree, state, file_idx, value),
+        CheckedOperation.MakeView(_, data) => try c_collect_inlined_callees(callees, input, tree, state, file_idx, data),
+        CheckedOperation.DynamicCall(callee, _, args) => {
+            try c_collect_inlined_callees(callees, input, tree, state, file_idx, callee);
+            try c_collect_inlined_seq(callees, input, tree, state, file_idx, args);
+        },
+        _ => {},
+    }
+    return Result.Ok();
+}
+
+fn c_collect_inlined_seq(
+    callees: &mut vectors.Vec<usize>,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    file_idx: usize,
+    seq: CheckedSequence,
+) -> Result<void, Problem> {
+    var cursor = c_optional(seq.first);
+    while cursor != NO_NODE {
+        try c_collect_inlined_callees(callees, input, tree, state, file_idx, cursor);
+        cursor = c_next(input, tree, state, cursor);
+    }
+    return Result.Ok();
+}
+
+fn c_append_escaped_line_path(out: &mut strings.StringBuilder, path: Text) -> Result<void, Problem> {
+    const data = core.text.bytes(path);
+    var start: usize = 0;
+    for i in 0..core.mem.len(data) {
+        if data[i] == b'\\' || data[i] == b'"' || data[i] < 32 {
+            try add(out, fragment(path, start, i));
+            if data[i] < 32 {
+                const value = core.num.assert_exact(usize, data[i]);
+                try add(out, "\\");
+                try number(out, value / 64);
+                try number(out, value / 8 % 8);
+                try number(out, value % 8);
+            } else {
+                try add(out, "\\");
+                try add(out, fragment(path, i, i + 1));
+            }
+            start = i + 1;
+        }
+    }
+    return add(out, fragment(path, start, core.mem.len(data)));
+}
+
+fn c_function_location(w: &mut CWriter, input: CheckInput, tree: &parser.Tree, heap: &HeapAllocator, item: CheckedFunction) -> Result<void, Problem> {
     const span = match input_span(input, tree, tree.node(item.declaration).span) {
         Result.Ok(value) => value,
         Result.Err(_) => return Result.Err(checked_invariant()),
     };
     const location = source.location(span);
-    try w.ids("#line @ \"", location.start.line, 0, 0, 0);
-    const path = location.id.path();
-    const data = core.text.bytes(path);
-    var start: usize = 0;
-    for i in 0..core.mem.len(data) {
-        if data[i] == b'\\' || data[i] == b'"' || data[i] < 32 {
-            try w.put(fragment(path, start, i));
-            if data[i] < 32 {
-                try c_byte(w, core.num.assert_exact(usize, data[i]));
-            } else {
-                try w.put("\\");
-                try w.put(fragment(path, i, i + 1));
-            }
-            start = i + 1;
-        }
+    var mapped = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move mapped);
+    var use_mapped = false;
+    match input.program {
+        Option.Some(program) => match tree.file_of_node(item.declaration) {
+            Option.Some(file_idx) => {
+                match program.line_mapping_path(file_idx, &mut mapped) {
+                    Result.Ok(ok) => { use_mapped = ok; },
+                    Result.Err(_) => {},
+                }
+            },
+            Option.None => {},
+        },
+        Option.None => {},
     }
-    try w.put(fragment(path, start, core.mem.len(data)));
-    return w.put("\"\n");
+    const path = if use_mapped {
+        try strings.view(&mapped).map_err(package_text_storage)
+    } else {
+        location.id.path()
+    };
+    strings.clear(&mut (*w).line_prefix);
+    try add(&mut (*w).line_prefix, "#line ");
+    try number(&mut (*w).line_prefix, location.start.line);
+    try add(&mut (*w).line_prefix, " \"");
+    try c_append_escaped_line_path(&mut (*w).line_prefix, path);
+    try add(&mut (*w).line_prefix, "\"\n");
+    if (*w).public_units {
+        (*w).at_line_start = true;
+        return Result.Ok();
+    }
+    const directive = try strings.view(&(*w).line_prefix).map_err(package_text_storage);
+    try add(&mut (*w).text, directive);
+    strings.clear(&mut (*w).line_prefix);
+    return Result.Ok();
 }
 
 fn c_quoted(w: &mut CWriter, text: Text) -> Result<void, Problem> {

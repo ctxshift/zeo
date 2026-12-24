@@ -95,6 +95,60 @@ impl Program {
         return package.editable;
     }
 
+    pub fn line_mapping_path(self: &Self, file_index: usize, out: &mut strings.StringBuilder) -> Result<bool, Error> {
+        const file = *vectors.get::<Source>(&(*self).modules.files, file_index);
+        const physical = match file.physical_path {
+            Option.Some(id) => get(&(*self).pool, id),
+            Option.None => return Result.Ok(false),
+        };
+        const module = *vectors.get::<Module>(&(*self).modules.modules, file.module);
+        const package = *vectors.get::<Package>(&(*self).graph.entries, module.package);
+        if !package.editable {
+            return Result.Ok(false);
+        }
+        const root = *vectors.get::<Package>(&(*self).graph.entries, 0);
+        const root_dir = get(&(*self).pool, root.directory);
+        match mapping_relative_offset(physical, root_dir) {
+            Option.Some(offset) => {
+                strings.clear(out);
+                try strings.append(out, "workspace/").map_err(storage);
+                try append_mapping_normalized(out, fragment(physical, offset, length(physical) - offset));
+                return Result.Ok(true);
+            },
+            Option.None => {},
+        }
+        const pkg_id = get(&(*self).pool, package.id);
+        const pkg_dir = get(&(*self).pool, package.directory);
+        if length(pkg_id) == 0 {
+            return Result.Ok(false);
+        }
+        match mapping_relative_offset(physical, pkg_dir) {
+            Option.Some(offset) => {
+                const id_bytes = core.text.bytes(pkg_id);
+                var colon = length(pkg_id);
+                var idx = length(pkg_id);
+                while idx > 0 {
+                    idx -= 1;
+                    if id_bytes[idx] == b':' {
+                        colon = idx;
+                        break;
+                    }
+                }
+                if colon + 1 >= length(pkg_id) {
+                    return Result.Ok(false);
+                }
+                const digest = fragment(pkg_id, colon + 1, length(pkg_id) - colon - 1);
+                strings.clear(out);
+                try strings.append(out, "packages/").map_err(storage);
+                try strings.append(out, digest).map_err(storage);
+                try strings.append(out, "/").map_err(storage);
+                try append_mapping_normalized(out, fragment(physical, offset, length(physical) - offset));
+                return Result.Ok(true);
+            },
+            Option.None => return Result.Ok(false),
+        }
+    }
+
     pub fn package_namespace_dir<'a>(self: &'a Self, file_index: usize, alias: Text) -> Option<PackageNamespaceInfo<'a>> {
         const file = *vectors.get::<Source>(&(*self).modules.files, file_index);
         const module = *vectors.get::<Module>(&(*self).modules.modules, file.module);
@@ -387,6 +441,66 @@ fn resolve_loose_file_inner<'a>(
     (*vectors.get_mut::<Module>(&mut state.modules, 0)).active = false;
     try bind_references(&graph, &mut state, &pool, visibility, allow_missing, heap);
     return Result.Ok(Program { pool: move pool, graph: move graph, modules: move state, selected: move selected, mode: Mode.CheckProduction });
+}
+
+fn mapping_byte_eq(a: u8, b: u8) -> bool {
+    const na = if a == b'\\' { b'/' } else { a };
+    const nb = if b == b'\\' { b'/' } else { b };
+    if na == nb {
+        return true;
+    }
+    comptime if core.comptime.is_windows() {
+        const la = if na >= b'A' && na <= b'Z' { na + 32 } else { na };
+        const lb = if nb >= b'A' && nb <= b'Z' { nb + 32 } else { nb };
+        return la == lb;
+    } else {
+        return false;
+    }
+}
+
+fn mapping_relative_offset(path: Text, dir: Text) -> Option<usize> {
+    const pbytes = core.text.bytes(path);
+    const dbytes = core.text.bytes(dir);
+    var dlen = core.mem.len(dbytes);
+    while dlen > 0 && (dbytes[dlen - 1] == b'/' || dbytes[dlen - 1] == b'\\') {
+        dlen -= 1;
+    }
+    if dlen == 0 || core.mem.len(pbytes) <= dlen {
+        return Option.None();
+    }
+    for i in 0..dlen {
+        if !mapping_byte_eq(pbytes[i], dbytes[i]) {
+            return Option.None();
+        }
+    }
+    const sep = pbytes[dlen];
+    if sep != b'/' && sep != b'\\' {
+        return Option.None();
+    }
+    var off = dlen + 1;
+    while off < core.mem.len(pbytes) && (pbytes[off] == b'/' || pbytes[off] == b'\\') {
+        off += 1;
+    }
+    if off >= core.mem.len(pbytes) {
+        return Option.None();
+    }
+    return Option.Some(off);
+}
+
+fn append_mapping_normalized(out: &mut strings.StringBuilder, text: Text) -> Result<void, Error> {
+    const bytes = core.text.bytes(text);
+    var start: usize = 0;
+    for i in 0..core.mem.len(bytes) {
+        if bytes[i] == b'\\' {
+            try strings.append(out, fragment(text, start, i - start)).map_err(storage);
+            try strings.append(out, "/").map_err(storage);
+            start = i + 1;
+        }
+    }
+    if start < core.mem.len(bytes) {
+        try strings.append(out, fragment(text, start, core.mem.len(bytes) - start)).map_err(storage);
+    }
+    return Result.Ok();
 }
 
 pub fn release_program(program: Program) -> void {

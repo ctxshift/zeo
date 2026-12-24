@@ -2525,6 +2525,8 @@ struct CheckedFunction {
     arguments: usize,
     result: usize,
     async_task_ty: usize,
+    inline_fn: bool,
+    private_fn: bool,
     parameters: CheckedSequence,
     body: CheckedBody,
 }

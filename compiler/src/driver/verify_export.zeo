@@ -71,9 +71,15 @@ fn proof_translation(exported: &mut ProofExport, artifacts: &mut ProofArtifacts,
         const name = try proof_view(&label);
         var nodes: usize = 0;
         strings.clear(&mut code);
-        var reason = "input domain exceeds eight bits";
-        if bits <= 8 {
+        var reason_buf = try strings.heap(heap, 0).map_err(proof_alloc);
+        defer strings.release(move reason_buf);
+        if bits > 8 {
+            try proof_write::<comptime 1>(&mut reason_buf, ["input width "]);
+            try proof_nat(&mut reason_buf, bits);
+            try proof_write::<comptime 1>(&mut reason_buf, [" exceeds 8-bit domain"]);
+        } else {
             const input = IrInput { program: Option.Some(program), accepted: Option.Some(&accepted), heap: Option.Some(heap) };
+            var missing_callee: usize = PROOF_NONE;
             vectors.clear::<usize>(&mut bindings);
             var param = function.params;
             while param != PROOF_NONE {
@@ -81,17 +87,26 @@ fn proof_translation(exported: &mut ProofExport, artifacts: &mut ProofArtifacts,
                 try proof_push::<usize>(&mut bindings, parameter.child(0));
                 param = parameter.next;
             }
-            reason = match ir_function_body(input, &mut code, &mut nodes, &mut bindings, entry.body, equals(function.kind, "law")) {
-                Result.Ok => "",
-                Result.Err(problem) => problem.message(),
-            };
+            match ir_function_body(input, &mut missing_callee, &mut code, &mut nodes, &mut bindings, entry.body, equals(function.kind, "law")) {
+                Result.Ok => {},
+                Result.Err(problem) => {
+                    if problem == ProofError.CalleeIsOutsideIndependentCheckedIrCoverage && missing_callee != PROOF_NONE {
+                        match proof_function(program, missing_callee) {
+                            Result.Ok(callee) => try proof_write::<comptime 4>(&mut reason_buf, ["uncovered callee ", callee.source, "#", callee.name]),
+                            Result.Err(_) => try proof_write::<comptime 1>(&mut reason_buf, [problem.message()]),
+                        }
+                    } else {
+                        try proof_write::<comptime 1>(&mut reason_buf, [problem.message()]);
+                    }
+                },
+            }
         }
-        if !equals(reason, "") {
+        if strings.len(&reason_buf) != 0 {
             if strings.len(&uncovered) != 0 { try proof_write::<comptime 1>(&mut uncovered, [","]); }
             try proof_write::<comptime 1>(&mut uncovered, ["{\"function\":"]);
             try proof_selector(&mut uncovered, function, name);
             try proof_write::<comptime 1>(&mut uncovered, [",\"reason\":"]);
-            try proof_escape(&mut uncovered, reason, false);
+            try proof_escape(&mut uncovered, try proof_view(&reason_buf), false);
             try proof_write::<comptime 1>(&mut uncovered, ["}"]);
             continue;
         }

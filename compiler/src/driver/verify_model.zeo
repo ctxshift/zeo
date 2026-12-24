@@ -122,6 +122,9 @@ enum ModelStep {
     Store(usize, usize),
     Update(usize, usize, usize),
     Branch(usize, usize, usize),
+    Match(usize, usize),
+    Guard(ProofText, usize, usize, usize),
+    FieldValue(usize, usize, usize, ProofText, usize),
     Unary(usize, usize),
     Left(usize, usize),
     Right(usize, ProofText, usize),
@@ -283,9 +286,30 @@ fn model_node(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocat
     try model_charge(state, depth);
     const node = try proof_node(program, id);
     const op = node.op;
-    if !equals(node.ty, "bool") && !equals(node.ty, "void") && !equals(node.ty, "never") { _ = try proof_width(program, node.ty); }
+    if !equals(node.ty, "bool") && !equals(node.ty, "void") && !equals(node.ty, "never") &&
+        !equals(op, "aggregate") && !equals(op, "field-value") {
+        _ = try proof_width(program, node.ty);
+    }
     if equals(op, "boolean") { return model_simple(model, program, heap, state, node.arg(0), env, next, depth); }
     if equals(op, "void") { return model_simple(model, program, heap, state, "()", env, next, depth); }
+    if equals(op, "field-value") { return model_node(model, program, heap, state, node.child(1), env, next, depth + 1); }
+    if equals(op, "field") {
+        const base = try proof_node(program, node.child(0));
+        if equals(base.op, "aggregate") {
+            const target_field = node.child(1);
+            const first_fv = base.child(0);
+            if first_fv == PROOF_NONE {
+                return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
+            }
+            const fv = try proof_node(program, first_fv);
+            if !equals(fv.op, "field-value") {
+                return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
+            }
+            const step = try model_step(state, ModelStep.FieldValue(fv.child(0), target_field, fv.next, empty_proof_text(), next));
+            return model_node(model, program, heap, state, fv.child(1), env, step, depth + 1);
+        }
+        return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
+    }
     if equals(op, "integer") {
         var text = try strings.heap(heap, 0).map_err(proof_alloc);
         defer strings.release(move text);
@@ -316,6 +340,8 @@ fn model_node(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocat
     var step = ModelStep.Ignore(next);
     if equals(op, "if") {
         step = ModelStep.Branch(node.child(1), node.child(2), next);
+    } else if equals(op, "match") {
+        step = ModelStep.Match(node.child(1), next);
     } else if equals(op, "unary") {
         child = node.child(1);
         step = ModelStep.Unary(id, next);
@@ -382,6 +408,31 @@ fn model_continue(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAll
             }
             return proof_write::<comptime 1>(&mut (*state).out, [")"]);
         },
+        ModelStep.Match(first_arm, next) => {
+            return model_match_arm(model, program, heap, state, value, first_arm, env, next, next_depth);
+        },
+        ModelStep.Guard(subject, body, next_arm, next) => {
+            try proof_write::<comptime 3>(&mut (*state).out, ["(if ", (*state).values.get(value), " then "]);
+            try model_node(model, program, heap, state, body, env, next, next_depth);
+            try proof_write::<comptime 1>(&mut (*state).out, [" else "]);
+            try model_match_arm(model, program, heap, state, subject, next_arm, env, next, next_depth);
+            return proof_write::<comptime 1>(&mut (*state).out, [")"]);
+        },
+        ModelStep.FieldValue(field_index, target_field, next_fv, saved_value, next) => {
+            const kept = if field_index == target_field { value } else { saved_value };
+            if next_fv == PROOF_NONE {
+                if kept.size == 0 {
+                    return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
+                }
+                return model_continue(model, program, heap, state, kept, env, next, next_depth);
+            }
+            const fv = try proof_node(program, next_fv);
+            if !equals(fv.op, "field-value") {
+                return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
+            }
+            const continuation = try model_step(state, ModelStep.FieldValue(fv.child(0), target_field, fv.next, kept, next));
+            return model_node(model, program, heap, state, fv.child(1), env, continuation, next_depth);
+        },
         ModelStep.Unary(id, next) => {
             const node = try proof_node(program, id);
             const op = node.arg(0);
@@ -425,6 +476,45 @@ fn model_continue(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAll
             return model_arguments(model, program, heap, state, node, symbol, arguments, observed, env, next, next_depth);
         },
     }
+}
+
+fn model_match_arm(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocator, state: &mut ModelBody, subject: ProofText, arm_id: usize, env: usize, next: usize, depth: usize) -> Result<void, ProofError> {
+    try model_charge(state, depth);
+    if arm_id == PROOF_NONE {
+        return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
+    }
+    const arm = try proof_node(program, arm_id);
+    if !equals(arm.op, "arm") || arm.child(2) != PROOF_NONE {
+        return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
+    }
+    const selector = arm.arg(0);
+    const guard = arm.child(3);
+    const body = arm.child(4);
+    if equals(selector, "any") {
+        if guard == PROOF_NONE {
+            return model_node(model, program, heap, state, body, env, next, depth + 1);
+        }
+        const continuation = try model_step(state, ModelStep.Guard(subject, body, arm.next, next));
+        return model_node(model, program, heap, state, guard, env, continuation, depth + 1);
+    }
+    if equals(selector, "integer") {
+        var lit = try strings.heap(heap, 0).map_err(proof_alloc);
+        defer strings.release(move lit);
+        const subject_node = try proof_node(program, arm_id);
+        _ = subject_node;
+        try proof_write::<comptime 5>(&mut lit, ["(Word.eq ", (*state).values.get(subject), " (Word.ofInt _ (", arm.arg(1), ")))"]);
+        try proof_write::<comptime 3>(&mut (*state).out, ["(if ", try proof_view(&lit), " then "]);
+        if guard == PROOF_NONE {
+            try model_node(model, program, heap, state, body, env, next, depth + 1);
+        } else {
+            const continuation = try model_step(state, ModelStep.Guard(subject, body, arm.next, next));
+            try model_node(model, program, heap, state, guard, env, continuation, depth + 1);
+        }
+        try proof_write::<comptime 1>(&mut (*state).out, [" else "]);
+        try model_match_arm(model, program, heap, state, subject, arm.next, env, next, depth + 1);
+        return proof_write::<comptime 1>(&mut (*state).out, [")"]);
+    }
+    return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
 }
 
 fn model_arguments(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocator, state: &mut ModelBody, node: usize, symbol: ProofText, args: ProofText, observed: usize, env: usize, next: usize, depth: usize) -> Result<void, ProofError> {

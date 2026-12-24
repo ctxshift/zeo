@@ -699,6 +699,7 @@ fn bind_references(
 ) -> Result<void, Error> {
     var scratch = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move scratch);
+    var deferred_array_len = false;
     for index in 0..vectors.len::<Reference>(&(*state).references) {
         const reference = *vectors.get::<Reference>(&(*state).references, index);
         const requested = get(pool, reference.path);
@@ -766,6 +767,13 @@ fn bind_references(
             Result.Err(problem) => match problem {
                 Error.HiddenDeclaration(hidden) => {
                     const declaration = *vectors.get::<Declaration>(&(*state).declarations, hidden);
+                    if reference.kind == ReferenceKind.ArrayLength {
+                        deferred_array_len = true;
+                        continue;
+                    }
+                    if deferred_array_len && declaration.kind == parser.Kind.Constant {
+                        continue;
+                    }
                     if visibility == HiddenFunctions.Reject || declaration.kind != parser.Kind.Function {
                         const format = match (*state).diagnostics {
                             Option.Some(value) => value,
@@ -1255,6 +1263,14 @@ fn resolve_reference(
         },
         ReferenceKind.Schema => try lookup_declaration(state, pool, reference.file, module, name, access, Namespace.Schema),
         ReferenceKind.Value => {
+            const value = try lookup_declaration(state, pool, reference.file, module, name, access, Namespace.Value);
+            match value {
+                Option.Some(_) => value,
+                Option.None if !members => try lookup_declaration(state, pool, reference.file, module, name, access, Namespace.Function),
+                Option.None => value,
+            }
+        },
+        ReferenceKind.ArrayLength => {
             const value = try lookup_declaration(state, pool, reference.file, module, name, access, Namespace.Value);
             match value {
                 Option.Some(_) => value,

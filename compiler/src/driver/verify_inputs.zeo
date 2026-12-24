@@ -1,7 +1,9 @@
 use core;
 use core.string_builder as strings;
 use core.vector as vectors;
+use diagnostic;
 use resolver;
+use source;
 use std.console;
 use std.file;
 
@@ -53,6 +55,11 @@ fn verify_inputs(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, co
     defer strings.release(move checked);
     const mode = if opts.action == ProofAction.Export { ProofSemanticsMode.Export } else { ProofSemanticsMode.Stage };
     try proof_semantics(heap, paths, &mut semantics, mode, proof_support(opts));
+    var frontend_done = false;
+    if opts.laws.size != 0 && proof_path_kind(pool.get(opts.laws)) == ProofPathKind.Missing {
+        try verify_frontend(heap, pool, opts, comptime_inputs, paths, &mut checked, details);
+        frontend_done = true;
+    }
     try proof_base_inputs(heap, pool, opts, comptime_inputs, paths, &mut inputs, &mut base, &mut comptime_json);
     const profile = try proof_effective_profile(heap, opts, paths.source, try proof_view(&inputs));
     if opts.laws.size != 0 {
@@ -62,7 +69,9 @@ fn verify_inputs(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, co
         const loaded = try core.text.validate(core.mem.slice_from_array(&digest)).map_err(proof_utf8);
         if !equals(loaded, proof_col(try proof_view(&base), 2)) { return Result.Err(ProofError.InputChanged); }
     }
-    try verify_frontend(heap, pool, opts, comptime_inputs, paths, &mut checked, details);
+    if !frontend_done {
+        try verify_frontend(heap, pool, opts, comptime_inputs, paths, &mut checked, details);
+    }
     const checked_text = try proof_view(&checked);
     var program = try proof_program(heap, checked_text, paths.input, !equals(paths.paired, ""));
     defer release_proof_program(move program);
@@ -153,6 +162,7 @@ fn verify_checked(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, c
     var sources = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move sources);
     try proof_sources(heap, paths, program, &mut sources);
+    try proof_prescan_program(heap, paths, program, opts, laws, details, diagnostics);
     var model = try new_proof_model(heap);
     defer release_proof_model(move model);
     if opts.contracts { try proof_write::<comptime 1>(&mut model.definitions, ["import Zeo.ContractObservation\n"]); }
@@ -511,4 +521,279 @@ fn proof_manifest(heap: &HeapAllocator, out: &mut strings.StringBuilder, opts: V
     try proof_write::<comptime 1>(out, [",\"translation_validation\":"]);
     try proof_translation_manifest(out, artifacts);
     return proof_write::<comptime 1>(out, ["}\n"]);
+}
+
+fn proof_report_node_error(
+    heap: &HeapAllocator,
+    paths: VerifyLocation,
+    program: &ProofProgram,
+    origin: Text,
+    offset: usize,
+    err: ProofError,
+    details: &mut strings.StringBuilder,
+    diagnostics: &mut strings.StringBuilder,
+) -> Result<void, ProofError> {
+    strings.clear(details);
+    try proof_write::<comptime 1>(details, [err.message()]);
+    for ordinal in 0..vectors.len::<ProofText>(&(*program).inputs) {
+        const entry = try proof_input(program, ordinal);
+        if !equals(origin, proof_source_name(program, entry)) { continue; }
+        var text_buf = try strings.heap(heap, 0).map_err(proof_alloc);
+        defer strings.release(move text_buf);
+        try proof_read_file(heap, &mut text_buf, proof_disk_source(paths, entry, origin), PROOF_SOURCE_LIMIT);
+        const text = try proof_view(&text_buf);
+        const src = source.from_text(source.SourceId.new(origin), text);
+        match source.span(src, offset, offset) {
+            Result.Ok(span) => {
+                const failure = diagnostic.at_span(span, "E0001", err.message());
+                try diagnostic.append_report(heap, failure, diagnostic.Format.Json, diagnostics, 0).map_err(proof_failure_render);
+            },
+            Result.Err(_) => {},
+        }
+        return Result.Err(err);
+    }
+    return Result.Err(err);
+}
+
+fn proof_contains_id(items: &vectors.Vec<usize>, target: usize) -> bool {
+    for i in 0..vectors.len::<usize>(items) {
+        if *vectors.get::<usize>(items, i) == target {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn proof_prescan_program(
+    heap: &HeapAllocator,
+    paths: VerifyLocation,
+    program: &ProofProgram,
+    opts: VerifyOptions,
+    laws: Text,
+    details: &mut strings.StringBuilder,
+    diagnostics: &mut strings.StringBuilder,
+) -> Result<void, ProofError> {
+    if opts.contracts {
+        return Result.Ok();
+    }
+    var visited = try vectors.heap::<usize>(heap, 0).map_err(proof_alloc);
+    defer vectors.release::<usize>(move visited);
+    if equals(laws, "") {
+        for index in 0..vectors.len::<ProofText>(&(*program).laws) {
+            const law = try proof_function_row(program, *vectors.get::<ProofText>(&(*program).laws, index));
+            var sliced = try vectors.heap::<usize>(heap, 0).map_err(proof_alloc);
+            defer vectors.release::<usize>(move sliced);
+            try proof_scan_node(heap, paths, program, law.requires, &mut visited, &mut sliced, details, diagnostics, 0);
+            try proof_scan_node(heap, paths, program, law.body, &mut visited, &mut sliced, details, diagnostics, 0);
+        }
+        return Result.Ok();
+    }
+    var specs = try vectors.heap::<resolver.LawSpec>(heap, 0).map_err(proof_alloc);
+    defer vectors.release::<resolver.LawSpec>(move specs);
+    var items = try vectors.heap::<resolver.LawParameter>(heap, 0).map_err(proof_alloc);
+    defer vectors.release::<resolver.LawParameter>(move items);
+    match resolver.read_law_manifest(laws, heap, &mut specs, &mut items) {
+        Result.Ok => {},
+        Result.Err(_) => return Result.Ok(),
+    }
+    var names = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move names);
+    var fn_names = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move fn_names);
+    for index in 0..vectors.len::<resolver.LawSpec>(&specs) {
+        const spec = *vectors.get::<resolver.LawSpec>(&specs, index);
+        strings.clear(&mut names);
+        strings.clear(&mut fn_names);
+        const origin = try law_string(proof_field(laws, spec.source), &mut names);
+        const fn_name = try law_string(proof_field(laws, spec.function), &mut fn_names);
+        const func = match law_declaration(program, origin, fn_name) {
+            Result.Ok(found) => found,
+            Result.Err(_) => continue,
+        };
+        if equals(func.kind, "c-import") {
+            const offset = proof_id(proof_col(proof_row(program, func.row), 3));
+            return proof_report_node_error(heap, paths, program, func.source, offset, ProofError.ForeignBoundaryUnsupported, details, diagnostics);
+        }
+        if equals(func.kind, "zeo") && !proof_contains_id(&visited, func.id) {
+            try proof_push::<usize>(&mut visited, func.id);
+            var sliced = try vectors.heap::<usize>(heap, 0).map_err(proof_alloc);
+            defer vectors.release::<usize>(move sliced);
+            try proof_scan_node(heap, paths, program, func.body, &mut visited, &mut sliced, details, diagnostics, 0);
+        }
+    }
+    return Result.Ok();
+}
+
+fn proof_scan_seq(
+    heap: &HeapAllocator,
+    paths: VerifyLocation,
+    program: &ProofProgram,
+    first_id: usize,
+    visited: &mut vectors.Vec<usize>,
+    sliced: &mut vectors.Vec<usize>,
+    details: &mut strings.StringBuilder,
+    diagnostics: &mut strings.StringBuilder,
+    depth: usize,
+) -> Result<void, ProofError> {
+    var cursor = first_id;
+    while cursor != PROOF_NONE {
+        try proof_scan_node(heap, paths, program, cursor, visited, sliced, details, diagnostics, depth);
+        cursor = try proof_next(program, cursor);
+    }
+    return Result.Ok();
+}
+
+fn proof_check_place_backing(
+    heap: &HeapAllocator,
+    paths: VerifyLocation,
+    program: &ProofProgram,
+    place_id: usize,
+    sliced: &vectors.Vec<usize>,
+    details: &mut strings.StringBuilder,
+    diagnostics: &mut strings.StringBuilder,
+) -> Result<void, ProofError> {
+    var cursor = place_id;
+    var steps: usize = 0;
+    while cursor != PROOF_NONE && steps < 64 {
+        steps += 1;
+        const place = try proof_node(program, cursor);
+        if equals(place.op, "local") {
+            if proof_contains_id(sliced, place.child(0)) {
+                return proof_report_node_error(heap, paths, program, place.source, place.start, ProofError.SliceBackingMutated, details, diagnostics);
+            }
+            return Result.Ok();
+        }
+        if equals(place.op, "index") || equals(place.op, "field") {
+            cursor = place.child(0);
+        } else {
+            return Result.Ok();
+        }
+    }
+    return Result.Ok();
+}
+
+fn proof_scan_node(
+    heap: &HeapAllocator,
+    paths: VerifyLocation,
+    program: &ProofProgram,
+    node_id: usize,
+    visited: &mut vectors.Vec<usize>,
+    sliced: &mut vectors.Vec<usize>,
+    details: &mut strings.StringBuilder,
+    diagnostics: &mut strings.StringBuilder,
+    depth: usize,
+) -> Result<void, ProofError> {
+    if node_id == PROOF_NONE || depth >= 512 {
+        return Result.Ok();
+    }
+    const next_depth = depth + 1;
+    const node = try proof_node(program, node_id);
+    const op = node.op;
+    if equals(op, "static") {
+        return proof_report_node_error(heap, paths, program, node.source, node.start, ProofError.StaticUnsupported, details, diagnostics);
+    }
+    if equals(op, "unsafe") {
+        return proof_report_node_error(heap, paths, program, node.source, node.start, ProofError.UnsafeUnsupported, details, diagnostics);
+    }
+    if equals(op, "reborrow") {
+        return proof_report_node_error(heap, paths, program, node.source, node.start, ProofError.BorrowNamedOwned, details, diagnostics);
+    }
+    if equals(op, "intrinsic") {
+        const name = node.arg(0);
+        if equals(name, "array-slice-mut") {
+            return proof_report_node_error(heap, paths, program, node.source, node.start, ProofError.SliceMutUnsupported, details, diagnostics);
+        }
+        if equals(name, "array-slice") {
+            const first_arg = node.child(1);
+            if first_arg == PROOF_NONE {
+                return proof_report_node_error(heap, paths, program, node.source, node.start, ProofError.SliceDirectBorrow, details, diagnostics);
+            }
+            const arg0 = try proof_node(program, first_arg);
+            if !equals(arg0.op, "borrow") {
+                return proof_report_node_error(heap, paths, program, node.source, node.start, ProofError.SliceDirectBorrow, details, diagnostics);
+            }
+            const inner_id = arg0.child(0);
+            if inner_id == PROOF_NONE {
+                return proof_report_node_error(heap, paths, program, node.source, node.start, ProofError.SliceDirectBorrow, details, diagnostics);
+            }
+            const inner = try proof_node(program, inner_id);
+            if !equals(inner.op, "local") {
+                return proof_report_node_error(heap, paths, program, node.source, node.start, ProofError.SliceDirectBorrow, details, diagnostics);
+            }
+            try proof_push::<usize>(sliced, inner.child(0));
+            return Result.Ok();
+        }
+        return proof_scan_seq(heap, paths, program, node.child(1), visited, sliced, details, diagnostics, next_depth);
+    }
+    if equals(op, "assign") || equals(op, "compound-assign") {
+        const compound = equals(op, "compound-assign");
+        const place_id = node.child(if compound { 1 } else { 0 });
+        const rhs_id = node.child(if compound { 2 } else { 1 });
+        try proof_check_place_backing(heap, paths, program, place_id, &*sliced, details, diagnostics);
+        try proof_scan_node(heap, paths, program, place_id, visited, sliced, details, diagnostics, next_depth);
+        return proof_scan_node(heap, paths, program, rhs_id, visited, sliced, details, diagnostics, next_depth);
+    }
+    if equals(op, "call") && equals(node.arg(1), "") {
+        try proof_scan_seq(heap, paths, program, node.child(2), visited, sliced, details, diagnostics, next_depth);
+        const callee_id = node.child(0);
+        match proof_function(program, callee_id) {
+            Result.Ok(callee) => {
+                if equals(callee.kind, "c-import") {
+                    return proof_report_node_error(heap, paths, program, node.source, node.start, ProofError.ForeignBoundaryUnsupported, details, diagnostics);
+                }
+                if equals(callee.kind, "zeo") && !proof_contains_id(&*visited, callee.id) {
+                    try proof_push::<usize>(visited, callee.id);
+                    var callee_sliced = try vectors.heap::<usize>(heap, 0).map_err(proof_alloc);
+                    defer vectors.release::<usize>(move callee_sliced);
+                    return proof_scan_node(heap, paths, program, callee.body, visited, &mut callee_sliced, details, diagnostics, next_depth);
+                }
+            },
+            Result.Err(_) => {},
+        }
+        return Result.Ok();
+    }
+    if equals(op, "block") || equals(op, "aggregate") || equals(op, "array") {
+        return proof_scan_seq(heap, paths, program, node.child(0), visited, sliced, details, diagnostics, next_depth);
+    }
+    if equals(op, "declare") || equals(op, "field-value") || equals(op, "variant") {
+        return proof_scan_node(heap, paths, program, node.child(1), visited, sliced, details, diagnostics, next_depth);
+    }
+    if equals(op, "variant-fields") {
+        return proof_scan_seq(heap, paths, program, node.child(1), visited, sliced, details, diagnostics, next_depth);
+    }
+    if equals(op, "return") || equals(op, "evaluate") || equals(op, "tail") || equals(op, "discard") ||
+        equals(op, "transfer") || equals(op, "dereference") || equals(op, "borrow") ||
+        equals(op, "borrow-temporary") || equals(op, "field") || equals(op, "repeat") {
+        return proof_scan_node(heap, paths, program, node.child(0), visited, sliced, details, diagnostics, next_depth);
+    }
+    if equals(op, "if") {
+        try proof_scan_node(heap, paths, program, node.child(0), visited, sliced, details, diagnostics, next_depth);
+        try proof_scan_node(heap, paths, program, node.child(1), visited, sliced, details, diagnostics, next_depth);
+        return proof_scan_node(heap, paths, program, node.child(2), visited, sliced, details, diagnostics, next_depth);
+    }
+    if equals(op, "match") {
+        try proof_scan_node(heap, paths, program, node.child(0), visited, sliced, details, diagnostics, next_depth);
+        return proof_scan_seq(heap, paths, program, node.child(1), visited, sliced, details, diagnostics, next_depth);
+    }
+    if equals(op, "arm") {
+        try proof_scan_node(heap, paths, program, node.child(3), visited, sliced, details, diagnostics, next_depth);
+        return proof_scan_node(heap, paths, program, node.child(4), visited, sliced, details, diagnostics, next_depth);
+    }
+    if equals(op, "while") || equals(op, "index") || equals(op, "slice-index") {
+        try proof_scan_node(heap, paths, program, node.child(0), visited, sliced, details, diagnostics, next_depth);
+        return proof_scan_node(heap, paths, program, node.child(1), visited, sliced, details, diagnostics, next_depth);
+    }
+    if equals(op, "for") {
+        try proof_scan_node(heap, paths, program, node.child(1), visited, sliced, details, diagnostics, next_depth);
+        try proof_scan_node(heap, paths, program, node.child(2), visited, sliced, details, diagnostics, next_depth);
+        return proof_scan_node(heap, paths, program, node.child(3), visited, sliced, details, diagnostics, next_depth);
+    }
+    if equals(op, "unary") {
+        return proof_scan_node(heap, paths, program, node.child(1), visited, sliced, details, diagnostics, next_depth);
+    }
+    if equals(op, "binary") {
+        try proof_scan_node(heap, paths, program, node.child(1), visited, sliced, details, diagnostics, next_depth);
+        return proof_scan_node(heap, paths, program, node.child(2), visited, sliced, details, diagnostics, next_depth);
+    }
+    return Result.Ok();
 }

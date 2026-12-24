@@ -108,9 +108,13 @@ fn generate_template(
         if is_directory(path) {
             return Result.Err(Error.BuildStep);
         }
-        const template = try template_lookup(&entries, &data, try string_value(at(outputs, assignment.value)), false);
+        const template_name = try string_value(at(outputs, assignment.value));
+        const template = try template_entry(&entries, &data, template_name, false);
         strings.clear(&mut generated);
-        try render_template(template, &entries, &data, 0, &mut budget, &mut generated);
+        var active = try vectors.heap::<TextId>(heap, 0).map_err(storage);
+        defer vectors.release::<TextId>(move active);
+        try append::<TextId>(&mut active, template.name);
+        try render_template(get(&data, template.value), &entries, &data, 0, &mut active, &mut budget, &mut generated);
         const module = try put(pool, name);
         const content = try put(pool, try strings.view(&generated).map_err(text_error));
         try append::<GeneratedModule>(&mut (*graph).generated, GeneratedModule { owner, module, content });
@@ -201,22 +205,22 @@ fn template_source_error(_: source.LoadError) -> Error {
     return Error.BuildStep;
 }
 
-fn template_lookup<'a>(entries: &vectors.Vec<TemplateEntry>, data: &'a TextPool, name: Text, environment: bool) -> Result<Text<'a>, Error> {
+fn template_entry(entries: &vectors.Vec<TemplateEntry>, data: &TextPool, name: Text, environment: bool) -> Result<TemplateEntry, Error> {
     for index in 0..vectors.len::<TemplateEntry>(entries) {
         const entry = *vectors.get::<TemplateEntry>(entries, index);
         if entry.environment == environment && same(get(data, entry.name), name) {
-            return Result.Ok(get(data, entry.value));
+            return Result.Ok(entry);
         }
     }
-    return Result.Err(Error.BuildStep);
+    return Result.Err(if environment { Error.BuildStepUntrackedEnv } else { Error.BuildStepUntrackedRead });
 }
 
 fn render_template(
     template: Text, entries: &vectors.Vec<TemplateEntry>, data: &TextPool,
-    depth: usize, budget: &mut TemplateBudget, output: &mut strings.StringBuilder,
+    depth: usize, active: &mut vectors.Vec<TextId>, budget: &mut TemplateBudget, output: &mut strings.StringBuilder,
 ) -> Result<void, Error> {
     if depth >= TEMPLATE_DEPTH {
-        return Result.Err(Error.BuildStep);
+        return Result.Err(Error.BuildStepIncludeCycle);
     }
     var cursor: usize = 0;
     while true {
@@ -243,10 +247,22 @@ fn render_template(
         const operation = fragment(head, 0, colon);
         const name = fragment(head, colon + 1, length(head) - colon - 1);
         if same(operation, "include") {
-            const value = try template_lookup(entries, data, name, false);
-            try render_template(value, entries, data, depth + 1, &mut *budget, &mut *output);
+            const entry = try template_entry(entries, data, name, false);
+            for i in 0..vectors.len::<TextId>(&*active) {
+                if same(get(data, *vectors.get::<TextId>(&*active, i)), name) {
+                    return Result.Err(Error.BuildStepIncludeCycle);
+                }
+            }
+            if depth + 1 >= TEMPLATE_DEPTH {
+                return Result.Err(Error.BuildStepIncludeCycle);
+            }
+            try append::<TextId>(&mut *active, entry.name);
+            const result = render_template(get(data, entry.value), entries, data, depth + 1, &mut *active, &mut *budget, &mut *output);
+            _ = vectors.pop::<TextId>(&mut *active);
+            try result;
         } else if same(operation, "env") {
-            try append_template(&mut *output, try template_lookup(entries, data, name, true));
+            const entry = try template_entry(entries, data, name, true);
+            try append_template(&mut *output, get(data, entry.value));
         } else {
             return Result.Err(Error.BuildStep);
         }

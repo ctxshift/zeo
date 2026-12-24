@@ -254,6 +254,8 @@ fn lower_function(
         arguments: (*state).lowering_arguments,
         result: returns,
         async_task_ty,
+        inline_fn: is_inline_function(prefix),
+        private_fn: is_private_function(prefix),
         parameters: sequence,
         body: lowered,
     };
@@ -296,7 +298,7 @@ fn lower_law(s: Text, tree: &parser.Tree, declaration: usize, requires: usize, e
     };
     const body = try lower_expression(s, tree, first_child(s, tree, ensures), cx, state);
     const function = CheckedFunction {
-        declaration, arguments: END, result: BOOL, async_task_ty: END, parameters, body: CheckedBody.Zeo(body),
+        declaration, arguments: END, result: BOOL, async_task_ty: END, inline_fn: false, private_fn: false, parameters, body: CheckedBody.Zeo(body),
     };
     return push::<Row>(&mut (*state).checked.functions, Row {
         kind: RowKind.Local, node: declaration, target: precondition, ty: BOOL,
@@ -313,8 +315,46 @@ fn plain_checked_function(prefix: Text) -> bool {
                 if same(text, "fn") {
                     return true;
                 }
-                if !same(text, "pub") && !same(text, "private") && !same(text, "async") && !same(text, "portable") && !same(text, "comptime") {
+                if !same(text, "pub") && !same(text, "private") && !same(text, "async") && !same(text, "portable") && !same(text, "comptime") && !same(text, "inline") {
                     return false;
+                }
+            },
+            lexer.Item.Error(_) => return false,
+        }
+    }
+    return false;
+}
+
+fn is_inline_function(prefix: Text) -> bool {
+    var scanner = lexer.Scanner.new(prefix);
+    while true {
+        match scanner.next() {
+            lexer.Item.Token(token) => {
+                const text = fragment(prefix, token.span.start, token.span.end);
+                if token.kind == lexer.Kind.Eof || same(text, "fn") {
+                    return false;
+                }
+                if same(text, "inline") {
+                    return true;
+                }
+            },
+            lexer.Item.Error(_) => return false,
+        }
+    }
+    return false;
+}
+
+fn is_private_function(prefix: Text) -> bool {
+    var scanner = lexer.Scanner.new(prefix);
+    while true {
+        match scanner.next() {
+            lexer.Item.Token(token) => {
+                const text = fragment(prefix, token.span.start, token.span.end);
+                if token.kind == lexer.Kind.Eof || same(text, "fn") {
+                    return false;
+                }
+                if same(text, "private") {
+                    return true;
                 }
             },
             lexer.Item.Error(_) => return false,

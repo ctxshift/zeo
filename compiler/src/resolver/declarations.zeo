@@ -57,6 +57,7 @@ derive(Eq) enum ReferenceKind {
     Value,
     Schema,
     LayoutArg,
+    ArrayLength,
 }
 
 struct Reference {
@@ -904,6 +905,8 @@ fn reference_head(input: Text, tree: &parser.Tree, index: usize, parent: usize, 
             } else {
                 ReferenceKind.Value
             }
+        } else if (owner.kind == parser.Kind.TypeArray || owner.kind == parser.Kind.Repeat) && !first {
+            ReferenceKind.ArrayLength
         } else {
             ReferenceKind.Value
         };

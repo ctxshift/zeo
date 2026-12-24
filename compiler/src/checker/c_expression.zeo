@@ -924,7 +924,7 @@ fn c_call(
         try w.put(" = ");
         CExpression.Value(result)
     };
-    try c_symbol(w, input, tree, state, callee);
+    try c_call_symbol(w, input, tree, state, callee);
     try w.put("(");
     for i in 0..count.0 {
         if i != 0 {
