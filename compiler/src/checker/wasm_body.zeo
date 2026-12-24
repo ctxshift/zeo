@@ -6,19 +6,30 @@ use core.vector as vectors;
 struct WasmLocal {
     binding: Option<usize>,
     value: u8,
+    address: Option<WasmPlace>,
 }
 
 resource struct WasmBody {
     code: binary.ByteBuffer,
     locals: vectors.Vec<WasmLocal>,
+    loops: vectors.Vec<WasmLoop>,
     parameters: usize,
+    depth: usize,
+    frame: Option<usize>,
+    frame_size: usize,
+    result_ty: usize,
 }
 
 fn wasm_new_body(heap: &HeapAllocator) -> Result<WasmBody, Problem> {
     const code = try binary.heap(heap, 0).map_err(storage);
     errdefer binary.release(move code);
     const locals = try vectors.heap::<WasmLocal>(heap, 0).map_err(storage);
-    return Result.Ok(WasmBody { code: move code, locals: move locals, parameters: 0 });
+    errdefer vectors.release::<WasmLocal>(move locals);
+    const loops = try vectors.heap::<WasmLoop>(heap, 0).map_err(storage);
+    return Result.Ok(WasmBody {
+        code: move code, locals: move locals, loops: move loops, parameters: 0, depth: 0,
+        frame: Option.None(), frame_size: 0, result_ty: VOID,
+    });
 }
 
 fn wasm_body(
@@ -30,10 +41,17 @@ fn wasm_body(
     root: usize,
     section: &mut binary.ByteBuffer,
     relocations: &mut vectors.Vec<WasmRelocation>,
-) -> Result<void, Problem> {
+) -> Result<bool, Problem> {
     var body = try wasm_new_body(heap);
     defer binary.release(move body.code);
     defer vectors.release::<WasmLocal>(move body.locals);
+    defer vectors.release::<WasmLoop>(move body.loops);
+    body.result_ty = item.result;
+    const by_address = wasm_aggregate_type(state, item.result);
+    if by_address {
+        _ = try wasm_declare(&mut body, Option.None(), wasm_pointer_type(cx));
+        body.parameters += 1;
+    }
     var param = c_optional(item.parameters.first);
     while param != NO_NODE {
         const node = try wasm_node(tree, state, cx, param);
@@ -50,13 +68,35 @@ fn wasm_body(
         body.parameters += 1;
         param = c_next(cx.input, tree, state, param);
     }
-    const first_relocation = vectors.len::<WasmRelocation>(&*relocations);
-    try wasm_statement(tree, state, cx, &mut body, &mut *relocations, root);
-    if item.result != VOID {
-        // Checked Zeo permits reaching this point only through a return.
+    param = c_optional(item.parameters.first);
+    var argument_slot: usize = if by_address { 1 } else { 0 };
+    while param != NO_NODE {
+        const node = try wasm_node(tree, state, cx, param);
+        const binding = match node.operation {
+            CheckedOperation.Parameter(id) => id,
+            _ => return Result.Err(checked_invariant()),
+        };
+        try wasm_spill_parameter(tree, state, cx, &mut body, node, argument_slot, binding);
+        argument_slot += 1;
+        param = c_next(cx.input, tree, state, param);
+    }
+    var body_relocations = try vectors.heap::<WasmRelocation>(heap, 0).map_err(storage);
+    defer vectors.release::<WasmRelocation>(move body_relocations);
+    const falls_through = try wasm_statement(tree, state, cx, &mut body, &mut body_relocations, root, Option.None());
+    if item.result != VOID && falls_through {
         try wasm_byte(&mut body.code, WASM_UNREACHABLE);
     }
     try wasm_byte(&mut body.code, WASM_END);
+    try wasm_frame_close(&mut body, cx, &mut body_relocations);
+    try wasm_byte(&mut body.code, WASM_END);
+    var prologue = try binary.heap(heap, 0).map_err(storage);
+    defer binary.release(move prologue);
+    var header_relocations = try vectors.heap::<WasmRelocation>(heap, 0).map_err(storage);
+    defer vectors.release::<WasmRelocation>(move header_relocations);
+    try wasm_frame_open(&body, cx, &mut prologue, &mut header_relocations);
+    const result_type = if item.result == VOID || by_address { WASM_EMPTY_BLOCK } else { try wasm_type(state, cx, item.result, tree.node(item.declaration).span) };
+    try wasm_byte(&mut prologue, WASM_BLOCK);
+    try wasm_byte(&mut prologue, result_type);
     var declarations = try binary.heap(heap, 0).map_err(storage);
     defer binary.release(move declarations);
     const local_count = vectors.len::<WasmLocal>(&body.locals);
@@ -65,14 +105,22 @@ fn wasm_body(
         try wasm_uleb(&mut declarations, 1);
         try wasm_byte(&mut declarations, (*vectors.get::<WasmLocal>(&body.locals, i)).value);
     }
-    try wasm_uleb(&mut *section, binary.len(&declarations) + binary.len(&body.code));
+    try wasm_uleb(&mut *section, binary.len(&declarations) + binary.len(&prologue) + binary.len(&body.code));
     try wasm_bytes(&mut *section, binary.view(&declarations));
     const position = binary.len(&*section);
-    for i in first_relocation..vectors.len::<WasmRelocation>(&*relocations) {
-        const slot = vectors.get_mut::<WasmRelocation>(&mut *relocations, i);
-        (*slot).offset += position;
+    for i in 0..vectors.len::<WasmRelocation>(&header_relocations) {
+        var relocation = *vectors.get::<WasmRelocation>(&header_relocations, i);
+        relocation.offset += position;
+        try vectors.push::<WasmRelocation>(&mut *relocations, relocation).map_err(wasm_relocation_storage);
     }
-    return wasm_bytes(section, binary.view(&body.code));
+    for i in 0..vectors.len::<WasmRelocation>(&body_relocations) {
+        var relocation = *vectors.get::<WasmRelocation>(&body_relocations, i);
+        relocation.offset += position + binary.len(&prologue);
+        try vectors.push::<WasmRelocation>(&mut *relocations, relocation).map_err(wasm_relocation_storage);
+    }
+    try wasm_bytes(&mut *section, binary.view(&prologue));
+    try wasm_bytes(section, binary.view(&body.code));
+    return Result.Ok(body.frame_size != 0);
 }
 
 fn wasm_node(
@@ -86,7 +134,7 @@ fn wasm_node(
 
 fn wasm_declare(body: &mut WasmBody, binding: Option<usize>, value: u8) -> Result<usize, Problem> {
     const slot = vectors.len::<WasmLocal>(&(*body).locals);
-    try vectors.push::<WasmLocal>(&mut (*body).locals, WasmLocal { binding, value }).map_err(wasm_local_storage);
+    try vectors.push::<WasmLocal>(&mut (*body).locals, WasmLocal { binding, value, address: Option.None() }).map_err(wasm_local_storage);
     return Result.Ok(slot);
 }
 
@@ -99,7 +147,9 @@ fn wasm_relocation_storage(_: WasmRelocation) -> Problem {
 }
 
 fn wasm_binding(body: &WasmBody, id: usize) -> Result<usize, Problem> {
-    for i in 0..vectors.len::<WasmLocal>(&(*body).locals) {
+    var i = vectors.len::<WasmLocal>(&(*body).locals);
+    while i != 0 {
+        i -= 1;
         match (*vectors.get::<WasmLocal>(&(*body).locals, i)).binding {
             Option.Some(binding) if binding == id => return Result.Ok(i),
             _ => {
@@ -116,59 +166,77 @@ fn wasm_statement(
     body: &mut WasmBody,
     relocations: &mut vectors.Vec<WasmRelocation>,
     index: usize,
-) -> Result<void, Problem> {
+    result: Option<usize>,
+) -> Result<bool, Problem> {
     const node = try wasm_node(tree, state, cx, index);
     match node.operation {
-        CheckedOperation.Block(items, _) => {
+        CheckedOperation.Block(items, cleanup) => {
             var item = c_optional(items.first);
             while item != NO_NODE {
-                try wasm_statement(tree, state, cx, &mut *body, &mut *relocations, item);
+                if !try wasm_statement(tree, state, cx, &mut *body, &mut *relocations, item, result) {
+                    return Result.Ok(false);
+                }
                 item = c_next(cx.input, tree, state, item);
             }
+            try wasm_cleanups(tree, state, cx, &mut *body, &mut *relocations, cleanup, FlowOutcome.Normal);
         },
         CheckedOperation.Declare(id, value) => {
             const slot = try wasm_declare(&mut *body, Option.Some(id), try wasm_type(state, cx, node.ty, node.span));
-            match value {
-                Option.Some(initializer) => {
-                    try wasm_expression(tree, state, cx, &mut *body, &mut *relocations, initializer);
-                    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, slot);
-                },
-                Option.None => {
-                },
-            }
+            try wasm_initialize_local(tree, state, cx, &mut *body, &mut *relocations, node, slot, id, value);
         },
-        CheckedOperation.Return(value, _, _, mode) => {
+        CheckedOperation.Return(value, cleanup, outcome, mode) => {
             if mode != ReturnMode.Ordinary {
-                return Result.Err(direct_unsupported(node.span));
+                var issue = direct_unsupported(node.span);
+                issue.kind = ProblemKind.DirectWasmStatement;
+                return Result.Err(issue);
             } else {}
             match value {
-                Option.Some(expression) => try wasm_expression(tree, state, cx, &mut *body, &mut *relocations, expression),
+                Option.Some(expression) => try wasm_return_value(tree, state, cx, &mut *body, &mut *relocations, expression),
                 Option.None => {
                 },
             }
-            try wasm_byte(&mut (*body).code, WASM_RETURN);
+            try wasm_cleanups(tree, state, cx, &mut *body, &mut *relocations, cleanup, outcome);
+            try wasm_local(&mut (*body).code, WASM_BRANCH, (*body).depth);
+            return Result.Ok(false);
         },
-        CheckedOperation.Unsafe(item) => try wasm_statement(tree, state, cx, &mut *body, &mut *relocations, item),
+        CheckedOperation.Unsafe(item) => return wasm_statement(tree, state, cx, body, relocations, item, result),
         CheckedOperation.If(condition, yes, no) => {
             try wasm_expression(tree, state, cx, &mut *body, &mut *relocations, condition);
-            try wasm_byte(&mut (*body).code, WASM_IF);
-            try wasm_byte(&mut (*body).code, WASM_EMPTY_BLOCK);
-            try wasm_statement(tree, state, cx, &mut *body, &mut *relocations, yes);
-            match no {
+            try wasm_open(&mut *body, WASM_IF);
+            const yes_continues = try wasm_statement(tree, state, cx, &mut *body, &mut *relocations, yes, result);
+            const no_continues = match no {
                 Option.Some(other) => {
                     try wasm_byte(&mut (*body).code, WASM_ELSE);
-                    try wasm_statement(tree, state, cx, &mut *body, &mut *relocations, other);
+                    try wasm_statement(tree, state, cx, &mut *body, &mut *relocations, other, result)
                 },
-                Option.None => {
-                },
-            }
-            try wasm_byte(&mut (*body).code, WASM_END);
+                Option.None => true,
+            };
+            try wasm_close(&mut *body);
+            // An empty-result Wasm `if` doesn't propagate unreachable to its parent.
+            if !yes_continues && !no_continues {
+                try wasm_byte(&mut (*body).code, WASM_UNREACHABLE);
+            } else {}
+            return Result.Ok(yes_continues || no_continues);
         },
-        CheckedOperation.Evaluate(value) => try wasm_discard(tree, state, cx, &mut *body, &mut *relocations, value),
-        CheckedOperation.Tail(value) => try wasm_discard(tree, state, cx, &mut *body, &mut *relocations, value),
-        _ => return Result.Err(direct_unsupported(node.span)),
+        CheckedOperation.While(condition, loop_body) => try wasm_while(tree, state, cx, &mut *body, &mut *relocations, node.span.start, condition, loop_body),
+        CheckedOperation.ForRange(binding, lower, upper, loop_body, end) => try wasm_range(tree, state, cx, &mut *body, &mut *relocations, node, binding, lower, upper, loop_body, end),
+        CheckedOperation.Match(subject, arms, _) => return wasm_match(tree, state, cx, body, relocations, subject, arms, result),
+        CheckedOperation.Break(label, cleanup) => {
+            try wasm_cleanups(tree, state, cx, &mut *body, &mut *relocations, cleanup, FlowOutcome.Normal);
+            try wasm_jump(&mut *body, label, false);
+            return Result.Ok(false);
+        },
+        CheckedOperation.Continue(label, cleanup) => {
+            try wasm_cleanups(tree, state, cx, &mut *body, &mut *relocations, cleanup, FlowOutcome.Normal);
+            try wasm_jump(&mut *body, label, true);
+            return Result.Ok(false);
+        },
+        CheckedOperation.Defer(_) => {},
+        CheckedOperation.Evaluate(value) => return wasm_evaluate_statement(tree, state, cx, body, relocations, value),
+        CheckedOperation.Tail(value) => try wasm_tail(tree, state, cx, &mut *body, &mut *relocations, value, result),
+        _ => try wasm_tail(tree, state, cx, &mut *body, &mut *relocations, index, result),
     }
-    return Result.Ok();
+    return Result.Ok(true);
 }
 
 fn wasm_discard(
@@ -180,7 +248,8 @@ fn wasm_discard(
     index: usize,
 ) -> Result<void, Problem> {
     try wasm_expression(tree, state, cx, &mut *body, relocations, index);
-    if (try wasm_node(tree, state, cx, index)).ty != VOID {
+    const ty = (try wasm_node(tree, state, cx, index)).ty;
+    if ty != VOID && ty != NEVER {
         try wasm_byte(&mut (*body).code, WASM_DROP);
     }
     return Result.Ok();
@@ -211,9 +280,33 @@ fn wasm_expression(
         } else {
             0
         }),
+        CheckedOperation.Float(value) => return wasm_float_literal(state, cx, &mut (*body).code, node, value),
+        CheckedOperation.FloatBits(bits) => return wasm_float_bits(&mut (*body).code, try wasm_type(state, cx, node.ty, node.span), bits),
         CheckedOperation.Void => return Result.Ok(),
+        CheckedOperation.Aggregate(_) => return wasm_aggregate_value(tree, state, cx, body, relocations, node),
+        CheckedOperation.Array(_, _) => return wasm_aggregate_value(tree, state, cx, body, relocations, node),
+        CheckedOperation.Repeat(_, _, _) => return wasm_aggregate_value(tree, state, cx, body, relocations, node),
+        CheckedOperation.Bytes(items) => return wasm_bytes_value(tree, state, cx, body, items),
+        CheckedOperation.Variant(tag, _) => {
+            if (*state).shape(node.ty) == Shape.Ordering {
+                return wasm_integer(&mut (*body).code, WASM_I32, core.num.assert_exact(u64, tag));
+            } else {}
+            return wasm_aggregate_value(tree, state, cx, body, relocations, node);
+        },
+        CheckedOperation.VariantFields(_, _) => return wasm_aggregate_value(tree, state, cx, body, relocations, node),
+        CheckedOperation.Block(_, _) => return wasm_value_block(tree, state, cx, body, relocations, index, node),
+        CheckedOperation.If(_, _, _) => return wasm_value_block(tree, state, cx, body, relocations, index, node),
+        CheckedOperation.Match(_, _, _) => return wasm_value_block(tree, state, cx, body, relocations, index, node),
+        CheckedOperation.Unsafe(_) => return wasm_value_block(tree, state, cx, body, relocations, index, node),
         CheckedOperation.Local(id) => {
             const slot = try wasm_binding(&*body, id);
+            match (*vectors.get::<WasmLocal>(&(*body).locals, slot)).address {
+                Option.Some(place) => {
+                    try wasm_frame_address(&mut *body);
+                    return wasm_load_at(tree, state, cx, &mut (*body).code, node.ty, node.span, place);
+                },
+                Option.None => {},
+            }
             try wasm_local(&mut (*body).code, WASM_GET_LOCAL, slot);
             if node.ty == BOOL {
                 // An exported C bool slot can be supplied by untyped Wasm callers.
@@ -223,40 +316,104 @@ fn wasm_expression(
         },
         CheckedOperation.Transfer(value) => return wasm_expression(tree, state, cx, body, relocations, value),
         CheckedOperation.Discard(value) => return wasm_discard(tree, state, cx, body, relocations, value),
-        CheckedOperation.Assign(place, value) => {
-            const target = try wasm_node(tree, state, cx, place);
-            const slot = match target.operation {
-                CheckedOperation.Local(id) => try wasm_binding(&*body, id),
-                _ => return Result.Err(direct_unsupported(target.span)),
-            };
-            try wasm_expression(tree, state, cx, &mut *body, relocations, value);
-            return wasm_local(&mut (*body).code, WASM_SET_LOCAL, slot);
+        CheckedOperation.Assign(place, value) => return wasm_assign(tree, state, cx, body, relocations, place, value),
+        CheckedOperation.Static(_) => return wasm_load(tree, state, cx, body, relocations, index, node),
+        CheckedOperation.Dereference(_) => return wasm_load(tree, state, cx, body, relocations, index, node),
+        CheckedOperation.Field(_, _) => return wasm_load(tree, state, cx, body, relocations, index, node),
+        CheckedOperation.Index(_, _, _) => return wasm_load(tree, state, cx, body, relocations, index, node),
+        CheckedOperation.SliceIndex(_, _) => return wasm_load(tree, state, cx, body, relocations, index, node),
+        CheckedOperation.RawPtrIndex(_, _) => return wasm_load(tree, state, cx, body, relocations, index, node),
+        CheckedOperation.Borrow(value) => {
+            const place = try wasm_place(tree, state, cx, &mut *body, relocations, value);
+            return wasm_address_offset(&mut (*body).code, cx, place.offset);
         },
+        CheckedOperation.BorrowTemporary(value) => {
+            const source = try wasm_node(tree, state, cx, value);
+            const layout = try wasm_storage_layout(cx.input, tree, state, source.ty, source.span);
+            const result = try wasm_temporary_address(&mut *body, cx, layout);
+            try wasm_store_element(tree, state, cx, &mut *body, relocations, result, WasmPlace { offset: 0, align: layout.align }, value);
+            return wasm_local(&mut (*body).code, WASM_GET_LOCAL, result);
+        },
+        CheckedOperation.Reborrow(value) => return wasm_expression(tree, state, cx, body, relocations, value),
+        CheckedOperation.SizeOf(ty) => {
+            const layout = try wasm_storage_layout(cx.input, tree, state, ty, node.span);
+            return wasm_integer(&mut (*body).code, wasm_pointer_type(cx), core.num.assert_exact(u64, layout.size));
+        },
+        CheckedOperation.AlignOf(ty) => {
+            const layout = try wasm_storage_layout(cx.input, tree, state, ty, node.span);
+            return wasm_integer(&mut (*body).code, wasm_pointer_type(cx), core.num.assert_exact(u64, layout.align));
+        },
+        CheckedOperation.Raw(operation, operands) => return wasm_raw(tree, state, cx, body, relocations, node, operation, operands),
+        CheckedOperation.Intrinsic(operation, operands) => return wasm_intrinsic(tree, state, cx, body, relocations, node, operation, operands),
+        CheckedOperation.Try(value, returns, cleanup) => return wasm_try_value(tree, state, cx, body, relocations, node, value, returns, cleanup),
+        CheckedOperation.MapError(value, mapper) => return wasm_map_error(tree, state, cx, body, relocations, node, value, mapper),
         CheckedOperation.Unary(operator, value) => return wasm_unary(tree, state, cx, body, relocations, node, operator, value),
         CheckedOperation.Binary(operator, left, right) => return wasm_binary(tree, state, cx, body, relocations, node, operator, left, right),
+        CheckedOperation.CompoundAssign(operator, place, value) => return wasm_compound_assign(tree, state, cx, body, relocations, operator, place, value),
+        CheckedOperation.Numeric(operation, operands) => return wasm_numeric(tree, state, cx, body, relocations, node, operation, operands),
+        CheckedOperation.Convert(mode, ty, value) => return wasm_convert(tree, state, cx, body, relocations, node, mode, ty, value),
+        CheckedOperation.ConvertedInteger(mode, ty, converted) => {
+            return wasm_folded_conversion(tree, state, cx, body, node, mode, ty, core.num.truncate(u64, integer_bits(converted.value)), converted.failed);
+        },
+        CheckedOperation.ConvertedFloat(mode, ty, converted) => {
+            return wasm_folded_conversion(tree, state, cx, body, node, mode, ty, converted.bits, converted.failed);
+        },
         CheckedOperation.Call(declaration, arguments, operands) => {
+            const callee = try c_find_function(cx.input, tree, state, declaration, arguments);
+            const result_address = if wasm_aggregate_type(state, callee.result) {
+                const layout = try wasm_storage_layout(cx.input, tree, state, callee.result, node.span);
+                const destination = try wasm_temporary_address(&mut *body, cx, layout);
+                try wasm_local(&mut (*body).code, WASM_GET_LOCAL, destination);
+                destination
+            } else {
+                NO_NODE
+            };
             var operand = c_optional(operands.first);
             while operand != NO_NODE {
                 try wasm_expression(tree, state, cx, &mut *body, &mut *relocations, operand);
                 operand = c_next(cx.input, tree, state, operand);
             }
-            const function = try wasm_function_index(tree, state, cx, declaration, arguments);
-            const callee = try c_find_function(cx.input, tree, state, declaration, arguments);
-            try wasm_byte(&mut (*body).code, WASM_CALL);
-            if cx.object {
-                const offset = binary.len(&(*body).code);
-                try vectors.push::<WasmRelocation>(relocations, WasmRelocation { offset, symbol: function }).map_err(wasm_relocation_storage);
-                try wasm_padded_index(&mut (*body).code, function);
-            } else {
-                try wasm_uleb(&mut (*body).code, function);
-            }
-            if wasm_import(callee) && callee.result != VOID {
-                try wasm_normalize_abi(state, &mut (*body).code, callee.result);
-            }
+            try wasm_call(tree, state, cx, &mut *body, relocations, callee);
+            if result_address != NO_NODE {
+                try wasm_local(&mut (*body).code, WASM_GET_LOCAL, result_address);
+            } else {}
             return Result.Ok();
         },
         _ => return Result.Err(direct_unsupported(node.span)),
     }
+}
+
+fn wasm_call(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, callee: CheckedFunction,
+) -> Result<void, Problem> {
+    const function = try wasm_function_index(tree, state, cx, callee.declaration, callee.arguments);
+    try wasm_byte(&mut (*body).code, WASM_CALL);
+    if cx.object {
+        const offset = binary.len(&(*body).code);
+        try vectors.push::<WasmRelocation>(relocations, WasmRelocation { offset, symbol: function, kind: 0, addend: Option.None() }).map_err(wasm_relocation_storage);
+        try wasm_padded_index(&mut (*body).code, function);
+    } else {
+        try wasm_uleb(&mut (*body).code, function);
+    }
+    if wasm_import(callee) && callee.result != VOID {
+        try wasm_normalize_abi(state, &mut (*body).code, callee.result);
+    }
+    return Result.Ok();
+}
+
+fn wasm_return_value(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, expression: usize,
+) -> Result<void, Problem> {
+    if !wasm_aggregate_type(state, (*body).result_ty) {
+        return wasm_expression(tree, state, cx, body, relocations, expression);
+    }
+    const item = try wasm_node(tree, state, cx, expression);
+    const layout = try wasm_storage_layout(cx.input, tree, state, (*body).result_ty, item.span);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, 0); // Hidden return destination.
+    try wasm_expression(tree, state, cx, &mut *body, relocations, expression);
+    return wasm_copy_bytes(&mut (*body).code, cx, layout.size);
 }
 
 fn wasm_integer(output: &mut binary.ByteBuffer, width: u8, bits: u64) -> Result<void, Problem> {

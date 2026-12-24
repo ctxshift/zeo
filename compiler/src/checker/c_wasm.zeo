@@ -40,7 +40,7 @@ fn c_wasm_entry(
 
 fn emission_wasm_library(input: CheckInput) -> bool {
     return match input.output {
-        Option.Some(output) => output.wasm == WasmOutput.Library || output.wasm == WasmOutput.DirectModule || output.wasm == WasmOutput.DirectObject,
+        Option.Some(output) => output.wasm == WasmOutput.Library || output.wasm == WasmOutput.DirectModule || output.wasm == WasmOutput.DirectObject || output.wasm == WasmOutput.NativeImports,
         Option.None => false,
     };
 }
@@ -107,6 +107,7 @@ fn direct_wasm_lowering_problem(input: CheckInput, issue: Problem) -> Problem {
 fn wasm_problem_with_span(problem: Problem) -> bool {
     return match problem.kind {
         ProblemKind.DirectWasmUnsupported => true,
+        ProblemKind.DirectWasmLayout => true,
         ProblemKind.WasmMemoryExport => true,
         ProblemKind.WasmLibraryExports => true,
         _ => false,
@@ -121,6 +122,9 @@ fn emit_build_output(
     output: COutput,
 ) -> Result<void, Problem> {
     try validate_library_exports(input, tree, state, output.wasm);
+    if output.wasm == WasmOutput.NativeImports {
+        return wasm_output_native_imports(input, tree, state, heap, output.directory);
+    }
     if output.wasm == WasmOutput.DirectModule || output.wasm == WasmOutput.DirectObject {
         return emit_checked_wasm(input, tree, state, heap, output);
     }

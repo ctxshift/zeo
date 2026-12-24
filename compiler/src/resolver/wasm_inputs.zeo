@@ -189,3 +189,194 @@ fn wasm_add_package(packages: &mut vectors.Vec<usize>, owner: usize) -> Result<v
     }
     return append::<usize>(packages, owner);
 }
+
+pub fn freestanding_native_inputs<'a>(program: &Program, heap: &'a HeapAllocator, imports: Slice) -> Result<NativeInputs<'a>, Error> {
+    var selected = try vectors.heap::<usize>(heap, 0).map_err(storage);
+    defer vectors.release::<usize>(move selected);
+    try freestanding_native_packages(program, heap, imports, &mut selected);
+    var result = try empty_native_inputs(heap);
+    errdefer release_native_inputs(move result);
+    const target = *vectors.get::<Target>(&(*program).selected, 0);
+    const platform = get(&(*program).pool, target.platform);
+    for index in 0..program.package_count() {
+        if wasm_has_package(&selected, index) {
+            const package = *vectors.get::<Package>(&(*program).graph.entries, index);
+            match wasm_native_manifest(heap, get(&(*program).pool, package.directory), index, &mut result) {
+                Result.Ok => {},
+                Result.Err(problem) if problem == Error.NativeWasmSources && same(platform, "wasm64-freestanding") => return Result.Err(Error.NativeMemory64Backend),
+                Result.Err(problem) => return Result.Err(problem),
+            }
+        }
+    }
+    return Result.Ok(move result);
+}
+
+fn freestanding_native_packages(program: &Program, heap: &HeapAllocator, imports: Slice, selected: &mut vectors.Vec<usize>) -> Result<void, Error> {
+    if program.target_count() != 1 || core.mem.len(imports) != program.package_count() {
+        return Result.Err(Error.Manifest);
+    }
+    const target = *vectors.get::<Target>(&(*program).selected, 0);
+    try append::<usize>(&mut *selected, target.owner);
+    var pending = try vectors.heap::<usize>(heap, 0).map_err(storage);
+    defer vectors.release::<usize>(move pending);
+    for owner in 0..program.package_count() {
+        if owner != target.owner && imports[owner] != 0 {
+            try append::<usize>(&mut pending, owner);
+        }
+    }
+    const package = *vectors.get::<Package>(&(*program).graph.entries, target.owner);
+    var path = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move path);
+    const manifest = try wasm_manifest_path(&mut path, get(&(*program).pool, package.directory));
+    const contents = try source.load(manifest, heap).map_err(native_source_error);
+    defer source.release(move contents);
+    const input = (try source.view(&contents, source.SourceId.new(manifest)).map_err(native_source_error)).text();
+    var fields = try vectors.heap::<Field>(heap, 0).map_err(storage);
+    defer vectors.release::<Field>(move fields);
+    try parse_toml(input, &mut fields);
+    var section = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move section);
+    try strings.append(&mut section, "targets.").map_err(storage);
+    try strings.append(&mut section, get(&(*program).pool, target.name)).map_err(storage);
+    const name = try strings.view(&section).map_err(text_error);
+    const aliases = field_value(input, &fields, name, 0, "native-dependencies");
+    if length(aliases) != 0 {
+        try wasm_named_dependencies(program, target.owner, aliases, &mut pending);
+    } else if imports[target.owner] != 0 || try wasm_manifest_has_sources(input, &fields) {
+        for owner in 0..program.package_count() {
+            try wasm_add_package(&mut *selected, owner);
+        }
+        return Result.Ok();
+    } else {
+        try wasm_ordinary_dependencies(program, heap, target.owner, &mut *selected, &mut pending);
+    }
+    var cursor: usize = 0;
+    while cursor < vectors.len::<usize>(&pending) {
+        const owner = *vectors.get::<usize>(&pending, cursor);
+        try wasm_add_package(&mut *selected, owner);
+        try wasm_append_dependencies(program, owner, &mut pending);
+        cursor += 1;
+    }
+    return Result.Ok();
+}
+
+fn wasm_manifest_path<'a>(path: &'a mut strings.StringBuilder, directory: Text) -> Result<Text<'a>, Error> {
+    strings.clear(&mut *path);
+    try strings.append(&mut *path, directory).map_err(storage);
+    try strings.append(&mut *path, "/package.toml").map_err(storage);
+    return strings.view(&*path).map_err(text_error);
+}
+
+fn wasm_manifest_has_sources(input: Text, fields: &vectors.Vec<Field>) -> Result<bool, Error> {
+    const guest = field_value(input, fields, "", 0, "wasi-sources");
+    const common = field_value(input, fields, "", 0, "common-sources");
+    return Result.Ok((length(guest) != 0 && try has_native_source_entries(guest)) ||
+        (length(common) != 0 && try has_native_source_entries(common)));
+}
+
+fn wasm_ordinary_dependencies(
+    program: &Program, heap: &HeapAllocator, root: usize, selected: &mut vectors.Vec<usize>, pending: &mut vectors.Vec<usize>,
+) -> Result<void, Error> {
+    var ordinary = try vectors.heap::<usize>(heap, 0).map_err(storage);
+    defer vectors.release::<usize>(move ordinary);
+    try wasm_append_dependencies(program, root, &mut ordinary);
+    var path = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move path);
+    var fields = try vectors.heap::<Field>(heap, 0).map_err(storage);
+    defer vectors.release::<Field>(move fields);
+    var cursor: usize = 0;
+    while cursor < vectors.len::<usize>(&ordinary) {
+        const owner = *vectors.get::<usize>(&ordinary, cursor);
+        const package = *vectors.get::<Package>(&(*program).graph.entries, owner);
+        const name = get(&(*program).pool, package.name);
+        if !same(name, "zeo-core") && !same(name, "zeo-std") && !wasm_has_package(&*selected, owner) {
+            try wasm_add_package(&mut *selected, owner);
+            const manifest = try wasm_manifest_path(&mut path, get(&(*program).pool, package.directory));
+            const contents = try source.load(manifest, heap).map_err(native_source_error);
+            defer source.release(move contents);
+            const input = (try source.view(&contents, source.SourceId.new(manifest)).map_err(native_source_error)).text();
+            vectors.clear::<Field>(&mut fields);
+            try parse_toml(input, &mut fields);
+            if try wasm_manifest_has_sources(input, &fields) {
+                try wasm_append_dependencies(program, owner, &mut *pending);
+            } else {
+                try wasm_append_dependencies(program, owner, &mut ordinary);
+            }
+        }
+        cursor += 1;
+    }
+    return Result.Ok();
+}
+
+fn wasm_has_package(packages: &vectors.Vec<usize>, owner: usize) -> bool {
+    for index in 0..vectors.len::<usize>(packages) {
+        if *vectors.get::<usize>(packages, index) == owner {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn wasm_append_dependencies(program: &Program, owner: usize, packages: &mut vectors.Vec<usize>) -> Result<void, Error> {
+    for i in 0..vectors.len::<Edge>(&(*program).graph.edges) {
+        const edge = *vectors.get::<Edge>(&(*program).graph.edges, i);
+        if edge.owner == owner {
+            try wasm_add_package(&mut *packages, edge.child);
+        }
+    }
+    return Result.Ok();
+}
+
+pub fn is_wasm_native_input(program: &Program, heap: &HeapAllocator, identity: FileIdentity) -> Result<bool, Error> {
+    for owner in 0..program.package_count() {
+        const package = *vectors.get::<Package>(&(*program).graph.entries, owner);
+        if try wasm_manifest_contains_source(heap, get(&(*program).pool, package.directory), identity) {
+            return Result.Ok(true);
+        }
+    }
+    return Result.Ok(false);
+}
+
+fn wasm_manifest_contains_source(heap: &HeapAllocator, directory: Text, identity: FileIdentity) -> Result<bool, Error> {
+    var path = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move path);
+    const manifest = try wasm_manifest_path(&mut path, directory);
+    const contents = try source.load(manifest, heap).map_err(native_source_error);
+    defer source.release(move contents);
+    const input = (try source.view(&contents, source.SourceId.new(manifest)).map_err(native_source_error)).text();
+    var fields = try vectors.heap::<Field>(heap, 0).map_err(storage);
+    defer vectors.release::<Field>(move fields);
+    try parse_toml(input, &mut fields);
+    const common = field_value(input, &fields, "", 0, "common-sources");
+    const guest = field_value(input, &fields, "", 0, "wasi-sources");
+    return Result.Ok(try wasm_source_list_contains(heap, directory, common, identity) ||
+        try wasm_source_list_contains(heap, directory, guest, identity));
+}
+
+fn wasm_source_list_contains(heap: &HeapAllocator, directory: Text, list: Text, identity: FileIdentity) -> Result<bool, Error> {
+    if length(list) == 0 {
+        return Result.Ok(false);
+    }
+    var path = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move path);
+    var cursor = Toml { input: list, offset: 0 };
+    try cursor.require(b'[');
+    cursor.lines();
+    while !cursor.eat(b']') {
+        const entry = try string_value(at(list, try cursor.value(0)));
+        strings.clear(&mut path);
+        try strings.append(&mut path, directory).map_err(storage);
+        try strings.append(&mut path, "/").map_err(storage);
+        try strings.append(&mut path, entry).map_err(storage);
+        if path_matches_identity(try strings.view(&path).map_err(text_error), identity) {
+            return Result.Ok(true);
+        }
+        cursor.lines();
+        if !cursor.eat(b',') {
+            try cursor.require(b']');
+            break;
+        }
+        cursor.lines();
+    }
+    return Result.Ok(false);
+}

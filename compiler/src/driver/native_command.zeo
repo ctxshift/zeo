@@ -893,9 +893,12 @@ fn native_build(heap: &HeapAllocator, parsed: BuildRequest, format: diagnostic.F
                 Option.Some(value) => value,
                 Option.None => return Result.Err(NativeError.Target),
             };
-            const inputs = try program.native_inputs_for_wasm(heap).map_err(resolver_message);
-            defer resolver.release_native_inputs(move inputs);
-            return native_output(heap, request, format, target.name, Option.Some(&program), Option.Some(&inputs), &prefix, timings);
+            if request.mode == BuildMode.EmitC {
+                const inputs = try program.native_inputs_for_wasm(heap).map_err(resolver_message);
+                defer resolver.release_native_inputs(move inputs);
+                return native_output(heap, request, format, target.name, Option.Some(&program), Option.Some(&inputs), &prefix, timings);
+            }
+            return native_output(heap, request, format, target.name, Option.Some(&program), Option.None(), &prefix, timings);
         }
         if request.mode == BuildMode.EmitC || request.mode == BuildMode.Build {
             const configured = try cross_kind(program.host_artifact_kind());
@@ -1205,6 +1208,15 @@ fn native_output_inner(
         destination
     } else { "" };
     const parent = native_part(output, 0, native_length(output) - native_length(native_basename(output)));
+    if request.selection.is_wasm() && request.mode != BuildMode.EmitC && manifest_path(request.path) {
+        match inputs {
+            Option.None => match program {
+                Option.Some(project) => return wasm_package_output(heap, request, format, name, project, prefix, timings, output, parent),
+                Option.None => {},
+            },
+            Option.Some(_) => {},
+        }
+    }
     var cache_path = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move cache_path);
     const cache = if request.mode == BuildMode.EmitC && !equals(request.cache_directory, "") && request.cache {

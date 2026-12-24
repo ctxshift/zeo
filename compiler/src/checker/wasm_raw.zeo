@@ -1,0 +1,237 @@
+use core;
+use core.vector as vectors;
+use parser;
+
+fn wasm_raw(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, node: CheckedNode,
+    operation: RawOperation, operands: CheckedSequence,
+) -> Result<void, Problem> {
+    const first = c_optional(operands.first);
+    const width = wasm_pointer_type(cx);
+    const eqz: u8 = if width == WASM_I64 { 0x50 } else { 0x45 };
+    match operation {
+        RawOperation.Null => return wasm_integer(&mut (*body).code, width, 0),
+        RawOperation.PtrNull => return wasm_integer(&mut (*body).code, width, 0),
+        RawOperation.Address => return wasm_expression(tree, state, cx, body, relocations, first),
+        RawOperation.FromAddr => return wasm_expression(tree, state, cx, body, relocations, first),
+        RawOperation.PtrAddr => return wasm_expression(tree, state, cx, body, relocations, first),
+        RawOperation.PtrFromAddr => return wasm_expression(tree, state, cx, body, relocations, first),
+        RawOperation.PtrToRaw => return wasm_expression(tree, state, cx, body, relocations, first),
+        RawOperation.PtrFromRaw => return wasm_expression(tree, state, cx, body, relocations, first),
+        RawOperation.PtrCast => return wasm_expression(tree, state, cx, body, relocations, first),
+        RawOperation.Ref => return wasm_expression(tree, state, cx, body, relocations, first),
+        RawOperation.RefMut => return wasm_expression(tree, state, cx, body, relocations, first),
+        RawOperation.Lease => return wasm_raw_lease(tree, state, cx, body, relocations, first),
+        RawOperation.LeaseMut => return wasm_raw_lease(tree, state, cx, body, relocations, first),
+        RawOperation.BorrowRaw => return wasm_raw_reference(tree, state, cx, body, relocations, node, first),
+        RawOperation.BorrowRawMut => return wasm_raw_reference(tree, state, cx, body, relocations, node, first),
+        RawOperation.RefFromRaw => return wasm_raw_leased_reference(tree, state, cx, body, relocations, node, first),
+        RawOperation.MutFromRaw => return wasm_raw_leased_reference(tree, state, cx, body, relocations, node, first),
+        RawOperation.SliceFromRaw => return wasm_raw_slice(tree, state, cx, body, relocations, node, first, true),
+        RawOperation.SliceMutFromRaw => return wasm_raw_slice(tree, state, cx, body, relocations, node, first, true),
+        RawOperation.BorrowSliceRaw => return wasm_raw_slice(tree, state, cx, body, relocations, node, first, false),
+        RawOperation.BorrowSliceRawMut => return wasm_raw_slice(tree, state, cx, body, relocations, node, first, false),
+        RawOperation.Slice => return wasm_raw_data(tree, state, cx, body, relocations, first),
+        RawOperation.SliceMut => return wasm_raw_data(tree, state, cx, body, relocations, first),
+        RawOperation.SliceAsRawPtr => return wasm_raw_data(tree, state, cx, body, relocations, first),
+        RawOperation.SliceMutAsRawPtr => return wasm_raw_data(tree, state, cx, body, relocations, first),
+        RawOperation.Buffer => {
+            try wasm_expression(tree, state, cx, &mut *body, relocations, first);
+            return wasm_word_memory(&mut (*body).code, cx, wasm_word_size(cx), false);
+        },
+        RawOperation.Read => return wasm_raw_access(tree, state, cx, body, relocations, node, first, false),
+        RawOperation.ReadU32 => return wasm_raw_access(tree, state, cx, body, relocations, node, first, false),
+        RawOperation.ReadU64 => return wasm_raw_access(tree, state, cx, body, relocations, node, first, false),
+        RawOperation.ReadUsize => return wasm_raw_access(tree, state, cx, body, relocations, node, first, false),
+        RawOperation.Write => return wasm_raw_access(tree, state, cx, body, relocations, node, first, true),
+        RawOperation.WriteU32 => return wasm_raw_access(tree, state, cx, body, relocations, node, first, true),
+        RawOperation.WriteU64 => return wasm_raw_access(tree, state, cx, body, relocations, node, first, true),
+        RawOperation.WriteUsize => return wasm_raw_access(tree, state, cx, body, relocations, node, first, true),
+        RawOperation.IsNull => {
+            try wasm_expression(tree, state, cx, &mut *body, relocations, first);
+            return wasm_byte(&mut (*body).code, eqz);
+        },
+        RawOperation.PtrIsNull => {
+            try wasm_expression(tree, state, cx, &mut *body, relocations, first);
+            return wasm_byte(&mut (*body).code, eqz);
+        },
+        RawOperation.Copy => return wasm_raw_copy(tree, state, cx, body, relocations, first),
+        RawOperation.PtrRead => {
+            try wasm_expression(tree, state, cx, &mut *body, relocations, first);
+            return wasm_memory_access(tree, state, cx, &mut (*body).code, node.ty, node.span, WasmPlace { offset: 0, align: 1 }, false);
+        },
+        RawOperation.PtrWrite => {
+            const second = c_next(cx.input, tree, state, first);
+            const value = try wasm_node(tree, state, cx, second);
+            try wasm_expression(tree, state, cx, &mut *body, &mut *relocations, first);
+            try wasm_expression(tree, state, cx, &mut *body, relocations, second);
+            return wasm_memory_access(tree, state, cx, &mut (*body).code, value.ty, node.span, WasmPlace { offset: 0, align: 1 }, true);
+        },
+        RawOperation.PtrOffset => {
+            const ty = match (*state).shape(node.ty) {
+                Shape.RawPtr(element) => element,
+                _ => return Result.Err(checked_invariant()),
+            };
+            var element = node;
+            element.ty = ty;
+            try wasm_expression(tree, state, cx, &mut *body, &mut *relocations, first);
+            const place = try wasm_index_place(tree, state, cx, &mut *body, relocations, element,
+                WasmPlace { offset: 0, align: 1 }, c_next(cx.input, tree, state, first), Option.None());
+            return wasm_address_offset(&mut (*body).code, cx, place.offset);
+        },
+        _ => return Result.Err(direct_unsupported(node.span)),
+    }
+}
+
+fn wasm_raw_copy(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, first: usize,
+) -> Result<void, Problem> {
+    const width = wasm_pointer_type(cx);
+    const destination = try wasm_declare(&mut *body, Option.None(), width);
+    const source = try wasm_declare(&mut *body, Option.None(), width);
+    const count = try wasm_declare(&mut *body, Option.None(), width);
+    const second = c_next(cx.input, tree, state, first);
+    try wasm_expression(tree, state, cx, &mut *body, &mut *relocations, first);
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, destination);
+    try wasm_expression(tree, state, cx, &mut *body, &mut *relocations, second);
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, source);
+    try wasm_expression(tree, state, cx, &mut *body, relocations, c_next(cx.input, tree, state, second));
+    try wasm_local(&mut (*body).code, WASM_TEE_LOCAL, count);
+    try wasm_byte(&mut (*body).code, if width == WASM_I64 { 0x50 } else { 0x45 });
+    try wasm_open(&mut *body, WASM_IF);
+    try wasm_byte(&mut (*body).code, WASM_ELSE);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, destination);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, source);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, count);
+    try wasm_bytes(&mut (*body).code, b"\xfc\x0a\x00\x00");
+    return wasm_close(body);
+}
+
+fn wasm_raw_lease(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, value: usize,
+) -> Result<void, Problem> {
+    try wasm_discard(tree, state, cx, &mut *body, relocations, value);
+    return wasm_integer(&mut (*body).code, WASM_I32, 0);
+}
+
+fn wasm_raw_reference(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, node: CheckedNode, value: usize,
+) -> Result<void, Problem> {
+    try wasm_expression(tree, state, cx, &mut *body, relocations, value);
+    if cx.checks {
+        const pointer = try wasm_declare(&mut *body, Option.None(), wasm_pointer_type(cx));
+        try wasm_local(&mut (*body).code, WASM_SET_LOCAL, pointer);
+        const ty = match (*state).shape(node.ty) {
+            Shape.Reference(_, element) => element,
+            _ => return Result.Err(checked_invariant()),
+        };
+        const layout = try wasm_storage_layout(cx.input, tree, state, ty, node.span);
+        try wasm_check_pointer(&mut *body, cx, pointer, layout.align);
+        try wasm_local(&mut (*body).code, WASM_GET_LOCAL, pointer);
+    }
+    return Result.Ok();
+}
+
+fn wasm_raw_leased_reference(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, node: CheckedNode, lease: usize,
+) -> Result<void, Problem> {
+    try wasm_discard(tree, state, cx, &mut *body, &mut *relocations, lease);
+    return wasm_raw_reference(tree, state, cx, body, relocations, node, c_next(cx.input, tree, state, lease));
+}
+
+fn wasm_check_pointer(body: &mut WasmBody, cx: WasmContext, pointer: usize, align: usize) -> Result<void, Problem> {
+    const width = wasm_pointer_type(cx);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, pointer);
+    try wasm_byte(&mut (*body).code, if width == WASM_I64 { 0x50 } else { 0x45 });
+    try wasm_trap_if(&mut (*body).code);
+    if align > 1 {
+        try wasm_local(&mut (*body).code, WASM_GET_LOCAL, pointer);
+        try wasm_integer(&mut (*body).code, width, core.num.assert_exact(u64, align - 1));
+        if width == WASM_I64 {
+            try wasm_bytes(&mut (*body).code, b"\x83\x50\x45");
+        } else {
+            try wasm_byte(&mut (*body).code, 0x71);
+        }
+        try wasm_trap_if(&mut (*body).code);
+    }
+    return Result.Ok();
+}
+
+fn wasm_raw_slice(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, node: CheckedNode, first: usize, leased: bool,
+) -> Result<void, Problem> {
+    const width = wasm_pointer_type(cx);
+    const pointer = try wasm_declare(&mut *body, Option.None(), width);
+    const count = try wasm_declare(&mut *body, Option.None(), width);
+    if leased {
+        try wasm_discard(tree, state, cx, &mut *body, &mut *relocations, first);
+    }
+    const data = if leased { c_next(cx.input, tree, state, first) } else { first };
+    try wasm_expression(tree, state, cx, &mut *body, &mut *relocations, data);
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, pointer);
+    try wasm_expression(tree, state, cx, &mut *body, relocations, c_next(cx.input, tree, state, data));
+    try wasm_local(&mut (*body).code, WASM_TEE_LOCAL, count);
+    try wasm_byte(&mut (*body).code, if width == WASM_I64 { 0x50 } else { 0x45 });
+    try wasm_open(&mut *body, WASM_IF);
+    const layout = match (*state).shape(node.ty) {
+        Shape.TypedSlice(_, ty) => try wasm_storage_layout(cx.input, tree, state, ty, node.span),
+        _ => WasmLayout { size: 1, align: 1 },
+    };
+    // A zero-length slice still carries a nonnull, correctly aligned sentinel.
+    try wasm_integer(&mut (*body).code, width, core.num.assert_exact(u64, layout.align));
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, pointer);
+    if cx.checks {
+        try wasm_byte(&mut (*body).code, WASM_ELSE);
+        try wasm_check_pointer(&mut *body, cx, pointer, layout.align);
+        try wasm_slice_range(&mut *body, cx, pointer, count, layout.size);
+    }
+    try wasm_close(&mut *body);
+    return wasm_slice_descriptor(body, cx, pointer, count);
+}
+
+fn wasm_slice_range(body: &mut WasmBody, cx: WasmContext, pointer: usize, count: usize, stride: usize) -> Result<void, Problem> {
+    const width = wasm_pointer_type(cx);
+    const max: u64 = if width == WASM_I64 { 0x7fff_ffff_ffff_ffff } else { 0x7fff_ffff };
+    const greater: u8 = if width == WASM_I64 { 0x56 } else { 0x4b };
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, count);
+    try wasm_integer(&mut (*body).code, width, max / core.num.assert_exact(u64, stride));
+    try wasm_byte(&mut (*body).code, greater);
+    try wasm_trap_if(&mut (*body).code);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, pointer);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, pointer);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, count);
+    try wasm_scaled_address(&mut (*body).code, cx, stride);
+    try wasm_byte(&mut (*body).code, greater);
+    return wasm_trap_if(&mut (*body).code);
+}
+
+fn wasm_raw_data(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, value: usize,
+) -> Result<void, Problem> {
+    try wasm_expression(tree, state, cx, &mut *body, relocations, value);
+    return wasm_word_memory(&mut (*body).code, cx, 0, false);
+}
+
+fn wasm_raw_access(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, node: CheckedNode, first: usize, write: bool,
+) -> Result<void, Problem> {
+    const offset = c_next(cx.input, tree, state, first);
+    try wasm_expression(tree, state, cx, &mut *body, &mut *relocations, first);
+    try wasm_expression(tree, state, cx, &mut *body, &mut *relocations, offset);
+    try wasm_scaled_address(&mut (*body).code, cx, 1);
+    var ty = node.ty;
+    if write {
+        const value = c_next(cx.input, tree, state, offset);
+        ty = (try wasm_node(tree, state, cx, value)).ty;
+        try wasm_expression(tree, state, cx, &mut *body, relocations, value);
+    }
+    return wasm_memory_access(tree, state, cx, &mut (*body).code, ty, node.span, WasmPlace { offset: 0, align: 1 }, write);
+}

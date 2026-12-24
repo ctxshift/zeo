@@ -1,0 +1,118 @@
+use core;
+use core.vector as vectors;
+use parser;
+
+fn wasm_match(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, subject: usize, arms: CheckedSequence, result: Option<usize>,
+) -> Result<bool, Problem> {
+    const value = try wasm_node(tree, state, cx, subject);
+    const width = try wasm_type(state, cx, value.ty, value.span);
+    const temporary = try wasm_declare(&mut *body, Option.None(), width);
+    try wasm_expression(tree, state, cx, &mut *body, &mut *relocations, subject);
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, temporary);
+    try wasm_open(&mut *body, WASM_BLOCK);
+    const exit = (*body).depth;
+    var index = c_optional(arms.first);
+    var continues = false;
+    var unconditional = false;
+    while index != NO_NODE && !unconditional {
+        const arm = try wasm_node(tree, state, cx, index);
+        match arm.operation {
+            CheckedOperation.Arm(pattern, guard, action) => {
+                const state_of_arm = try wasm_match_arm(tree, state, cx, &mut *body, &mut *relocations,
+                    temporary, value.ty, width, pattern, guard, action, exit, result);
+                continues = continues || state_of_arm.0;
+                unconditional = state_of_arm.1;
+            },
+            _ => return Result.Err(checked_invariant()),
+        }
+        index = c_next(cx.input, tree, state, index);
+    }
+    if !unconditional {
+        try wasm_byte(&mut (*body).code, WASM_UNREACHABLE);
+    }
+    try wasm_close(&mut *body);
+    if !continues {
+        try wasm_byte(&mut (*body).code, WASM_UNREACHABLE);
+    }
+    return Result.Ok(continues);
+}
+
+fn wasm_match_arm(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, subject: usize, subject_ty: usize, width: u8,
+    pattern: CheckedPattern, guard: Option<usize>, action: usize, exit: usize, result: Option<usize>,
+) -> Result<(bool, bool), Problem> {
+    const compares = match pattern.selector {
+        MatchSelector.Any => false,
+        MatchSelector.Integer(literal) => {
+            try wasm_local(&mut (*body).code, WASM_GET_LOCAL, subject);
+            try wasm_integer(&mut (*body).code, width, core.num.truncate(u64, integer_bits(literal)));
+            try wasm_byte(&mut (*body).code, if width == WASM_I64 { 0x51 } else { 0x46 });
+            try wasm_open(&mut *body, WASM_IF);
+            true
+        },
+        MatchSelector.Tag(tag) => {
+            try wasm_local(&mut (*body).code, WASM_GET_LOCAL, subject);
+            try wasm_read_tag(&mut (*body).code);
+            try wasm_integer(&mut (*body).code, WASM_I32, core.num.assert_exact(u64, tag));
+            try wasm_byte(&mut (*body).code, 0x46);
+            try wasm_open(&mut *body, WASM_IF);
+            try wasm_match_bindings(tree, state, cx, &mut *body, subject, subject_ty, tag, pattern.bindings);
+            true
+        },
+    };
+    const guarded = match guard {
+        Option.Some(condition) => {
+            try wasm_expression(tree, state, cx, &mut *body, &mut *relocations, condition);
+            try wasm_open(&mut *body, WASM_IF);
+            true
+        },
+        Option.None => false,
+    };
+    const continues = try wasm_statement(tree, state, cx, &mut *body, relocations, action, result);
+    if continues {
+        try wasm_local(&mut (*body).code, WASM_BRANCH, (*body).depth - exit);
+    }
+    if guarded {
+        try wasm_close(&mut *body);
+    }
+    if compares {
+        try wasm_close(&mut *body);
+    }
+    return Result.Ok((continues, !compares && !guarded));
+}
+
+fn wasm_match_bindings(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    subject: usize, ty: usize, tag: usize, bindings: CheckedSequence,
+) -> Result<void, Problem> {
+    var index = c_optional(bindings.first);
+    while index != NO_NODE {
+        const node = try wasm_node(tree, state, cx, index);
+        match node.operation {
+            CheckedOperation.PatternBinding(field, binding) => {
+                const slot = try wasm_declare(&mut *body, Option.Some(binding), try wasm_type(state, cx, node.ty, node.span));
+                const place = try wasm_payload_field(cx.input, tree, state, ty, tag, field, node.span);
+                if wasm_aggregate_type(state, node.ty) {
+                    const layout = try wasm_storage_layout(cx.input, tree, state, node.ty, node.span);
+                    const target = try wasm_allocate_frame(&mut *body, cx, layout);
+                    (*vectors.get_mut::<WasmLocal>(&mut (*body).locals, slot)).address = Option.Some(target);
+                    try wasm_frame_address(&mut *body);
+                    try wasm_address_offset(&mut (*body).code, cx, target.offset);
+                    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, subject);
+                    try wasm_address_offset(&mut (*body).code, cx, place.offset);
+                    try wasm_copy_bytes(&mut (*body).code, cx, layout.size);
+                } else {
+                    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, subject);
+                    try wasm_load_at(tree, state, cx, &mut (*body).code, node.ty, node.span, place);
+                    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, slot);
+                }
+            },
+            _ => return Result.Err(checked_invariant()),
+        }
+        index = c_next(cx.input, tree, state, index);
+    }
+    return Result.Ok();
+}

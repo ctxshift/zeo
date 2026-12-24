@@ -1,5 +1,8 @@
 use core.json;
+use core;
 use core.string_builder as strings;
+use checker;
+use diagnostic;
 use resolver;
 use std.console;
 use std.file;
@@ -40,6 +43,45 @@ fn wasm_has_sources(inputs: Option<&resolver.NativeInputs>) -> bool {
         if assets.kind(i) == resolver.NativeKind.Source { return true; }
     }
     return false;
+}
+
+fn wasm_package_output(
+    heap: &HeapAllocator, request: BuildRequest, format: diagnostic.Format, name: Text,
+    program: &resolver.Program, prefix: &CrossPrefix, timings: &mut NativeTimings, output: Text, parent: Text,
+) -> Result<Exit, NativeError> {
+    match resolver.source_identity(output) {
+        Result.Ok(identity) => {
+            if try resolver.is_wasm_native_input(program, heap, identity).map_err(resolver_message) {
+                return Result.Err(NativeError.OutputIsNativeSource);
+            } else {}
+        },
+        Result.Err(_) => {},
+    }
+    try file.create_directory_all(parent).map_err(native_file_error);
+    var directory = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move directory);
+    const stage = try native_stage(&mut directory, parent, heap);
+    defer native_cleanup(heap, stage);
+    match try native_emit(heap, request, format, stage, output, Option.Some(program), checker.WasmOutput.NativeImports) {
+        Exit.Success => {},
+        _ => return Result.Ok(Exit.Failure),
+    }
+    var imports = try core.mem.allocate_heap(heap, program.package_count(), 0).map_err(native_alloc);
+    defer core.mem.release(move imports);
+    try wasm_read_native_imports(heap, stage, &mut imports);
+    const inputs = try resolver.freestanding_native_inputs(program, heap, core.mem.slice(&imports)).map_err(resolver_message);
+    defer resolver.release_native_inputs(move inputs);
+    return native_output(heap, request, format, name, Option.Some(program), Option.Some(&inputs), prefix, timings);
+}
+
+fn wasm_read_native_imports(heap: &HeapAllocator, stage: Text, imports: &mut Buffer) -> Result<void, NativeError> {
+    var path = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move path);
+    try strings.append(&mut path, stage).map_err(native_alloc);
+    try strings.append(&mut path, "/zeo-wasm-native-imports").map_err(native_alloc);
+    var input = try file.open(try strings.view(&path).map_err(native_text), file.Mode.Read).map_err(native_file_error);
+    defer { _ = file.close(move input); }
+    return file.read_exact_slice(&mut input, core.mem.slice_mut(&mut *imports)).map_err(native_file_error);
 }
 
 fn link_freestanding(

@@ -1,0 +1,232 @@
+use core;
+use core.buffer as binary;
+use core.vector as vectors;
+use lexer;
+use parser;
+
+fn wasm_aggregate_type(state: &State, ty: usize) -> bool {
+    return match (*state).shape(ty) {
+        Shape.Array(_, _) => true,
+        Shape.Nominal(_, _) => true,
+        Shape.Tuple(_) => true,
+        Shape.Optional(_) => true,
+        Shape.Result(_, _) => true,
+        Shape.Slice => true,
+        Shape.SliceMut => true,
+        Shape.TypedSlice(_, _) => true,
+        Shape.Text => true,
+        Shape.TextError => true,
+        Shape.AllocError => true,
+        Shape.Interior(_) => true,
+        Shape.Sync(kind) => match kind { SyncKind.SpinLock(_) => true, _ => false },
+        Shape.MemoryOwner(owner) => owner == MemoryOwner.FixedAllocator || owner == MemoryOwner.Buffer || owner == MemoryOwner.UninitBuffer,
+        _ => false,
+    };
+}
+
+fn wasm_sum_payload(input: CheckInput, tree: &parser.Tree, state: &State, ty: usize, span: lexer.Span) -> Result<WasmLayout, Problem> {
+    var payload = WasmLayout { size: 1, align: 1 };
+    match (*state).shape(ty) {
+        Shape.Optional(value) => return wasm_union_field(input, tree, state, payload, value, span),
+        Shape.Result(ok, error) => {
+            payload = try wasm_union_field(input, tree, state, payload, ok, span);
+            return wasm_union_field(input, tree, state, payload, error, span);
+        },
+        Shape.Nominal(_, _) => {},
+        _ => return Result.Err(direct_unsupported(span)),
+    }
+    for i in 0..vectors.len::<Row>(&(*state).checked.layouts) {
+        if (*vectors.get::<Row>(&(*state).checked.layouts, i)).ty != ty {
+            continue;
+        }
+        match try c_layout(input, tree, state, i) {
+            CheckedLayout.Variant(_, ordinal, _) => {
+                const layout = try wasm_record_layout(input, tree, state, ty, Option.Some(ordinal), Option.None(), span);
+                payload = WasmLayout { size: wasm_max(payload.size, layout.size), align: wasm_max(payload.align, layout.align) };
+            },
+            _ => {},
+        }
+    }
+    return Result.Ok(payload);
+}
+
+fn wasm_union_field(input: CheckInput, tree: &parser.Tree, state: &State, layout: WasmLayout, ty: usize, span: lexer.Span) -> Result<WasmLayout, Problem> {
+    if ty == VOID {
+        return Result.Ok(layout);
+    }
+    const field = try wasm_storage_layout(input, tree, state, ty, span);
+    return Result.Ok(WasmLayout { size: wasm_max(layout.size, field.size), align: wasm_max(layout.align, field.align) });
+}
+
+fn wasm_sum_layout(input: CheckInput, tree: &parser.Tree, state: &State, ty: usize, span: lexer.Span) -> Result<WasmLayout, Problem> {
+    const payload = try wasm_sum_payload(input, tree, state, ty, span);
+    const align = wasm_max(4, payload.align);
+    return Result.Ok(WasmLayout { size: wasm_align(wasm_align(4, payload.align) + payload.size, align), align });
+}
+
+fn wasm_payload_field(input: CheckInput, tree: &parser.Tree, state: &State, ty: usize, tag: usize, field: usize, span: lexer.Span) -> Result<WasmPlace, Problem> {
+    const payload = try wasm_sum_payload(input, tree, state, ty, span);
+    const offset = wasm_align(4, payload.align);
+    match (*state).shape(ty) {
+        Shape.Nominal(_, _) => {
+            const member = try wasm_record_layout(input, tree, state, ty, Option.Some(tag), Option.Some(field), span);
+            return Result.Ok(WasmPlace { offset: offset + member.size, align: member.align });
+        },
+        _ => return Result.Ok(WasmPlace { offset, align: payload.align }),
+    }
+}
+
+fn wasm_copy_bytes(output: &mut binary.ByteBuffer, cx: WasmContext, count: usize) -> Result<void, Problem> {
+    try wasm_integer(&mut *output, wasm_pointer_type(cx), core.num.assert_exact(u64, count));
+    return wasm_bytes(output, b"\xfc\x0a\x00\x00");
+}
+
+fn wasm_load_at(
+    tree: &parser.Tree, state: &State, cx: WasmContext, code: &mut binary.ByteBuffer,
+    ty: usize, span: lexer.Span, place: WasmPlace,
+) -> Result<void, Problem> {
+    if wasm_aggregate_type(state, ty) {
+        return wasm_address_offset(code, cx, place.offset);
+    }
+    return wasm_memory_access(tree, state, cx, code, ty, span, place, false);
+}
+
+fn wasm_zero_memory(output: &mut binary.ByteBuffer, cx: WasmContext, count: usize) -> Result<void, Problem> {
+    try wasm_integer(&mut *output, WASM_I32, 0);
+    try wasm_integer(&mut *output, wasm_pointer_type(cx), core.num.assert_exact(u64, count));
+    return wasm_bytes(output, b"\xfc\x0b\x00");
+}
+
+fn wasm_temporary_address(body: &mut WasmBody, cx: WasmContext, layout: WasmLayout) -> Result<usize, Problem> {
+    const destination = try wasm_declare(&mut *body, Option.None(), wasm_pointer_type(cx));
+    const place = try wasm_allocate_frame(&mut *body, cx, layout);
+    try wasm_frame_address(&mut *body);
+    try wasm_address_offset(&mut (*body).code, cx, place.offset);
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, destination);
+    return Result.Ok(destination);
+}
+
+fn wasm_aggregate_value(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, node: CheckedNode,
+) -> Result<void, Problem> {
+    const layout = try wasm_storage_layout(cx.input, tree, state, node.ty, node.span);
+    const destination = try wasm_temporary_address(&mut *body, cx, layout);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, destination);
+    try wasm_zero_memory(&mut (*body).code, cx, layout.size);
+    match node.operation {
+        CheckedOperation.Aggregate(fields) => try wasm_aggregate_fields(tree, state, cx, &mut *body, &mut *relocations, node, destination, Option.None(), fields),
+        CheckedOperation.Array(items, _) => try wasm_array_elements(tree, state, cx, &mut *body, &mut *relocations, destination, items),
+        CheckedOperation.Repeat(value, count, _) => try wasm_array_repeat(tree, state, cx, &mut *body, &mut *relocations, destination, value, count),
+        CheckedOperation.Variant(tag, value) => {
+            try wasm_store_tag(&mut (*body).code, destination, tag);
+            match value {
+                Option.Some(item) => {
+                    const field = try wasm_payload_field(cx.input, tree, state, node.ty, tag, 0, node.span);
+                    try wasm_store_element(tree, state, cx, &mut *body, &mut *relocations, destination, field, item);
+                },
+                Option.None => {},
+            }
+        },
+        CheckedOperation.VariantFields(tag, fields) => {
+            try wasm_store_tag(&mut (*body).code, destination, tag);
+            try wasm_aggregate_fields(tree, state, cx, &mut *body, &mut *relocations, node, destination, Option.Some(tag), fields);
+        },
+        _ => return Result.Err(checked_invariant()),
+    }
+    return wasm_local(&mut (*body).code, WASM_GET_LOCAL, destination);
+}
+
+fn wasm_store_tag(output: &mut binary.ByteBuffer, destination: usize, tag: usize) -> Result<void, Problem> {
+    try wasm_local(&mut *output, WASM_GET_LOCAL, destination);
+    try wasm_integer(&mut *output, WASM_I32, core.num.assert_exact(u64, tag));
+    return wasm_bytes(output, b"\x36\x02\x00");
+}
+
+fn wasm_read_tag(output: &mut binary.ByteBuffer) -> Result<void, Problem> {
+    return wasm_bytes(output, b"\x28\x02\x00");
+}
+
+fn wasm_aggregate_fields(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, parent: CheckedNode,
+    destination: usize, tag: Option<usize>, fields: CheckedSequence,
+) -> Result<void, Problem> {
+    var cursor = c_optional(fields.first);
+    while cursor != NO_NODE {
+        const node = try wasm_node(tree, state, cx, cursor);
+        match node.operation {
+            CheckedOperation.FieldValue(ordinal, value) => {
+                const member = match tag {
+                    Option.Some(variant) => try wasm_payload_field(cx.input, tree, state, parent.ty, variant, ordinal, node.span),
+                    Option.None => {
+                        const layout = try wasm_field_layout(cx.input, tree, state, parent.ty, ordinal, node.span);
+                        WasmPlace { offset: layout.size, align: layout.align }
+                    },
+                };
+                try wasm_store_element(tree, state, cx, &mut *body, &mut *relocations, destination, member, value);
+            },
+            _ => return Result.Err(checked_invariant()),
+        }
+        cursor = c_next(cx.input, tree, state, cursor);
+    }
+    return Result.Ok();
+}
+
+fn wasm_array_elements(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, destination: usize, items: CheckedSequence,
+) -> Result<void, Problem> {
+    var cursor = c_optional(items.first);
+    var offset: usize = 0;
+    while cursor != NO_NODE {
+        const node = try wasm_node(tree, state, cx, cursor);
+        const item = try wasm_storage_layout(cx.input, tree, state, node.ty, node.span);
+        try wasm_store_element(tree, state, cx, &mut *body, &mut *relocations, destination, WasmPlace { offset, align: item.align }, cursor);
+        offset += item.size;
+        cursor = c_next(cx.input, tree, state, cursor);
+    }
+    return Result.Ok();
+}
+
+fn wasm_array_repeat(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, destination: usize, value: usize, count: usize,
+) -> Result<void, Problem> {
+    const node = try wasm_node(tree, state, cx, value);
+    if count == 0 {
+        return wasm_discard(tree, state, cx, body, relocations, value);
+    }
+    if wasm_static_zero(node) {
+        return Result.Ok();
+    }
+    const place = WasmPlace { offset: 0, align: (try wasm_storage_layout(cx.input, tree, state, node.ty, node.span)).align };
+    try wasm_store_element(tree, state, cx, &mut *body, relocations, destination, place, value);
+    const item = try wasm_storage_layout(cx.input, tree, state, node.ty, node.span);
+    var filled: usize = 1;
+    while filled < count {
+        const take = wasm_min(count - filled, filled);
+        try wasm_local(&mut (*body).code, WASM_GET_LOCAL, destination);
+        try wasm_address_offset(&mut (*body).code, cx, filled * item.size);
+        try wasm_local(&mut (*body).code, WASM_GET_LOCAL, destination);
+        try wasm_copy_bytes(&mut (*body).code, cx, take * item.size);
+        filled += take;
+    }
+    return Result.Ok();
+}
+
+fn wasm_store_element(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, destination: usize, place: WasmPlace, value: usize,
+) -> Result<void, Problem> {
+    const item = try wasm_node(tree, state, cx, value);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, destination);
+    if wasm_aggregate_type(state, item.ty) {
+        try wasm_address_offset(&mut (*body).code, cx, place.offset);
+        try wasm_expression(tree, state, cx, &mut *body, relocations, value);
+        const layout = try wasm_storage_layout(cx.input, tree, state, item.ty, item.span);
+        return wasm_copy_bytes(&mut (*body).code, cx, layout.size);
+    }
+    try wasm_expression(tree, state, cx, &mut *body, relocations, value);
+    return wasm_memory_access(tree, state, cx, &mut (*body).code, item.ty, item.span, place, true);
+}

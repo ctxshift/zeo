@@ -1,0 +1,123 @@
+use core;
+use core.buffer as binary;
+use core.vector as vectors;
+use parser;
+
+fn wasm_validate_text(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, node: CheckedNode, input: usize,
+) -> Result<void, Problem> {
+    const value = try wasm_node(tree, state, cx, input);
+    match (*state).shape(value.ty) {
+        Shape.Reference(_, _) => try wasm_slice_from_array(tree, state, cx, &mut *body, relocations, input),
+        _ => try wasm_expression(tree, state, cx, &mut *body, relocations, input),
+    }
+    const width = wasm_pointer_type(cx);
+    const descriptor = try wasm_declare(&mut *body, Option.None(), width);
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, descriptor);
+    const layout = try wasm_storage_layout(cx.input, tree, state, node.ty, node.span);
+    const result = try wasm_temporary_address(&mut *body, cx, layout);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, result);
+    try wasm_zero_memory(&mut (*body).code, cx, layout.size);
+    try wasm_store_tag(&mut (*body).code, result, 1);
+    try wasm_open(&mut *body, WASM_BLOCK);
+    const invalid = (*body).depth;
+    try wasm_utf8_loop(&mut *body, cx, descriptor, invalid);
+    try wasm_store_tag(&mut (*body).code, result, 0);
+    const payload = try wasm_payload_field(cx.input, tree, state, node.ty, 0, 0, node.span);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, result);
+    try wasm_address_offset(&mut (*body).code, cx, payload.offset);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, descriptor);
+    try wasm_copy_bytes(&mut (*body).code, cx, wasm_word_size(cx) * 2);
+    try wasm_close(&mut *body);
+    return wasm_local(&mut (*body).code, WASM_GET_LOCAL, result);
+}
+
+fn wasm_utf8_loop(body: &mut WasmBody, cx: WasmContext, descriptor: usize, invalid: usize) -> Result<void, Problem> {
+    const width = wasm_pointer_type(cx);
+    const pointer = try wasm_declare(&mut *body, Option.None(), width);
+    const count = try wasm_declare(&mut *body, Option.None(), width);
+    const byte = try wasm_declare(&mut *body, Option.None(), WASM_I32);
+    const remaining = try wasm_declare(&mut *body, Option.None(), WASM_I32);
+    const lower = try wasm_declare(&mut *body, Option.None(), WASM_I32);
+    const upper = try wasm_declare(&mut *body, Option.None(), WASM_I32);
+    try wasm_utf8_set(&mut (*body).code, remaining, 0);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, descriptor);
+    try wasm_word_memory(&mut (*body).code, cx, 0, false);
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, pointer);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, descriptor);
+    try wasm_word_memory(&mut (*body).code, cx, wasm_word_size(cx), false);
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, count);
+    try wasm_open(&mut *body, WASM_BLOCK);
+    try wasm_open(&mut *body, WASM_LOOP);
+    const loop_depth = (*body).depth;
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, count);
+    try wasm_byte(&mut (*body).code, if width == WASM_I64 { 0x50 } else { 0x45 });
+    try wasm_local(&mut (*body).code, WASM_BRANCH_IF, 1);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, pointer);
+    try wasm_bytes(&mut (*body).code, b"\x2d\x00\x00");
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, byte);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, pointer);
+    try wasm_address_offset(&mut (*body).code, cx, 1);
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, pointer);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, count);
+    try wasm_integer(&mut (*body).code, width, 1);
+    try wasm_byte(&mut (*body).code, if width == WASM_I64 { 0x7d } else { 0x6b });
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, count);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, remaining);
+    try wasm_open(&mut *body, WASM_IF);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, byte);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, lower);
+    try wasm_byte(&mut (*body).code, 0x49);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, byte);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, upper);
+    try wasm_bytes(&mut (*body).code, b"\x4b\x72");
+    try wasm_local(&mut (*body).code, WASM_BRANCH_IF, (*body).depth - invalid);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, remaining);
+    try wasm_bytes(&mut (*body).code, b"\x41\x01\x6b");
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, remaining);
+    try wasm_utf8_set(&mut (*body).code, lower, 0x80);
+    try wasm_utf8_set(&mut (*body).code, upper, 0xbf);
+    try wasm_byte(&mut (*body).code, WASM_ELSE);
+    try wasm_utf8_compare(&mut (*body).code, byte, 0x80, 0x49);
+    try wasm_local(&mut (*body).code, WASM_BRANCH_IF, (*body).depth - loop_depth);
+    try wasm_utf8_compare(&mut (*body).code, byte, 0xc2, 0x49);
+    try wasm_utf8_compare(&mut (*body).code, byte, 0xf4, 0x4b);
+    try wasm_byte(&mut (*body).code, 0x72);
+    try wasm_local(&mut (*body).code, WASM_BRANCH_IF, (*body).depth - invalid);
+    // Lead bytes C2..DF, E0..EF, F0..F4 have one, two, and three followers.
+    try wasm_utf8_compare(&mut (*body).code, byte, 0xe0, 0x4f);
+    try wasm_utf8_compare(&mut (*body).code, byte, 0xf0, 0x4f);
+    try wasm_bytes(&mut (*body).code, b"\x6a\x41\x01\x6a");
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, remaining);
+    try wasm_utf8_set(&mut (*body).code, lower, 0x80);
+    try wasm_utf8_set(&mut (*body).code, upper, 0xbf);
+    try wasm_utf8_limit(&mut *body, byte, 0xe0, lower, 0xa0);
+    try wasm_utf8_limit(&mut *body, byte, 0xed, upper, 0x9f);
+    try wasm_utf8_limit(&mut *body, byte, 0xf0, lower, 0x90);
+    try wasm_utf8_limit(&mut *body, byte, 0xf4, upper, 0x8f);
+    try wasm_close(&mut *body);
+    try wasm_local(&mut (*body).code, WASM_BRANCH, 0);
+    try wasm_close(&mut *body);
+    try wasm_close(&mut *body);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, remaining);
+    return wasm_local(&mut (*body).code, WASM_BRANCH_IF, (*body).depth - invalid);
+}
+
+fn wasm_utf8_compare(code: &mut binary.ByteBuffer, slot: usize, value: u64, comparison: u8) -> Result<void, Problem> {
+    try wasm_local(&mut *code, WASM_GET_LOCAL, slot);
+    try wasm_integer(&mut *code, WASM_I32, value);
+    return wasm_byte(code, comparison);
+}
+
+fn wasm_utf8_set(code: &mut binary.ByteBuffer, slot: usize, value: u64) -> Result<void, Problem> {
+    try wasm_integer(&mut *code, WASM_I32, value);
+    return wasm_local(code, WASM_SET_LOCAL, slot);
+}
+
+fn wasm_utf8_limit(body: &mut WasmBody, byte: usize, lead: u64, slot: usize, limit: u64) -> Result<void, Problem> {
+    try wasm_utf8_compare(&mut (*body).code, byte, lead, 0x46);
+    try wasm_open(&mut *body, WASM_IF);
+    try wasm_utf8_set(&mut (*body).code, slot, limit);
+    return wasm_close(body);
+}

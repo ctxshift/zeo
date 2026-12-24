@@ -1,0 +1,112 @@
+use core;
+use core.buffer as binary;
+use core.vector as vectors;
+use parser;
+
+fn wasm_fixed_allocator(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, value: usize,
+) -> Result<void, Problem> {
+    const node = try wasm_node(tree, state, cx, value);
+    const ty = match (*state).shape(node.ty) { Shape.Reference(_, ty) => ty, _ => return Result.Err(checked_invariant()) };
+    const length = match (*state).shape(ty) { Shape.Array(_, count) => count, _ => return Result.Err(checked_invariant()) };
+    const word = wasm_word_size(cx);
+    const result = try wasm_temporary_address(&mut *body, cx, WasmLayout { size: word * 3, align: word });
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, result);
+    try wasm_expression(tree, state, cx, &mut *body, relocations, value);
+    try wasm_word_memory(&mut (*body).code, cx, 0, true);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, result);
+    try wasm_integer(&mut (*body).code, wasm_pointer_type(cx), core.num.assert_exact(u64, length));
+    try wasm_word_memory(&mut (*body).code, cx, word, true);
+    try wasm_fixed_in_use(&mut (*body).code, result, word, false);
+    return wasm_local(&mut (*body).code, WASM_GET_LOCAL, result);
+}
+
+fn wasm_fixed_in_use(code: &mut binary.ByteBuffer, allocator: usize, word: usize, busy: bool) -> Result<void, Problem> {
+    try wasm_local(&mut *code, WASM_GET_LOCAL, allocator);
+    try wasm_integer(&mut *code, WASM_I32, if busy { 1 } else { 0 });
+    try wasm_bytes(&mut *code, b"\x3a\x00");
+    return wasm_uleb(code, word * 2);
+}
+
+fn wasm_fixed_allocate(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, node: CheckedNode, first: usize, panic: bool,
+) -> Result<void, Problem> {
+    const word = wasm_word_size(cx);
+    const width = wasm_pointer_type(cx);
+    const allocator = try wasm_declare(&mut *body, Option.None(), width);
+    const length = try wasm_declare(&mut *body, Option.None(), width);
+    const value = try wasm_declare(&mut *body, Option.None(), WASM_I32);
+    const data = try wasm_declare(&mut *body, Option.None(), width);
+    const second = c_next(cx.input, tree, state, first);
+    try wasm_expression(tree, state, cx, &mut *body, &mut *relocations, first);
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, allocator);
+    try wasm_expression(tree, state, cx, &mut *body, &mut *relocations, second);
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, length);
+    try wasm_expression(tree, state, cx, &mut *body, relocations, c_next(cx.input, tree, state, second));
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, value);
+    const layout = try wasm_storage_layout(cx.input, tree, state, node.ty, node.span);
+    const result = try wasm_temporary_address(&mut *body, cx, layout);
+    if !panic {
+        try wasm_local(&mut (*body).code, WASM_GET_LOCAL, result);
+        try wasm_zero_memory(&mut (*body).code, cx, layout.size);
+    }
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, allocator);
+    try wasm_bytes(&mut (*body).code, b"\x2d\x00");
+    try wasm_uleb(&mut (*body).code, word * 2);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, length);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, allocator);
+    try wasm_word_memory(&mut (*body).code, cx, word, false);
+    try wasm_byte(&mut (*body).code, if width == WASM_I64 { 0x56 } else { 0x4b });
+    try wasm_byte(&mut (*body).code, 0x72); // in use or capacity exceeded
+    try wasm_open(&mut *body, WASM_IF);
+    if panic {
+        try wasm_byte(&mut (*body).code, WASM_UNREACHABLE);
+    } else {
+        try wasm_store_tag(&mut (*body).code, result, 1);
+    }
+    try wasm_byte(&mut (*body).code, WASM_ELSE);
+    if !panic {
+        try wasm_store_tag(&mut (*body).code, result, 0);
+    }
+    const offset: usize = if panic { 0 } else { (try wasm_payload_field(cx.input, tree, state, node.ty, 0, 0, node.span)).offset };
+    try wasm_fixed_in_use(&mut (*body).code, allocator, word, true);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, allocator);
+    try wasm_word_memory(&mut (*body).code, cx, 0, false);
+    try wasm_local(&mut (*body).code, WASM_TEE_LOCAL, data);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, value);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, length);
+    try wasm_bytes(&mut (*body).code, b"\xfc\x0b\x00");
+    try wasm_buffer_field(&mut (*body).code, cx, result, allocator, offset);
+    try wasm_buffer_field(&mut (*body).code, cx, result, data, offset + word);
+    try wasm_buffer_field(&mut (*body).code, cx, result, length, offset + word * 2);
+    try wasm_close(&mut *body);
+    return wasm_local(&mut (*body).code, WASM_GET_LOCAL, result);
+}
+
+fn wasm_buffer_field(code: &mut binary.ByteBuffer, cx: WasmContext, buffer: usize, value: usize, offset: usize) -> Result<void, Problem> {
+    try wasm_local(&mut *code, WASM_GET_LOCAL, buffer);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, value);
+    return wasm_word_memory(code, cx, offset, true);
+}
+
+fn wasm_release_buffer(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, value: usize,
+) -> Result<void, Problem> {
+    const word = wasm_word_size(cx);
+    const allocator = try wasm_declare(&mut *body, Option.None(), wasm_pointer_type(cx));
+    try wasm_expression(tree, state, cx, &mut *body, relocations, value);
+    try wasm_word_memory(&mut (*body).code, cx, 0, false);
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, allocator);
+    return wasm_fixed_in_use(&mut (*body).code, allocator, word, false);
+}
+
+fn wasm_buffer_slice(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, value: usize,
+) -> Result<void, Problem> {
+    try wasm_expression(tree, state, cx, &mut *body, relocations, value);
+    return wasm_address_offset(&mut (*body).code, cx, wasm_word_size(cx));
+}

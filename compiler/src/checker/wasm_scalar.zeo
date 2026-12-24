@@ -1,0 +1,165 @@
+use core;
+use core.buffer as binary;
+use core.vector as vectors;
+use parser;
+
+fn wasm_numeric(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, node: CheckedNode,
+    operation: RuntimeNumeric, operands: CheckedSequence,
+) -> Result<void, Problem> {
+    const first = c_optional(operands.first);
+    const value = try wasm_node(tree, state, cx, first);
+    const width = try wasm_type(state, cx, value.ty, value.span);
+    match operation {
+        RuntimeNumeric.Arithmetic(arithmetic) if arithmetic.mode == OverflowMode.Wrap => {
+            const op = match arithmetic.operation {
+                IntegerOp.Add => CheckedOperator.Add,
+                IntegerOp.Subtract => CheckedOperator.Subtract,
+                IntegerOp.Multiply => CheckedOperator.Multiply,
+                IntegerOp.Divide => CheckedOperator.Divide,
+                IntegerOp.Remainder => CheckedOperator.Remainder,
+                IntegerOp.LeftShift => CheckedOperator.ShiftLeft,
+                IntegerOp.RightShift => CheckedOperator.ShiftRight,
+                IntegerOp.And => CheckedOperator.BitAnd,
+                IntegerOp.Or => CheckedOperator.BitOr,
+                IntegerOp.Xor => CheckedOperator.BitXor,
+                IntegerOp.Negate => {
+                    try wasm_integer(&mut (*body).code, width, 0);
+                    try wasm_expression(tree, state, cx, &mut *body, relocations, first);
+                    try wasm_byte(&mut (*body).code, if width == WASM_I64 { 0x7d } else { 0x6b });
+                    return wasm_normalize(&mut (*body).code, try wasm_integer_layout(state, cx, value));
+                },
+            };
+            return wasm_binary_mode(tree, state, cx, body, relocations, node, op, first, c_next(cx.input, tree, state, first), false, true);
+        },
+        RuntimeNumeric.ToBits => {
+            try wasm_expression(tree, state, cx, &mut *body, relocations, first);
+            return wasm_byte(&mut (*body).code, if width == WASM_F32 { 0xbc } else { 0xbd });
+        },
+        RuntimeNumeric.FromBits => {
+            try wasm_expression(tree, state, cx, &mut *body, relocations, first);
+            return wasm_byte(&mut (*body).code, if width == WASM_I32 { 0xbe } else { 0xbf });
+        },
+        RuntimeNumeric.Arithmetic(arithmetic) if arithmetic.mode == OverflowMode.Checked => {
+            return wasm_checked_option(tree, state, cx, body, relocations, node, first, arithmetic.operation);
+        },
+        RuntimeNumeric.IsOk => {
+            try wasm_expression(tree, state, cx, &mut *body, relocations, first);
+            return wasm_read_tag(&mut (*body).code);
+        },
+        RuntimeNumeric.ValueOr => return wasm_value_or(tree, state, cx, body, relocations, node, first),
+        _ => return Result.Err(direct_unsupported(node.span)),
+    }
+}
+
+fn wasm_float_opcode(width: u8, operator: CheckedOperator, node: CheckedNode) -> Result<u8, Problem> {
+    const compare: u8 = if width == WASM_F32 { 0x5b } else { 0x61 };
+    const math: u8 = if width == WASM_F32 { 0x92 } else { 0xa0 };
+    return Result.Ok(match operator {
+        CheckedOperator.Equal => compare,
+        CheckedOperator.NotEqual => compare + 1,
+        CheckedOperator.Less => compare + 2,
+        CheckedOperator.Greater => compare + 3,
+        CheckedOperator.AtMost => compare + 4,
+        CheckedOperator.AtLeast => compare + 5,
+        CheckedOperator.Add => math,
+        CheckedOperator.Subtract => math + 1,
+        CheckedOperator.Multiply => math + 2,
+        CheckedOperator.Divide => math + 3,
+        _ => return Result.Err(direct_unsupported(node.span)),
+    });
+}
+
+fn wasm_float_literal(state: &State, cx: WasmContext, output: &mut binary.ByteBuffer, node: CheckedNode, value: CheckedFloat) -> Result<void, Problem> {
+    const width = try wasm_type(state, cx, node.ty, node.span);
+    return wasm_float_bits(output, width, wasm_float_encoding(value, width == WASM_F32));
+}
+
+fn wasm_float_encoding(value: CheckedFloat, single: bool) -> u64 {
+    const fraction: u32 = if single { 23 } else { 52 };
+    const bias: i32 = if single { 127 } else { 1023 };
+    const sign: u32 = if single { 31 } else { 63 };
+    const one: u64 = 1;
+    var bits: u64 = if value.negative { one << sign } else { 0 };
+    if value.significand != 0 {
+        var significand = value.significand;
+        var exponent = value.exponent + core.num.assert_exact(i32, fraction) + bias;
+        const implicit = one << fraction;
+        if significand >= implicit * 2 {
+            significand = significand >> 1;
+            exponent += 1;
+        }
+        while significand < implicit && exponent > 1 {
+            significand = significand << 1;
+            exponent -= 1;
+        }
+        if significand >= implicit {
+            bits = bits | (core.num.assert_exact(u64, exponent) << fraction);
+        }
+        bits = bits | (significand & (implicit - 1));
+    }
+    return bits;
+}
+
+fn wasm_float_bits(output: &mut binary.ByteBuffer, width: u8, bits: u64) -> Result<void, Problem> {
+    const size: usize = if width == WASM_F32 { 4 } else { 8 };
+    try wasm_byte(&mut *output, if width == WASM_F32 { 0x43 } else { 0x44 });
+    return wasm_little_endian(output, bits, size);
+}
+
+fn wasm_convert(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, node: CheckedNode, mode: ConversionMode, ty: usize, value: usize,
+) -> Result<void, Problem> {
+    const input = try wasm_node(tree, state, cx, value);
+    const source = try wasm_type(state, cx, input.ty, input.span);
+    const destination = try wasm_type(state, cx, ty, node.span);
+    const from_layout = try wasm_integer_layout(state, cx, input);
+    if mode == ConversionMode.RoundNearestEven && (destination == WASM_F32 || destination == WASM_F64) {
+        return wasm_round_integer(tree, state, cx, body, relocations, node, value, source, destination, from_layout.signed);
+    }
+    var converted = node;
+    converted.ty = ty;
+    const to_layout = try wasm_integer_layout(state, cx, converted);
+    if mode == ConversionMode.Exact {
+        return wasm_exact_integer(tree, state, cx, body, relocations, node, value, source, destination, from_layout, to_layout);
+    }
+    if mode != ConversionMode.Truncate && mode != ConversionMode.Assert {
+        return Result.Err(direct_unsupported(node.span));
+    }
+    try wasm_expression(tree, state, cx, &mut *body, relocations, value);
+    if mode == ConversionMode.Assert {
+        try wasm_assert_range(&mut *body, source, from_layout, to_layout);
+    }
+    try wasm_rewidth(&mut (*body).code, source, destination, from_layout.signed);
+    return wasm_normalize(&mut (*body).code, to_layout);
+}
+
+fn wasm_assert_range(body: &mut WasmBody, width: u8, source: WasmInteger, destination: WasmInteger) -> Result<void, Problem> {
+    const check_min = source.signed && (!destination.signed || source.bits > destination.bits);
+    const source_value_bits = source.bits - if source.signed { 1 } else { 0 };
+    const destination_value_bits = destination.bits - if destination.signed { 1 } else { 0 };
+    const check_max = source_value_bits > destination_value_bits;
+    if !check_min && !check_max {
+        return Result.Ok();
+    }
+    const slot = try wasm_declare(&mut *body, Option.None(), width);
+    const one: u64 = 1;
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, slot);
+    if check_min {
+        const min = if destination.signed { core.num.wrapping_sub(0, one << destination_value_bits) } else { 0 };
+        try wasm_local(&mut (*body).code, WASM_GET_LOCAL, slot);
+        try wasm_integer(&mut (*body).code, width, min);
+        try wasm_byte(&mut (*body).code, if width == WASM_I64 { 0x53 } else { 0x48 });
+        try wasm_trap_if(&mut (*body).code);
+    }
+    if check_max {
+        try wasm_local(&mut (*body).code, WASM_GET_LOCAL, slot);
+        try wasm_integer(&mut (*body).code, width, (one << destination_value_bits) - 1);
+        const greater: u8 = if width == WASM_I64 { 0x55 } else { 0x4a };
+        try wasm_byte(&mut (*body).code, if source.signed { greater } else { greater + 1 });
+        try wasm_trap_if(&mut (*body).code);
+    }
+    return wasm_local(&mut (*body).code, WASM_GET_LOCAL, slot);
+}

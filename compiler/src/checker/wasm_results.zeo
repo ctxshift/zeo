@@ -1,0 +1,103 @@
+use core;
+use core.vector as vectors;
+use lexer;
+use parser;
+
+fn wasm_try_value(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, node: CheckedNode,
+    value: usize, returns: usize, cleanup: CheckedCleanup,
+) -> Result<void, Problem> {
+    const operand = try wasm_node(tree, state, cx, value);
+    const source = try wasm_declare(&mut *body, Option.None(), wasm_pointer_type(cx));
+    try wasm_expression(tree, state, cx, &mut *body, &mut *relocations, value);
+    try wasm_local(&mut (*body).code, WASM_TEE_LOCAL, source);
+    try wasm_read_tag(&mut (*body).code);
+    const error: usize = match (*state).shape(operand.ty) {
+        Shape.Optional(_) => 0,
+        Shape.Result(_, _) => 1,
+        _ => return Result.Err(checked_invariant()),
+    };
+    try wasm_integer(&mut (*body).code, WASM_I32, core.num.assert_exact(u64, error));
+    try wasm_byte(&mut (*body).code, 0x46);
+    try wasm_open(&mut *body, WASM_IF);
+    try wasm_store_tag(&mut (*body).code, 0, error);
+    match (*state).shape(returns) {
+        Shape.Result(_, ty) if ty != VOID => try wasm_copy_payload(tree, state, cx, &mut *body, node.span, source, operand.ty, 0, returns, 1, ty),
+        _ => {},
+    }
+    try wasm_cleanups(tree, state, cx, &mut *body, relocations, cleanup, FlowOutcome.Error);
+    try wasm_local(&mut (*body).code, WASM_BRANCH, (*body).depth);
+    try wasm_close(&mut *body);
+    if node.ty != VOID {
+        const place = try wasm_payload_field(cx.input, tree, state, operand.ty, 1 - error, 0, node.span);
+        try wasm_local(&mut (*body).code, WASM_GET_LOCAL, source);
+        try wasm_load_at(tree, state, cx, &mut (*body).code, node.ty, node.span, place);
+    }
+    return Result.Ok();
+}
+
+fn wasm_map_error(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, node: CheckedNode, value: usize, mapper: usize,
+) -> Result<void, Problem> {
+    const operand = try wasm_node(tree, state, cx, value);
+    const input_error = match (*state).shape(operand.ty) {
+        Shape.Result(_, ty) => ty,
+        _ => return Result.Err(checked_invariant()),
+    };
+    const ok = match (*state).shape(node.ty) {
+        Shape.Result(ty, _) => ty,
+        _ => return Result.Err(checked_invariant()),
+    };
+    const source = try wasm_declare(&mut *body, Option.None(), wasm_pointer_type(cx));
+    const destination = try wasm_temporary_address(&mut *body, cx, try wasm_storage_layout(cx.input, tree, state, node.ty, node.span));
+    try wasm_expression(tree, state, cx, &mut *body, &mut *relocations, value);
+    try wasm_local(&mut (*body).code, WASM_TEE_LOCAL, source);
+    try wasm_read_tag(&mut (*body).code);
+    try wasm_open(&mut *body, WASM_IF);
+    try wasm_store_tag(&mut (*body).code, destination, 1);
+    const callee = try c_find_function(cx.input, tree, state, mapper, END);
+    const target = try wasm_payload_field(cx.input, tree, state, node.ty, 1, 0, node.span);
+    if callee.result != VOID {
+        try wasm_local(&mut (*body).code, WASM_GET_LOCAL, destination);
+        if wasm_aggregate_type(state, callee.result) {
+            try wasm_address_offset(&mut (*body).code, cx, target.offset);
+        }
+    }
+    if input_error != VOID {
+        const place = try wasm_payload_field(cx.input, tree, state, operand.ty, 1, 0, node.span);
+        try wasm_local(&mut (*body).code, WASM_GET_LOCAL, source);
+        try wasm_load_at(tree, state, cx, &mut (*body).code, input_error, node.span, place);
+    }
+    try wasm_call(tree, state, cx, &mut *body, relocations, callee);
+    if callee.result != VOID && !wasm_aggregate_type(state, callee.result) {
+        try wasm_memory_access(tree, state, cx, &mut (*body).code, callee.result, node.span, target, true);
+    }
+    try wasm_byte(&mut (*body).code, WASM_ELSE);
+    try wasm_store_tag(&mut (*body).code, destination, 0);
+    if ok != VOID {
+        try wasm_copy_payload(tree, state, cx, &mut *body, node.span, source, operand.ty, destination, node.ty, 0, ok);
+    }
+    try wasm_close(&mut *body);
+    return wasm_local(&mut (*body).code, WASM_GET_LOCAL, destination);
+}
+
+fn wasm_copy_payload(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody, span: lexer.Span,
+    source: usize, source_ty: usize, destination: usize, destination_ty: usize, tag: usize, ty: usize,
+) -> Result<void, Problem> {
+    const into = try wasm_payload_field(cx.input, tree, state, destination_ty, tag, 0, span);
+    const origin = try wasm_payload_field(cx.input, tree, state, source_ty, tag, 0, span);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, destination);
+    if wasm_aggregate_type(state, ty) {
+        try wasm_address_offset(&mut (*body).code, cx, into.offset);
+        try wasm_local(&mut (*body).code, WASM_GET_LOCAL, source);
+        try wasm_address_offset(&mut (*body).code, cx, origin.offset);
+        const size = (try wasm_storage_layout(cx.input, tree, state, ty, span)).size;
+        return wasm_copy_bytes(&mut (*body).code, cx, size);
+    }
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, source);
+    try wasm_load_at(tree, state, cx, &mut (*body).code, ty, span, origin);
+    return wasm_memory_access(tree, state, cx, &mut (*body).code, ty, span, into, true);
+}

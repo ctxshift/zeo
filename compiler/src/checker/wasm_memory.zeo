@@ -1,0 +1,409 @@
+use core;
+use core.buffer as binary;
+use core.vector as vectors;
+use lexer;
+use parser;
+
+struct WasmLayout {
+    size: usize,
+    align: usize,
+}
+
+struct WasmPlace {
+    offset: usize,
+    align: usize,
+}
+
+fn wasm_align(value: usize, align: usize) -> usize {
+    return (value + align - 1) & ~(align - 1);
+}
+
+fn wasm_min(left: usize, right: usize) -> usize {
+    return if left < right { left } else { right };
+}
+
+fn wasm_max(left: usize, right: usize) -> usize {
+    return if left > right { left } else { right };
+}
+
+fn wasm_storage_layout(input: CheckInput, tree: &parser.Tree, state: &State, ty: usize, span: lexer.Span) -> Result<WasmLayout, Problem> {
+    const value = try wasm_unbounded_layout(input, tree, state, ty, span);
+    if (*state).target.bits == 32 && value.size > 0xffff_ffff {
+        var issue = direct_unsupported(span);
+        issue.kind = ProblemKind.DirectWasmLayout;
+        return Result.Err(issue);
+    }
+    return Result.Ok(value);
+}
+
+fn wasm_unbounded_layout(input: CheckInput, tree: &parser.Tree, state: &State, ty: usize, span: lexer.Span) -> Result<WasmLayout, Problem> {
+    const word = core.num.assert_exact(usize, (*state).target.bits / 8);
+    const size: usize = match (*state).shape(ty) {
+        Shape.Bool => 1,
+        Shape.Integer(_, bits) if bits <= 64 => core.num.assert_exact(usize, bits / 8),
+        Shape.Float(bits) => core.num.assert_exact(usize, bits / 8),
+        Shape.Word(_) => word,
+        Shape.Reference(_, _) => word,
+        Shape.RawPointer => word,
+        Shape.RawPtr(_) => word,
+        Shape.Lease => 1,
+        Shape.LeaseMut => 1,
+        Shape.AllocError => return Result.Ok(WasmLayout { size: 8, align: 4 }),
+        Shape.TextError => return Result.Ok(WasmLayout { size: 8, align: 4 }),
+        Shape.Ordering => 4,
+        Shape.Interior(kind) => wasm_interior_size(kind, word),
+        Shape.Sync(kind) => match kind {
+            SyncKind.SpinGuard(_) => word,
+            SyncKind.SpinLock(ty) => {
+                const payload = try wasm_storage_layout(input, tree, state, ty, span);
+                const align = wasm_max(4, payload.align);
+                return Result.Ok(WasmLayout { size: wasm_align(wasm_align(4, payload.align) + payload.size, align), align });
+            },
+            _ => return Result.Err(direct_unsupported(span)),
+        },
+        Shape.MemoryOwner(owner) if owner == MemoryOwner.FixedAllocator || owner == MemoryOwner.Buffer || owner == MemoryOwner.UninitBuffer => {
+            return Result.Ok(WasmLayout { size: word * 3, align: word });
+        },
+        Shape.Function(_, _) => word,
+        Shape.Slice => return Result.Ok(WasmLayout { size: word * 2, align: word }),
+        Shape.SliceMut => return Result.Ok(WasmLayout { size: word * 2, align: word }),
+        Shape.TypedSlice(_, _) => return Result.Ok(WasmLayout { size: word * 2, align: word }),
+        Shape.Text => return Result.Ok(WasmLayout { size: word * 2, align: word }),
+        Shape.Array(_, count) if count == 0 => 1,
+        Shape.Array(element, count) => {
+            const item = try wasm_storage_layout(input, tree, state, element, span);
+            if count > 0xffff_ffff_ffff_ffff / item.size {
+                return Result.Err(direct_unsupported(span));
+            } else {}
+            return Result.Ok(WasmLayout { size: wasm_max(1, item.size * count), align: item.align });
+        },
+        Shape.Optional(_) => return wasm_sum_layout(input, tree, state, ty, span),
+        Shape.Result(_, _) => return wasm_sum_layout(input, tree, state, ty, span),
+        Shape.Tuple(items) => return wasm_tuple_layout(input, tree, state, items, NO_NODE, span),
+        Shape.Nominal(declaration, _) => {
+            if node_kind(input.text(), tree, declaration) == parser.Kind.Enum {
+                return wasm_sum_layout(input, tree, state, ty, span);
+            } else {}
+            return wasm_record_layout(input, tree, state, ty, Option.None(), Option.None(), span);
+        },
+        _ => return Result.Err(direct_unsupported(span)),
+    };
+    return Result.Ok(WasmLayout { size, align: size });
+}
+
+fn wasm_field_layout(input: CheckInput, tree: &parser.Tree, state: &State, ty: usize, ordinal: usize, span: lexer.Span) -> Result<WasmLayout, Problem> {
+    return match (*state).shape(ty) {
+        Shape.Tuple(items) => wasm_tuple_layout(input, tree, state, items, ordinal, span),
+        _ => wasm_record_layout(input, tree, state, ty, Option.None(), Option.Some(ordinal), span),
+    };
+}
+
+fn wasm_tuple_layout(input: CheckInput, tree: &parser.Tree, state: &State, items: usize, ordinal: usize, span: lexer.Span) -> Result<WasmLayout, Problem> {
+    var current = items;
+    var index: usize = 0;
+    var size: usize = 0;
+    var align: usize = 1;
+    while current != END {
+        match (*state).shape(current) {
+            Shape.Pair(ty, next) => {
+                const field = try wasm_storage_layout(input, tree, state, ty, span);
+                size = wasm_align(size, field.align);
+                if index == ordinal {
+                    return Result.Ok(WasmLayout { size, align: field.align });
+                } else {}
+                size += field.size;
+                align = wasm_max(align, field.align);
+                current = next;
+                index += 1;
+            },
+            _ => return Result.Err(checked_invariant()),
+        }
+    }
+    if ordinal != NO_NODE {
+        return Result.Err(checked_invariant());
+    }
+    return Result.Ok(WasmLayout { size: wasm_align(wasm_max(1, size), align), align });
+}
+
+fn wasm_record_layout(
+    input: CheckInput, tree: &parser.Tree, state: &State, ty: usize,
+    tag: Option<usize>, field: Option<usize>, span: lexer.Span,
+) -> Result<WasmLayout, Problem> {
+    var size: usize = 0;
+    var align: usize = 1;
+    var packed = false;
+    var record = false;
+    for i in 0..vectors.len::<Row>(&(*state).checked.layouts) {
+        if (*vectors.get::<Row>(&(*state).checked.layouts, i)).ty != ty {
+            continue;
+        }
+        match try c_layout(input, tree, state, i) {
+            CheckedLayout.Record(_, _, repr, _, _) => {
+                record = true;
+                match repr {
+                    CheckedRepresentation.C(pack, explicit) => {
+                        packed = pack;
+                        match explicit {
+                            Option.Some(value) => align = value,
+                            Option.None => {},
+                        }
+                    },
+                    _ => {},
+                }
+            },
+            CheckedLayout.Field(_, variant, ordinal, _, field_type) => {
+                if c_optional(variant) != c_optional(tag) {
+                    continue;
+                }
+                const layout = try wasm_storage_layout(input, tree, state, field_type, span);
+                const field_align: usize = if packed { 1 } else { layout.align };
+                size = wasm_align(size, field_align);
+                if c_optional(field) == ordinal {
+                    return Result.Ok(WasmLayout { size, align: field_align });
+                } else {}
+                size += layout.size;
+                align = wasm_max(align, field_align);
+            },
+            CheckedLayout.Enum(_, _) => record = c_optional(tag) != NO_NODE,
+            _ => {},
+        }
+    }
+    if !record || c_optional(field) != NO_NODE {
+        return Result.Err(direct_unsupported(span));
+    }
+    return Result.Ok(WasmLayout { size: wasm_align(wasm_max(1, size), align), align });
+}
+
+fn wasm_place(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, index: usize,
+) -> Result<WasmPlace, Problem> {
+    const node = try wasm_node(tree, state, cx, index);
+    match node.operation {
+        CheckedOperation.Local(id) => {
+            const slot = try wasm_binding(&*body, id);
+            match (*vectors.get::<WasmLocal>(&(*body).locals, slot)).address {
+                Option.Some(place) => {
+                    try wasm_frame_address(&mut *body);
+                    return Result.Ok(place);
+                },
+                Option.None => {
+                    if wasm_aggregate_type(state, node.ty) {
+                        try wasm_local(&mut (*body).code, WASM_GET_LOCAL, slot);
+                        return Result.Ok(WasmPlace { offset: 0, align: 1 });
+                    } else {}
+                    return Result.Err(direct_unsupported(node.span));
+                },
+            }
+        },
+        CheckedOperation.Static(declaration) => return wasm_static_place(cx, body, relocations, declaration, node.span),
+        CheckedOperation.Dereference(pointer) => {
+            try wasm_expression(tree, state, cx, &mut *body, relocations, pointer);
+            const layout = try wasm_storage_layout(cx.input, tree, state, node.ty, node.span);
+            return Result.Ok(WasmPlace { offset: 0, align: layout.align });
+        },
+        CheckedOperation.Field(base, ordinal) => {
+            const parent = try wasm_node(tree, state, cx, base);
+            const layout = try wasm_field_layout(cx.input, tree, state, parent.ty, ordinal, node.span);
+            const place = try wasm_place(tree, state, cx, &mut *body, relocations, base);
+            return Result.Ok(WasmPlace { offset: place.offset + layout.size, align: wasm_min(place.align, layout.align) });
+        },
+        CheckedOperation.Index(base, at, count) => {
+            const place = try wasm_place(tree, state, cx, &mut *body, &mut *relocations, base);
+            return wasm_index_place(tree, state, cx, body, relocations, node, place, at, Option.Some(count));
+        },
+        CheckedOperation.SliceIndex(base, at) => return wasm_slice_element(tree, state, cx, body, relocations, node, base, at),
+        CheckedOperation.RawPtrIndex(base, at) => {
+            try wasm_expression(tree, state, cx, &mut *body, &mut *relocations, base);
+            return wasm_index_place(tree, state, cx, body, relocations, node, WasmPlace { offset: 0, align: 1 }, at, Option.None());
+        },
+        _ => {
+            if wasm_aggregate_type(state, node.ty) {
+                try wasm_expression(tree, state, cx, &mut *body, relocations, index);
+                return Result.Ok(WasmPlace { offset: 0, align: 1 });
+            } else {}
+            return Result.Err(direct_unsupported(node.span));
+        },
+    }
+}
+
+fn wasm_index_place(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, node: CheckedNode, base: WasmPlace,
+    at: usize, bound: Option<usize>,
+) -> Result<WasmPlace, Problem> {
+    const layout = try wasm_storage_layout(cx.input, tree, state, node.ty, node.span);
+    const width = wasm_pointer_type(cx);
+    const index = try wasm_node(tree, state, cx, at);
+    const index_width = try wasm_type(state, cx, index.ty, index.span);
+    const index_layout = try wasm_integer_layout(state, cx, index);
+    const count = c_optional(bound);
+    match index.operation {
+        CheckedOperation.Integer(value) if !value.negative && value.magnitude <= core.num.assert_exact(u128, 0xffff_ffff) => {
+            const constant = core.num.assert_exact(usize, value.magnitude);
+            if count != NO_NODE && cx.checks && constant >= count {
+                try wasm_byte(&mut (*body).code, WASM_UNREACHABLE);
+            } else {}
+            if width == WASM_I64 || constant * layout.size + base.offset <= 0xffff_ffff {
+                return Result.Ok(WasmPlace { offset: base.offset + constant * layout.size, align: wasm_min(base.align, layout.align) });
+            } else {}
+        },
+        _ => {},
+    }
+    try wasm_expression(tree, state, cx, &mut *body, relocations, at);
+    if count != NO_NODE && cx.checks {
+        const slot = try wasm_declare(&mut *body, Option.None(), index_width);
+        try wasm_local(&mut (*body).code, WASM_TEE_LOCAL, slot);
+        try wasm_integer(&mut (*body).code, index_width, core.num.assert_exact(u64, count));
+        try wasm_byte(&mut (*body).code, if index_width == WASM_I64 { 0x5a } else { 0x4f });
+        try wasm_trap_if(&mut (*body).code);
+        try wasm_local(&mut (*body).code, WASM_GET_LOCAL, slot);
+    }
+    try wasm_rewidth(&mut (*body).code, index_width, width, index_layout.signed);
+    if layout.size != 1 {
+        try wasm_integer(&mut (*body).code, width, core.num.assert_exact(u64, layout.size));
+        try wasm_byte(&mut (*body).code, if width == WASM_I64 { 0x7e } else { 0x6c });
+    }
+    try wasm_byte(&mut (*body).code, if width == WASM_I64 { 0x7c } else { 0x6a });
+    return Result.Ok(WasmPlace { offset: base.offset, align: wasm_min(base.align, layout.align) });
+}
+
+fn wasm_load(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, index: usize, node: CheckedNode,
+) -> Result<void, Problem> {
+    const place = try wasm_place(tree, state, cx, &mut *body, relocations, index);
+    if wasm_aggregate_type(state, node.ty) {
+        return wasm_address_offset(&mut (*body).code, cx, place.offset);
+    }
+    return wasm_memory_access(tree, state, cx, &mut (*body).code, node.ty, node.span, place, false);
+}
+
+fn wasm_assign(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, index: usize, value: usize,
+) -> Result<void, Problem> {
+    const node = try wasm_node(tree, state, cx, index);
+    match node.operation {
+        CheckedOperation.Local(binding) => {
+            const slot = try wasm_binding(&*body, binding);
+            match (*vectors.get::<WasmLocal>(&(*body).locals, slot)).address {
+                Option.Some(_) => {},
+                Option.None if !wasm_aggregate_type(state, node.ty) => {
+                    try wasm_expression(tree, state, cx, &mut *body, relocations, value);
+                    return wasm_local(&mut (*body).code, WASM_SET_LOCAL, slot);
+                },
+                Option.None => {},
+            }
+        },
+        _ => {},
+    }
+    const width = try wasm_type(state, cx, node.ty, node.span);
+    const scratch = try wasm_declare(&mut *body, Option.None(), width);
+    // Zeo evaluates the assigned value before evaluating its destination.
+    try wasm_expression(tree, state, cx, &mut *body, &mut *relocations, value);
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, scratch);
+    const place = try wasm_place(tree, state, cx, &mut *body, relocations, index);
+    if wasm_aggregate_type(state, node.ty) {
+        try wasm_address_offset(&mut (*body).code, cx, place.offset);
+        try wasm_local(&mut (*body).code, WASM_GET_LOCAL, scratch);
+        const layout = try wasm_storage_layout(cx.input, tree, state, node.ty, node.span);
+        return wasm_copy_bytes(&mut (*body).code, cx, layout.size);
+    }
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, scratch);
+    return wasm_memory_access(tree, state, cx, &mut (*body).code, node.ty, node.span, place, true);
+}
+
+fn wasm_compound_assign(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, operator: CheckedOperator, index: usize, value: usize,
+) -> Result<void, Problem> {
+    const node = try wasm_node(tree, state, cx, index);
+    const width = try wasm_type(state, cx, node.ty, node.span);
+    const rhs = try wasm_declare(&mut *body, Option.None(), width);
+    try wasm_expression(tree, state, cx, &mut *body, &mut *relocations, value);
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, rhs);
+    match node.operation {
+        CheckedOperation.Local(id) => {
+            const slot = try wasm_binding(&*body, id);
+            match (*vectors.get::<WasmLocal>(&(*body).locals, slot)).address {
+                Option.Some(_) => return wasm_compound_place(tree, state, cx, body, relocations, node, operator, index, width, rhs),
+                Option.None => {},
+            }
+            try wasm_local(&mut (*body).code, WASM_GET_LOCAL, slot);
+            try wasm_compound_value(state, cx, &mut *body, node, operator, width, rhs);
+            return wasm_local(&mut (*body).code, WASM_SET_LOCAL, slot);
+        },
+        _ => return wasm_compound_place(tree, state, cx, body, relocations, node, operator, index, width, rhs),
+    }
+}
+
+fn wasm_compound_place(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, node: CheckedNode, operator: CheckedOperator,
+    index: usize, width: u8, rhs: usize,
+) -> Result<void, Problem> {
+    const address = try wasm_declare(&mut *body, Option.None(), wasm_pointer_type(cx));
+    const place = try wasm_place(tree, state, cx, &mut *body, relocations, index);
+    try wasm_local(&mut (*body).code, WASM_TEE_LOCAL, address);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, address);
+    try wasm_memory_access(tree, state, cx, &mut (*body).code, node.ty, node.span, place, false);
+    try wasm_compound_value(state, cx, &mut *body, node, operator, width, rhs);
+    return wasm_memory_access(tree, state, cx, &mut (*body).code, node.ty, node.span, place, true);
+}
+
+fn wasm_memory_access(
+    tree: &parser.Tree, state: &State, cx: WasmContext, code: &mut binary.ByteBuffer,
+    ty: usize, span: lexer.Span, place: WasmPlace, write: bool,
+) -> Result<void, Problem> {
+    const width = try wasm_type(state, cx, ty, span);
+    const layout = try wasm_storage_layout(cx.input, tree, state, ty, span);
+    const signed = match (*state).shape(ty) { Shape.Integer(value, _) => value, _ => false };
+    const opcode: u8 = if write {
+        match width {
+            WASM_F32 => 0x38,
+            WASM_F64 => 0x39,
+            WASM_I64 => 0x37,
+            _ if layout.size == 1 => 0x3a,
+            _ if layout.size == 2 => 0x3b,
+            _ => 0x36,
+        }
+    } else {
+        match width {
+            WASM_F32 => 0x2a,
+            WASM_F64 => 0x2b,
+            WASM_I64 => 0x29,
+            _ if layout.size == 1 && signed => 0x2c,
+            _ if layout.size == 1 => 0x2d,
+            _ if layout.size == 2 && signed => 0x2e,
+            _ if layout.size == 2 => 0x2f,
+            _ => 0x28,
+        }
+    };
+    try wasm_byte(&mut *code, opcode);
+    try wasm_uleb(&mut *code, wasm_log_align(wasm_min(place.align, layout.align)));
+    try wasm_uleb(&mut *code, place.offset);
+    if ty == BOOL && !write {
+        return wasm_bytes(code, b"\x45\x45");
+    }
+    return Result.Ok();
+}
+
+fn wasm_log_align(value: usize) -> usize {
+    var align = value;
+    var log: usize = 0;
+    while align > 1 {
+        align = align >> 1;
+        log += 1;
+    }
+    return log;
+}
+
+fn wasm_address_offset(code: &mut binary.ByteBuffer, cx: WasmContext, offset: usize) -> Result<void, Problem> {
+    if offset == 0 {
+        return Result.Ok();
+    }
+    const width = wasm_pointer_type(cx);
+    try wasm_integer(&mut *code, width, core.num.assert_exact(u64, offset));
+    return wasm_byte(code, if width == WASM_I64 { 0x7c } else { 0x6a });
+}

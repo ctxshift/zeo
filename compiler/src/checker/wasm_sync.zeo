@@ -1,0 +1,319 @@
+use core;
+use core.buffer as binary;
+use core.vector as vectors;
+use parser;
+
+fn wasm_spin_guard(kind: SyncKind) -> bool {
+    return match kind { SyncKind.SpinGuard(_) => true, _ => false };
+}
+
+fn wasm_interior_size(kind: InteriorKind, word: usize) -> usize {
+    return match kind {
+        InteriorKind.AtomicBool => 1,
+        InteriorKind.AtomicUsize => word,
+        InteriorKind.AtomicI64 => 8,
+        InteriorKind.AtomicU64 => 8,
+        _ => 4,
+    };
+}
+
+fn wasm_module_atomics(input: CheckInput, tree: &parser.Tree, state: &State) -> Result<bool, Problem> {
+    for index in 0..(*state).checked.node_count() {
+        const item = try c_node(input, tree, state, index);
+        match item.operation {
+            CheckedOperation.Intrinsic(op, _) => {
+                if op == BootstrapIntrinsic.AtomicLoad || op == BootstrapIntrinsic.AtomicStore ||
+                    op == BootstrapIntrinsic.AtomicWrappingFetchAdd || op == BootstrapIntrinsic.AtomicCompareExchange ||
+                    op == BootstrapIntrinsic.AtomicCompareExchangeWeak || op == BootstrapIntrinsic.SyncLockSpin ||
+                    op == BootstrapIntrinsic.SyncTryLockSpin {
+                    return Result.Ok(true);
+                } else {}
+            },
+            _ => {},
+        }
+    }
+    return Result.Ok(false);
+}
+
+fn wasm_sync_intrinsic(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, node: CheckedNode, operation: BootstrapIntrinsic, first: usize,
+) -> Result<void, Problem> {
+    match operation {
+        BootstrapIntrinsic.CellI32 => return wasm_create_interior(tree, state, cx, body, relocations, node, first, 0),
+        BootstrapIntrinsic.AtomicBool => return wasm_create_interior(tree, state, cx, body, relocations, node, first, 0),
+        BootstrapIntrinsic.AtomicI32 => return wasm_create_interior(tree, state, cx, body, relocations, node, first, 0),
+        BootstrapIntrinsic.AtomicU32 => return wasm_create_interior(tree, state, cx, body, relocations, node, first, 0),
+        BootstrapIntrinsic.AtomicUsize => return wasm_create_interior(tree, state, cx, body, relocations, node, first, 0),
+        BootstrapIntrinsic.AtomicI64 => return wasm_create_interior(tree, state, cx, body, relocations, node, first, 0),
+        BootstrapIntrinsic.AtomicU64 => return wasm_create_interior(tree, state, cx, body, relocations, node, first, 0),
+        BootstrapIntrinsic.CellGet => return wasm_atomic_operation(tree, state, cx, body, relocations, node, first, WasmAtomic.Load),
+        BootstrapIntrinsic.CellSet => return wasm_atomic_operation(tree, state, cx, body, relocations, node, first, WasmAtomic.Store),
+        BootstrapIntrinsic.AtomicLoad => return wasm_atomic_operation(tree, state, cx, body, relocations, node, first, WasmAtomic.Load),
+        BootstrapIntrinsic.AtomicStore => return wasm_atomic_operation(tree, state, cx, body, relocations, node, first, WasmAtomic.Store),
+        BootstrapIntrinsic.AtomicWrappingFetchAdd => return wasm_atomic_operation(tree, state, cx, body, relocations, node, first, WasmAtomic.Add),
+        BootstrapIntrinsic.AtomicCompareExchange => return wasm_atomic_operation(tree, state, cx, body, relocations, node, first, WasmAtomic.Exchange),
+        BootstrapIntrinsic.AtomicCompareExchangeWeak => return wasm_atomic_operation(tree, state, cx, body, relocations, node, first, WasmAtomic.Exchange),
+        BootstrapIntrinsic.SyncSpinLock => {
+            const value = try wasm_node(tree, state, cx, first);
+            const layout = try wasm_storage_layout(cx.input, tree, state, value.ty, node.span);
+            return wasm_create_interior(tree, state, cx, body, relocations, node, first, wasm_align(4, layout.align));
+        },
+        BootstrapIntrinsic.SyncLockSpin => return wasm_lock_spin(tree, state, cx, body, relocations, node, first, false),
+        BootstrapIntrinsic.SyncTryLockSpin => return wasm_lock_spin(tree, state, cx, body, relocations, node, first, true),
+        BootstrapIntrinsic.SyncUnlockGuard => {
+            const value = try wasm_node(tree, state, cx, first);
+            match (*state).shape(value.ty) {
+                Shape.Sync(kind) if wasm_spin_guard(kind) => {},
+                _ => return Result.Err(direct_unsupported(node.span)),
+            }
+            try wasm_expression(tree, state, cx, &mut *body, relocations, first);
+            try wasm_integer(&mut (*body).code, WASM_I32, 0);
+            if cx.atomics {
+                return wasm_atomic_opcode(&mut (*body).code, WasmAtomic.Store, 4);
+            } else {}
+            return wasm_interior_access(&mut (*body).code, 4, true);
+        },
+        BootstrapIntrinsic.SyncGuardGet => return wasm_spin_payload(tree, state, cx, body, relocations, node, first, false),
+        BootstrapIntrinsic.SyncGuardGetMut => return wasm_spin_payload(tree, state, cx, body, relocations, node, first, false),
+        BootstrapIntrinsic.SyncIntoInner => return wasm_spin_payload(tree, state, cx, body, relocations, node, first, true),
+        _ => return Result.Err(direct_unsupported(node.span)),
+    }
+}
+
+fn wasm_lock_spin(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, node: CheckedNode, first: usize, optional: bool,
+) -> Result<void, Problem> {
+    const pointer = try wasm_declare(&mut *body, Option.None(), wasm_pointer_type(cx));
+    try wasm_expression(tree, state, cx, &mut *body, relocations, first);
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, pointer);
+    if !optional && cx.atomics {
+        try wasm_open(&mut *body, WASM_LOOP);
+    }
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, pointer);
+    if cx.atomics {
+        try wasm_integer(&mut (*body).code, WASM_I32, 0);
+        try wasm_integer(&mut (*body).code, WASM_I32, 1);
+        try wasm_atomic_opcode(&mut (*body).code, WasmAtomic.Exchange, 4);
+    } else {
+        try wasm_interior_access(&mut (*body).code, 4, false);
+    }
+    if optional {
+        const failure = try wasm_declare(&mut *body, Option.None(), WASM_I32);
+        try wasm_local(&mut (*body).code, WASM_SET_LOCAL, failure);
+        if !cx.atomics {
+            try wasm_local(&mut (*body).code, WASM_GET_LOCAL, failure);
+            try wasm_byte(&mut (*body).code, 0x45);
+            try wasm_open(&mut *body, WASM_IF);
+            try wasm_spin_acquire_local(&mut (*body).code, pointer);
+            try wasm_close(&mut *body);
+        }
+        const ty = match (*state).shape(node.ty) { Shape.Optional(guard) => guard, _ => return Result.Err(checked_invariant()) };
+        try wasm_local(&mut (*body).code, WASM_GET_LOCAL, failure);
+        return wasm_scalar_option(tree, state, cx, body, node, ty, pointer);
+    }
+    if cx.atomics {
+        try wasm_open(&mut *body, WASM_IF);
+        try wasm_open(&mut *body, WASM_LOOP);
+        try wasm_local(&mut (*body).code, WASM_GET_LOCAL, pointer);
+        try wasm_atomic_opcode(&mut (*body).code, WasmAtomic.Load, 4);
+        try wasm_local(&mut (*body).code, WASM_BRANCH_IF, 0);
+        try wasm_close(&mut *body);
+        try wasm_local(&mut (*body).code, WASM_BRANCH, 1);
+        try wasm_close(&mut *body);
+        try wasm_close(&mut *body);
+    } else {
+        try wasm_trap_if(&mut (*body).code);
+        try wasm_spin_acquire_local(&mut (*body).code, pointer);
+    }
+    return wasm_local(&mut (*body).code, WASM_GET_LOCAL, pointer);
+}
+
+fn wasm_spin_acquire_local(code: &mut binary.ByteBuffer, pointer: usize) -> Result<void, Problem> {
+    try wasm_local(&mut *code, WASM_GET_LOCAL, pointer);
+    try wasm_integer(&mut *code, WASM_I32, 1);
+    return wasm_interior_access(code, 4, true);
+}
+
+fn wasm_spin_payload(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, node: CheckedNode, first: usize, consuming: bool,
+) -> Result<void, Problem> {
+    var value_ty = node.ty;
+    if consuming {
+        const lock = try wasm_node(tree, state, cx, first);
+        match (*state).shape(lock.ty) {
+            Shape.Sync(kind) => match kind {
+                SyncKind.SpinLock(_) => {},
+                _ => return Result.Err(direct_unsupported(node.span)),
+            },
+            _ => return Result.Err(direct_unsupported(node.span)),
+        }
+        try wasm_expression(tree, state, cx, &mut *body, relocations, first);
+    } else {
+        value_ty = match (*state).shape(node.ty) {
+            Shape.Reference(_, ty) => ty,
+            _ => return Result.Err(checked_invariant()),
+        };
+        const guard = try wasm_node(tree, state, cx, first);
+        match guard.operation {
+            CheckedOperation.Borrow(value) => try wasm_expression(tree, state, cx, &mut *body, relocations, value),
+            _ => {
+                try wasm_expression(tree, state, cx, &mut *body, relocations, first);
+                try wasm_word_memory(&mut (*body).code, cx, 0, false);
+            },
+        }
+    }
+    const layout = try wasm_storage_layout(cx.input, tree, state, value_ty, node.span);
+    const offset = wasm_align(4, layout.align);
+    if consuming {
+        return wasm_load_at(tree, state, cx, &mut (*body).code, value_ty, node.span, WasmPlace { offset, align: layout.align });
+    }
+    return wasm_address_offset(&mut (*body).code, cx, offset);
+}
+
+fn wasm_create_interior(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, node: CheckedNode, initializer: usize, offset: usize,
+) -> Result<void, Problem> {
+    const layout = try wasm_storage_layout(cx.input, tree, state, node.ty, node.span);
+    const output = try wasm_temporary_address(&mut *body, cx, layout);
+    if offset != 0 {
+        try wasm_local(&mut (*body).code, WASM_GET_LOCAL, output);
+        try wasm_integer(&mut (*body).code, WASM_I32, 0);
+        try wasm_bytes(&mut (*body).code, b"\x36\x02\x00");
+    }
+    try wasm_store_element(tree, state, cx, &mut *body, relocations, output, WasmPlace { offset, align: layout.align }, initializer);
+    return wasm_local(&mut (*body).code, WASM_GET_LOCAL, output);
+}
+
+derive(Eq) enum WasmAtomic { Load, Store, Add, Exchange }
+
+fn wasm_atomic_operation(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, node: CheckedNode, first: usize, op: WasmAtomic,
+) -> Result<void, Problem> {
+    const reference = try wasm_node(tree, state, cx, first);
+    const interior = match (*state).shape(reference.ty) {
+        Shape.Reference(_, ty) => ty,
+        _ => return Result.Err(checked_invariant()),
+    };
+    const kind = match (*state).shape(interior) {
+        Shape.Interior(value) => value,
+        _ => return Result.Err(checked_invariant()),
+    };
+    const size = wasm_interior_size(kind, wasm_word_size(cx));
+    const width = if size == 8 { WASM_I64 } else { WASM_I32 };
+    const pointer = try wasm_declare(&mut *body, Option.None(), wasm_pointer_type(cx));
+    try wasm_expression(tree, state, cx, &mut *body, &mut *relocations, first);
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, pointer);
+    var cursor = c_next(cx.input, tree, state, first);
+    var value = NO_NODE;
+    var desired = NO_NODE;
+    if op != WasmAtomic.Load {
+        value = try wasm_declare(&mut *body, Option.None(), width);
+        try wasm_expression(tree, state, cx, &mut *body, &mut *relocations, cursor);
+        try wasm_local(&mut (*body).code, WASM_SET_LOCAL, value);
+        cursor = c_next(cx.input, tree, state, cursor);
+    }
+    if op == WasmAtomic.Exchange {
+        desired = try wasm_declare(&mut *body, Option.None(), width);
+        try wasm_expression(tree, state, cx, &mut *body, &mut *relocations, cursor);
+        try wasm_local(&mut (*body).code, WASM_SET_LOCAL, desired);
+        cursor = c_next(cx.input, tree, state, cursor);
+    }
+    while cursor != NO_NODE {
+        try wasm_discard(tree, state, cx, &mut *body, &mut *relocations, cursor);
+        cursor = c_next(cx.input, tree, state, cursor);
+    }
+    return wasm_atomic_apply(tree, state, cx, body, node, op, size, width, cx.atomics && kind.is_atomic(), pointer, value, desired);
+}
+
+fn wasm_atomic_apply(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody, node: CheckedNode,
+    op: WasmAtomic, size: usize, width: u8, atomic: bool, pointer: usize, value: usize, desired: usize,
+) -> Result<void, Problem> {
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, pointer);
+    if atomic {
+        if value != NO_NODE {
+            try wasm_local(&mut (*body).code, WASM_GET_LOCAL, value);
+        }
+        if desired != NO_NODE {
+            try wasm_local(&mut (*body).code, WASM_GET_LOCAL, desired);
+        }
+        try wasm_atomic_opcode(&mut (*body).code, op, size);
+    } else if op == WasmAtomic.Store {
+        try wasm_local(&mut (*body).code, WASM_GET_LOCAL, value);
+        return wasm_interior_access(&mut (*body).code, size, true);
+    } else {
+        try wasm_interior_access(&mut (*body).code, size, false);
+    }
+    if op == WasmAtomic.Load {
+        if size == 1 {
+            try wasm_bytes(&mut (*body).code, b"\x45\x45");
+        }
+        return Result.Ok();
+    }
+    if op == WasmAtomic.Store || (atomic && op == WasmAtomic.Add) {
+        return Result.Ok();
+    }
+    const previous = try wasm_declare(&mut *body, Option.None(), width);
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, previous);
+    if op == WasmAtomic.Add {
+        try wasm_local(&mut (*body).code, WASM_GET_LOCAL, pointer);
+        try wasm_local(&mut (*body).code, WASM_GET_LOCAL, previous);
+        try wasm_local(&mut (*body).code, WASM_GET_LOCAL, value);
+        try wasm_byte(&mut (*body).code, if width == WASM_I64 { 0x7c } else { 0x6a });
+        try wasm_interior_access(&mut (*body).code, size, true);
+        return wasm_local(&mut (*body).code, WASM_GET_LOCAL, previous);
+    }
+    const layout = try wasm_storage_layout(cx.input, tree, state, node.ty, node.span);
+    const result = try wasm_temporary_address(&mut *body, cx, layout);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, result);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, previous);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, value);
+    try wasm_byte(&mut (*body).code, if width == WASM_I64 { 0x52 } else { 0x47 });
+    const failure = try wasm_declare(&mut *body, Option.None(), WASM_I32);
+    try wasm_local(&mut (*body).code, WASM_TEE_LOCAL, failure);
+    try wasm_bytes(&mut (*body).code, b"\x36\x02\x00");
+    if !atomic {
+        try wasm_local(&mut (*body).code, WASM_GET_LOCAL, failure);
+        try wasm_byte(&mut (*body).code, 0x45);
+        try wasm_open(&mut *body, WASM_IF);
+        try wasm_local(&mut (*body).code, WASM_GET_LOCAL, pointer);
+        try wasm_local(&mut (*body).code, WASM_GET_LOCAL, desired);
+        try wasm_interior_access(&mut (*body).code, size, true);
+        try wasm_close(&mut *body);
+    }
+    const payload = try wasm_payload_field(cx.input, tree, state, node.ty, 0, 0, node.span);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, result);
+    try wasm_address_offset(&mut (*body).code, cx, payload.offset);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, previous);
+    try wasm_interior_access(&mut (*body).code, size, true);
+    return wasm_local(&mut (*body).code, WASM_GET_LOCAL, result);
+}
+
+fn wasm_interior_access(code: &mut binary.ByteBuffer, size: usize, write: bool) -> Result<void, Problem> {
+    const base: u8 = if write {
+        if size == 8 { 0x37 } else if size == 1 { 0x3a } else { 0x36 }
+    } else {
+        if size == 8 { 0x29 } else if size == 1 { 0x2d } else { 0x28 }
+    };
+    try wasm_byte(&mut *code, base);
+    try wasm_uleb(&mut *code, wasm_log_align(size));
+    return wasm_uleb(code, 0);
+}
+
+fn wasm_atomic_opcode(code: &mut binary.ByteBuffer, op: WasmAtomic, size: usize) -> Result<void, Problem> {
+    const instruction: u8 = match op {
+        WasmAtomic.Load => if size == 8 { 0x11 } else if size == 1 { 0x12 } else { 0x10 },
+        WasmAtomic.Store => if size == 8 { 0x18 } else if size == 1 { 0x19 } else { 0x17 },
+        WasmAtomic.Add => if size == 8 { 0x1f } else { 0x1e },
+        WasmAtomic.Exchange => if size == 8 { 0x49 } else if size == 1 { 0x4a } else { 0x48 },
+    };
+    try wasm_byte(&mut *code, 0xfe);
+    try wasm_byte(&mut *code, instruction);
+    try wasm_uleb(&mut *code, wasm_log_align(size));
+    return wasm_uleb(code, 0);
+}

@@ -1,0 +1,295 @@
+use core;
+use core.buffer as binary;
+use core.vector as vectors;
+use lexer;
+use parser;
+
+const WASM_DATA_START: usize = 8 * 1024 * 1024;
+
+struct WasmStatic {
+    declaration: usize,
+    offset: usize,
+    align: usize,
+    zero: bool,
+}
+
+resource struct WasmStatics {
+    entries: vectors.Vec<WasmStatic>,
+    data: binary.ByteBuffer,
+    data_align: usize,
+    bss_align: usize,
+    bss_size: usize,
+}
+
+fn wasm_static_storage(_: WasmStatic) -> Problem {
+    return storage(AllocError.OutOfMemory);
+}
+
+fn wasm_new_statics(heap: &HeapAllocator) -> Result<WasmStatics, Problem> {
+    const entries = try vectors.heap::<WasmStatic>(heap, 0).map_err(storage);
+    errdefer vectors.release::<WasmStatic>(move entries);
+    const data = try binary.heap(heap, 0).map_err(storage);
+    return Result.Ok(WasmStatics { entries: move entries, data: move data, data_align: 16, bss_align: 16, bss_size: 0 });
+}
+
+fn wasm_collect_statics(
+    input: CheckInput, tree: &parser.Tree, state: &State, live: Slice, statics: &mut WasmStatics,
+) -> Result<void, Problem> {
+    for i in 0..vectors.len::<Row>(&(*state).checked.statics) {
+        if live[i] == 0 {
+            continue;
+        }
+        const row = *vectors.get::<Row>(&(*state).checked.statics, i);
+        const entry = match row.flow {
+            Option.Some(value) => value,
+            Option.None => return Result.Err(checked_invariant()),
+        };
+        const item = match entry {
+            FlowEntry.CheckedStatic(value) => value,
+            _ => return Result.Err(checked_invariant()),
+        };
+        const initializer = try c_node(input, tree, state, item.initializer);
+        const layout = try wasm_storage_layout(input, tree, state, item.ty, initializer.span);
+        const zero = try wasm_static_zero_value(input, tree, state, initializer);
+        const data_size = binary.len(&(*statics).data);
+        const offset = if zero { wasm_align((*statics).bss_size, layout.align) } else { wasm_align(data_size, layout.align) };
+        if zero {
+            (*statics).bss_size = offset + layout.size;
+            (*statics).bss_align = wasm_max((*statics).bss_align, layout.align);
+        } else {
+            try wasm_zero_bytes(&mut (*statics).data, offset - data_size);
+            try wasm_static_initializer(input, tree, state, &mut (*statics).data, initializer, layout);
+            (*statics).data_align = wasm_max((*statics).data_align, layout.align);
+        }
+        try vectors.push::<WasmStatic>(&mut (*statics).entries, WasmStatic { declaration: item.declaration, offset, align: layout.align, zero }).map_err(wasm_static_storage);
+    }
+    return Result.Ok();
+}
+
+fn wasm_static_zero(node: CheckedNode) -> bool {
+    return match node.operation {
+        CheckedOperation.Integer(value) => value.magnitude == 0,
+        CheckedOperation.Boolean(value) => !value,
+        CheckedOperation.Float(value) => value.significand == 0 && !value.negative,
+        CheckedOperation.FloatBits(bits) => bits == 0,
+        CheckedOperation.Array(_, zero) => zero,
+        CheckedOperation.Repeat(_, _, zero) => zero,
+        CheckedOperation.Raw(op, _) => op == RawOperation.Null || op == RawOperation.PtrNull,
+        _ => false,
+    };
+}
+
+fn wasm_static_zero_value(input: CheckInput, tree: &parser.Tree, state: &State, node: CheckedNode) -> Result<bool, Problem> {
+    match node.operation {
+        CheckedOperation.Intrinsic(op, values) if wasm_static_wrapper(op) => {
+            const first = c_optional(values.first);
+            if first != NO_NODE && c_next(input, tree, state, first) == NO_NODE {
+                return wasm_static_zero_value(input, tree, state, try c_node(input, tree, state, first));
+            } else {}
+        },
+        _ => {},
+    }
+    return Result.Ok(wasm_static_zero(node));
+}
+
+fn wasm_static_wrapper(op: BootstrapIntrinsic) -> bool {
+    return op == BootstrapIntrinsic.CellI32 || op == BootstrapIntrinsic.AtomicBool ||
+        op == BootstrapIntrinsic.AtomicI32 || op == BootstrapIntrinsic.AtomicU32 ||
+        op == BootstrapIntrinsic.AtomicUsize || op == BootstrapIntrinsic.AtomicI64 ||
+        op == BootstrapIntrinsic.AtomicU64 || op == BootstrapIntrinsic.SyncSpinLock;
+}
+
+fn wasm_static_initializer(
+    input: CheckInput, tree: &parser.Tree, state: &State, data: &mut binary.ByteBuffer,
+    node: CheckedNode, layout: WasmLayout,
+) -> Result<void, Problem> {
+    if wasm_static_zero(node) {
+        return wasm_zero_bytes(data, layout.size);
+    }
+    match node.operation {
+        CheckedOperation.Integer(integer) => return wasm_little_endian(data, core.num.truncate(u64, integer_bits(integer)), layout.size),
+        CheckedOperation.Boolean(value) => return wasm_byte(data, if value { 1 } else { 0 }),
+        CheckedOperation.FloatBits(bits) => return wasm_little_endian(data, bits, layout.size),
+        CheckedOperation.Float(value) => return wasm_little_endian(data, wasm_float_encoding(value, layout.size == 4), layout.size),
+        CheckedOperation.Array(items, _) => {
+            const start = binary.len(&*data);
+            try wasm_static_array(input, tree, state, &mut *data, c_optional(items.first));
+            const padding = layout.size - (binary.len(&*data) - start);
+            return wasm_zero_bytes(data, padding);
+        },
+        CheckedOperation.Repeat(element, count, _) => return wasm_static_repeat(input, tree, state, data, element, count),
+        CheckedOperation.Aggregate(fields) => return wasm_static_fields(input, tree, state, data, node, layout, fields),
+        CheckedOperation.Intrinsic(op, arguments) if wasm_static_wrapper(op) => {
+            const value = try c_node(input, tree, state, c_optional(arguments.first));
+            const inner = try wasm_storage_layout(input, tree, state, value.ty, value.span);
+            const offset: usize = if op == BootstrapIntrinsic.SyncSpinLock { wasm_align(4, inner.align) } else { 0 };
+            try wasm_zero_bytes(&mut *data, offset);
+            try wasm_static_initializer(input, tree, state, &mut *data, value, inner);
+            return wasm_zero_bytes(data, layout.size - offset - inner.size);
+        },
+        CheckedOperation.Variant(tag, value) => {
+            try wasm_little_endian(&mut *data, core.num.assert_exact(u64, tag), 4);
+            const place = try wasm_payload_field(input, tree, state, node.ty, tag, 0, node.span);
+            const end = match value {
+                Option.Some(index) => {
+                    const item = try c_node(input, tree, state, index);
+                    const inner = try wasm_storage_layout(input, tree, state, item.ty, item.span);
+                    try wasm_zero_bytes(&mut *data, place.offset - 4);
+                    try wasm_static_initializer(input, tree, state, &mut *data, item, inner);
+                    place.offset + inner.size
+                },
+                Option.None => 4,
+            };
+            return wasm_zero_bytes(data, layout.size - end);
+        },
+        _ => return Result.Err(direct_unsupported(node.span)),
+    }
+}
+
+fn wasm_static_fields(
+    input: CheckInput, tree: &parser.Tree, state: &State, data: &mut binary.ByteBuffer,
+    node: CheckedNode, layout: WasmLayout, fields: CheckedSequence,
+) -> Result<void, Problem> {
+    var ordinal: usize = 0;
+    var written: usize = 0;
+    var index = c_optional(fields.first);
+    // Static folding emits initializers in declaration order.
+    while index != NO_NODE {
+        const item = try c_node(input, tree, state, index);
+        const field = try wasm_field_layout(input, tree, state, node.ty, ordinal, item.span);
+        const inner = try wasm_storage_layout(input, tree, state, item.ty, item.span);
+        try wasm_zero_bytes(&mut *data, field.size - written);
+        try wasm_static_initializer(input, tree, state, &mut *data, item, inner);
+        written = field.size + inner.size;
+        ordinal += 1;
+        index = c_next(input, tree, state, index);
+    }
+    return wasm_zero_bytes(data, layout.size - written);
+}
+
+fn wasm_static_array(input: CheckInput, tree: &parser.Tree, state: &State, data: &mut binary.ByteBuffer, first: usize) -> Result<void, Problem> {
+    var index = first;
+    while index != NO_NODE {
+        const item = try c_node(input, tree, state, index);
+        try wasm_static_initializer(input, tree, state, &mut *data, item, try wasm_storage_layout(input, tree, state, item.ty, item.span));
+        index = c_next(input, tree, state, index);
+    }
+    return Result.Ok();
+}
+
+fn wasm_static_repeat(
+    input: CheckInput, tree: &parser.Tree, state: &State, data: &mut binary.ByteBuffer,
+    element: usize, count: usize,
+) -> Result<void, Problem> {
+    const item = try c_node(input, tree, state, element);
+    const layout = try wasm_storage_layout(input, tree, state, item.ty, item.span);
+    for _ in 0..count {
+        try wasm_static_initializer(input, tree, state, &mut *data, item, layout);
+    }
+    return Result.Ok();
+}
+
+fn wasm_zero_bytes(output: &mut binary.ByteBuffer, count: usize) -> Result<void, Problem> {
+    const zero: [u8; 1024] = [0; 1024];
+    const bytes = core.mem.slice_from_array(&zero);
+    var left = count;
+    while left >= 1024 {
+        try wasm_bytes(&mut *output, bytes);
+        left -= 1024;
+    }
+    return wasm_bytes(output, core.mem.subslice(bytes, 0, left));
+}
+
+fn wasm_little_endian(output: &mut binary.ByteBuffer, bits: u64, size: usize) -> Result<void, Problem> {
+    var value = bits;
+    for _ in 0..size {
+        try wasm_byte(&mut *output, core.num.truncate(u8, value));
+        value = value >> 8;
+    }
+    return Result.Ok();
+}
+
+fn wasm_static_place(
+    cx: WasmContext, body: &mut WasmBody, relocations: &mut vectors.Vec<WasmRelocation>,
+    declaration: usize, span: lexer.Span,
+) -> Result<WasmPlace, Problem> {
+    const storage = try wasm_statics(cx);
+    for i in 0..vectors.len::<WasmStatic>(&(*storage).entries) {
+        const entry = *vectors.get::<WasmStatic>(&(*storage).entries, i);
+        if entry.declaration == declaration {
+            if cx.object {
+                const has_data = binary.len(&(*storage).data) != 0;
+                const symbol = cx.functions + 1 + if entry.zero && has_data { 1 } else { 0 };
+                try wasm_data_address(&mut (*body).code, cx, &mut *relocations, symbol, entry.offset);
+            } else {
+                const base = if entry.zero { wasm_bss_start(cx) } else { wasm_data_start(cx) };
+                try wasm_integer(&mut (*body).code, wasm_pointer_type(cx), core.num.assert_exact(u64, base + entry.offset));
+            }
+            return Result.Ok(WasmPlace { offset: 0, align: entry.align });
+        }
+    }
+    return Result.Err(direct_unsupported(span));
+}
+
+fn wasm_data_start(cx: WasmContext) -> usize {
+    return match cx.statics {
+        Option.Some(statics) if !cx.object => wasm_align(WASM_DATA_START, (*statics).data_align),
+        _ => 0,
+    };
+}
+
+fn wasm_bss_start(cx: WasmContext) -> usize {
+    return match cx.statics {
+        Option.Some(statics) => wasm_align(wasm_data_start(cx) + binary.len(&(*statics).data), (*statics).bss_align),
+        Option.None => 0,
+    };
+}
+
+fn wasm_data_count(cx: WasmContext) -> usize {
+    const statics = match cx.statics {
+        Option.Some(value) => value,
+        Option.None => return 0,
+    };
+    var count: usize = 0;
+    if binary.len(&(*statics).data) != 0 {
+        count += 1;
+    }
+    if cx.object && (*statics).bss_size != 0 {
+        count += 1;
+    }
+    return count;
+}
+
+fn wasm_statics<'a>(cx: WasmContext<'a>) -> Result<&'a WasmStatics, Problem> {
+    return match cx.statics {
+        Option.Some(value) => Result.Ok(value),
+        Option.None => Result.Err(checked_invariant()),
+    };
+}
+
+fn wasm_data_prefix(output: &mut binary.ByteBuffer, cx: WasmContext, address: usize, size: usize) -> Result<void, Problem> {
+    try wasm_byte(&mut *output, 0); // Active segment in memory zero.
+    try wasm_integer(&mut *output, wasm_pointer_type(cx), core.num.assert_exact(u64, address));
+    try wasm_byte(&mut *output, WASM_END);
+    return wasm_uleb(output, size);
+}
+
+fn wasm_data_section(cx: WasmContext, module: &mut binary.ByteBuffer, section: &mut binary.ByteBuffer) -> Result<void, Problem> {
+    const count = wasm_data_count(cx);
+    if count == 0 {
+        return Result.Ok();
+    }
+    const statics = try wasm_statics(cx);
+    const data = &(*statics).data;
+    const bss_size = (*statics).bss_size;
+    try wasm_uleb(&mut *section, count);
+    if binary.len(data) != 0 {
+        try wasm_data_prefix(&mut *section, cx, wasm_data_start(cx), binary.len(data));
+        try wasm_bytes(&mut *section, binary.view(data));
+    }
+    if cx.object && bss_size != 0 {
+        try wasm_data_prefix(&mut *section, cx, wasm_bss_start(cx), bss_size);
+        try wasm_zero_bytes(&mut *section, bss_size);
+    }
+    return wasm_section(module, WASM_DATA, &*section);
+}

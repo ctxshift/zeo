@@ -1,0 +1,166 @@
+use core;
+use core.buffer as binary;
+use core.vector as vectors;
+use parser;
+
+fn wasm_checked_option(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, node: CheckedNode, first: usize, operation: IntegerOp,
+) -> Result<void, Problem> {
+    const item = try wasm_node(tree, state, cx, first);
+    const layout = try wasm_integer_layout(state, cx, item);
+    const width = try wasm_type(state, cx, item.ty, item.span);
+    const op = match operation {
+        IntegerOp.Add => CheckedOperator.Add,
+        IntegerOp.Subtract => CheckedOperator.Subtract,
+        IntegerOp.Multiply => CheckedOperator.Multiply,
+        _ => return Result.Err(direct_unsupported(node.span)),
+    };
+    const left = try wasm_declare(&mut *body, Option.None(), WASM_I64);
+    const right = try wasm_declare(&mut *body, Option.None(), WASM_I64);
+    const result = try wasm_declare(&mut *body, Option.None(), WASM_I64);
+    try wasm_expression(tree, state, cx, &mut *body, &mut *relocations, first);
+    try wasm_rewidth(&mut (*body).code, width, WASM_I64, layout.signed);
+    try wasm_local(&mut (*body).code, WASM_TEE_LOCAL, left);
+    try wasm_expression(tree, state, cx, &mut *body, relocations, c_next(cx.input, tree, state, first));
+    try wasm_rewidth(&mut (*body).code, width, WASM_I64, layout.signed);
+    try wasm_local(&mut (*body).code, WASM_TEE_LOCAL, right);
+    try wasm_byte(&mut (*body).code, try wasm_integer_opcode(op, WASM_I64, layout, node));
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, result);
+    if layout.bits == 64 {
+        try wasm_i64_overflow(&mut (*body).code, op, layout, WasmI64Operands { left, right }, result);
+    } else {
+        try wasm_range_flag(&mut *body, WASM_I64, result, WasmInteger { bits: 64, signed: layout.signed }, layout);
+    }
+    const stored = try wasm_declare(&mut *body, Option.None(), width);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, result);
+    try wasm_rewidth(&mut (*body).code, WASM_I64, width, layout.signed);
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, stored);
+    return wasm_scalar_option(tree, state, cx, body, node, item.ty, stored);
+}
+
+fn wasm_value_or(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, node: CheckedNode, first: usize,
+) -> Result<void, Problem> {
+    const item = try wasm_node(tree, state, cx, first);
+    const width = try wasm_type(state, cx, node.ty, node.span);
+    const option = try wasm_declare(&mut *body, Option.None(), wasm_pointer_type(cx));
+    const fallback = try wasm_declare(&mut *body, Option.None(), width);
+    try wasm_expression(tree, state, cx, &mut *body, &mut *relocations, first);
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, option);
+    try wasm_expression(tree, state, cx, &mut *body, relocations, c_next(cx.input, tree, state, first));
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, fallback);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, option);
+    try wasm_read_tag(&mut (*body).code);
+    try wasm_byte(&mut (*body).code, WASM_IF);
+    try wasm_byte(&mut (*body).code, width);
+    const place = try wasm_payload_field(cx.input, tree, state, item.ty, 1, 0, node.span);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, option);
+    try wasm_load_at(tree, state, cx, &mut (*body).code, node.ty, node.span, place);
+    try wasm_byte(&mut (*body).code, WASM_ELSE);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, fallback);
+    return wasm_byte(&mut (*body).code, WASM_END);
+}
+
+fn wasm_scalar_option(tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody, node: CheckedNode, ty: usize, value: usize) -> Result<void, Problem> {
+    const layout = try wasm_storage_layout(cx.input, tree, state, node.ty, node.span);
+    const place = try wasm_payload_field(cx.input, tree, state, node.ty, 1, 0, node.span);
+    const output = try wasm_temporary_address(&mut *body, cx, layout);
+    // The caller leaves the failure predicate on the operand stack.
+    try wasm_open(&mut *body, WASM_IF);
+    try wasm_store_tag(&mut (*body).code, output, 0);
+    try wasm_byte(&mut (*body).code, WASM_ELSE);
+    try wasm_store_tag(&mut (*body).code, output, 1);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, output);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, value);
+    try wasm_memory_access(tree, state, cx, &mut (*body).code, ty, node.span, place, true);
+    try wasm_close(&mut *body);
+    return wasm_local(&mut (*body).code, WASM_GET_LOCAL, output);
+}
+
+fn wasm_exact_integer(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, node: CheckedNode, operand: usize, source: u8,
+    destination: u8, from_layout: WasmInteger, to_layout: WasmInteger,
+) -> Result<void, Problem> {
+    const source_slot = try wasm_declare(&mut *body, Option.None(), source);
+    const result_slot = try wasm_declare(&mut *body, Option.None(), destination);
+    try wasm_expression(tree, state, cx, &mut *body, relocations, operand);
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, source_slot);
+    try wasm_range_flag(&mut *body, source, source_slot, from_layout, to_layout);
+    try wasm_local(&mut (*body).code, WASM_GET_LOCAL, source_slot);
+    try wasm_rewidth(&mut (*body).code, source, destination, from_layout.signed);
+    try wasm_normalize(&mut (*body).code, to_layout);
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, result_slot);
+    const ty = match (*state).shape(node.ty) { Shape.Optional(ty) => ty, _ => return Result.Err(checked_invariant()) };
+    return wasm_scalar_option(tree, state, cx, body, node, ty, result_slot);
+}
+
+fn wasm_round_integer(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>, node: CheckedNode,
+    operand: usize, source: u8, destination: u8, signed: bool,
+) -> Result<void, Problem> {
+    const base: u8 = if destination == WASM_F32 { 0xb2 } else { 0xb7 };
+    const opcode: u8 = base + (if source == WASM_I64 { 2 } else { 0 }) + (if signed { 0 } else { 1 });
+    const result = try wasm_declare(&mut *body, Option.None(), destination);
+    try wasm_expression(tree, state, cx, &mut *body, relocations, operand);
+    try wasm_byte(&mut (*body).code, opcode);
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, result);
+    const ty = match (*state).shape(node.ty) { Shape.Optional(ty) => ty, _ => return Result.Err(checked_invariant()) };
+    try wasm_integer(&mut (*body).code, WASM_I32, 0);
+    return wasm_scalar_option(tree, state, cx, body, node, ty, result);
+}
+
+fn wasm_range_flag(body: &mut WasmBody, width: u8, slot: usize, source: WasmInteger, destination: WasmInteger) -> Result<void, Problem> {
+    const check_min = source.signed && (!destination.signed || source.bits > destination.bits);
+    const source_bits: u32 = source.bits - if source.signed { 1 } else { 0 };
+    const destination_bits: u32 = destination.bits - if destination.signed { 1 } else { 0 };
+    const check_max = source_bits > destination_bits;
+    const one: u64 = 1;
+    if check_min {
+        const min = if destination.signed { core.num.wrapping_sub(0, one << destination_bits) } else { 0 };
+        try wasm_local(&mut (*body).code, WASM_GET_LOCAL, slot);
+        try wasm_integer(&mut (*body).code, width, min);
+        try wasm_byte(&mut (*body).code, if width == WASM_I64 { 0x53 } else { 0x48 });
+    }
+    if check_max {
+        try wasm_local(&mut (*body).code, WASM_GET_LOCAL, slot);
+        try wasm_integer(&mut (*body).code, width, (one << destination_bits) - 1);
+        const greater: u8 = if width == WASM_I64 { 0x55 } else { 0x4a };
+        try wasm_byte(&mut (*body).code, if source.signed { greater } else { greater + 1 });
+    }
+    if check_min && check_max {
+        return wasm_byte(&mut (*body).code, 0x72);
+    }
+    if !check_min && !check_max {
+        return wasm_integer(&mut (*body).code, WASM_I32, 0);
+    }
+    return Result.Ok();
+}
+
+fn wasm_folded_conversion(
+    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
+    node: CheckedNode, mode: ConversionMode, ty: usize, bits: u64, failed: bool,
+) -> Result<void, Problem> {
+    if failed && mode == ConversionMode.Assert {
+        return wasm_byte(&mut (*body).code, WASM_UNREACHABLE);
+    }
+    const width = try wasm_type(state, cx, ty, node.span);
+    if !mode.is_checked() {
+        return wasm_scalar_bits(&mut (*body).code, width, bits);
+    }
+    const stored = try wasm_declare(&mut *body, Option.None(), width);
+    try wasm_scalar_bits(&mut (*body).code, width, bits);
+    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, stored);
+    try wasm_integer(&mut (*body).code, WASM_I32, if failed { 1 } else { 0 });
+    return wasm_scalar_option(tree, state, cx, body, node, ty, stored);
+}
+
+fn wasm_scalar_bits(code: &mut binary.ByteBuffer, width: u8, bits: u64) -> Result<void, Problem> {
+    if width == WASM_F32 || width == WASM_F64 {
+        return wasm_float_bits(code, width, bits);
+    }
+    return wasm_integer(code, width, bits);
+}

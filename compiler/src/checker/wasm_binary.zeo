@@ -16,6 +16,10 @@ const WASM_EXPORTS: u8 = 7;
 
 const WASM_CODE: u8 = 10;
 
+const WASM_DATA: u8 = 11;
+
+const WASM_DATA_COUNT: u8 = 12;
+
 const WASM_FUNCTION: u8 = 0;
 
 const WASM_MEMORY: u8 = 2;
@@ -37,8 +41,6 @@ const WASM_IF: u8 = 0x04;
 const WASM_ELSE: u8 = 0x05;
 
 const WASM_END: u8 = 0x0b;
-
-const WASM_RETURN: u8 = 0x0f;
 
 const WASM_CALL: u8 = 0x10;
 
@@ -98,9 +100,12 @@ fn wasm_local(output: &mut binary.ByteBuffer, opcode: u8, local: usize) -> Resul
 }
 
 fn wasm_padded_index(output: &mut binary.ByteBuffer, number: usize) -> Result<void, Problem> {
+    return wasm_padded_unsigned(output, number, 5);
+}
+
+fn wasm_padded_unsigned(output: &mut binary.ByteBuffer, number: usize, bytes: usize) -> Result<void, Problem> {
     var value = number;
-    // Linking v2 function-index relocations reserve five bytes for a u32 LEB.
-    for i in 0..4 {
+    for _ in 1..bytes {
         try wasm_byte(&mut *output, core.num.truncate(u8, (value & 127) | 128));
         value = value >> 7;
     }

@@ -1,0 +1,177 @@
+use core;
+use core.buffer as binary;
+use core.string_builder as strings;
+use core.vector as vectors;
+use parser;
+
+resource struct WasmReach {
+    functions: Buffer,
+    frames: Buffer,
+    types: Buffer,
+    statics: Buffer,
+    flags: UnitScanFlags,
+}
+
+fn wasm_new_reach(heap: &HeapAllocator, functions: usize, types: usize, statics: usize) -> Result<WasmReach, Problem> {
+    const found = try core.mem.allocate_heap(heap, functions, 0).map_err(storage);
+    errdefer core.mem.release(move found);
+    const frames = try core.mem.allocate_heap(heap, functions, 0).map_err(storage);
+    errdefer core.mem.release(move frames);
+    const shapes = try core.mem.allocate_heap(heap, types, 0).map_err(storage);
+    errdefer core.mem.release(move shapes);
+    const globals = try core.mem.allocate_heap(heap, statics, 0).map_err(storage);
+    return Result.Ok(WasmReach {
+        functions: move found, frames: move frames, types: move shapes, statics: move globals,
+        flags: UnitScanFlags { spawns: false, workers: false, views: false },
+    });
+}
+
+fn wasm_reach_functions(input: CheckInput, tree: &parser.Tree, state: &State, heap: &HeapAllocator, reach: &mut WasmReach) -> Result<void, Problem> {
+    const count = (*state).checked.function_count();
+    var visited = try core.mem.allocate_heap(heap, count, 0).map_err(storage);
+    defer core.mem.release(move visited);
+    for index in 0..count {
+        if wasm_export(try c_function(input, tree, state, index)) {
+            core.mem.slice_mut(&mut (*reach).functions)[index] = 1;
+        }
+    }
+    var more = true;
+    while more {
+        more = false;
+        for index in 0..count {
+            if core.mem.slice(&(*reach).functions)[index] == 0 || core.mem.slice(&visited)[index] != 0 {
+                continue;
+            }
+            const item = try c_function(input, tree, state, index);
+            const body = match item.body {
+                CheckedBody.CExport(value) => value,
+                CheckedBody.Zeo(value) => value,
+                CheckedBody.CImport => NO_NODE,
+            };
+            if body != NO_NODE {
+                _ = try wasm_reach_statement(input, tree, state, &mut *reach, body);
+            }
+            core.mem.slice_mut(&mut visited)[index] = 1;
+            more = true;
+        }
+    }
+    return Result.Ok();
+}
+
+fn wasm_reach_scan(input: CheckInput, tree: &parser.Tree, state: &State, reach: &mut WasmReach, index: usize) -> Result<void, Problem> {
+    return c_unit_scan_node(input, tree, state, index, &mut (*reach).functions, &mut (*reach).frames,
+        &mut (*reach).types, &mut (*reach).statics, &mut (*reach).flags);
+}
+
+fn wasm_reach_statement(input: CheckInput, tree: &parser.Tree, state: &State, reach: &mut WasmReach, index: usize) -> Result<bool, Problem> {
+    const node = try c_node(input, tree, state, index);
+    match node.operation {
+        CheckedOperation.Block(items, _) => return wasm_reach_sequence(input, tree, state, reach, items),
+        CheckedOperation.Unsafe(body) => return wasm_reach_statement(input, tree, state, reach, body),
+        CheckedOperation.If(condition, yes, no) => {
+            try wasm_reach_scan(input, tree, state, &mut *reach, condition);
+            const then_continues = try wasm_reach_statement(input, tree, state, &mut *reach, yes);
+            const else_continues = match no {
+                Option.Some(other) => try wasm_reach_statement(input, tree, state, reach, other),
+                Option.None => true,
+            };
+            return Result.Ok(then_continues || else_continues);
+        },
+        CheckedOperation.Match(subject, arms, _) => {
+            try wasm_reach_scan(input, tree, state, &mut *reach, subject);
+            return wasm_reach_match(input, tree, state, reach, arms);
+        },
+        CheckedOperation.While(condition, body) => {
+            try wasm_reach_scan(input, tree, state, &mut *reach, condition);
+            _ = try wasm_reach_statement(input, tree, state, reach, body);
+        },
+        CheckedOperation.ForRange(_, lower, upper, body, _) => {
+            try wasm_reach_scan(input, tree, state, &mut *reach, lower);
+            try wasm_reach_scan(input, tree, state, &mut *reach, upper);
+            _ = try wasm_reach_statement(input, tree, state, reach, body);
+        },
+        CheckedOperation.Return(_, _, _, _) => {
+            try wasm_reach_scan(input, tree, state, reach, index);
+            return Result.Ok(false);
+        },
+        CheckedOperation.Break(_, _) => return Result.Ok(false),
+        CheckedOperation.Continue(_, _) => return Result.Ok(false),
+        CheckedOperation.Evaluate(value) => return wasm_reach_statement(input, tree, state, reach, value),
+        CheckedOperation.Discard(value) => return wasm_reach_statement(input, tree, state, reach, value),
+        _ => try wasm_reach_scan(input, tree, state, reach, index),
+    }
+    return Result.Ok(true);
+}
+
+fn wasm_reach_sequence(input: CheckInput, tree: &parser.Tree, state: &State, reach: &mut WasmReach, items: CheckedSequence) -> Result<bool, Problem> {
+    var index = c_optional(items.first);
+    while index != NO_NODE {
+        if !try wasm_reach_statement(input, tree, state, &mut *reach, index) {
+            return Result.Ok(false);
+        }
+        index = c_next(input, tree, state, index);
+    }
+    return Result.Ok(true);
+}
+
+fn wasm_reach_match(input: CheckInput, tree: &parser.Tree, state: &State, reach: &mut WasmReach, arms: CheckedSequence) -> Result<bool, Problem> {
+    var index = c_optional(arms.first);
+    var continues = false;
+    while index != NO_NODE {
+        const arm = try c_node(input, tree, state, index);
+        match arm.operation {
+            CheckedOperation.Arm(pattern, guard, body) => {
+                match guard {
+                    Option.Some(condition) => try wasm_reach_scan(input, tree, state, &mut *reach, condition),
+                    Option.None => {},
+                }
+                if try wasm_reach_statement(input, tree, state, &mut *reach, body) {
+                    continues = true;
+                } else {}
+                match pattern.selector {
+                    MatchSelector.Any if c_optional(guard) == NO_NODE => break,
+                    _ => {},
+                }
+            },
+            _ => return Result.Err(checked_invariant()),
+        }
+        index = c_next(input, tree, state, index);
+    }
+    return Result.Ok(continues);
+}
+
+fn wasm_output_native_imports(input: CheckInput, tree: &parser.Tree, state: &State, heap: &HeapAllocator, directory: Text) -> Result<void, Problem> {
+    const program = match input.program {
+        Option.Some(value) => value,
+        Option.None => return Result.Err(checked_invariant()),
+    };
+    var reach = try wasm_new_reach(heap, (*state).checked.function_count(), vectors.len::<Shape>(&(*state).shapes), vectors.len::<Row>(&(*state).checked.statics));
+    defer core.mem.release(move reach.functions);
+    defer core.mem.release(move reach.frames);
+    defer core.mem.release(move reach.types);
+    defer core.mem.release(move reach.statics);
+    try wasm_reach_functions(input, tree, state, heap, &mut reach);
+    var owners = try core.mem.allocate_heap(heap, program.package_count(), 0).map_err(storage);
+    defer core.mem.release(move owners);
+    for index in 0..(*state).checked.function_count() {
+        if core.mem.slice(&reach.functions)[index] == 0 {
+            continue;
+        }
+        const item = try c_function(input, tree, state, index);
+        if wasm_import(item) {
+            const file = c_optional(tree.file_of_node(item.declaration));
+            if file == NO_NODE {
+                return Result.Err(checked_invariant());
+            }
+            core.mem.slice_mut(&mut owners)[program.source_file(file).package] = 1;
+        }
+    }
+    var output = try binary.heap(heap, 0).map_err(storage);
+    defer binary.release(move output);
+    try wasm_bytes(&mut output, core.mem.slice(&owners));
+    var path = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move path);
+    try add(&mut path, directory);
+    try add(&mut path, "/zeo-wasm-native-imports");
+    return wasm_save(&output, try strings.view(&path).map_err(package_text_storage));
+}
