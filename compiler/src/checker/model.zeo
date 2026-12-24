@@ -2723,7 +2723,12 @@ resource struct State<'a> {
     active_obligations: usize,
     slice_validation: SliceValidation,
     shapes: vectors.Vec<Shape>,
+    shape_buckets: vectors.Vec<usize>,
     finite_layouts: vectors.Vec<Shape>,
+    finite_layout_buckets: vectors.Vec<usize>,
+    eq_seen_fn: vectors.Vec<usize>,
+    eq_seen_types: vectors.Vec<usize>,
+    eq_seen_buckets: vectors.Vec<usize>,
     locals: vectors.Vec<Binding>,
     substitutions: vectors.Vec<Substitution>,
     rows: vectors.Vec<Row>,
@@ -2780,8 +2785,18 @@ fn state<'a>(
     errdefer vectors.release::<FoldValue>(move comptime_elements);
     var shapes = try vectors.heap::<Shape>(heap, 0).map_err(storage);
     errdefer vectors.release::<Shape>(move shapes);
+    var shape_buckets = try vectors.heap::<usize>(heap, 256).map_err(storage);
+    errdefer vectors.release::<usize>(move shape_buckets);
     var finite_layouts = try vectors.heap::<Shape>(heap, 0).map_err(storage);
     errdefer vectors.release::<Shape>(move finite_layouts);
+    var finite_layout_buckets = try vectors.heap::<usize>(heap, 64).map_err(storage);
+    errdefer vectors.release::<usize>(move finite_layout_buckets);
+    var eq_seen_fn = try vectors.heap::<usize>(heap, 0).map_err(storage);
+    errdefer vectors.release::<usize>(move eq_seen_fn);
+    var eq_seen_types = try vectors.heap::<usize>(heap, 0).map_err(storage);
+    errdefer vectors.release::<usize>(move eq_seen_types);
+    var eq_seen_buckets = try vectors.heap::<usize>(heap, 64).map_err(storage);
+    errdefer vectors.release::<usize>(move eq_seen_buckets);
     var locals = try vectors.heap::<Binding>(heap, 0).map_err(storage);
     errdefer vectors.release::<Binding>(move locals);
     var substitutions = try vectors.heap::<Substitution>(heap, 0).map_err(storage);
@@ -2806,10 +2821,13 @@ fn state<'a>(
     errdefer vectors.release::<EditorRef>(move editor_refs);
     var completion_items = try vectors.heap::<CompletionItem>(heap, 0).map_err(storage);
     errdefer vectors.release::<CompletionItem>(move completion_items);
-    try push::<Shape>(&mut shapes, Shape.End);
-    try push::<Shape>(&mut shapes, Shape.Void);
-    try push::<Shape>(&mut shapes, Shape.Never);
-    try push::<Shape>(&mut shapes, Shape.Bool);
+    try shape_buckets_init(&mut shape_buckets, 256);
+    try shape_buckets_init(&mut finite_layout_buckets, 64);
+    try shape_buckets_init(&mut eq_seen_buckets, 64);
+    _ = try shape_table_intern(&mut shapes, &mut shape_buckets, Shape.End);
+    _ = try shape_table_intern(&mut shapes, &mut shape_buckets, Shape.Void);
+    _ = try shape_table_intern(&mut shapes, &mut shape_buckets, Shape.Never);
+    _ = try shape_table_intern(&mut shapes, &mut shape_buckets, Shape.Bool);
     return Result.Ok(State {
         program,
         headers: move headers,
@@ -2853,7 +2871,12 @@ fn state<'a>(
         active_obligations: END,
         slice_validation: SliceValidation.Idle,
         shapes: move shapes,
+        shape_buckets: move shape_buckets,
         finite_layouts: move finite_layouts,
+        finite_layout_buckets: move finite_layout_buckets,
+        eq_seen_fn: move eq_seen_fn,
+        eq_seen_types: move eq_seen_types,
+        eq_seen_buckets: move eq_seen_buckets,
         locals: move locals,
         substitutions: move substitutions,
         rows: move rows,
@@ -2878,7 +2901,12 @@ fn release(state: State) -> void {
     vectors.release::<FoldValue>(move state.comptime_elements);
     vectors.release::<Row>(move state.evaluation_jobs);
     vectors.release::<Shape>(move state.shapes);
+    vectors.release::<usize>(move state.shape_buckets);
     vectors.release::<Shape>(move state.finite_layouts);
+    vectors.release::<usize>(move state.finite_layout_buckets);
+    vectors.release::<usize>(move state.eq_seen_fn);
+    vectors.release::<usize>(move state.eq_seen_types);
+    vectors.release::<usize>(move state.eq_seen_buckets);
     vectors.release::<Binding>(move state.locals);
     vectors.release::<Substitution>(move state.substitutions);
     vectors.release::<Row>(move state.rows);
@@ -2918,17 +2946,335 @@ fn find_dispatch(state: &State, node: usize) -> Option<Row> {
     return Option.None();
 }
 
+fn shape_hash_mix(h: u64, v: u64) -> u64 {
+    return core.num.wrapping_add(
+        core.num.wrapping_mul(h ^ v, 0x9e3779b97f4a7c15),
+        0x517cc1b727220a95,
+    );
+}
+
+fn shape_hash_usize(h: u64, v: usize) -> u64 {
+    return shape_hash_mix(h, core.num.assert_exact(u64, v));
+}
+
+fn shape_hash_bool(h: u64, v: bool) -> u64 {
+    return shape_hash_mix(h, if v { 1 } else { 0 });
+}
+
+fn obligation_hash(h: u64, o: Obligation) -> u64 {
+    return match o {
+        Obligation.Copy(a) => shape_hash_usize(shape_hash_mix(h, 1), a),
+        Obligation.Interface(a, b) => shape_hash_usize(shape_hash_usize(shape_hash_mix(h, 2), a), b),
+        Obligation.ConcreteEqDemand(a, b) => shape_hash_usize(shape_hash_usize(shape_hash_mix(h, 3), a), b),
+        Obligation.DeriveOwnership(a) => shape_hash_usize(shape_hash_mix(h, 4), a),
+        Obligation.EqInstance(a, b) => shape_hash_usize(shape_hash_usize(shape_hash_mix(h, 5), a), b),
+        Obligation.Closure(a) => shape_hash_usize(shape_hash_mix(h, 6), a),
+        Obligation.Task(a) => shape_hash_usize(shape_hash_mix(h, 7), a),
+    };
+}
+
+fn memory_owner_hash(h: u64, m: MemoryOwner) -> u64 {
+    return match m {
+        MemoryOwner.HeapAllocator => shape_hash_mix(h, 1),
+        MemoryOwner.FixedAllocator => shape_hash_mix(h, 2),
+        MemoryOwner.Buffer => shape_hash_mix(h, 3),
+        MemoryOwner.UninitBuffer => shape_hash_mix(h, 4),
+        MemoryOwner.OwnedString => shape_hash_mix(h, 5),
+        MemoryOwner.CString => shape_hash_mix(h, 6),
+        MemoryOwner.SmallCString(a) => shape_hash_usize(shape_hash_mix(h, 7), a),
+        MemoryOwner.VectorStorage(a) => shape_hash_usize(shape_hash_mix(h, 8), a),
+        MemoryOwner.OwnerStorage(a) => shape_hash_usize(shape_hash_mix(h, 9), a),
+        MemoryOwner.OwnerArena(a) => shape_hash_usize(shape_hash_mix(h, 10), a),
+        MemoryOwner.OwnerRegion(a) => shape_hash_usize(shape_hash_mix(h, 11), a),
+        MemoryOwner.VacantSlot(a) => shape_hash_usize(shape_hash_mix(h, 12), a),
+        MemoryOwner.RegionOwner(a) => shape_hash_usize(shape_hash_mix(h, 13), a),
+        MemoryOwner.HashMap(a, b) => shape_hash_usize(shape_hash_usize(shape_hash_mix(h, 14), a), b),
+        MemoryOwner.Arena => shape_hash_mix(h, 15),
+        MemoryOwner.Region => shape_hash_mix(h, 16),
+        MemoryOwner.File => shape_hash_mix(h, 17),
+        MemoryOwner.MappedFile => shape_hash_mix(h, 18),
+        MemoryOwner.DynLib => shape_hash_mix(h, 19),
+        MemoryOwner.ExecBuffer => shape_hash_mix(h, 20),
+    };
+}
+
+fn interior_hash(h: u64, k: InteriorKind) -> u64 {
+    return shape_hash_mix(h, match k {
+        InteriorKind.CellI32 => 1,
+        InteriorKind.AtomicBool => 2,
+        InteriorKind.AtomicI32 => 3,
+        InteriorKind.AtomicU32 => 4,
+        InteriorKind.AtomicUsize => 5,
+        InteriorKind.AtomicI64 => 6,
+        InteriorKind.AtomicU64 => 7,
+    });
+}
+
+fn sync_hash(h: u64, k: SyncKind) -> u64 {
+    return match k {
+        SyncKind.Mutex => shape_hash_mix(h, 1),
+        SyncKind.RwLock => shape_hash_mix(h, 2),
+        SyncKind.Condvar => shape_hash_mix(h, 3),
+        SyncKind.Thread => shape_hash_mix(h, 4),
+        SyncKind.MutexValue(a) => shape_hash_usize(shape_hash_mix(h, 5), a),
+        SyncKind.MutexGuard(a) => shape_hash_usize(shape_hash_mix(h, 6), a),
+        SyncKind.RwLockValue(a) => shape_hash_usize(shape_hash_mix(h, 7), a),
+        SyncKind.RwReadGuard(a) => shape_hash_usize(shape_hash_mix(h, 8), a),
+        SyncKind.RwWriteGuard(a) => shape_hash_usize(shape_hash_mix(h, 9), a),
+        SyncKind.SpinLock(a) => shape_hash_usize(shape_hash_mix(h, 10), a),
+        SyncKind.SpinGuard(a) => shape_hash_usize(shape_hash_mix(h, 11), a),
+        SyncKind.Arc(a) => shape_hash_usize(shape_hash_mix(h, 12), a),
+        SyncKind.JoinHandle(a) => shape_hash_usize(shape_hash_mix(h, 13), a),
+        SyncKind.ScopedThread(a) => shape_hash_usize(shape_hash_mix(h, 14), a),
+    };
+}
+
+fn net_hash(h: u64, k: NetKind) -> u64 {
+    return shape_hash_mix(h, match k {
+        NetKind.TcpListener => 1,
+        NetKind.TcpStream => 2,
+        NetKind.UdpSocket => 3,
+    });
+}
+
+fn cancel_hash(h: u64, k: CancelKind) -> u64 {
+    return shape_hash_mix(h, match k {
+        CancelKind.Source => 1,
+        CancelKind.Token => 2,
+        CancelKind.Cancelled => 3,
+    });
+}
+
+fn task_hash(h: u64, k: TaskKind) -> u64 {
+    return shape_hash_mix(h, match k {
+        TaskKind.Value => 1,
+        TaskKind.Storage => 2,
+        TaskKind.Running => 3,
+        TaskKind.CpuStorage => 4,
+        TaskKind.CpuTask => 5,
+    });
+}
+
+fn shape_hash(shape: Shape) -> u64 {
+    const seed: u64 = 0xcbf29ce484222325;
+    return match shape {
+        Shape.End => shape_hash_mix(seed, 1),
+        Shape.Void => shape_hash_mix(seed, 2),
+        Shape.Never => shape_hash_mix(seed, 3),
+        Shape.Bool => shape_hash_mix(seed, 4),
+        Shape.Integer(s, b) => shape_hash_mix(shape_hash_bool(shape_hash_mix(seed, 5), s), core.num.assert_exact(u64, b)),
+        Shape.Word(s) => shape_hash_bool(shape_hash_mix(seed, 6), s),
+        Shape.Float(b) => shape_hash_mix(shape_hash_mix(seed, 7), core.num.assert_exact(u64, b)),
+        Shape.Text => shape_hash_mix(seed, 8),
+        Shape.TextError => shape_hash_mix(seed, 9),
+        Shape.IoError => shape_hash_mix(seed, 10),
+        Shape.AllocError => shape_hash_mix(seed, 11),
+        Shape.Ordering => shape_hash_mix(seed, 12),
+        Shape.Order => shape_hash_mix(seed, 13),
+        Shape.NetError => shape_hash_mix(seed, 14),
+        Shape.Interior(k) => interior_hash(shape_hash_mix(seed, 15), k),
+        Shape.SendRawPtr => shape_hash_mix(seed, 16),
+        Shape.Sync(k) => sync_hash(shape_hash_mix(seed, 17), k),
+        Shape.Net(k) => net_hash(shape_hash_mix(seed, 18), k),
+        Shape.RawPointer => shape_hash_mix(seed, 19),
+        Shape.RawPtr(a) => shape_hash_usize(shape_hash_mix(seed, 20), a),
+        Shape.Slice => shape_hash_mix(seed, 21),
+        Shape.SliceMut => shape_hash_mix(seed, 22),
+        Shape.TypedSlice(m, a) => shape_hash_usize(shape_hash_bool(shape_hash_mix(seed, 23), m), a),
+        Shape.Lease => shape_hash_mix(seed, 24),
+        Shape.LeaseMut => shape_hash_mix(seed, 25),
+        Shape.MemoryOwner(m) => memory_owner_hash(shape_hash_mix(seed, 26), m),
+        Shape.Variable(a) => shape_hash_usize(shape_hash_mix(seed, 27), a),
+        Shape.TaskOutput(a) => shape_hash_usize(shape_hash_mix(seed, 28), a),
+        Shape.AssociatedType(a, b) => shape_hash_usize(shape_hash_usize(shape_hash_mix(seed, 29), a), b),
+        Shape.View(m, a, b) => shape_hash_usize(shape_hash_usize(shape_hash_bool(shape_hash_mix(seed, 30), m), a), b),
+        Shape.OwnedView(a) => shape_hash_usize(shape_hash_mix(seed, 31), a),
+        Shape.UnresolvedType(a, b, _) => shape_hash_usize(shape_hash_usize(shape_hash_mix(seed, 32), a), b),
+        Shape.Nominal(a, b) => shape_hash_usize(shape_hash_usize(shape_hash_mix(seed, 33), a), b),
+        Shape.Optional(a) => shape_hash_usize(shape_hash_mix(seed, 34), a),
+        Shape.Result(a, b) => shape_hash_usize(shape_hash_usize(shape_hash_mix(seed, 35), a), b),
+        Shape.Pair(a, b) => shape_hash_usize(shape_hash_usize(shape_hash_mix(seed, 36), a), b),
+        Shape.Reference(m, a) => shape_hash_usize(shape_hash_bool(shape_hash_mix(seed, 37), m), a),
+        Shape.Tuple(a) => shape_hash_usize(shape_hash_mix(seed, 38), a),
+        Shape.Function(a, b) => shape_hash_usize(shape_hash_usize(shape_hash_mix(seed, 39), a), b),
+        Shape.Closure(a, b, c, d) => shape_hash_usize(shape_hash_usize(shape_hash_usize(shape_hash_usize(shape_hash_mix(seed, 40), a), b), c), d),
+        Shape.Cancel(k) => cancel_hash(shape_hash_mix(seed, 41), k),
+        Shape.Task(k, a, b, c, d) => shape_hash_usize(shape_hash_usize(shape_hash_usize(shape_hash_usize(task_hash(shape_hash_mix(seed, 42), k), a), b), c), d),
+        Shape.Array(a, b) => shape_hash_usize(shape_hash_usize(shape_hash_mix(seed, 43), a), b),
+        Shape.ObligationFrame(o, p) => shape_hash_usize(obligation_hash(shape_hash_mix(seed, 44), o), p),
+        Shape.TemplateLayout(a) => shape_hash_usize(shape_hash_mix(seed, 45), a),
+        Shape.CheckedBounds(a) => shape_hash_usize(shape_hash_mix(seed, 46), a),
+        Shape.LifetimeLayout(a) => shape_hash_usize(shape_hash_mix(seed, 47), a),
+        Shape.ExpansionLayout(a, b) => shape_hash_usize(shape_hash_usize(shape_hash_mix(seed, 48), a), b),
+        Shape.Value(a, v, neg) => shape_hash_bool(
+            shape_hash_mix(shape_hash_mix(shape_hash_usize(shape_hash_mix(seed, 49), a), core.num.truncate(u64, v)), core.num.truncate(u64, v >> 64)),
+            neg,
+        ),
+    };
+}
+
+fn shape_buckets_init(buckets: &mut vectors.Vec<usize>, size: usize) -> Result<void, Problem> {
+    for _ in 0..size {
+        try push::<usize>(buckets, 0);
+    }
+    return Result.Ok();
+}
+
+fn shape_table_grow(items: &vectors.Vec<Shape>, buckets: &mut vectors.Vec<usize>) -> Result<void, Problem> {
+    const old_cap = vectors.len::<usize>(&*buckets);
+    for i in 0..old_cap {
+        *vectors.get_mut::<usize>(&mut *buckets, i) = 0;
+    }
+    for _ in 0..old_cap {
+        try push::<usize>(buckets, 0);
+    }
+    const new_cap = vectors.len::<usize>(&*buckets);
+    const mask_u64 = core.num.assert_exact(u64, new_cap - 1);
+    const mask = new_cap - 1;
+    const count = vectors.len::<Shape>(items);
+    for idx in 0..count {
+        var slot = core.num.assert_exact(usize, shape_hash(*vectors.get::<Shape>(items, idx)) & mask_u64);
+        while *vectors.get::<usize>(&*buckets, slot) != 0 {
+            slot = (slot + 1) & mask;
+        }
+        *vectors.get_mut::<usize>(&mut *buckets, slot) = idx + 1;
+    }
+    return Result.Ok();
+}
+
+fn shape_table_intern(items: &mut vectors.Vec<Shape>, buckets: &mut vectors.Vec<usize>, shape: Shape) -> Result<usize, Problem> {
+    const count = vectors.len::<Shape>(&*items);
+    var cap = vectors.len::<usize>(&*buckets);
+    if (count + 1) * 4 >= cap * 3 {
+        try shape_table_grow(&*items, buckets);
+        cap = vectors.len::<usize>(&*buckets);
+    }
+    const mask_u64 = core.num.assert_exact(u64, cap - 1);
+    const mask = cap - 1;
+    var slot = core.num.assert_exact(usize, shape_hash(shape) & mask_u64);
+    for _ in 0..cap {
+        const entry = *vectors.get::<usize>(&*buckets, slot);
+        if entry == 0 {
+            try push::<Shape>(items, shape);
+            *vectors.get_mut::<usize>(&mut *buckets, slot) = count + 1;
+            return Result.Ok(count);
+        }
+        if *vectors.get::<Shape>(&*items, entry - 1) == shape {
+            return Result.Ok(entry - 1);
+        }
+        slot = (slot + 1) & mask;
+    }
+    return Result.Err(storage(AllocError.OutOfMemory));
+}
+
+fn shape_set_contains(items: &vectors.Vec<Shape>, buckets: &vectors.Vec<usize>, shape: Shape) -> bool {
+    const cap = vectors.len::<usize>(buckets);
+    if cap == 0 { return false; }
+    const mask_u64 = core.num.assert_exact(u64, cap - 1);
+    const mask = cap - 1;
+    var slot = core.num.assert_exact(usize, shape_hash(shape) & mask_u64);
+    for _ in 0..cap {
+        const entry = *vectors.get::<usize>(buckets, slot);
+        if entry == 0 { return false; }
+        if *vectors.get::<Shape>(items, entry - 1) == shape { return true; }
+        slot = (slot + 1) & mask;
+    }
+    return false;
+}
+
+fn shape_set_insert(items: &mut vectors.Vec<Shape>, buckets: &mut vectors.Vec<usize>, shape: Shape) -> Result<void, Problem> {
+    _ = try shape_table_intern(items, buckets, shape);
+    return Result.Ok();
+}
+
+fn eq_seen_reset(state: &mut State) -> void {
+    vectors.clear::<usize>(&mut (*state).eq_seen_fn);
+    vectors.clear::<usize>(&mut (*state).eq_seen_types);
+    const cap = vectors.len::<usize>(&(*state).eq_seen_buckets);
+    for i in 0..cap {
+        *vectors.get_mut::<usize>(&mut (*state).eq_seen_buckets, i) = 0;
+    }
+}
+
+fn eq_seen_hash(func: usize, types: usize) -> u64 {
+    return shape_hash_usize(shape_hash_usize(0xcbf29ce484222325, func), types);
+}
+
+fn eq_seen_contains(state: &State, func: usize, types: usize) -> bool {
+    const cap = vectors.len::<usize>(&(*state).eq_seen_buckets);
+    if cap == 0 { return false; }
+    const mask_u64 = core.num.assert_exact(u64, cap - 1);
+    const mask = cap - 1;
+    var slot = core.num.assert_exact(usize, eq_seen_hash(func, types) & mask_u64);
+    for _ in 0..cap {
+        const entry = *vectors.get::<usize>(&(*state).eq_seen_buckets, slot);
+        if entry == 0 { return false; }
+        const idx = entry - 1;
+        if *vectors.get::<usize>(&(*state).eq_seen_fn, idx) == func &&
+            *vectors.get::<usize>(&(*state).eq_seen_types, idx) == types {
+            return true;
+        }
+        slot = (slot + 1) & mask;
+    }
+    return false;
+}
+
+fn eq_seen_grow(state: &mut State) -> Result<void, Problem> {
+    const old_cap = vectors.len::<usize>(&(*state).eq_seen_buckets);
+    for i in 0..old_cap {
+        *vectors.get_mut::<usize>(&mut (*state).eq_seen_buckets, i) = 0;
+    }
+    for _ in 0..old_cap {
+        try push::<usize>(&mut (*state).eq_seen_buckets, 0);
+    }
+    const new_cap = vectors.len::<usize>(&(*state).eq_seen_buckets);
+    const mask_u64 = core.num.assert_exact(u64, new_cap - 1);
+    const mask = new_cap - 1;
+    const count = vectors.len::<usize>(&(*state).eq_seen_fn);
+    for idx in 0..count {
+        const f = *vectors.get::<usize>(&(*state).eq_seen_fn, idx);
+        const t = *vectors.get::<usize>(&(*state).eq_seen_types, idx);
+        var slot = core.num.assert_exact(usize, eq_seen_hash(f, t) & mask_u64);
+        while *vectors.get::<usize>(&(*state).eq_seen_buckets, slot) != 0 {
+            slot = (slot + 1) & mask;
+        }
+        *vectors.get_mut::<usize>(&mut (*state).eq_seen_buckets, slot) = idx + 1;
+    }
+    return Result.Ok();
+}
+
+fn eq_seen_insert(state: &mut State, func: usize, types: usize) -> Result<void, Problem> {
+    const count = vectors.len::<usize>(&(*state).eq_seen_fn);
+    var cap = vectors.len::<usize>(&(*state).eq_seen_buckets);
+    if (count + 1) * 4 >= cap * 3 {
+        try eq_seen_grow(state);
+        cap = vectors.len::<usize>(&(*state).eq_seen_buckets);
+    }
+    const mask_u64 = core.num.assert_exact(u64, cap - 1);
+    const mask = cap - 1;
+    var slot = core.num.assert_exact(usize, eq_seen_hash(func, types) & mask_u64);
+    for _ in 0..cap {
+        const entry = *vectors.get::<usize>(&(*state).eq_seen_buckets, slot);
+        if entry == 0 {
+            try push::<usize>(&mut (*state).eq_seen_fn, func);
+            try push::<usize>(&mut (*state).eq_seen_types, types);
+            *vectors.get_mut::<usize>(&mut (*state).eq_seen_buckets, slot) = count + 1;
+            return Result.Ok();
+        }
+        const idx = entry - 1;
+        if *vectors.get::<usize>(&(*state).eq_seen_fn, idx) == func &&
+            *vectors.get::<usize>(&(*state).eq_seen_types, idx) == types {
+            return Result.Ok();
+        }
+        slot = (slot + 1) & mask;
+    }
+    return Result.Err(storage(AllocError.OutOfMemory));
+}
+
 impl State {
     fn intern(self: &mut Self, shape: Shape) -> Result<usize,
     Problem> {
-        const count = vectors.len::<Shape>(&(*self).shapes);
-        for i in 0..count {
-            if *vectors.get::<Shape>(&(*self).shapes, i) == shape {
-                return Result.Ok(i);
-            }
-        }
-        try push::<Shape>(&mut (*self).shapes, shape);
-        return Result.Ok(count);
+        return shape_table_intern(&mut (*self).shapes, &mut (*self).shape_buckets, shape);
     }
 
     fn shape(self: &Self, ty: usize) -> Shape {

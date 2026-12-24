@@ -694,13 +694,8 @@ fn validate_layout(
             };
             // Expansion also proves each field's lookup under file visibility.
             // Keep its proof separate, including its remaining depth budget.
-            const count = vectors.len::<Shape>(&(*state).finite_layouts);
-            var index: usize = 0;
-            while index < count {
-                if *vectors.get::<Shape>(&(*state).finite_layouts, index) == key {
-                    return Result.Ok();
-                }
-                index = index + 1;
+            if shape_set_contains(&(*state).finite_layouts, &(*state).finite_layout_buckets, key) {
+                return Result.Ok();
             }
             // A template validates its written field types independently. Its
             // nominal instance enters the path if a field actually applies it.
@@ -736,7 +731,7 @@ fn validate_layout(
                 }
             }
             match pending_slice(&*state) {
-                Option.None => try push::<Shape>(&mut (*state).finite_layouts, key),
+                Option.None => try shape_set_insert(&mut (*state).finite_layouts, &mut (*state).finite_layout_buckets, key),
                 Option.Some(_) => {
                 },
             }

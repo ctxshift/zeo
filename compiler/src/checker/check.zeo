@@ -768,6 +768,7 @@ fn report_concrete_bodies(
     const s = input.text();
     const root = tree.len() - 1;
     var count: usize = 0;
+    eq_seen_reset(state);
     var instances = EqInstances { seen: END, bodies: END, count: 0 };
     for pass in 0..2 {
         var node = first_child(s, tree, root);

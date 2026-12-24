@@ -755,23 +755,14 @@ fn discover_eq_instance(
     const function = rewritten.function;
     const types = rewritten.arguments;
     const key = Obligation.EqInstance(function, types);
-    var prior = instances.seen;
-    while prior != END {
-        match eq_frame(&*state, prior) {
-            Option.Some(frame) => {
-                if frame.key == key {
-                    return Result.Ok();
-                }
-                prior = frame.parent;
-            },
-            Option.None => return Result.Ok(),
-        }
+    if eq_seen_contains(&*state, function, types) {
+        return Result.Ok();
     }
     if instances.count >= MAX_EQ_INSTANCES {
         return Result.Err(at_node(s, tree, rewritten.site, ProblemKind.SpecializationLimit));
     }
     instances.count = instances.count + 1;
-    instances.seen = try state.intern(Shape.ObligationFrame(key, instances.seen));
+    try eq_seen_insert(state, function, types);
     const mark = vectors.len::<Substitution>(&(*state).substitutions);
     defer restore::<Substitution>(&mut (*state).substitutions, mark);
     try bind_arguments(s, tree, function, types, state);
