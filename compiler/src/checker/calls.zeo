@@ -106,6 +106,8 @@ fn call(
                 const count = child_count(s, tree, written_arguments, first_type_argument(s, tree, written_arguments));
                 try verify_nominal_arity_count(s, tree, owner, head, count, NominalArity.Ordinary);
             }
+        } else if node_kind(s, tree, callee) == parser.Kind.Member {
+            specialized_nominal = find_aggregate(s, tree, node, node_text(s, tree, callee));
         }
         arguments = if specialized_function == root {
             if specialized_nominal != root {
@@ -251,6 +253,10 @@ fn call(
         }
         const base = place_root(s, tree, receiver);
         if arguments != END {
+            const agg = find_aggregate(s, tree, node, node_text(s, tree, head));
+            if agg != root && node_kind(s, tree, agg) == parser.Kind.Struct {
+                return tuple_constructor(s, tree, cx, node, agg, agg, arguments, expected, state);
+            }
             const known = !has_external_types(s, tree) || local_type(s, tree, base, &*state) != END || find_aggregate(s, tree, base, node_text(s, tree, base)) != root;
             return Result.Err(at_node(
                 s,
@@ -406,6 +412,15 @@ fn rewrite_call(
                 }
                 return Result.Ok(unchanged);
             }
+        }
+        const agg = find_aggregate(s, tree, node, node_text(s, tree, head));
+        if agg != root && node_kind(s, tree, agg) == parser.Kind.Struct {
+            if child_kind(s, tree, agg, parser.Kind.Generics) == agg {
+                try rewrite_type_argument_bounds(s, tree, owner, agg, callee, state);
+            } else {
+                try rewrite_nominal_call_type(s, tree, owner, agg, callee, state);
+            }
+            return Result.Ok(unchanged);
         }
         var issue = unknown_generic_call(s, tree, head);
         const site = receiver_callee_site(s, tree, head, written_receiver);

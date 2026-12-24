@@ -1048,6 +1048,7 @@ fn type_permitted(
         Shape.TextError => Result.Ok(true),
         Shape.AllocError => Result.Ok(true),
         Shape.Ordering => Result.Ok(true),
+        Shape.Order => Result.Ok(true),
         Shape.NetError => Result.Ok(true),
         Shape.Interior(kind) => Result.Ok(!shared || kind.is_atomic()),
         Shape.SendRawPtr => Result.Ok(true),

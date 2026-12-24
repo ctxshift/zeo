@@ -79,6 +79,7 @@ fn c_type(
         Shape.IoError => return w.put("zdev_error"),
         Shape.TextError => return w.put("zdev_error"),
         Shape.Ordering => return w.put("zdev_error"),
+        Shape.Order => return w.put("zdev_error"),
         Shape.NetError => return w.put("zdev_error"),
         Shape.Interior(kind) => return match kind {
             InteriorKind.CellI32 => w.ids("zt@", ty, 0, 0, 0),

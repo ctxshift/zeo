@@ -289,6 +289,7 @@ fn require_storable_elements(
             Shape.TextError => break,
             Shape.AllocError => break,
             Shape.Ordering => break,
+            Shape.Order => break,
             Shape.NetError => break,
             Shape.Interior(_) => break,
             Shape.SendRawPtr => break,
@@ -1311,6 +1312,8 @@ fn builtin_type(
                 },
                 Shape.Ordering => {
                 },
+                Shape.Order => {
+                },
                 Shape.NetError => {
                 },
                 Shape.Interior(_) => {
@@ -1406,6 +1409,8 @@ fn builtin_type(
         Shape.AllocError => {
         },
         Shape.Ordering => {
+        },
+        Shape.Order => {
         },
         Shape.NetError => {
         },
@@ -1671,6 +1676,9 @@ fn resolve_named_type(
     }
     if same(name, "Ordering") {
         return state.intern(Shape.Ordering);
+    }
+    if same(name, "Order") {
+        return state.intern(Shape.Order);
     }
     if same(name, "CancelSource") {
         return state.intern(Shape.Cancel(CancelKind.Source));
@@ -2136,6 +2144,7 @@ fn reverse_type_list(
             Shape.TextError => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.AllocError => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.Ordering => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
+            Shape.Order => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.NetError => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.Interior(_) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.SendRawPtr => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
@@ -2410,6 +2419,8 @@ fn bind_arguments(
                 },
                 Shape.Ordering => {
                 },
+                Shape.Order => {
+                },
                 Shape.NetError => {
                 },
                 Shape.Interior(_) => {
@@ -2542,6 +2553,7 @@ fn integer_limit(state: &State, ty: usize, negative: bool) -> Option<u128> {
         Shape.TextError => return Option.None(),
         Shape.AllocError => return Option.None(),
         Shape.Ordering => return Option.None(),
+        Shape.Order => return Option.None(),
         Shape.NetError => return Option.None(),
         Shape.Interior(_) => return Option.None(),
         Shape.SendRawPtr => return Option.None(),
@@ -2604,6 +2616,7 @@ fn is_integer(state: &State, ty: usize) -> bool {
         Shape.TextError => false,
         Shape.AllocError => false,
         Shape.Ordering => false,
+        Shape.Order => false,
         Shape.NetError => false,
         Shape.Interior(_) => false,
         Shape.SendRawPtr => false,
@@ -2741,6 +2754,7 @@ fn type_count(state: &State, list: usize) -> usize {
             Shape.TextError => break,
             Shape.AllocError => break,
             Shape.Ordering => break,
+            Shape.Order => break,
             Shape.NetError => break,
             Shape.Interior(_) => break,
             Shape.SendRawPtr => break,

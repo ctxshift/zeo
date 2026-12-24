@@ -171,4 +171,12 @@ static inline bool zdev_suffix(zeo_slice value, zeo_slice suffix) {
         zeo_compare_bytes(value.data + (value.length - suffix.length), suffix.data, suffix.length) == 0);
 }
 
+static inline int zdev_cmp_bytes(const uint8_t *a, uintptr_t alen, const uint8_t *b, uintptr_t blen) {
+    uintptr_t n = alen < blen ? alen : blen;
+    for (uintptr_t i = 0; i < n; ++i) {
+        if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;
+    }
+    return alen < blen ? -1 : (alen > blen ? 1 : 0);
+}
+
 #endif

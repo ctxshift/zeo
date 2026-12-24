@@ -2196,6 +2196,9 @@ fn derive_ord_field(
                 }
                 return derive_ord_field(s, tree, derived, arguments, state);
             }
+            if try find_builtin_impl(s, tree, "Ord", field, state) != tree.len() - 1 {
+                return Result.Ok(true);
+            }
             Result.Ok(false)
         },
         Shape.Result(_, _) => Result.Ok(false),
@@ -2211,6 +2214,7 @@ fn derive_ord_field(
         Shape.TextError => Result.Ok(false),
         Shape.AllocError => Result.Ok(false),
         Shape.Ordering => Result.Ok(true),
+        Shape.Order => Result.Ok(true),
         Shape.NetError => Result.Ok(false),
         Shape.Interior(_) => Result.Ok(false),
         Shape.SendRawPtr => Result.Ok(true),
@@ -2426,8 +2430,8 @@ fn derive_eq_field(
                 }
                 return derive_eq_field(s, tree, derived, arguments, state);
             }
-            if try has_manual_eq(s, tree, field, state) {
-                return Result.Err(at_node(s, tree, derive_name(s, tree, derived, "Eq"), ProblemKind.Unsupported));
+            if try find_builtin_impl(s, tree, "Eq", field, state) != tree.len() - 1 {
+                return Result.Ok(true);
             }
             Result.Ok(false)
         },
@@ -2444,6 +2448,7 @@ fn derive_eq_field(
         Shape.TextError => Result.Ok(true),
         Shape.AllocError => Result.Ok(true),
         Shape.Ordering => Result.Ok(true),
+        Shape.Order => Result.Ok(true),
         Shape.NetError => Result.Ok(true),
         Shape.Interior(_) => Result.Ok(false),
         Shape.SendRawPtr => Result.Ok(true),
@@ -2568,6 +2573,7 @@ fn derive_payload_owns(
         Shape.TextError => Result.Ok(false),
         Shape.AllocError => Result.Ok(false),
         Shape.Ordering => Result.Ok(false),
+        Shape.Order => Result.Ok(false),
         Shape.NetError => Result.Ok(false),
         Shape.Interior(_) => Result.Ok(false),
         Shape.SendRawPtr => Result.Ok(false),
@@ -3083,6 +3089,7 @@ fn render_type(
         Shape.TextError => add(buffer, "TextError"),
         Shape.AllocError => add(buffer, "AllocError"),
         Shape.Ordering => add(buffer, "Ordering"),
+        Shape.Order => add(buffer, "Order"),
         Shape.NetError => add(buffer, "NetError"),
         Shape.Interior(kind) => add(buffer, kind.name()),
         Shape.SendRawPtr => add(buffer, "SendRawPtr"),
@@ -3982,6 +3989,7 @@ fn collect_async_type_send(
         Shape.TextError => Result.Ok(true),
         Shape.AllocError => Result.Ok(true),
         Shape.Ordering => Result.Ok(true),
+        Shape.Order => Result.Ok(true),
         Shape.NetError => Result.Ok(true),
         Shape.Interior(kind) => Result.Ok(!shared || kind.is_atomic()),
         Shape.SendRawPtr => Result.Ok(true),

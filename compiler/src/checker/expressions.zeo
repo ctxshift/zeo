@@ -1086,6 +1086,13 @@ fn binary(
             },
         }
     }
+    const second_value = ungroup(s, tree, second);
+    if node_kind(s, tree, value) == parser.Kind.Dereference && requires_transfer(s, tree, &*state, ty) {
+        return Result.Err(at_node(s, tree, value, ProblemKind.NonCopy));
+    }
+    if node_kind(s, tree, second_value) == parser.Kind.Dereference && requires_transfer(s, tree, &*state, rhs) {
+        return Result.Err(at_node(s, tree, second_value, ProblemKind.NonCopy));
+    }
     if !shift && is_float(&*state, ty) && (same(op, "+") || same(op, "-") || same(op, "*") || same(op, "/")) {
         try require_expression_type(s, tree, second, &*state, rhs, ty);
         return Result.Ok(ty);
@@ -2374,6 +2381,7 @@ fn indexed_type_hint(base: usize, state: &mut State) -> usize {
         Shape.TextError => END,
         Shape.AllocError => END,
         Shape.Ordering => END,
+        Shape.Order => END,
         Shape.NetError => END,
         Shape.Interior(_) => END,
         Shape.SendRawPtr => END,
@@ -2427,9 +2435,31 @@ fn check_comparison(
     const borrowed = place_reference(&*state, receiver) != PlaceReference.Value;
     const mixed = lhs != END && rhs != END && borrowed != (place_reference(&*state, rhs) != PlaceReference.Value);
     const ty = base_type(&*state, receiver);
-    if !mixed && try has_comparison_method(s, tree, operator, ty, equality, state) {
+    if !mixed && try has_comparison_method(s, tree, operator, ty, equality, borrowed, state) {
         try adapt_comparison_operand(s, tree, cx, left, ty, borrowed, state);
         try adapt_comparison_operand(s, tree, cx, right, ty, borrowed, state);
+        const cmp_name = if equality { "Eq" } else { "Ord" };
+        if top_named(s, tree, operator, parser.Kind.Interface, cmp_name) == tree.len() - 1 {
+            match state.shape(ty) {
+                Shape.Nominal(_, _) => {
+                    const impl_node = try find_builtin_impl(s, tree, cmp_name, ty, state);
+                    if impl_node != tree.len() - 1 {
+                        const method_name = if equality { "eq" } else { "cmp" };
+                        const method = named_child(s, tree, impl_node, parser.Kind.Function, method_name);
+                        const ret_ty = if equality { BOOL } else { try state.intern(Shape.Order) };
+                        try state.row(RowKind.Call, operator, method, ret_ty);
+                        if impl_has_generics(s, tree, impl_node) {
+                            const mark = vectors.len::<Substitution>(&(*state).substitutions);
+                            defer restore::<Substitution>(&mut (*state).substitutions, mark);
+                            try bind_generic_impl_args(s, tree, impl_node, ty, state);
+                            const inst = try default_method_instantiation(s, tree, method, state);
+                            try state.row(RowKind.Instantiation, operator, method, inst);
+                        }
+                    }
+                },
+                _ => {},
+            }
+        }
         return Result.Ok();
     }
 
@@ -2518,6 +2548,7 @@ fn has_comparison_method(
     operator: usize,
     ty: usize,
     equality: bool,
+    borrowed: bool,
     state: &mut State,
 ) -> Result<bool, Problem> {
     const name = if equality {
@@ -2528,32 +2559,37 @@ fn has_comparison_method(
     const root = tree.len() - 1;
     const contract = top_named(s, tree, operator, parser.Kind.Interface, name);
     return match state.shape(ty) {
-        Shape.Variable(parameter) => Result.Ok(has_bound(s, tree, parameter, name)),
+        Shape.Variable(parameter) => Result.Ok(if equality {
+            has_bound(s, tree, parameter, "Eq") || has_bound(s, tree, parameter, "Ord")
+        } else {
+            has_bound(s, tree, parameter, "Ord")
+        }),
         Shape.TaskOutput(_) => Result.Ok(false),
         Shape.AssociatedType(_, _) => Result.Ok(false),
         Shape.View(_, _, _) => Result.Ok(false),
         Shape.OwnedView(_) => Result.Ok(false),
-        Shape.Nominal(owner, _) => {
+        Shape.Nominal(_, _) => {
             if contract != root {
                 implements(s, tree, ty, contract, state)
             } else if equality {
                 builtin_eq_type(s, tree, ty, operator, 0, state)
             } else {
-                Result.Ok(derives(s, tree, owner, name))
+                builtin_ord_type(s, tree, ty, operator, 0, state)
             }
         },
         Shape.End => Result.Ok(false),
         Shape.Void => Result.Ok(false),
         Shape.Never => Result.Ok(false),
-        Shape.Bool => Result.Ok(false),
-        Shape.Integer(_, _) => Result.Ok(false),
-        Shape.Word(_) => Result.Ok(false),
-        Shape.Float(_) => Result.Ok(false),
-        Shape.Text => Result.Ok(false),
+        Shape.Bool => Result.Ok(contract == root && borrowed),
+        Shape.Integer(_, _) => Result.Ok(contract == root && borrowed),
+        Shape.Word(_) => Result.Ok(contract == root && borrowed),
+        Shape.Float(_) => Result.Ok(contract == root && borrowed && equality),
+        Shape.Text => Result.Ok(contract == root),
         Shape.IoError => Result.Ok(false),
         Shape.TextError => Result.Ok(false),
         Shape.AllocError => Result.Ok(false),
-        Shape.Ordering => Result.Ok(false),
+        Shape.Ordering => Result.Ok(contract == root && borrowed),
+        Shape.Order => Result.Ok(contract == root),
         Shape.NetError => Result.Ok(false),
         Shape.Interior(_) => Result.Ok(false),
         Shape.SendRawPtr => Result.Ok(false),
@@ -2561,23 +2597,47 @@ fn has_comparison_method(
         Shape.Net(_) => Result.Ok(false),
         Shape.RawPointer => Result.Ok(false),
         Shape.RawPtr(_) => Result.Ok(false),
-        Shape.MemoryOwner(_) => Result.Ok(false),
+        Shape.MemoryOwner(kind) => Result.Ok(contract == root && kind == MemoryOwner.OwnedString),
         Shape.Slice => Result.Ok(false),
         Shape.SliceMut => Result.Ok(false),
         Shape.TypedSlice(_, _) => Result.Ok(false),
         Shape.Lease => Result.Ok(false),
         Shape.LeaseMut => Result.Ok(false),
         Shape.UnresolvedType(_, _, _) => Result.Ok(false),
-        Shape.Optional(_) => Result.Ok(false),
+        Shape.Optional(_) => {
+            if contract != root {
+                Result.Ok(false)
+            } else if equality {
+                builtin_eq_type(s, tree, ty, operator, 0, state)
+            } else {
+                builtin_ord_type(s, tree, ty, operator, 0, state)
+            }
+        },
         Shape.Result(_, _) => Result.Ok(false),
         Shape.Pair(_, _) => Result.Ok(false),
         Shape.Reference(_, _) => Result.Ok(false),
-        Shape.Tuple(_) => Result.Ok(false),
+        Shape.Tuple(_) => {
+            if contract != root {
+                Result.Ok(false)
+            } else if equality {
+                builtin_eq_type(s, tree, ty, operator, 0, state)
+            } else {
+                builtin_ord_type(s, tree, ty, operator, 0, state)
+            }
+        },
         Shape.Function(_, _) => Result.Ok(false),
         Shape.Closure(_, _, _, _) => Result.Ok(false),
         Shape.Cancel(_) => Result.Ok(false),
         Shape.Task(_, _, _, _, _) => Result.Ok(false),
-        Shape.Array(_, _) => Result.Ok(false),
+        Shape.Array(_, _) => {
+            if contract != root {
+                Result.Ok(false)
+            } else if equality {
+                builtin_eq_type(s, tree, ty, operator, 0, state)
+            } else {
+                builtin_ord_type(s, tree, ty, operator, 0, state)
+            }
+        },
         Shape.ObligationFrame(_, _) => Result.Ok(false),
         Shape.TemplateLayout(_) => Result.Ok(false),
         Shape.CheckedBounds(_) => Result.Ok(false),
@@ -2634,6 +2694,7 @@ fn require_builtin_comparison(
         } else {
             missing
         },
+        Shape.Order => return Result.Ok(),
         Shape.NetError => if equality {
             return Result.Ok();
         } else {

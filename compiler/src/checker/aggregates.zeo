@@ -172,6 +172,12 @@ fn member(
             }
             return Result.Err(at_node(s, tree, node, ProblemKind.UnknownVariant));
         }
+        if same(node_text(s, tree, receiver), "Order") && find_aggregate(s, tree, receiver, "Order") == root {
+            if same(name, "Less") || same(name, "Equal") || same(name, "Greater") {
+                return state.intern(Shape.Order);
+            }
+            return Result.Err(at_node(s, tree, node, ProblemKind.UnknownVariant));
+        }
         if same(node_text(s, tree, receiver), "Cancelled") && find_aggregate(s, tree, receiver, "Cancelled") == root {
             if same(name, "Requested") {
                 return state.intern(Shape.Cancel(CancelKind.Cancelled));

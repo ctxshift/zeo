@@ -74,7 +74,7 @@ fn lower_match_pattern(
     if wildcard(s, tree, pattern) {
         return Result.Ok(CheckedPattern { selector: MatchSelector.Any, bindings });
     }
-    if state.shape(ty) == Shape.IoError || state.shape(ty) == Shape.TextError || state.shape(ty) == Shape.AllocError || state.shape(ty) == Shape.Ordering || state.shape(ty) == Shape.NetError || state.shape(ty) == Shape.Cancel(CancelKind.Cancelled) {
+    if state.shape(ty) == Shape.IoError || state.shape(ty) == Shape.TextError || state.shape(ty) == Shape.AllocError || state.shape(ty) == Shape.Ordering || state.shape(ty) == Shape.Order || state.shape(ty) == Shape.NetError || state.shape(ty) == Shape.Cancel(CancelKind.Cancelled) {
         const tag = try error_pattern_tag(s, tree, pattern, state.shape(ty));
         return Result.Ok(CheckedPattern { selector: MatchSelector.Tag(tag), bindings });
     }
@@ -298,8 +298,11 @@ fn lower_aggregate_equality(
     state: &mut State,
 ) -> Result<usize, Problem> {
     const operator = node_text(s, tree, op);
+    const equality = same(operator, "==") || same(operator, "!=");
+    const ordering = same(operator, "<") || same(operator, "<=") || same(operator, ">") || same(operator, ">=");
     const root = tree.len() - 1;
-    if (!same(operator, "==") && !same(operator, "!=")) || top_named(s, tree, op, parser.Kind.Interface, "Eq") != root {
+    const contract_name = if equality { "Eq" } else { "Ord" };
+    if (!equality && !ordering) || top_named(s, tree, op, parser.Kind.Interface, contract_name) != root {
         return Result.Err(at_node(s, tree, op, ProblemKind.LoweringUnsupported));
     }
     const left_type = flow_info(&*state, cx.facts, ungroup(s, tree, left), FlowFactKind.Typed).ty;
@@ -308,20 +311,71 @@ fn lower_aggregate_equality(
     if ty != base_type(&*state, right_type) {
         return Result.Err(at_node(s, tree, op, ProblemKind.LoweringUnsupported));
     }
-    if !try supports_derived_equality(s, tree, ty, 0, state) {
+    const reference = try state.intern(Shape.Reference(false, ty));
+    const span = tree.node(node).span;
+    match checked_row(&*state, cx.rows, op, RowKind.Call) {
+        Option.Some(call) => {
+            const args = match checked_row(&*state, cx.rows, op, RowKind.Instantiation) {
+                Option.Some(row) => row.ty,
+                Option.None => END,
+            };
+            const lhs_ref = try lower_argument(s, tree, left, cx, reference, state);
+            const rhs_ref = try lower_argument(s, tree, right, cx, reference, state);
+            var operands = checked_empty();
+            operands = checked_append(state, operands, lhs_ref);
+            operands = checked_append(state, operands, rhs_ref);
+            const call_id = try checked_add(
+                state,
+                CheckedOperation.Call(call.target, args, operands),
+                call.ty,
+                span,
+                Option.Some(tree.node(op).span.start),
+            );
+            if same(operator, "==") {
+                return Result.Ok(call_id);
+            }
+            if same(operator, "!=") {
+                return checked_add(
+                    state,
+                    CheckedOperation.Unary(CheckedOperator.Not, call_id),
+                    BOOL,
+                    span,
+                    Option.None(),
+                );
+            }
+            const cmp_op = try checked_operator(s, tree, op, operator, OperatorForm.Binary);
+            return checked_add(
+                state,
+                CheckedOperation.OrderCompare(cmp_op, call_id),
+                BOOL,
+                span,
+                Option.None(),
+            );
+        },
+        Option.None => {},
+    }
+    if !try supports_derived_comparison(s, tree, ty, equality, 0, state) {
         return Result.Err(at_node(s, tree, op, ProblemKind.LoweringUnsupported));
     }
-    const reference = try state.intern(Shape.Reference(false, ty));
     const lhs_ref = try lower_argument(s, tree, left, cx, reference, state);
     const rhs_ref = try lower_argument(s, tree, right, cx, reference, state);
-    const span = tree.node(node).span;
+    if !equality {
+        const cmp_op = try checked_operator(s, tree, op, operator, OperatorForm.Binary);
+        return checked_add(
+            state,
+            CheckedOperation.StructuralOrder(cmp_op, lhs_ref, rhs_ref),
+            BOOL,
+            span,
+            Option.None(),
+        );
+    }
     const operation = match state.shape(ty) {
         Shape.Nominal(owner, _) => if node_kind(s, tree, owner) == parser.Kind.Enum {
             CheckedOperation.VariantEqual(lhs_ref, rhs_ref)
         } else {
             CheckedOperation.RecordEqual(lhs_ref, rhs_ref)
         },
-        _ => return Result.Err(at_node(s, tree, op, ProblemKind.LoweringInvariant)),
+        _ => CheckedOperation.RecordEqual(lhs_ref, rhs_ref),
     };
     const equal = try checked_add(
         state,
@@ -342,46 +396,79 @@ fn lower_aggregate_equality(
     return Result.Ok(equal);
 }
 
-fn supports_derived_equality(
+fn supports_derived_comparison(
     s: Text,
     tree: &parser.Tree,
     ty: usize,
+    equality: bool,
     depth: usize,
     state: &mut State,
 ) -> Result<bool, Problem> {
-    if ty == BOOL || is_integer(&*state, ty) || is_float(&*state, ty) {
-        return Result.Ok(true);
+    if depth == MAX_LAYOUT_DEPTH {
+        return Result.Ok(false);
     }
-    const nominal = match state.shape(ty) {
-        Shape.Nominal(owner, arguments) => (owner, arguments),
-        _ => return Result.Ok(false),
+    return match state.shape(ty) {
+        Shape.Bool => Result.Ok(true),
+        Shape.Integer(_, _) => Result.Ok(true),
+        Shape.Word(_) => Result.Ok(true),
+        Shape.Float(_) => Result.Ok(equality),
+        Shape.Text => Result.Ok(true),
+        Shape.Order => Result.Ok(true),
+        Shape.Ordering => Result.Ok(true),
+        Shape.IoError => Result.Ok(equality),
+        Shape.TextError => Result.Ok(equality),
+        Shape.AllocError => Result.Ok(equality),
+        Shape.NetError => Result.Ok(equality),
+        Shape.Cancel(kind) => Result.Ok(equality && kind == CancelKind.Cancelled),
+        Shape.RawPointer => Result.Ok(true),
+        Shape.RawPtr(_) => Result.Ok(true),
+        Shape.SendRawPtr => Result.Ok(true),
+        Shape.MemoryOwner(kind) => Result.Ok(kind == MemoryOwner.OwnedString),
+        Shape.Array(element, _) => supports_derived_comparison(s, tree, element, equality, depth + 1, state),
+        Shape.Optional(element) => supports_derived_comparison(s, tree, element, equality, depth + 1, state),
+        Shape.Tuple(items) => supports_derived_comparison(s, tree, items, equality, depth + 1, state),
+        Shape.Pair(first, rest) => {
+            if !try supports_derived_comparison(s, tree, first, equality, depth + 1, state) {
+                return Result.Ok(false);
+            }
+            supports_derived_comparison(s, tree, rest, equality, depth + 1, state)
+        },
+        Shape.End => Result.Ok(true),
+        Shape.Nominal(owner, arguments) => {
+            const derived = if equality {
+                derives(s, tree, owner, "Eq") || derives(s, tree, owner, "Ord")
+            } else {
+                derives(s, tree, owner, "Ord")
+            };
+            if !derived {
+                return Result.Ok(false);
+            }
+            if node_kind(s, tree, owner) == parser.Kind.Struct {
+                return checked_comparison_fields(s, tree, owner, arguments, owner, equality, depth, state);
+            }
+            if node_kind(s, tree, owner) != parser.Kind.Enum {
+                return Result.Ok(false);
+            }
+            var variant = first_child(s, tree, owner);
+            while variant != owner {
+                if node_kind(s, tree, variant) == parser.Kind.Variant && !try checked_comparison_fields(s, tree, owner, arguments, variant, equality, depth, state) {
+                    return Result.Ok(false);
+                }
+                variant = next_child(s, tree, owner, variant);
+            }
+            Result.Ok(true)
+        },
+        _ => Result.Ok(false),
     };
-    const owner = nominal.0;
-    if depth == MAX_LAYOUT_DEPTH || !derives(s, tree, owner, "Eq") {
-        return Result.Ok(false);
-    }
-    if node_kind(s, tree, owner) == parser.Kind.Struct {
-        return checked_equality_fields(s, tree, owner, nominal.1, owner, depth, state);
-    }
-    if node_kind(s, tree, owner) != parser.Kind.Enum {
-        return Result.Ok(false);
-    }
-    var variant = first_child(s, tree, owner);
-    while variant != owner {
-        if node_kind(s, tree, variant) == parser.Kind.Variant && !try checked_equality_fields(s, tree, owner, nominal.1, variant, depth, state) {
-            return Result.Ok(false);
-        }
-        variant = next_child(s, tree, owner, variant);
-    }
-    return Result.Ok(true);
 }
 
-fn checked_equality_fields(
+fn checked_comparison_fields(
     s: Text,
     tree: &parser.Tree,
     owner: usize,
     arguments: usize,
     container: usize,
+    equality: bool,
     depth: usize,
     state: &mut State,
 ) -> Result<bool, Problem> {
@@ -392,7 +479,7 @@ fn checked_equality_fields(
     var field = first_child(s, tree, fields);
     while field != fields {
         const element = try field_type(s, tree, owner, arguments, field, state);
-        if !try supports_derived_equality(s, tree, element, depth + 1, state) {
+        if !try supports_derived_comparison(s, tree, element, equality, depth + 1, state) {
             return Result.Ok(false);
         }
         field = next_child(s, tree, fields, field);

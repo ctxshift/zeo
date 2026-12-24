@@ -117,11 +117,20 @@ fn resolve_value_argument(
     } else {
         const forwarded = value_parameter(s, tree, owner, node_text(s, tree, inner));
         if forwarded == child_kind(s, tree, owner, parser.Kind.Generics) {
-            return Result.Err(at_node(s, tree, inner, ProblemKind.GenericValueLiteral));
+            return Result.Err(at_node(
+                s,
+                tree,
+                inner,
+                if has_type_parameters(s, tree, owner) {
+                    ProblemKind.GenericValueParam
+                } else {
+                    ProblemKind.GenericValueLiteral
+                },
+            ));
         }
         const forwarded_type = try resolve_type(s, tree, owner, annotation(s, tree, forwarded), state);
         if forwarded_type != ty {
-            return Result.Err(at_node(s, tree, inner, ProblemKind.GenericValueLiteral));
+            return Result.Err(at_node(s, tree, inner, ProblemKind.GenericValueType));
         }
         match value_argument(&*state, forwarded) {
             Option.Some(value) => value,

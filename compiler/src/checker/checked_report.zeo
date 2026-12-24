@@ -644,6 +644,19 @@ fn write_checked_operation(
             try checked_column(buffer, left);
             try checked_column(buffer, right);
         },
+        CheckedOperation.StructuralOrder(operator, left, right) => {
+            try add(buffer, "\tstructural-order");
+            try add(buffer, "\t");
+            try add(buffer, operator.text());
+            try checked_column(buffer, left);
+            try checked_column(buffer, right);
+        },
+        CheckedOperation.OrderCompare(operator, value) => {
+            try add(buffer, "\torder-compare");
+            try add(buffer, "\t");
+            try add(buffer, operator.text());
+            try checked_column(buffer, value);
+        },
         CheckedOperation.Assign(place, value) => {
             try add(buffer, "\tassign");
             try checked_column(buffer, place);

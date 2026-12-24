@@ -552,6 +552,12 @@ fn lowered_variant(
                 if same(text, "Ordering.AcqRel") { return Option.Some(3); }
                 if same(text, "Ordering.SeqCst") { return Option.Some(4); }
             }
+            if state.shape(ty) == Shape.Order {
+                const text = node_text(s, tree, head);
+                if same(text, "Order.Less") { return Option.Some(0); }
+                if same(text, "Order.Equal") { return Option.Some(1); }
+                if same(text, "Order.Greater") { return Option.Some(2); }
+            }
             if state.shape(ty) == Shape.Cancel(CancelKind.Cancelled) && same(node_text(s, tree, head), "Cancelled.Requested") {
                 return Option.Some(0);
             }

@@ -285,7 +285,7 @@ fn reflect_is_primitive_name(name: Text) -> bool {
     if width(name) != 0 {
         return true;
     }
-    return same(name, "Text") || same(name, "Slice") || same(name, "SliceMut") || same(name, "Lease") || same(name, "LeaseMut") || same(name, "RawPointer") || same(name, "RawPtr") || same(name, "Option") || same(name, "Result") || same(name, "AllocError") || same(name, "IoError") || same(name, "TextError") || same(name, "NetError") || same(name, "Ordering") || same(name, "Buffer") || same(name, "OwnedString") || same(name, "CString") || same(name, "SmallCString") || same(name, "HeapAllocator") || same(name, "FixedAllocator") || same(name, "Arena") || same(name, "Region");
+    return same(name, "Text") || same(name, "Slice") || same(name, "SliceMut") || same(name, "Lease") || same(name, "LeaseMut") || same(name, "RawPointer") || same(name, "RawPtr") || same(name, "Option") || same(name, "Result") || same(name, "AllocError") || same(name, "IoError") || same(name, "TextError") || same(name, "NetError") || same(name, "Ordering") || same(name, "Order") || same(name, "Buffer") || same(name, "OwnedString") || same(name, "CString") || same(name, "SmallCString") || same(name, "HeapAllocator") || same(name, "FixedAllocator") || same(name, "Arena") || same(name, "Region");
 }
 
 fn reflect_find_schema(s: Text, tree: &parser.Tree, site: usize) -> Result<usize, Problem> {

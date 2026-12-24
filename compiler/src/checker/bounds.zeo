@@ -144,6 +144,7 @@ fn requires_transfer(s: Text, tree: &parser.Tree, state: &State, ty: usize) -> b
         Shape.TextError => false,
         Shape.AllocError => false,
         Shape.Ordering => false,
+        Shape.Order => false,
         Shape.NetError => false,
         Shape.Interior(_) => true,
         Shape.SendRawPtr => false,
@@ -239,10 +240,13 @@ fn validate_specialization(
         } else {
             const contract = try resolve_interface(s, tree, bound);
             const satisfied = if contract == tree.len() - 1 {
-                if !same(name, "Eq") {
+                if same(name, "Eq") {
+                    try builtin_eq_type(s, tree, ty, site, 0, state)
+                } else if same(name, "Ord") {
+                    try builtin_ord_type(s, tree, ty, site, 0, state)
+                } else {
                     return Result.Err(at_node(s, tree, site, ProblemKind.Unsupported));
                 }
-                try builtin_eq_type(s, tree, ty, site, 0, state)
             } else {
                 try implements_with_ast(s, tree, ty, contract, written_arg, state)
             };
@@ -278,6 +282,7 @@ fn builtin_eq_type(
         Shape.TextError => Result.Ok(true),
         Shape.AllocError => Result.Ok(true),
         Shape.Ordering => Result.Ok(true),
+        Shape.Order => Result.Ok(true),
         Shape.NetError => Result.Ok(true),
         Shape.Interior(_) => Result.Ok(false),
         Shape.SendRawPtr => Result.Ok(true),
@@ -285,19 +290,19 @@ fn builtin_eq_type(
         Shape.Net(_) => Result.Ok(false),
         Shape.RawPointer => Result.Ok(true),
         Shape.RawPtr(_) => Result.Ok(true),
-        Shape.MemoryOwner(_) => Result.Ok(false),
+        Shape.MemoryOwner(kind) => Result.Ok(kind == MemoryOwner.OwnedString),
         Shape.End => Result.Ok(true),
-        Shape.Variable(parameter) => Result.Ok(has_bound(s, tree, parameter, "Eq")),
+        Shape.Variable(parameter) => Result.Ok(has_bound(s, tree, parameter, "Eq") || has_bound(s, tree, parameter, "Ord")),
         Shape.TaskOutput(_) => Result.Ok(false),
         Shape.AssociatedType(_, _) => Result.Ok(false),
         Shape.View(_, _, _) => Result.Ok(false),
         Shape.OwnedView(_) => Result.Ok(false),
         Shape.Nominal(owner, arguments) => {
-            if derives(s, tree, owner, "Eq") && try builtin_eq_type(s, tree, arguments, site, depth + 1, state) && (!enum_payload(s, tree, owner) || try copyable(s, tree, arguments, 0, state)) {
+            if (derives(s, tree, owner, "Eq") || derives(s, tree, owner, "Ord")) && try builtin_eq_type(s, tree, arguments, site, depth + 1, state) && (!enum_payload(s, tree, owner) || try copyable(s, tree, arguments, 0, state)) {
                 return Result.Ok(true);
             }
-            if try has_manual_eq(s, tree, ty, state) {
-                return Result.Err(at_node(s, tree, site, ProblemKind.Unsupported));
+            if try find_builtin_impl(s, tree, "Eq", ty, state) != tree.len() - 1 {
+                return Result.Ok(true);
             }
             Result.Ok(false)
         },
@@ -327,10 +332,109 @@ fn builtin_eq_type(
         Shape.ObligationFrame(_, _) => Result.Ok(false),
         Shape.TemplateLayout(_) => Result.Ok(false),
         Shape.CheckedBounds(_) => Result.Ok(false),
-        Shape.Value(_, _, _) => Result.Ok(false),
+        Shape.Value(_, _, _) => Result.Ok(true),
         Shape.LifetimeLayout(_) => Result.Ok(false),
         Shape.ExpansionLayout(_, _) => Result.Ok(false),
     };
+}
+
+fn builtin_ord_type(
+    s: Text,
+    tree: &parser.Tree,
+    ty: usize,
+    site: usize,
+    depth: usize,
+    state: &mut State,
+) -> Result<bool, Problem> {
+    if depth > MAX_LAYOUT_DEPTH {
+        return Result.Ok(false);
+    }
+    return match state.shape(ty) {
+        Shape.Bool => Result.Ok(true),
+        Shape.Integer(_, _) => Result.Ok(true),
+        Shape.Word(_) => Result.Ok(true),
+        Shape.Float(_) => Result.Ok(false),
+        Shape.Text => Result.Ok(true),
+        Shape.IoError => Result.Ok(false),
+        Shape.TextError => Result.Ok(false),
+        Shape.AllocError => Result.Ok(false),
+        Shape.Ordering => Result.Ok(true),
+        Shape.Order => Result.Ok(true),
+        Shape.NetError => Result.Ok(false),
+        Shape.Interior(_) => Result.Ok(false),
+        Shape.SendRawPtr => Result.Ok(true),
+        Shape.Sync(_) => Result.Ok(false),
+        Shape.Net(_) => Result.Ok(false),
+        Shape.RawPointer => Result.Ok(true),
+        Shape.RawPtr(_) => Result.Ok(true),
+        Shape.MemoryOwner(kind) => Result.Ok(kind == MemoryOwner.OwnedString),
+        Shape.End => Result.Ok(true),
+        Shape.Variable(parameter) => Result.Ok(has_bound(s, tree, parameter, "Ord")),
+        Shape.TaskOutput(_) => Result.Ok(false),
+        Shape.AssociatedType(_, _) => Result.Ok(false),
+        Shape.View(_, _, _) => Result.Ok(false),
+        Shape.OwnedView(_) => Result.Ok(false),
+        Shape.Nominal(owner, arguments) => {
+            if derives(s, tree, owner, "Ord") && try builtin_ord_type(s, tree, arguments, site, depth + 1, state) && (!enum_payload(s, tree, owner) || try copyable(s, tree, arguments, 0, state)) {
+                return Result.Ok(true);
+            }
+            if try find_builtin_impl(s, tree, "Ord", ty, state) != tree.len() - 1 {
+                return Result.Ok(true);
+            }
+            Result.Ok(false)
+        },
+        Shape.Tuple(items) => builtin_ord_type(s, tree, items, site, depth + 1, state),
+        Shape.Array(element, _) => builtin_ord_type(s, tree, element, site, depth + 1, state),
+        Shape.Optional(element) => builtin_ord_type(s, tree, element, site, depth + 1, state),
+        Shape.Pair(first, rest) => {
+            if !try builtin_ord_type(s, tree, first, site, depth + 1, state) {
+                return Result.Ok(false);
+            }
+            builtin_ord_type(s, tree, rest, site, depth + 1, state)
+        },
+        Shape.Value(_, _, _) => Result.Ok(true),
+        _ => Result.Ok(false),
+    };
+}
+
+fn find_builtin_impl(
+    s: Text,
+    tree: &parser.Tree,
+    contract_name: Text,
+    ty: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const root = tree.len() - 1;
+    if named_child(s, tree, root, parser.Kind.Interface, contract_name) != root {
+        return Result.Ok(root);
+    }
+    var candidate = first_child(s, tree, root);
+    while candidate != root {
+        if node_kind(s, tree, candidate) == parser.Kind.Implementation {
+            const contract = annotation(s, tree, candidate);
+            const target = implementation_type(s, tree, candidate);
+            if contract != target && same(node_text(s, tree, contract), contract_name) {
+                match resolve_type_shape(s, tree, candidate, target, state) {
+                    Result.Ok(shape) => {
+                        if impl_has_generics(s, tree, candidate) {
+                            if try match_generic_impl(s, tree, candidate, shape, ty, contract, state) {
+                                return Result.Ok(candidate);
+                            } else {}
+                        } else if shape == ty {
+                            return Result.Ok(candidate);
+                        } else {}
+                    },
+                    Result.Err(issue) => {
+                        if issue.kind == ProblemKind.Storage {
+                            return Result.Err(issue);
+                        } else {}
+                    },
+                }
+            }
+        }
+        candidate = next_child(s, tree, root, candidate);
+    }
+    return Result.Ok(root);
 }
 
 derive(Eq) enum EqExpansion {
@@ -528,6 +632,7 @@ fn eq_receiver_type(state: &State, signature: usize) -> usize {
         Shape.TextError => END,
         Shape.AllocError => END,
         Shape.Ordering => END,
+        Shape.Order => END,
         Shape.NetError => END,
         Shape.Interior(_) => END,
         Shape.SendRawPtr => END,
@@ -696,6 +801,7 @@ fn eq_frame(state: &State, frame: usize) -> Option<EqFrame> {
         Shape.TextError => Option.None(),
         Shape.AllocError => Option.None(),
         Shape.Ordering => Option.None(),
+        Shape.Order => Option.None(),
         Shape.NetError => Option.None(),
         Shape.Interior(_) => Option.None(),
         Shape.SendRawPtr => Option.None(),
@@ -804,6 +910,8 @@ fn derived_eq_demand(
         Shape.AllocError => {
         },
         Shape.Ordering => {
+        },
+        Shape.Order => {
         },
         Shape.NetError => {
         },
@@ -939,6 +1047,7 @@ fn eq_element_demand(state: &State, field: usize, ty: usize, source: EqElementSo
         Shape.TextError => false,
         Shape.AllocError => false,
         Shape.Ordering => false,
+        Shape.Order => false,
         Shape.NetError => false,
         Shape.Interior(_) => false,
         Shape.SendRawPtr => false,
@@ -1035,6 +1144,7 @@ fn eq_application_demand(
             Shape.TextError => Result.Ok(false),
             Shape.AllocError => Result.Ok(false),
             Shape.Ordering => Result.Ok(false),
+        Shape.Order => Result.Ok(false),
             Shape.NetError => Result.Ok(false),
             Shape.Interior(_) => Result.Ok(false),
             Shape.SendRawPtr => Result.Ok(false),
@@ -1155,7 +1265,7 @@ fn has_manual_eq(s: Text, tree: &parser.Tree, ty: usize, state: &mut State) -> R
                     Result.Err(issue) => {
                         if issue.kind == ProblemKind.Storage {
                             return Result.Err(issue);
-                        }
+                        } else {}
                     },
                 }
             }
@@ -1272,6 +1382,7 @@ fn copyable_with(
         Shape.TextError => Result.Ok(true),
         Shape.AllocError => Result.Ok(true),
         Shape.Ordering => Result.Ok(true),
+        Shape.Order => Result.Ok(true),
         Shape.NetError => Result.Ok(true),
         Shape.Interior(_) => Result.Ok(false),
         Shape.SendRawPtr => Result.Ok(true),
@@ -1454,6 +1565,8 @@ fn implements_with_ast(
         Shape.AllocError => {
         },
         Shape.Ordering => {
+        },
+        Shape.Order => {
         },
         Shape.NetError => {
         },
@@ -1699,6 +1812,8 @@ fn impl_param_bounds_ok(
             const ok = if contract == tree.len() - 1 {
                 if same(bname, "Eq") {
                     try builtin_eq_type(s, tree, ty, site, 0, state)
+                } else if same(bname, "Ord") {
+                    try builtin_ord_type(s, tree, ty, site, 0, state)
                 } else {
                     match state.shape(ty) {
                         Shape.Variable(p) => has_bound(s, tree, p, bname),
@@ -1822,6 +1937,7 @@ fn generic_candidate(state: &State, shape: usize, actual: usize) -> bool {
             Shape.TextError => false,
             Shape.AllocError => false,
             Shape.Ordering => false,
+        Shape.Order => false,
             Shape.NetError => false,
             Shape.Interior(_) => false,
             Shape.SendRawPtr => false,
@@ -1872,6 +1988,7 @@ fn generic_candidate(state: &State, shape: usize, actual: usize) -> bool {
             Shape.TextError => false,
             Shape.AllocError => false,
             Shape.Ordering => false,
+        Shape.Order => false,
             Shape.NetError => false,
             Shape.Interior(_) => false,
             Shape.SendRawPtr => false,
@@ -1922,6 +2039,7 @@ fn generic_candidate(state: &State, shape: usize, actual: usize) -> bool {
             Shape.TextError => false,
             Shape.AllocError => false,
             Shape.Ordering => false,
+        Shape.Order => false,
             Shape.NetError => false,
             Shape.Interior(_) => false,
             Shape.SendRawPtr => false,
@@ -1972,6 +2090,7 @@ fn generic_candidate(state: &State, shape: usize, actual: usize) -> bool {
             Shape.TextError => false,
             Shape.AllocError => false,
             Shape.Ordering => false,
+        Shape.Order => false,
             Shape.NetError => false,
             Shape.Interior(_) => false,
             Shape.SendRawPtr => false,
@@ -2022,6 +2141,7 @@ fn generic_candidate(state: &State, shape: usize, actual: usize) -> bool {
             Shape.TextError => false,
             Shape.AllocError => false,
             Shape.Ordering => false,
+        Shape.Order => false,
             Shape.NetError => false,
             Shape.Interior(_) => false,
             Shape.SendRawPtr => false,
@@ -2072,6 +2192,7 @@ fn generic_candidate(state: &State, shape: usize, actual: usize) -> bool {
             Shape.TextError => false,
             Shape.AllocError => false,
             Shape.Ordering => false,
+        Shape.Order => false,
             Shape.NetError => false,
             Shape.Interior(_) => false,
             Shape.SendRawPtr => false,
@@ -2122,6 +2243,7 @@ fn generic_candidate(state: &State, shape: usize, actual: usize) -> bool {
             Shape.TextError => false,
             Shape.AllocError => false,
             Shape.Ordering => false,
+        Shape.Order => false,
             Shape.NetError => false,
             Shape.Interior(_) => false,
             Shape.SendRawPtr => false,
@@ -2180,6 +2302,7 @@ fn generic_candidate(state: &State, shape: usize, actual: usize) -> bool {
         Shape.TextError => false,
         Shape.AllocError => false,
         Shape.Ordering => false,
+        Shape.Order => false,
         Shape.NetError => false,
         Shape.Interior(_) => false,
         Shape.SendRawPtr => false,
@@ -2238,6 +2361,7 @@ fn obligation_active(
             Shape.TextError => break,
             Shape.AllocError => break,
             Shape.Ordering => break,
+        Shape.Order => break,
             Shape.NetError => break,
             Shape.Interior(_) => break,
             Shape.SendRawPtr => break,
@@ -2348,6 +2472,7 @@ fn pending_result(
         Shape.TextError => Result.Ok(false),
         Shape.AllocError => Result.Ok(false),
         Shape.Ordering => Result.Ok(false),
+        Shape.Order => Result.Ok(false),
         Shape.NetError => Result.Ok(false),
         Shape.Interior(_) => Result.Ok(false),
         Shape.SendRawPtr => Result.Ok(false),
@@ -2477,6 +2602,7 @@ fn validate_nominal_arguments(
                 Shape.TextError => break,
                 Shape.AllocError => break,
                 Shape.Ordering => break,
+        Shape.Order => break,
                 Shape.NetError => break,
                 Shape.Interior(_) => break,
                 Shape.SendRawPtr => break,

@@ -236,6 +236,18 @@ fn c_expression(
         CheckedOperation.MapError(value, mapper) => return c_map_error(w, input, tree, state, node.ty, value, mapper),
         CheckedOperation.VariantEqual(left, right) => return c_equal(w, input, tree, state, left, right),
         CheckedOperation.RecordEqual(left, right) => return c_equal(w, input, tree, state, left, right),
+        CheckedOperation.StructuralOrder(op, left, right) => return c_order(w, input, tree, state, op, left, right),
+        CheckedOperation.OrderCompare(op, value) => {
+            const ord = match try c_operand(w, input, tree, state, value) {
+                Option.Some(temporary) => temporary,
+                Option.None => return Result.Ok(CExpression.Diverges),
+            };
+            const result = try c_temp(w, input, tree, state, BOOL);
+            try w.ids(" = (zv@.tag ", ord, 0, 0, 0);
+            try w.put(op.text());
+            try w.put(" 1);\n");
+            return Result.Ok(CExpression.Value(result));
+        },
         CheckedOperation.Block(_, _) => return c_control_value(w, input, tree, state, index, node.ty),
         CheckedOperation.If(_, _, _) => return c_control_value(w, input, tree, state, index, node.ty),
         CheckedOperation.Match(_, _, _) => return c_control_value(w, input, tree, state, index, node.ty),

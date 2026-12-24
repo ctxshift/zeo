@@ -732,6 +732,106 @@ fn c_compare_fields(
     match (*state).shape(ty) {
         Shape.Nominal(_, _) => {
         },
+        Shape.Array(elem, count) => {
+            if count != 0 {
+                const loop = w.fresh();
+                const pa = w.fresh();
+                const pb = w.fresh();
+                try w.ids("for (uintptr_t zi@ = 0; zi@ < @ && ", loop, loop, count, 0);
+                try w.ids("zv@; ++zi@) {\n", result, loop, 0, 0);
+                try w.ids("const uint8_t *zp@ = zp@ + offsetof(zt@, items[0]) + zi@ * sizeof(", pa, a, ty, loop);
+                try c_type(w, input, tree, state, elem);
+                try w.put(");\n");
+                try w.ids("const uint8_t *zp@ = zp@ + offsetof(zt@, items[0]) + zi@ * sizeof(", pb, b, ty, loop);
+                try c_type(w, input, tree, state, elem);
+                try w.put(");\n");
+                try c_compare_fields(w, input, tree, state, elem, pa, pb, result);
+                try w.put("}\n");
+            }
+            return Result.Ok();
+        },
+        Shape.Tuple(items) => {
+            var rest = items;
+            var index: usize = 0;
+            while rest != END {
+                match (*state).shape(rest) {
+                    Shape.Pair(elem, next) => {
+                        const pa = w.fresh();
+                        const pb = w.fresh();
+                        try w.ids("const uint8_t *zp@ = zp@ + offsetof(zt@, f@);\n", pa, a, ty, index);
+                        try w.ids("const uint8_t *zp@ = zp@ + offsetof(zt@, f@);\n", pb, b, ty, index);
+                        try c_compare_fields(w, input, tree, state, elem, pa, pb, result);
+                        rest = next;
+                        index += 1;
+                    },
+                    _ => return Result.Err(checked_invariant()),
+                }
+            }
+            return Result.Ok();
+        },
+        Shape.Optional(inner) => {
+            const at = w.fresh();
+            const bt = w.fresh();
+            try w.ids("uint32_t zg@, zg@; memcpy(&zg@, zp@, sizeof(uint32_t));\n", at, bt, at, a);
+            try w.ids("memcpy(&zg@, zp@, sizeof(uint32_t));\nzv@ = zg@", bt, b, result, at);
+            try w.ids(" == zg@ && zv@;\n", bt, result, 0, 0);
+            try w.ids("if (zv@ && zg@ == 1) {\n", result, at, 0, 0);
+            const pa = w.fresh();
+            const pb = w.fresh();
+            try w.ids("const uint8_t *zp@ = zp@ + offsetof(zt@, payload.v1.f0);\n", pa, a, ty, 0);
+            try w.ids("const uint8_t *zp@ = zp@ + offsetof(zt@, payload.v1.f0);\n", pb, b, ty, 0);
+            try c_compare_fields(w, input, tree, state, inner, pa, pb, result);
+            return w.put("}\n");
+        },
+        Shape.Text => {
+            const left = try c_load_place(w, input, tree, state, a, ty);
+            const right = try c_load_place(w, input, tree, state, b, ty);
+            try w.ids("zv@ = zv@ && (zv@.length == zv@.length && ", result, result, left, right);
+            try w.ids("zdev_cmp_bytes(zv@.data, zv@.length, zv@.data, zv@.length) == 0);\n", left, left, right, right);
+            return Result.Ok();
+        },
+        Shape.MemoryOwner(kind) if kind == MemoryOwner.OwnedString => {
+            const left = try c_load_place(w, input, tree, state, a, ty);
+            const right = try c_load_place(w, input, tree, state, b, ty);
+            try w.ids("zv@ = zv@ && (zv@.length == zv@.length && ", result, result, left, right);
+            try w.ids("zdev_cmp_bytes(zv@.data, zv@.length, zv@.data, zv@.length) == 0);\n", left, left, right, right);
+            return Result.Ok();
+        },
+        Shape.Order => {
+            const left = try c_load_place(w, input, tree, state, a, ty);
+            const right = try c_load_place(w, input, tree, state, b, ty);
+            return w.ids("zv@ = zv@ && zv@.tag == zv@.tag;\n", result, result, left, right);
+        },
+        Shape.Ordering => {
+            const left = try c_load_place(w, input, tree, state, a, ty);
+            const right = try c_load_place(w, input, tree, state, b, ty);
+            return w.ids("zv@ = zv@ && zv@.tag == zv@.tag;\n", result, result, left, right);
+        },
+        Shape.IoError => {
+            const left = try c_load_place(w, input, tree, state, a, ty);
+            const right = try c_load_place(w, input, tree, state, b, ty);
+            return w.ids("zv@ = zv@ && zv@.tag == zv@.tag;\n", result, result, left, right);
+        },
+        Shape.TextError => {
+            const left = try c_load_place(w, input, tree, state, a, ty);
+            const right = try c_load_place(w, input, tree, state, b, ty);
+            return w.ids("zv@ = zv@ && zv@.tag == zv@.tag;\n", result, result, left, right);
+        },
+        Shape.AllocError => {
+            const left = try c_load_place(w, input, tree, state, a, ty);
+            const right = try c_load_place(w, input, tree, state, b, ty);
+            return w.ids("zv@ = zv@ && zv@.tag == zv@.tag;\n", result, result, left, right);
+        },
+        Shape.NetError => {
+            const left = try c_load_place(w, input, tree, state, a, ty);
+            const right = try c_load_place(w, input, tree, state, b, ty);
+            return w.ids("zv@ = zv@ && zv@.tag == zv@.tag;\n", result, result, left, right);
+        },
+        Shape.Cancel(_) => {
+            const left = try c_load_place(w, input, tree, state, a, ty);
+            const right = try c_load_place(w, input, tree, state, b, ty);
+            return w.ids("zv@ = zv@ && zv@.tag == zv@.tag;\n", result, result, left, right);
+        },
         _ => {
             const left = try c_load_place(w, input, tree, state, a, ty);
             const right = try c_load_place(w, input, tree, state, b, ty);
@@ -782,6 +882,206 @@ fn c_compare_fields(
                 if tag != NO_NODE {
                     try w.put("}\n");
                 }
+            },
+            _ => {
+            },
+        }
+    }
+    return Result.Ok();
+}
+
+fn c_order(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    op: CheckedOperator,
+    lhs: usize,
+    rhs: usize,
+) -> Result<CExpression, Problem> {
+    const left = match try c_operand(w, input, tree, state, lhs) {
+        Option.Some(temporary) => temporary,
+        Option.None => return Result.Ok(CExpression.Diverges),
+    };
+    const right = match try c_operand(w, input, tree, state, rhs) {
+        Option.Some(temporary) => temporary,
+        Option.None => return Result.Ok(CExpression.Diverges),
+    };
+    const ty = match (*state).shape((try c_node(input, tree, state, lhs)).ty) {
+        Shape.Reference(_, ty) => ty,
+        _ => return Result.Err(checked_invariant()),
+    };
+    const a = w.fresh();
+    const b = w.fresh();
+    const cmp = w.fresh();
+    try w.ids("const uint8_t *zp@ = (const uint8_t *)(const void *)zv@;\n", a, left, 0, 0);
+    try w.ids("const uint8_t *zp@ = (const uint8_t *)(const void *)zv@;\n", b, right, 0, 0);
+    try w.ids("int zc@ = 0;\n", cmp, 0, 0, 0);
+    try c_order_fields(w, input, tree, state, ty, a, b, cmp);
+    const result = try c_temp(w, input, tree, state, BOOL);
+    try w.ids(" = (zc@ ", cmp, 0, 0, 0);
+    try w.put(op.text());
+    try w.put(" 0);\n");
+    return Result.Ok(CExpression.Value(result));
+}
+
+fn c_order_fields(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    ty: usize,
+    a: usize,
+    b: usize,
+    cmp: usize,
+) -> Result<void, Problem> {
+    match (*state).shape(ty) {
+        Shape.Nominal(_, _) => {
+        },
+        Shape.Array(elem, count) => {
+            if count != 0 {
+                const loop = w.fresh();
+                const pa = w.fresh();
+                const pb = w.fresh();
+                try w.ids("for (uintptr_t zi@ = 0; zi@ < @ && ", loop, loop, count, 0);
+                try w.ids("zc@ == 0; ++zi@) {\n", cmp, loop, 0, 0);
+                try w.ids("const uint8_t *zp@ = zp@ + offsetof(zt@, items[0]) + zi@ * sizeof(", pa, a, ty, loop);
+                try c_type(w, input, tree, state, elem);
+                try w.put(");\n");
+                try w.ids("const uint8_t *zp@ = zp@ + offsetof(zt@, items[0]) + zi@ * sizeof(", pb, b, ty, loop);
+                try c_type(w, input, tree, state, elem);
+                try w.put(");\n");
+                try c_order_fields(w, input, tree, state, elem, pa, pb, cmp);
+                try w.put("}\n");
+            }
+            return Result.Ok();
+        },
+        Shape.Tuple(items) => {
+            var rest = items;
+            var index: usize = 0;
+            while rest != END {
+                match (*state).shape(rest) {
+                    Shape.Pair(elem, next) => {
+                        try w.ids("if (zc@ == 0) {\n", cmp, 0, 0, 0);
+                        const pa = w.fresh();
+                        const pb = w.fresh();
+                        try w.ids("const uint8_t *zp@ = zp@ + offsetof(zt@, f@);\n", pa, a, ty, index);
+                        try w.ids("const uint8_t *zp@ = zp@ + offsetof(zt@, f@);\n", pb, b, ty, index);
+                        try c_order_fields(w, input, tree, state, elem, pa, pb, cmp);
+                        try w.put("}\n");
+                        rest = next;
+                        index += 1;
+                    },
+                    _ => return Result.Err(checked_invariant()),
+                }
+            }
+            return Result.Ok();
+        },
+        Shape.Optional(inner) => {
+            const at = w.fresh();
+            const bt = w.fresh();
+            try w.ids("uint32_t zg@, zg@; memcpy(&zg@, zp@, sizeof(uint32_t));\n", at, bt, at, a);
+            try w.ids("memcpy(&zg@, zp@, sizeof(uint32_t));\n", bt, b, 0, 0);
+            try w.ids("if (zc@ == 0 && zg@ != zg@) ", cmp, at, bt, 0);
+            try w.ids("zc@ = (zg@ < zg@) ? -1 : 1;\n", cmp, at, bt, 0);
+            try w.ids("if (zc@ == 0 && zg@ == 1) {\n", cmp, at, 0, 0);
+            const pa = w.fresh();
+            const pb = w.fresh();
+            try w.ids("const uint8_t *zp@ = zp@ + offsetof(zt@, payload.v1.f0);\n", pa, a, ty, 0);
+            try w.ids("const uint8_t *zp@ = zp@ + offsetof(zt@, payload.v1.f0);\n", pb, b, ty, 0);
+            try c_order_fields(w, input, tree, state, inner, pa, pb, cmp);
+            return w.put("}\n");
+        },
+        Shape.Text => {
+            const left = try c_load_place(w, input, tree, state, a, ty);
+            const right = try c_load_place(w, input, tree, state, b, ty);
+            try w.ids("if (zc@ == 0) zc@ = zdev_cmp_bytes(zv@.data, zv@.length, ", cmp, cmp, left, left);
+            return w.ids("zv@.data, zv@.length);\n", right, right, 0, 0);
+        },
+        Shape.MemoryOwner(kind) if kind == MemoryOwner.OwnedString => {
+            const left = try c_load_place(w, input, tree, state, a, ty);
+            const right = try c_load_place(w, input, tree, state, b, ty);
+            try w.ids("if (zc@ == 0) zc@ = zdev_cmp_bytes(zv@.data, zv@.length, ", cmp, cmp, left, left);
+            return w.ids("zv@.data, zv@.length);\n", right, right, 0, 0);
+        },
+        Shape.Order => {
+            const left = try c_load_place(w, input, tree, state, a, ty);
+            const right = try c_load_place(w, input, tree, state, b, ty);
+            try w.ids("if (zc@ == 0 && zv@.tag != zv@.tag) ", cmp, left, right, 0);
+            return w.ids("zc@ = (zv@.tag < zv@.tag) ? -1 : 1;\n", cmp, left, right, 0);
+        },
+        Shape.Ordering => {
+            const left = try c_load_place(w, input, tree, state, a, ty);
+            const right = try c_load_place(w, input, tree, state, b, ty);
+            try w.ids("if (zc@ == 0 && zv@.tag != zv@.tag) ", cmp, left, right, 0);
+            return w.ids("zc@ = (zv@.tag < zv@.tag) ? -1 : 1;\n", cmp, left, right, 0);
+        },
+        Shape.RawPointer => {
+            const left = try c_load_place(w, input, tree, state, a, ty);
+            const right = try c_load_place(w, input, tree, state, b, ty);
+            try w.ids("if (zc@ == 0 && (uintptr_t)zv@ != (uintptr_t)zv@) ", cmp, left, right, 0);
+            return w.ids("zc@ = ((uintptr_t)zv@ < (uintptr_t)zv@) ? -1 : 1;\n", cmp, left, right, 0);
+        },
+        Shape.RawPtr(_) => {
+            const left = try c_load_place(w, input, tree, state, a, ty);
+            const right = try c_load_place(w, input, tree, state, b, ty);
+            try w.ids("if (zc@ == 0 && (uintptr_t)zv@ != (uintptr_t)zv@) ", cmp, left, right, 0);
+            return w.ids("zc@ = ((uintptr_t)zv@ < (uintptr_t)zv@) ? -1 : 1;\n", cmp, left, right, 0);
+        },
+        Shape.SendRawPtr => {
+            const left = try c_load_place(w, input, tree, state, a, ty);
+            const right = try c_load_place(w, input, tree, state, b, ty);
+            try w.ids("if (zc@ == 0 && (uintptr_t)zv@ != (uintptr_t)zv@) ", cmp, left, right, 0);
+            return w.ids("zc@ = ((uintptr_t)zv@ < (uintptr_t)zv@) ? -1 : 1;\n", cmp, left, right, 0);
+        },
+        Shape.Bool => {
+            const left = try c_load_place(w, input, tree, state, a, ty);
+            const right = try c_load_place(w, input, tree, state, b, ty);
+            try w.ids("if (zc@ == 0 && zv@ != zv@) ", cmp, left, right, 0);
+            return w.ids("zc@ = zv@ ? 1 : -1;\n", cmp, left, 0, 0);
+        },
+        _ => {
+            const left = try c_load_place(w, input, tree, state, a, ty);
+            const right = try c_load_place(w, input, tree, state, b, ty);
+            const wide = match (*state).shape(ty) {
+                Shape.Integer(_, width) => width > 64,
+                _ => false,
+            };
+            if wide {
+                const integer = try c_integer(input, tree, state, ty);
+                try w.ids("if (zc@ == 0) zc@ = zeo_wide_compare(zv@, zv@, ", cmp, cmp, left, right);
+                return w.ids("@, @);\n", integer.width, integer.signed, 0, 0);
+            }
+            try w.ids("if (zc@ == 0 && zv@ != zv@) ", cmp, left, right, 0);
+            return w.ids("zc@ = (zv@ < zv@) ? -1 : 1;\n", cmp, left, right, 0);
+        },
+    }
+    var at: usize = 0;
+    var bt: usize = 0;
+    for i in 0..vectors.len::<Row>(&(*state).checked.layouts) {
+        if (*vectors.get::<Row>(&(*state).checked.layouts, i)).ty != ty {
+            continue;
+        }
+        match try c_layout(input, tree, state, i) {
+            CheckedLayout.Enum(_, _) => {
+                at = w.fresh();
+                bt = w.fresh();
+                try w.ids("uint32_t zg@, zg@; memcpy(&zg@, zp@, sizeof(uint32_t));\n", at, bt, at, a);
+                try w.ids("memcpy(&zg@, zp@, sizeof(uint32_t));\n", bt, b, 0, 0);
+                try w.ids("if (zc@ == 0 && zg@ != zg@) ", cmp, at, bt, 0);
+                try w.ids("zc@ = (zg@ < zg@) ? -1 : 1;\n", cmp, at, bt, 0);
+            },
+            CheckedLayout.Field(_, variant, field, _, field_ty) => {
+                const tag = c_optional(variant);
+                if tag != NO_NODE {
+                    try w.ids("if (zc@ == 0 && zg@ == @) {\n", cmp, at, tag, 0);
+                } else {
+                    try w.ids("if (zc@ == 0) {\n", cmp, 0, 0, 0);
+                }
+                const p = try c_equality_address(w, input, tree, state, ty, a, tag, field);
+                const q = try c_equality_address(w, input, tree, state, ty, b, tag, field);
+                try c_order_fields(w, input, tree, state, field_ty, p, q, cmp);
+                try w.put("}\n");
             },
             _ => {
             },

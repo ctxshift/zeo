@@ -109,9 +109,8 @@ fn methods_header(
             if contract == root {
                 const name = node_text(s, tree, declared);
                 if same(name, "Eq") || same(name, "Ord") {
-                    if !package_owns_type(tree, node, target_ty, &*state) {
-                        return Result.Err(at_node(s, tree, declared, ProblemKind.ImplementationCoherence));
-                    }
+                    try validate_builtin_cmp_impl(s, tree, node, declared, name, target_ty, state);
+                    return Result.Ok();
                 }
                 return Result.Err(at_node(s, tree, declared, ProblemKind.Unsupported));
             }
@@ -1633,6 +1632,218 @@ fn validate_impl_associated_items(
     return Result.Ok();
 }
 
+fn lifetime_ordinal(s: Text, tree: &parser.Tree, method: usize, name: Text) -> usize {
+    if same(name, "'static") {
+        return 0;
+    }
+    const gens = child_kind(s, tree, method, parser.Kind.Generics);
+    var ordinal: usize = 1;
+    var p = first_child(s, tree, gens);
+    while gens != method && p != gens {
+        if node_kind(s, tree, p) == parser.Kind.LifetimeParameter {
+            if same(node_text(s, tree, name_node(s, tree, p)), name) {
+                return ordinal;
+            }
+            ordinal = ordinal + 1;
+        }
+        p = next_child(s, tree, gens, p);
+    }
+    return NO_NODE;
+}
+
+fn type_lifetimes_match(
+    s: Text,
+    tree: &parser.Tree,
+    req_method: usize,
+    req_ty: usize,
+    impl_method: usize,
+    impl_ty: usize,
+) -> bool {
+    const rk = node_kind(s, tree, req_ty);
+    const ik = node_kind(s, tree, impl_ty);
+    if rk != ik {
+        return true;
+    }
+    if rk == parser.Kind.TypeReference {
+        const r_first = first_child(s, tree, req_ty);
+        const i_first = first_child(s, tree, impl_ty);
+        const r_lt = if node_kind(s, tree, r_first) == parser.Kind.Name && core.bytes.starts_with(core.text.bytes(node_text(s, tree, r_first)), b"'") {
+            lifetime_ordinal(s, tree, req_method, node_text(s, tree, r_first))
+        } else {
+            NO_NODE
+        };
+        const i_lt = if node_kind(s, tree, i_first) == parser.Kind.Name && core.bytes.starts_with(core.text.bytes(node_text(s, tree, i_first)), b"'") {
+            lifetime_ordinal(s, tree, impl_method, node_text(s, tree, i_first))
+        } else {
+            NO_NODE
+        };
+        if r_lt != i_lt {
+            return false;
+        }
+        return type_lifetimes_match(s, tree, req_method, req_ty - 1, impl_method, impl_ty - 1);
+    }
+    if rk == parser.Kind.TypeApplied {
+        const r_args = child_kind(s, tree, req_ty, parser.Kind.GenericArguments);
+        const i_args = child_kind(s, tree, impl_ty, parser.Kind.GenericArguments);
+        if r_args == req_ty || i_args == impl_ty {
+            return true;
+        }
+        const r_first_type = first_type_argument(s, tree, r_args);
+        const i_first_type = first_type_argument(s, tree, i_args);
+        var r_lt = first_child(s, tree, r_args);
+        var i_lt = first_child(s, tree, i_args);
+        while r_lt != r_first_type && i_lt != i_first_type {
+            if lifetime_ordinal(s, tree, req_method, node_text(s, tree, r_lt)) != lifetime_ordinal(s, tree, impl_method, node_text(s, tree, i_lt)) {
+                return false;
+            }
+            r_lt = next_child(s, tree, r_args, r_lt);
+            i_lt = next_child(s, tree, i_args, i_lt);
+        }
+        if r_lt != r_first_type || i_lt != i_first_type {
+            return false;
+        }
+        var r_t = r_first_type;
+        var i_t = i_first_type;
+        while r_t != r_args && i_t != i_args {
+            if node_kind(s, tree, r_t) == parser.Kind.TypeArgument && node_kind(s, tree, i_t) == parser.Kind.TypeArgument {
+                if !type_lifetimes_match(s, tree, req_method, first_child(s, tree, r_t), impl_method, first_child(s, tree, i_t)) {
+                    return false;
+                }
+            }
+            r_t = next_child(s, tree, r_args, r_t);
+            i_t = next_child(s, tree, i_args, i_t);
+        }
+        return true;
+    }
+    if rk == parser.Kind.TypeArray {
+        return type_lifetimes_match(s, tree, req_method, first_child(s, tree, req_ty), impl_method, first_child(s, tree, impl_ty));
+    }
+    if rk == parser.Kind.TypeTuple {
+        var r_el = first_child(s, tree, req_ty);
+        var i_el = first_child(s, tree, impl_ty);
+        while r_el != req_ty && i_el != impl_ty {
+            if !type_lifetimes_match(s, tree, req_method, r_el, impl_method, i_el) {
+                return false;
+            }
+            r_el = next_child(s, tree, req_ty, r_el);
+            i_el = next_child(s, tree, impl_ty, i_el);
+        }
+        return true;
+    }
+    return true;
+}
+
+fn method_lifetimes_match(s: Text, tree: &parser.Tree, req_method: usize, impl_method: usize) -> bool {
+    const r_params = child_kind(s, tree, req_method, parser.Kind.Parameters);
+    const i_params = child_kind(s, tree, impl_method, parser.Kind.Parameters);
+    var r_p = first_child(s, tree, r_params);
+    var i_p = first_child(s, tree, i_params);
+    while r_p != r_params && i_p != i_params {
+        if !type_lifetimes_match(s, tree, req_method, annotation(s, tree, r_p), impl_method, annotation(s, tree, i_p)) {
+            return false;
+        }
+        r_p = next_child(s, tree, r_params, r_p);
+        i_p = next_child(s, tree, i_params, i_p);
+    }
+    return type_lifetimes_match(s, tree, req_method, annotation(s, tree, req_method), impl_method, annotation(s, tree, impl_method));
+}
+
+fn validate_builtin_cmp_impl(
+    s: Text,
+    tree: &parser.Tree,
+    implementation: usize,
+    declared: usize,
+    name: Text,
+    ty: usize,
+    state: &mut State,
+) -> Result<void, Problem> {
+    if !package_owns_type(tree, implementation, ty, &*state) {
+        return Result.Err(at_node(s, tree, declared, ProblemKind.ImplementationCoherence));
+    }
+    match state.shape(ty) {
+        Shape.Nominal(owner, _) => {
+            if (same(name, "Eq") && (derives(s, tree, owner, "Eq") || derives(s, tree, owner, "Ord"))) ||
+               (same(name, "Ord") && derives(s, tree, owner, "Ord")) {
+                return Result.Err(at_node(s, tree, declared, ProblemKind.Overlap));
+            }
+        },
+        _ => {},
+    }
+    const root = tree.len() - 1;
+    var prior = first_child(s, tree, root);
+    while prior != implementation && prior != root {
+        if node_kind(s, tree, prior) == parser.Kind.Implementation {
+            const other_declared = annotation(s, tree, prior);
+            const other_target = implementation_type(s, tree, prior);
+            if other_declared != other_target && same(node_text(s, tree, other_declared), name) {
+                const other_ty = try resolve_type_shape(s, tree, prior, other_target, state);
+                var overlaps = other_ty == ty;
+                if !overlaps && impl_has_generics(s, tree, prior) {
+                    overlaps = try match_generic_impl(s, tree, prior, other_ty, ty, declared, state);
+                }
+                if !overlaps && impl_has_generics(s, tree, implementation) {
+                    overlaps = try match_generic_impl(s, tree, implementation, ty, other_ty, declared, state);
+                }
+                if overlaps {
+                    return Result.Err(at_node(s, tree, declared, ProblemKind.Overlap));
+                }
+            }
+        }
+        prior = next_child(s, tree, root, prior);
+    }
+    const mark = vectors.len::<Substitution>(&(*state).substitutions);
+    defer restore::<Substitution>(&mut (*state).substitutions, mark);
+    try push::<Substitution>(&mut (*state).substitutions, Substitution { parameter: implementation, ty });
+    try check_impl_duplicates(s, tree, implementation);
+    const expected_method = if same(name, "Eq") { "eq" } else { "cmp" };
+    var item = first_child(s, tree, implementation);
+    while item != implementation {
+        const ikind = node_kind(s, tree, item);
+        if ikind == parser.Kind.AssociatedType {
+            return Result.Err(at_node(s, tree, name_node(s, tree, item), ProblemKind.UnknownAssociatedType));
+        }
+        if ikind == parser.Kind.AssociatedConstant {
+            return Result.Err(at_node(s, tree, name_node(s, tree, item), ProblemKind.UnknownAssociatedConstant));
+        }
+        if ikind == parser.Kind.Function {
+            const mname = name_node(s, tree, item);
+            if !same(node_text(s, tree, mname), expected_method) {
+                return Result.Err(at_node(s, tree, mname, ProblemKind.ExtraMethod));
+            }
+        }
+        item = next_child(s, tree, implementation, item);
+    }
+    const body = named_child(s, tree, implementation, parser.Kind.Function, expected_method);
+    if body == implementation {
+        return Result.Err(at_node(s, tree, declared, ProblemKind.MissingMethod));
+    }
+    if has_type_parameters(s, tree, body) {
+        return Result.Err(at_node(s, tree, name_node(s, tree, body), ProblemKind.GenericInterfaceMethod));
+    }
+    const params = child_kind(s, tree, body, parser.Kind.Parameters);
+    const p0 = first_child(s, tree, params);
+    if p0 == params {
+        return Result.Err(at_node(s, tree, name_node(s, tree, body), ProblemKind.MethodSignature));
+    }
+    const p1 = next_child(s, tree, params, p0);
+    if p1 == params || next_child(s, tree, params, p1) != params {
+        return Result.Err(at_node(s, tree, name_node(s, tree, body), ProblemKind.MethodSignature));
+    }
+    const p0_ty = try resolve_expansion_type(s, tree, body, annotation(s, tree, p0), state);
+    const p1_ty = try resolve_expansion_type(s, tree, body, annotation(s, tree, p1), state);
+    const ret_ty = try resolve_expansion_type(s, tree, body, annotation(s, tree, body), state);
+    const expected_param = try state.intern(Shape.Reference(false, ty));
+    const expected_ret = if same(name, "Eq") {
+        BOOL
+    } else {
+        try state.intern(Shape.Order)
+    };
+    if p0_ty != expected_param || p1_ty != expected_param || ret_ty != expected_ret {
+        return Result.Err(at_node(s, tree, name_node(s, tree, body), ProblemKind.MethodSignature));
+    }
+    return Result.Ok();
+}
+
 fn validate_implementation(
     s: Text,
     tree: &parser.Tree,
@@ -1651,18 +1862,7 @@ fn validate_implementation(
     if contract == root {
         const name = node_text(s, tree, declared);
         if same(name, "Eq") || same(name, "Ord") {
-            if !package_owns_type(tree, implementation, ty, &*state) {
-                return Result.Err(at_node(s, tree, declared, ProblemKind.ImplementationCoherence));
-            }
-            match state.shape(ty) {
-                Shape.Nominal(owner, _) => {
-                    if (same(name, "Eq") && (derives(s, tree, owner, "Eq") || derives(s, tree, owner, "Ord"))) ||
-                       (same(name, "Ord") && derives(s, tree, owner, "Ord")) {
-                        return Result.Err(at_node(s, tree, declared, ProblemKind.Overlap));
-                    }
-                },
-                _ => {},
-            }
+            return validate_builtin_cmp_impl(s, tree, implementation, declared, name, ty, state);
         }
         return Result.Err(at_node(s, tree, declared, ProblemKind.Unsupported));
     }
@@ -1727,7 +1927,7 @@ fn validate_implementation(
             } else {
                 try implementation_signature(s, tree, body, state)
             };
-            if required != actual {
+            if required != actual || (body != method && !method_lifetimes_match(s, tree, method, body)) {
                 return Result.Err(at_node(s, tree, name_node(s, tree, body), ProblemKind.MethodSignature));
             }
         }
@@ -1842,6 +2042,8 @@ fn signature_type_key(ty: usize, state: &mut State) -> Result<usize, Problem> {
         Shape.AllocError => {
         },
         Shape.Ordering => {
+        },
+        Shape.Order => {
         },
         Shape.NetError => {
         },
