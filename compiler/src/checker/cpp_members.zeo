@@ -46,20 +46,24 @@ fn register_cpp_classes(s: Text, tree: &parser.Tree, heap: &HeapAllocator, decla
 }
 
 fn register_cpp_class(s: Text, tree: &parser.Tree, heap: &HeapAllocator, selection: usize, alias: usize, implicit: bool, header: &ParsedHeader, scratch: &mut Buffer, state: &mut State) -> Result<void, Problem> {
-    const original = if implicit { selection - 1 } else { first_child(s, tree, selection) };
+    const original = if implicit {
+        if node_kind(s, tree, selection) == parser.Kind.TypeName { selection } else { selection - 1 }
+    } else { first_child(s, tree, selection) };
     var symbol = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move symbol);
-    try compact_header_text(node_text(s, tree, original), &mut symbol);
+    try compact_header_text(if implicit { cpp_implicit_class_name(s, tree, selection) } else { node_text(s, tree, original) }, &mut symbol);
     const qualified = try strings.view(&symbol).map_err(package_text_storage);
     const bytes = core.text.bytes(qualified);
-    const owned = implicit || cpp_class_owned(s, tree, selection);
+    const owned = if implicit { cpp_has_implicit_constructor(s, tree, alias, qualified) } else { cpp_class_owned(s, tree, selection) };
     var id: usize = 0;
     const status: u32;
     unsafe {
-        status = zdev_foreign_cpp_class((*header).handle, core.mem.raw_slice(bytes), core.mem.len(bytes), if owned { 1 } else { 0 }, if implicit { 1 } else { 0 }, core.mem.raw_ref_mut(&mut id));
+        status = zdev_foreign_cpp_class((*header).handle, core.mem.raw_slice(bytes), core.mem.len(bytes), if owned { 1 } else { 0 },
+            if implicit { if owned { 1 } else { 2 } } else { 0 }, core.mem.raw_ref_mut(&mut id));
     }
     if status != HEADER_OK {
         if status == 4 && (implicit || cpp_class_members(s, tree, selection) == selection) { return Result.Ok(); }
+        if status == 18 { return Result.Err(try header_record_problem(s, tree, selection, header, scratch, state)); }
         return Result.Err(header_problem(s, tree, selection, status));
     }
     const name_node = if implicit { original } else { cpp_class_name_node(s, tree, selection) };
@@ -68,7 +72,7 @@ fn register_cpp_class(s: Text, tree: &parser.Tree, heap: &HeapAllocator, selecti
     for index in 0..vectors.len::<CppClass>(classes) {
         const old = *vectors.get::<CppClass>(classes, index);
         if old.import_alias == alias && same(name, try header_text(&(*state).headers, old.name)) {
-            return Result.Err(at_node(s, tree, name_node, ProblemKind.HeaderAlias));
+            return Result.Err(try cpp_member_name_problem(s, tree, heap, name_node, old.name, state));
         }
     }
     const aggregate = cpp_class_aggregate(s, tree, selection, node_text(s, tree, alias), name);
@@ -105,6 +109,45 @@ fn cpp_class_for_type(state: &State, ty: usize) -> Option<CppClass> {
         if owner.ty == ty { return Option.Some(owner); }
     }
     return Option.None();
+}
+
+fn cpp_import_has_class(headers: &HeaderBindings, alias: usize, name: Text) -> Result<bool, Problem> {
+    for index in 0..vectors.len::<CppClass>(&headers.classes) {
+        const owner = *vectors.get::<CppClass>(&headers.classes, index);
+        if owner.import_alias == alias && same(name, try header_text(headers, owner.name)) { return Result.Ok(true); }
+    }
+    return Result.Ok(false);
+}
+
+fn cpp_binding_problem(s: Text, tree: &parser.Tree, site: usize, message: Text, state: &mut State) -> Result<Problem, Problem> {
+    return cpp_selection_problem(s, tree, site, message, ProblemKind.HeaderCppAbi, state);
+}
+
+fn cpp_selection_problem(s: Text, tree: &parser.Tree, site: usize, message: Text, kind: ProblemKind, state: &mut State) -> Result<Problem, Problem> {
+    const detail = try store_header_text(&mut (*state).headers, message);
+    var issue = at_node(s, tree, site, kind);
+    issue.subject = tree.node(site).span;
+    issue.expected = detail.start;
+    issue.actual = detail.end;
+    return Result.Ok(issue);
+}
+
+fn cpp_member_name_problem(s: Text, tree: &parser.Tree, heap: &HeapAllocator, site: usize, exported: HeaderText, state: &mut State) -> Result<Problem, Problem> {
+    var message = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move message);
+    try add(&mut message, "duplicate C++ member name '");
+    try add(&mut message, try header_text(&(*state).headers, exported));
+    try add(&mut message, "'");
+    return cpp_selection_problem(s, tree, site, try strings.view(&message).map_err(package_text_storage), ProblemKind.HeaderCppCollision, state);
+}
+
+fn cpp_has_export(s: Text, tree: &parser.Tree, headers: &HeaderBindings, alias: usize, first: usize, exported: HeaderText) -> Result<bool, Problem> {
+    const name = try header_text(headers, exported);
+    if try header_has_function(s, tree, headers, first, name) { return Result.Ok(true); }
+    return match try find_header_constant(s, tree, headers, alias, name) {
+        Option.Some(_) => Result.Ok(true),
+        Option.None => Result.Ok(false),
+    };
 }
 
 fn has_inferred_cpp_member(headers: &HeaderBindings, first: usize, name: Text) -> Result<bool, Problem> {
@@ -203,11 +246,14 @@ fn collect_cpp_bare_members(s: Text, tree: &parser.Tree, heap: &HeapAllocator, o
         const head = first_child(s, tree, node);
         if node_kind(s, tree, head) != parser.Kind.Member { continue; }
         const receiver = first_child(s, tree, head);
-        if node_kind(s, tree, receiver) != parser.Kind.Name || !same(module, node_text(s, tree, receiver)) { continue; }
+        const qualified = node_kind(s, tree, receiver) == parser.Kind.Member;
+        const module_node = if qualified { first_child(s, tree, receiver) } else { receiver };
+        if node_kind(s, tree, module_node) != parser.Kind.Name || !same(module, node_text(s, tree, module_node)) { continue; }
         const requested = node_text(s, tree, head - 1);
         const class_name = try header_text(&(*state).headers, owner.name);
+        if qualified && !same(class_name, node_text(s, tree, receiver - 1)) { continue; }
         const cut = length(class_name);
-        const name = if same(requested, class_name) { "new" } else if length(requested) > cut + 1 &&
+        var name = if qualified { requested } else if same(requested, class_name) { "new" } else if length(requested) > cut + 1 &&
             core.bytes.starts_with(core.text.bytes(requested), core.text.bytes(class_name)) && same(fragment(requested, cut, cut + 1), "_") {
             fragment(requested, cut + 1, length(requested))
         } else if owner.implicit && !same(requested, "destroy") { requested } else { continue; };
@@ -218,15 +264,21 @@ fn collect_cpp_bare_members(s: Text, tree: &parser.Tree, heap: &HeapAllocator, o
             owner_released = true;
         }
         if same(name, "release") { continue; }
+        if owner.implicit && length(name) > 4 && core.bytes.starts_with(core.text.bytes(name), b"set_") &&
+            !cpp_has_native_method(header, owner, name) { name = fragment(name, 4, length(name)); }
         const exported = try cpp_export_name(heap, state, owner, name, false);
         if try header_has_function(s, tree, &(*state).headers, first, try header_text(&(*state).headers, exported)) { continue; }
-        var anchor = head - 1;
-        if header_function_at(&*state, anchor) { anchor = node; }
+        const anchor = head - 1;
         if header_function_at(&*state, anchor) { continue; }
         const site = HeaderSelection { node: anchor, alias: head - 1, import_alias: owner.import_alias, name, signature: "", lookup: HeaderLookup.Exact };
-        try bind_cpp_member(s, tree, heap, owner, site, name, false, owner.implicit && !same(name, "new"), head, first, record_start, header, scratch, state);
+        try bind_cpp_member(s, tree, heap, owner, site, name, false, owner.implicit && !qualified && !same(name, "new"), head, first, record_start, header, scratch, state);
     }
     return Result.Ok();
+}
+
+fn cpp_has_native_method(header: &ParsedHeader, owner: CppClass, name: Text) -> bool {
+    const raw = core.text.bytes(name);
+    unsafe { return zdev_foreign_cpp_has_member((*header).handle, owner.native_id, core.mem.raw_slice(raw), core.mem.len(raw)) != 0; }
 }
 
 fn cpp_has_detached_member(s: Text, tree: &parser.Tree, alias: usize, symbol: Text, name: Text) -> bool {
@@ -272,13 +324,28 @@ fn collect_cpp_member(s: Text, tree: &parser.Tree, heap: &HeapAllocator, owner: 
         fragment(s, tree.node(original).span.start, tree.node(operator).span.end)
     };
     const signature = child_kind(s, tree, member, parser.Kind.ForeignSignature);
+    if signature == member {
+        var previous = cpp_class_members(s, tree, owner.selection);
+        while previous != member {
+            const earlier = first_child(s, tree, previous);
+            const earlier_operator = child_kind(s, tree, previous, parser.Kind.Operator);
+            const earlier_name = if earlier_operator == previous { node_text(s, tree, earlier) } else {
+                fragment(s, tree.node(earlier).span.start, tree.node(earlier_operator).span.end)
+            };
+            if child_kind(s, tree, previous, parser.Kind.ForeignSignature) == previous &&
+                same(earlier_name, compact_name) {
+                return Result.Err(try cpp_selection_problem(s, tree, original, "duplicate C++ member selection", ProblemKind.HeaderCppCollision, state));
+            }
+            previous = next_child(s, tree, owner.selection, previous);
+        }
+    }
     const signature_text = if signature == member { "" } else { node_text(s, tree, signature) };
     const signature_bytes = core.text.bytes(signature_text);
     var close = length(signature_text);
     while close > 0 && signature_bytes[close - 1] != b')' { close -= 1; }
     var signature_builder = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move signature_builder);
-    try header_signature_text(fragment(signature_text, 0, close), &mut signature_builder);
+    try compact_header_text(fragment(signature_text, 0, close), &mut signature_builder);
     const matched = try strings.view(&signature_builder).map_err(package_text_storage);
     var rename = next_child(s, tree, member, if signature != member { signature } else if operator != member { operator } else { original });
     const name = if rename != member { node_text(s, tree, rename) } else { compact_name };
@@ -300,7 +367,7 @@ fn bind_cpp_member(s: Text, tree: &parser.Tree, heap: &HeapAllocator, owner: Cpp
     }
     if status != HEADER_OK {
         if status == 12 {
-            return bind_cpp_member_constant(s, tree, heap, owner, site, name, header, scratch, state);
+            return bind_cpp_member_constant(s, tree, heap, owner, site, name, first, header, scratch, state);
         }
         if optional && status == 18 { return Result.Ok(); }
         if status == 18 { return Result.Err(try header_record_problem(s, tree, site.node, header, scratch, state)); }
@@ -319,8 +386,8 @@ fn bind_cpp_member(s: Text, tree: &parser.Tree, heap: &HeapAllocator, owner: Cpp
         if arity == 0 { try validate_cpp_owner(s, tree, site.node, header, owner, true, scratch, state); }
     }
     const export_name = try cpp_export_name(heap, state, owner, name, false);
-    if try header_has_function(s, tree, &(*state).headers, first, try header_text(&(*state).headers, export_name)) {
-        return Result.Err(at_node(s, tree, site.alias, ProblemKind.HeaderAlias));
+    if try cpp_has_export(s, tree, &(*state).headers, site.import_alias, first, export_name) {
+        return Result.Err(try cpp_member_name_problem(s, tree, heap, site.alias, export_name, state));
     }
     const saved_name = try store_header_text(&mut (*state).headers, name);
     const native_name = try store_header_text(&mut (*state).headers, site.name);
@@ -332,10 +399,11 @@ fn bind_cpp_member(s: Text, tree: &parser.Tree, heap: &HeapAllocator, owner: Cpp
         unsafe { writable = zdev_foreign_cpp_setter((*header).handle); }
         if writable != 0 {
             const setter_name = try cpp_export_name(heap, state, owner, name, true);
-            if try header_has_function(s, tree, &(*state).headers, first, try header_text(&(*state).headers, setter_name)) {
-                return Result.Err(at_node(s, tree, site.alias, ProblemKind.HeaderAlias));
-            }
             const short = HeaderText { start: setter_name.start + owner.name.end - owner.name.start + 1, end: setter_name.end };
+            if owner.implicit && cpp_has_native_method(header, owner, try header_text(&(*state).headers, short)) { return Result.Ok(); }
+            if try cpp_has_export(s, tree, &(*state).headers, site.import_alias, first, setter_name) {
+                return Result.Err(try cpp_member_name_problem(s, tree, heap, site.alias, setter_name, state));
+            }
             const setter = CppMember { owner, operation: CppOperation.Set, name: short, export_name: setter_name, constant: false, lvalue: false };
             const setter_site = HeaderSelection { node: setter_anchor, alias: site.alias, import_alias: owner.import_alias, name: site.name, signature: site.signature, lookup: HeaderLookup.Exact };
             try save_header_function(s, tree, setter_site, record_start, header, scratch, state, native_name, origin, Option.Some(setter));
@@ -349,14 +417,14 @@ fn validate_cpp_owner(s: Text, tree: &parser.Tree, site: usize, header: &ParsedH
     const name = core.text.bytes(try header_text(&(*state).headers, owner.symbol));
     const status: u32;
     unsafe {
-        status = zdev_foreign_cpp_validate_owner((*header).handle, core.mem.raw_slice(name), core.mem.len(name), if default_constructor { 1 } else { 0 });
+        status = zdev_foreign_cpp_validate_owner((*header).handle, owner.native_id, core.mem.raw_slice(name), core.mem.len(name), if default_constructor { 1 } else { 0 });
     }
     if status == HEADER_OK { return Result.Ok(); }
     if status == 18 { return Result.Err(try header_record_problem(s, tree, site, header, scratch, state)); }
     return Result.Err(header_problem(s, tree, site, status));
 }
 
-fn bind_cpp_member_constant(s: Text, tree: &parser.Tree, heap: &HeapAllocator, owner: CppClass, site: HeaderSelection, name: Text,
+fn bind_cpp_member_constant(s: Text, tree: &parser.Tree, heap: &HeapAllocator, owner: CppClass, site: HeaderSelection, name: Text, first: usize,
     header: &ParsedHeader, scratch: &mut Buffer, state: &mut State) -> Result<void, Problem> {
     var symbol = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move symbol);
@@ -365,9 +433,12 @@ fn bind_cpp_member_constant(s: Text, tree: &parser.Tree, heap: &HeapAllocator, o
     try add(&mut symbol, site.name);
     const qualified = try strings.view(&symbol).map_err(package_text_storage);
     const selection = HeaderSelection { node: site.node, alias: site.node, import_alias: site.import_alias, name: qualified, signature: "", lookup: HeaderLookup.Exact };
+    const exported = try cpp_export_name(heap, state, owner, name, false);
+    if try cpp_has_export(s, tree, &(*state).headers, site.import_alias, first, exported) {
+        return Result.Err(try cpp_member_name_problem(s, tree, heap, site.alias, exported, state));
+    }
     const index = vectors.len::<HeaderConstant>(&(*state).headers.constants);
     try bind_header_constant(s, tree, selection, site.import_alias, false, header, scratch, state);
-    const exported = try cpp_export_name(heap, state, owner, name, false);
     (*vectors.get_mut::<HeaderConstant>(&mut (*state).headers.constants, index)).name = exported;
     return Result.Ok();
 }

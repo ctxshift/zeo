@@ -3602,6 +3602,7 @@ fn describe(
             try quoted(s, issue.subject, "foreign selection '", "': ", message);
             add(message, try header_text(&(*state).headers, HeaderText { start: issue.expected, end: issue.actual }))
         },
+        ProblemKind.HeaderCppCollision => add(message, try header_text(&(*state).headers, HeaderText { start: issue.expected, end: issue.actual })),
         ProblemKind.HeaderFunctionMacro => describe_header_selection(s, issue, message),
         ProblemKind.HeaderMacroContext => describe_header_selection(s, issue, message),
         ProblemKind.HeaderMacroValue => describe_header_selection(s, issue, message),

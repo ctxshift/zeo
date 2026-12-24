@@ -216,6 +216,10 @@ fn answer_header_query(
     var written_name: Text = "";
     for idx in 0..vectors.len::<HeaderBinding>(&(*st).headers.functions) {
         const binding = *vectors.get::<HeaderBinding>(&(*st).headers.functions, idx);
+        match binding.member {
+            Option.Some(member) if member.owner.implicit => continue,
+            _ => {},
+        }
         if span_contains(tree.node(binding.selection).span, byte) {
             matched_binding = idx;
             break;
@@ -318,7 +322,7 @@ fn answer_cpp_class_query(s: Text, tree: &parser.Tree, st: &State, kind: EditorQ
     const headers = &(*st).headers;
     for index in 0..vectors.len::<CppClass>(&headers.classes) {
         const owner = *vectors.get::<CppClass>(&headers.classes, index);
-        if owner.native_id == 0 { continue; }
+        if owner.native_id == 0 || owner.implicit { continue; }
         const original = first_child(s, tree, owner.selection);
         const alias = cpp_class_name_node(s, tree, owner.selection);
         if !span_contains(tree.node(original).span, byte) && !span_contains(tree.node(alias).span, byte) { continue; }
@@ -1871,12 +1875,18 @@ fn maybe_complete_member(
         for hidx in 0..vectors.len::<HeaderImport>(&(*state).headers.imports) {
             const imp = *vectors.get::<HeaderImport>(&(*state).headers.imports, hidx);
             if !same_file(tree, imp.alias, node) || !same(node_text(s, tree, imp.alias), recv_text) { continue; }
+            if imp.language == HeaderLanguage.Cpp {
+                try push_completion(state, CompletionEntryKind.CppError, imp.alias, 0, END, END);
+                added_header = true;
+            }
             for idx in imp.first..imp.end {
-                try push_completion(state, CompletionEntryKind.HeaderFunc, idx, 0, END, END);
                 const binding = *vectors.get::<HeaderBinding>(&(*state).headers.functions, idx);
                 match binding.member {
-                    Option.Some(_) => try push_completion(state, CompletionEntryKind.HeaderFunc, idx, 1, END, END),
-                    Option.None => {},
+                    Option.Some(member) => {
+                        if !member.owner.implicit { try push_completion(state, CompletionEntryKind.HeaderFunc, idx, 0, END, END); }
+                        try push_completion(state, CompletionEntryKind.HeaderFunc, idx, 1, END, END);
+                    },
+                    Option.None => try push_completion(state, CompletionEntryKind.HeaderFunc, idx, 0, END, END),
                 }
                 added_header = true;
             }
@@ -2173,6 +2183,11 @@ fn write_completion_results(
                 try add(&mut label_buf, try header_constant_name(s, tree, &(*st).headers, constant));
                 try write_header_constant_detail(s, tree, st, constant, &mut detail_buf);
                 wire_kind = 21;
+            },
+            CompletionEntryKind.CppError => {
+                try add(&mut label_buf, "CppError");
+                try add(&mut detail_buf, "enum CppError");
+                wire_kind = 13;
             },
             CompletionEntryKind.MapErr => {
                 try add(&mut label_buf, "map_err");

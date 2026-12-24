@@ -100,7 +100,8 @@ fn cpp_class_declarations(s: Text, tree: &parser.Tree, declaration: usize, file_
         for node in 0..tree.len() - 1 {
             const head = cpp_implicit_class_site(s, tree, alias, node);
             if head == NO_NODE || !cpp_first_implicit_class_site(s, tree, alias, node, head) { continue; }
-            try append_cpp_class(module, node_text(s, tree, head - 1), true, output);
+            const name = cpp_implicit_class_name(s, tree, head);
+            try append_cpp_class(module, name, cpp_has_implicit_constructor(s, tree, alias, name), output);
         }
     }
     while selection != declaration {
@@ -134,7 +135,19 @@ fn append_cpp_class(module: Text, name: Text, owned: bool, output: &mut strings.
 }
 
 fn cpp_implicit_class_site(s: Text, tree: &parser.Tree, alias: usize, node: usize) -> usize {
-    if !same_file(tree, alias, node) || node_kind(s, tree, node) != parser.Kind.Call { return NO_NODE; }
+    if !same_file(tree, alias, node) { return NO_NODE; }
+    if node_kind(s, tree, node) == parser.Kind.TypeName {
+        const qualified = node_text(s, tree, node);
+        const dot = path_dot(qualified);
+        if dot != length(qualified) && same(fragment(qualified, 0, dot), node_text(s, tree, alias)) {
+            const name = fragment(qualified, dot + 1, length(qualified));
+            if !same(name, "CppString") && !same(name, "CppStringView") && !same(name, "CppError") && !same(name, "CppExceptionMessage") {
+                return node;
+            }
+        }
+        return NO_NODE;
+    }
+    if node_kind(s, tree, node) != parser.Kind.Call { return NO_NODE; }
     const head = first_child(s, tree, node);
     if node_kind(s, tree, head) != parser.Kind.Member { return NO_NODE; }
     const receiver = first_child(s, tree, head);
@@ -142,14 +155,44 @@ fn cpp_implicit_class_site(s: Text, tree: &parser.Tree, alias: usize, node: usiz
         const name = node_text(s, tree, head - 1);
         if !same(name, "CppString") && !same(name, "CppStringView") { return head; }
     }
+    if node_kind(s, tree, receiver) == parser.Kind.Member {
+        const module = first_child(s, tree, receiver);
+        if node_kind(s, tree, module) == parser.Kind.Name && same(node_text(s, tree, alias), node_text(s, tree, module)) { return receiver; }
+    }
     return NO_NODE;
 }
 
+fn cpp_implicit_class_name<'a>(s: Text<'a>, tree: &parser.Tree, site: usize) -> Text<'a> {
+    if node_kind(s, tree, site) == parser.Kind.TypeName {
+        const qualified = node_text(s, tree, site);
+        return fragment(qualified, path_dot(qualified) + 1, length(qualified));
+    }
+    const name = node_text(s, tree, site - 1);
+    const bytes = core.text.bytes(name);
+    if length(name) > 4 && core.bytes.ends_with(bytes, b"_new") { return fragment(name, 0, length(name) - 4); }
+    if length(name) > 8 && core.bytes.ends_with(bytes, b"_release") { return fragment(name, 0, length(name) - 8); }
+    for index in 1..length(name) {
+        if bytes[index] == b'_' { return fragment(name, 0, index); }
+    }
+    return name;
+}
+
+fn cpp_has_implicit_constructor(s: Text, tree: &parser.Tree, alias: usize, name: Text) -> bool {
+    for node in 0..tree.len() - 1 {
+        if node_kind(s, tree, node) != parser.Kind.Call { continue; }
+        const head = cpp_implicit_class_site(s, tree, alias, node);
+        if head == NO_NODE || head != first_child(s, tree, node) || !same(name, cpp_implicit_class_name(s, tree, head)) { continue; }
+        const written = node_text(s, tree, head - 1);
+        if same(name, written) || core.bytes.ends_with(core.text.bytes(written), b"_new") { return true; }
+    }
+    return false;
+}
+
 fn cpp_first_implicit_class_site(s: Text, tree: &parser.Tree, alias: usize, node: usize, head: usize) -> bool {
-    const name = node_text(s, tree, head - 1);
+    const name = cpp_implicit_class_name(s, tree, head);
     for prior in 0..node {
         const candidate = cpp_implicit_class_site(s, tree, alias, prior);
-        if candidate != NO_NODE && same(name, node_text(s, tree, candidate - 1)) { return false; }
+        if candidate != NO_NODE && same(name, cpp_implicit_class_name(s, tree, candidate)) { return false; }
     }
     return true;
 }

@@ -177,6 +177,7 @@ pub derive(Eq) enum ProblemKind {
     HeaderType,
     HeaderRecord,
     HeaderCppAbi,
+    HeaderCppCollision,
     HeaderCppSettings,
     HeaderCppErrorAlias,
     HeaderFunctionMacro,
@@ -696,6 +697,7 @@ impl ProblemKind {
             ProblemKind.HeaderType => "E0001",
             ProblemKind.HeaderRecord => "E0001",
             ProblemKind.HeaderCppAbi => "E0205",
+            ProblemKind.HeaderCppCollision => "E0202",
             ProblemKind.HeaderCppSettings => "E0205",
             ProblemKind.HeaderCppErrorAlias => "E0202",
             ProblemKind.HeaderFunctionMacro => "E0205",
@@ -1217,6 +1219,7 @@ impl ProblemKind {
             ProblemKind.HeaderType => "selected declaration has an unsupported foreign binding",
             ProblemKind.HeaderRecord => "unsupported C value struct",
             ProblemKind.HeaderCppAbi => "unsupported C++ value ABI",
+            ProblemKind.HeaderCppCollision => "duplicate C++ selection or export",
             ProblemKind.HeaderCppSettings => "C++ declaration is imported with different compiler settings",
             ProblemKind.HeaderCppErrorAlias => "duplicate C++ error variant",
             ProblemKind.HeaderFunctionMacro => "function-like macros cannot be imported as constants",
@@ -2722,6 +2725,7 @@ derive(Eq) enum CompletionEntryKind {
     Module,
     HeaderFunc,
     HeaderConst,
+    CppError,
     MapErr,
 }
 

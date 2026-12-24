@@ -84,7 +84,9 @@ extern C fn zdev_foreign_cpp_class(header: RawPointer, name: RawPointer, size: u
 extern C fn zdev_foreign_cpp_member(header: RawPointer, id: usize, name: RawPointer, size: usize, signature: RawPointer, signature_len: usize, require_const: u32) -> u32;
 extern C fn zdev_foreign_cpp_setter(header: RawPointer) -> u32;
 extern C fn zdev_foreign_cpp_flags(header: RawPointer) -> u32;
-extern C fn zdev_foreign_cpp_validate_owner(header: RawPointer, name: RawPointer, length: usize, default_constructor: u32) -> u32;
+extern C fn zdev_foreign_cpp_validate_owner(header: RawPointer, id: usize, name: RawPointer, length: usize, default_constructor: u32) -> u32;
+extern C fn zdev_foreign_has_cpp_function(header: RawPointer, name: RawPointer, length: usize) -> u32;
+extern C fn zdev_foreign_cpp_has_member(header: RawPointer, id: usize, name: RawPointer, length: usize) -> u32;
 extern C fn zdev_foreign_slot_class(header: RawPointer, slot: usize) -> usize;
 extern C fn zdev_foreign_reference_is_const(header: RawPointer, slot: usize) -> u32;
 extern C fn zdev_foreign_may_throw(header: RawPointer) -> u32;
@@ -636,7 +638,7 @@ fn collect_header(
     }
     const end = vectors.len::<HeaderBinding>(&(*state).headers.functions);
     const adapter = if language == HeaderLanguage.Cpp {
-        try deduplicate_cpp_import(&mut (*state).headers, first, end);
+        try deduplicate_cpp_import(s, tree, state, first, end);
         const identity = match resolver.source_identity(try header_text(&(*state).headers, stored_path)) {
             Result.Ok(value) => value,
             Result.Err(_) => return Result.Err(at_node(s, tree, literal, ProblemKind.HeaderRead)),
@@ -664,14 +666,24 @@ fn collect_header(
     return Result.Ok();
 }
 
-fn deduplicate_cpp_import(headers: &mut HeaderBindings, first: usize, end: usize) -> Result<void, Problem> {
+fn deduplicate_cpp_import(s: Text, tree: &parser.Tree, state: &mut State, first: usize, end: usize) -> Result<void, Problem> {
     for index in first..end {
-        const current = *vectors.get::<HeaderBinding>(&(*headers).functions, index);
+        const current = *vectors.get::<HeaderBinding>(&(*state).headers.functions, index);
         for prior in first..index {
-            const previous = *vectors.get::<HeaderBinding>(&(*headers).functions, prior);
+            const previous = *vectors.get::<HeaderBinding>(&(*state).headers.functions, prior);
             if current.parameters == previous.parameters && current.result == previous.result &&
-                try same_cpp_header_function(&*headers, current, previous) {
-                (*vectors.get_mut::<HeaderBinding>(&mut (*headers).functions, index)).raw = previous.raw;
+                try same_cpp_header_function(&(*state).headers, current, previous) {
+                const current_signature = child_kind(s, tree, current.selection, parser.Kind.ForeignSignature);
+                const previous_signature = child_kind(s, tree, previous.selection, parser.Kind.ForeignSignature);
+                if current_signature != current.selection || previous_signature != previous.selection {
+                    return Result.Err(try cpp_binding_problem(s, tree, first_child(s, tree, current.selection), "duplicate C++ overload selection", state));
+                }
+                match current.member {
+                    Option.Some(member) if !member.owner.implicit => return Result.Err(try cpp_selection_problem(s, tree,
+                        first_child(s, tree, current.selection), "duplicate C++ member selection", ProblemKind.HeaderCppCollision, state)),
+                    _ => {},
+                }
+                (*vectors.get_mut::<HeaderBinding>(&mut (*state).headers.functions, index)).raw = previous.raw;
                 break;
             }
         }
@@ -864,9 +876,14 @@ fn collect_header_records(s: Text, tree: &parser.Tree, declaration: usize, alias
         }
         if status != HEADER_OK { return Result.Err(header_problem(s, tree, record.selection, status)); }
     }
+    return complete_header_records(alias, declaration, start, roots, 0, header, scratch, state);
+}
+
+fn complete_header_records(alias: usize, declaration: usize, start: usize, registered: usize, initialized: usize,
+    header: &ParsedHeader, scratch: &mut Buffer, state: &mut State) -> Result<void, Problem> {
     const count: usize;
     unsafe { count = zdev_foreign_record_count((*header).handle); }
-    for index in roots..count {
+    for index in registered..count {
         const size: usize;
         {
             const out = core.mem.slice_mut(&mut *scratch);
@@ -875,7 +892,7 @@ fn collect_header_records(s: Text, tree: &parser.Tree, declaration: usize, alias
         const name = try header_buffer(&*scratch, size);
         try register_header_record(state, start + index, alias, declaration, header_tail(name), name, Option.None());
     }
-    for index in 0..count {
+    for index in initialized..count {
         const fields: usize;
         unsafe { fields = zdev_foreign_record_field_count((*header).handle, index + 1); }
         const first = vectors.len::<HeaderField>(&(*state).headers.fields);
@@ -893,7 +910,7 @@ fn collect_header_records(s: Text, tree: &parser.Tree, declaration: usize, alias
         (*record).first = first;
         (*record).end = first + fields;
     }
-    for index in start..start + count {
+    for index in start + initialized..start + count {
         const record = *vectors.get::<HeaderRecord>(&(*state).headers.records, index);
         try save_layout(state, record.ty, CheckedLayout.Record(record.ty, record.selection, CheckedRepresentation.C(false, Option.None()), false, false));
         for slot in record.first..record.end {
@@ -931,6 +948,7 @@ fn collect_inferred_cpp_records(s: Text, tree: &parser.Tree, alias: usize, heade
         if dot == length(qualified) || !same(fragment(qualified, 0, dot), node_text(s, tree, alias)) { continue; }
         if cpp_record_type_anchor(s, tree, alias, qualified) != site { continue; }
         const name = fragment(qualified, dot + 1, length(qualified));
+        if try cpp_import_has_class(&(*state).headers, alias, name) { continue; }
         const bytes = core.text.bytes(name);
         var id: usize = 0;
         const status: u32;
@@ -1118,25 +1136,6 @@ fn header_word_byte(byte: u8) -> bool {
     return byte >= b'a' && byte <= b'z' || byte >= b'A' && byte <= b'Z' || byte >= b'0' && byte <= b'9' || byte == b'_' || byte >= 128;
 }
 
-fn header_signature_text(text: Text, out: &mut strings.StringBuilder) -> Result<void, Problem> {
-    var scan = lexer.Scanner.new(text);
-    while true {
-        match scan.next() {
-            lexer.Item.Token(token) => {
-                if token.kind == lexer.Kind.Eof {
-                    break;
-                }
-                if strings.len(&*out) != 0 {
-                    try add(out, " ");
-                }
-                try add(out, fragment(text, token.span.start, token.span.end));
-            },
-            lexer.Item.Error(_) => return Result.Err(checked_invariant()),
-        }
-    }
-    return Result.Ok();
-}
-
 fn collect_header_function(
     s: Text,
     tree: &parser.Tree,
@@ -1165,7 +1164,7 @@ fn collect_header_function(
     defer strings.release(move shape);
     var alias = next_child(s, tree, selection, name);
     if signature != selection {
-        try header_signature_text(node_text(s, tree, signature), &mut shape);
+        try compact_header_text(node_text(s, tree, signature), &mut shape);
         alias = next_child(s, tree, selection, signature);
     }
     if alias != selection && (node_kind(s, tree, alias) != parser.Kind.Name || next_child(s, tree, selection, alias) != selection) {
@@ -1178,6 +1177,10 @@ fn collect_header_function(
         node_text(s, tree, alias)
     };
     if try header_has_function(s, tree, &(*state).headers, first, binding_name) {
+        if (*header).language == HeaderLanguage.Cpp {
+            const exported = try store_header_text(&mut (*state).headers, binding_name);
+            return Result.Err(try cpp_member_name_problem(s, tree, heap, if alias == selection { name } else { alias }, exported, state));
+        }
         return Result.Err(at_node(s, tree, name, ProblemKind.HeaderAlias));
     }
     match try find_header_constant(s, tree, &(*state).headers, import_alias, binding_name) {
@@ -1387,7 +1390,14 @@ fn infer_header_functions(
             continue;
         }
         const name = node_text(s, tree, head - 1);
-        if try header_has_function(s, tree, &(*state).headers, first, name) || try has_inferred_cpp_member(&(*state).headers, first, name) || same(name, "destroy") {
+        if try header_has_function(s, tree, &(*state).headers, first, name) || same(name, "destroy") {
+            continue;
+        }
+        if try has_inferred_cpp_member(&(*state).headers, first, name) {
+            const bytes = core.text.bytes(name);
+            const free_function: u32;
+            unsafe { free_function = zdev_foreign_has_cpp_function((*header).handle, core.mem.raw_slice(bytes), core.mem.len(bytes)); }
+            if free_function != 0 { return Result.Err(try cpp_binding_problem(s, tree, head - 1, "a free function and a method match", state)); }
             continue;
         }
         try bind_header_function(
@@ -1460,6 +1470,10 @@ fn bind_header_function(
 
 fn save_header_function(s: Text, tree: &parser.Tree, selection: HeaderSelection, record_start: usize, header: &ParsedHeader,
     scratch: &mut Buffer, state: &mut State, saved_symbol: HeaderText, origin: HeaderOrigin, member: Option<CppMember>) -> Result<void, Problem> {
+    if (*header).language == HeaderLanguage.Cpp {
+        const registered = vectors.len::<HeaderRecord>(&(*state).headers.records) - record_start;
+        try complete_header_records(selection.import_alias, selection.import_alias, record_start, registered, registered, header, scratch, state);
+    }
     const count: usize;
     const throws: bool;
     const uses_defaults: bool;
@@ -1753,6 +1767,34 @@ fn header_call(
         }
         if !ambiguous && short != item.end {
             const binding = *vectors.get::<HeaderBinding>(&(*state).headers.functions, short);
+            match binding.member {
+                Option.Some(member) if member.owner.implicit && member.operation != CppOperation.Constructor && member.operation != CppOperation.Static => {
+                    const arg = next_child(s, tree, node, written);
+                    if arg != node {
+                        const actual = try infer(s, tree, cx, arg, END, state);
+                        if base_type(&*state, actual) != member.owner.ty {
+                            const message_start = try store_header_text(&mut (*state).headers, "no imported C++ method '");
+                            _ = try store_header_text(&mut (*state).headers, name);
+                            var message_end = try store_header_text(&mut (*state).headers, "' for this receiver type");
+                            match cpp_class_for_type(&*state, base_type(&*state, actual)) {
+                                Option.Some(owner) if owner.implicit => {
+                                    _ = try store_header_text(&mut (*state).headers, ": ");
+                                    _ = try store_header_text(&mut (*state).headers, cpp_implicit_class_name(s, tree, owner.selection));
+                                    _ = try store_header_text(&mut (*state).headers, "::");
+                                    message_end = try store_header_text(&mut (*state).headers, name);
+                                },
+                                _ => {},
+                            }
+                            var issue = at_node(s, tree, head - 1, ProblemKind.HeaderCppAbi);
+                            issue.subject = issue.span;
+                            issue.expected = message_start.start;
+                            issue.actual = message_end.end;
+                            return Result.Err(issue);
+                        }
+                    }
+                },
+                _ => {},
+            }
             return apply_header_call(s, tree, cx, node, written, head, binding, state);
         }
         if ambiguous {

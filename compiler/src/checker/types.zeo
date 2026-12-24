@@ -1659,6 +1659,10 @@ fn resolve_named_type(
             cparam = next_child(s, tree, cgens, cparam);
         }
     }
+    match try header_record_lookup(s, tree, node, name, &*state) {
+        Option.Some(record) => return Result.Ok(record.ty),
+        Option.None => {},
+    }
     const declaration = find_aggregate(s, tree, node, name);
     if declaration != tree.len() - 1 {
         if expanding_resolution(resolution) {
