@@ -45,6 +45,7 @@ extern uint32_t zdev_source_identity(uint8_t *path, uintptr_t length, uint8_t *o
     X(unsigned, getNumDiagnostics, (Unit)) \
     X(Diagnostic, getDiagnostic, (Unit, unsigned)) \
     X(unsigned, getDiagnosticSeverity, (Diagnostic)) \
+    X(String, getDiagnosticSpelling, (Diagnostic)) \
     X(void, disposeDiagnostic, (Diagnostic)) \
     X(Cursor, getTranslationUnitCursor, (Unit)) \
     X(void, getInclusions, (Unit, InclusionVisitor, void *)) \
@@ -179,6 +180,8 @@ typedef struct {
     Unit completion_unit;
     Cursor *completion_items;
     size_t completion_count;
+    char **catch_types;
+    size_t catch_count;
     int cpp;
 } Header;
 
@@ -297,6 +300,8 @@ void zdev_foreign_close(uint8_t *opaque) {
     }
     free(header->records);
     free(header->completion_items);
+    for (size_t i = 0; i < header->catch_count; ++i) free(header->catch_types[i]);
+    free(header->catch_types);
     if (header->completion_unit) header->api.disposeTranslationUnit(header->completion_unit);
     if (header->probe) header->api.disposeTranslationUnit(header->probe);
     if (header->unit) header->api.disposeTranslationUnit(header->unit);
@@ -2248,6 +2253,93 @@ static uint32_t select_cpp_specialization(Header *header, Lookup *selection) {
     free(path);
     free(source);
     free(name);
+    return status;
+}
+
+uint32_t zdev_foreign_validate_catch(uint8_t *opaque, uint8_t *text, uintptr_t length) {
+    static const char suffix[] = ".zeo-exception.cpp";
+    Header *header = (Header *)opaque;
+    const Api *api = &header->api;
+    size_t path_len = strlen(header->path);
+    if (length == 0 || length > 32768 || path_len > 32768 || strpbrk(header->path, "\"\r\n")) return TYPE;
+    for (size_t i = 0; i < length; ++i) {
+        char c = (char)text[i];
+        if (!c || (!word_byte(c) && !strchr(":<>, +-*&", c))) return TYPE;
+    }
+    if (length >= 2 && text[0] == ':' && text[1] == ':') {
+        text += 2;
+        length -= 2;
+    }
+    size_t capacity = path_len + length + 1024;
+    for (size_t i = 0; i < header->catch_count; ++i) {
+        size_t extra = strlen(header->catch_types[i]) + 160;
+        if (extra > SIZE_MAX - capacity) return ALLOCATION;
+        capacity += extra;
+    }
+    if (capacity > UINT32_MAX) return ALLOCATION;
+    char *path = malloc(path_len + sizeof suffix);
+    char *source = malloc(capacity);
+    char *name = malloc(length + 1);
+    if (!path || !source || !name) {
+        free(path);
+        free(source);
+        free(name);
+        return ALLOCATION;
+    }
+    memcpy(path, header->path, path_len);
+    memcpy(path + path_len, suffix, sizeof suffix);
+    memcpy(name, text, length);
+    name[length] = 0;
+    const char *global = strchr(name, ':') ? "::" : "";
+    size_t used = (size_t)snprintf(source, capacity,
+        "#include <exception>\n#include <new>\n#include <type_traits>\n#include \"%s\"\nnamespace {\n"
+        "using zdev_candidate = std::remove_cv_t<%s%s>;\n"
+        "static_assert(std::is_class_v<zdev_candidate>, \"expected a C++ exception class\");\n"
+        "static_assert(!std::is_same_v<zdev_candidate, std::exception> && "
+        "std::is_convertible_v<zdev_candidate*, std::exception*>, "
+        "\"exception type must be publicly and unambiguously derived from std::exception\");\n"
+        "static_assert(!std::is_convertible_v<zdev_candidate*, std::bad_alloc*>, "
+        "\"exception type is already caught by AllocationFailure\");\n",
+        header->path, global, name);
+    for (size_t i = 0; i < header->catch_count; ++i)
+        used += (size_t)snprintf(source + used, capacity - used,
+            "static_assert(!std::is_convertible_v<zdev_candidate*, std::remove_cv_t<%s%s>*>, "
+            "\"exception type is already caught by an earlier mapping\");\n",
+            strchr(header->catch_types[i], ':') ? "::" : "", header->catch_types[i]);
+    memcpy(source + used, "}\n", 3);
+    UnsavedFile unsaved = {path, source, (unsigned long)(used + 2)};
+    Unit unit = NULL;
+    uint32_t status = RECORD_INVALID;
+    snprintf(header->record_error, sizeof header->record_error, "expected a C++ exception class");
+    if (!api->parseTranslationUnit2(header->index, path, header->args, header->argc, &unsaved, 1, 0, &unit)) {
+        status = OK;
+        for (unsigned i = 0; i < api->getNumDiagnostics(unit); ++i) {
+            Diagnostic diagnostic = api->getDiagnostic(unit, i);
+            if (api->getDiagnosticSeverity(diagnostic) >= ERROR_DIAGNOSTIC) {
+                String spelling = api->getDiagnosticSpelling(diagnostic);
+                const char *message = api->getCString(spelling);
+                if (message) snprintf(header->record_error, sizeof header->record_error, "%s", message);
+                api->disposeString(spelling);
+                status = RECORD_INVALID;
+            }
+            api->disposeDiagnostic(diagnostic);
+            if (status != OK) break;
+        }
+    }
+    if (unit) api->disposeTranslationUnit(unit);
+    if (status == OK) {
+        char **types = realloc(header->catch_types, (header->catch_count + 1) * sizeof(*types));
+        if (types) {
+            header->catch_types = types;
+            header->catch_types[header->catch_count++] = name;
+            name = NULL;
+        } else {
+            status = ALLOCATION;
+        }
+    }
+    free(name);
+    free(source);
+    free(path);
     return status;
 }
 

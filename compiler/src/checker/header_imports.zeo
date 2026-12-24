@@ -100,6 +100,7 @@ extern C fn zdev_foreign_record_field_callback_type(header: RawPointer, id: usiz
 extern C fn zdev_foreign_completion(header: RawPointer, prefix: RawPointer, length: usize, filter: u32) -> usize;
 extern C fn zdev_foreign_completion_item(header: RawPointer, index: usize, data: RawPointer, capacity: usize, length: RawPointer) -> u32;
 extern C fn zdev_foreign_record_candidate(header: RawPointer, name: RawPointer, length: usize) -> u32;
+extern C fn zdev_foreign_validate_catch(header: RawPointer, name: RawPointer, length: usize) -> u32;
 
 extern C fn zdev_foreign_spelling(
     header: RawPointer,
@@ -553,13 +554,16 @@ fn collect_header(
     };
     const first = vectors.len::<HeaderBinding>(&(*state).headers.functions);
     const record_start = vectors.len::<HeaderRecord>(&(*state).headers.records);
+    if language == HeaderLanguage.Cpp {
+        try validate_cpp_catches(s, tree, heap, declaration, literal, &header, &mut buffer, state);
+    }
     try collect_header_records(s, tree, declaration, alias, literal, declaration, &header, &mut buffer, state);
     var selection = next_child(s, tree, declaration, literal);
     if selection == declaration && language == HeaderLanguage.Cpp {
         try infer_header_functions(s, tree, alias, first, record_start, &header, &mut buffer, state);
     }
     while selection != declaration {
-        if !c_value_selection(s, tree, selection) {
+        if !c_value_selection(s, tree, selection) && !cpp_policy_selection(s, tree, selection, language) {
             try collect_header_function(s, tree, heap, selection, alias, first, record_start, &header, &mut buffer, state);
         }
         selection = next_child(s, tree, declaration, selection);
@@ -587,6 +591,59 @@ fn c_value_selection(s: Text, tree: &parser.Tree, node: usize) -> bool {
     const prefix = fragment(s, tree.node(node).span.start, tree.node(name).span.start);
     var scan = lexer.Scanner.new(prefix);
     return same(c_token(prefix, &mut scan), "value");
+}
+
+fn cpp_catch_selection(s: Text, tree: &parser.Tree, node: usize) -> bool {
+    const name = first_child(s, tree, node);
+    const prefix = fragment(s, tree.node(node).span.start, tree.node(name).span.start);
+    var scan = lexer.Scanner.new(prefix);
+    return same(c_token(prefix, &mut scan), "catch");
+}
+
+fn cpp_policy_selection(s: Text, tree: &parser.Tree, node: usize, language: HeaderLanguage) -> bool {
+    if language != HeaderLanguage.Cpp { return false; }
+    if cpp_catch_selection(s, tree, node) { return true; }
+    return first_child(s, tree, node) == node;
+}
+
+fn validate_cpp_catches(s: Text, tree: &parser.Tree, heap: &HeapAllocator, declaration: usize, literal: usize, header: &ParsedHeader, scratch: &mut Buffer, state: &mut State) -> Result<void, Problem> {
+    var name_buf = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move name_buf);
+    const first = next_child(s, tree, declaration, literal);
+    var node = first;
+    while node != declaration {
+        if cpp_catch_selection(s, tree, node) {
+            const name = first_child(s, tree, node);
+            const alias = next_child(s, tree, node, name);
+            const variant = node_text(s, tree, alias);
+            if same(variant, "UnknownException") || same(variant, "AllocationFailure") || same(variant, "StandardException") {
+                return Result.Err(at_node(s, tree, alias, ProblemKind.HeaderCppErrorAlias));
+            }
+            var earlier = first;
+            while earlier != node {
+                if cpp_catch_selection(s, tree, earlier) {
+                    const earlier_alias = next_child(s, tree, earlier, first_child(s, tree, earlier));
+                    if same(variant, node_text(s, tree, earlier_alias)) {
+                        return Result.Err(at_node(s, tree, alias, ProblemKind.HeaderCppErrorAlias));
+                    }
+                }
+                earlier = next_child(s, tree, declaration, earlier);
+            }
+            strings.clear(&mut name_buf);
+            try compact_header_text(node_text(s, tree, name), &mut name_buf);
+            const bytes = core.text.bytes(try strings.view(&name_buf).map_err(package_text_storage));
+            const status: u32;
+            unsafe { status = zdev_foreign_validate_catch((*header).handle, core.mem.raw_slice(bytes), core.mem.len(bytes)); }
+            if status == 17 {
+                var issue = try header_record_problem(s, tree, node, header, scratch, state);
+                issue.span = tree.node(name).span;
+                return Result.Err(issue);
+            }
+            if status != HEADER_OK { return Result.Err(header_problem(s, tree, node, status)); }
+        }
+        node = next_child(s, tree, declaration, node);
+    }
+    return Result.Ok();
 }
 
 fn header_record_problem(s: Text, tree: &parser.Tree, selection: usize, header: &ParsedHeader, scratch: &mut Buffer, state: &mut State) -> Result<Problem, Problem> {
