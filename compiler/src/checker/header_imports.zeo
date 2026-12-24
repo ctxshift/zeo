@@ -81,6 +81,7 @@ extern C fn zdev_foreign_param_name(
 extern C fn zdev_foreign_arity(header: RawPointer) -> usize;
 extern C fn zdev_foreign_uses_defaults(header: RawPointer) -> u32;
 extern C fn zdev_foreign_cpp_class(header: RawPointer, name: RawPointer, size: usize, owned: u32, infer_name: u32, id: RawPointer) -> u32;
+extern C fn zdev_foreign_cpp_prepare_template_methods(header: RawPointer, id: usize, requests: RawPointer, size: usize) -> void;
 extern C fn zdev_foreign_cpp_member(header: RawPointer, id: usize, name: RawPointer, size: usize, signature: RawPointer, signature_len: usize, require_const: u32) -> u32;
 extern C fn zdev_foreign_cpp_setter(header: RawPointer) -> u32;
 extern C fn zdev_foreign_cpp_flags(header: RawPointer) -> u32;

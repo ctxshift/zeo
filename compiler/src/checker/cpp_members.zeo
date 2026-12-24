@@ -228,6 +228,8 @@ fn collect_cpp_class(s: Text, tree: &parser.Tree, heap: &HeapAllocator, selectio
         }
         if member == selection {
             try collect_cpp_bare_members(s, tree, heap, owner, first, record_start, header, scratch, state);
+        } else {
+            try prepare_cpp_template_methods(s, tree, heap, owner, member, header);
         }
         while member != selection {
             try collect_cpp_member(s, tree, heap, owner, member, first, record_start, header, scratch, state);
@@ -236,6 +238,40 @@ fn collect_cpp_class(s: Text, tree: &parser.Tree, heap: &HeapAllocator, selectio
         return Result.Ok(true);
     }
     return Result.Ok(false);
+}
+
+fn prepare_cpp_template_methods(s: Text, tree: &parser.Tree, heap: &HeapAllocator, owner: CppClass, first: usize, header: &ParsedHeader) -> Result<void, Problem> {
+    var requests = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move requests);
+    var spelling = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move spelling);
+    var count: usize = 0;
+    var member = first;
+    while member != owner.selection {
+        const item = member;
+        member = next_child(s, tree, owner.selection, item);
+        const name = node_text(s, tree, first_child(s, tree, item));
+        const bytes = core.text.bytes(name);
+        match core.bytes.find_byte(bytes, b'<') { Option.Some(_) => {}, Option.None => continue, }
+        match core.bytes.find_byte(bytes, b'\n') { Option.Some(_) => continue, Option.None => {}, }
+        const signature = child_kind(s, tree, item, parser.Kind.ForeignSignature);
+        if signature == item || child_kind(s, tree, item, parser.Kind.Operator) != item { continue; }
+        strings.clear(&mut spelling);
+        try compact_header_text(node_text(s, tree, signature), &mut spelling);
+        const written = try strings.view(&spelling).map_err(package_text_storage);
+        const qualifier = if same(written, "()const") || same(written, "(void)const") { "+" }
+            else if same(written, "()") || same(written, "(void)") { "-" }
+            else { continue; };
+        try add(&mut requests, qualifier);
+        try add(&mut requests, name);
+        try add(&mut requests, "\n");
+        count += 1;
+    }
+    if count >= 2 {
+        const bytes = core.text.bytes(try strings.view(&requests).map_err(package_text_storage));
+        unsafe { zdev_foreign_cpp_prepare_template_methods((*header).handle, owner.native_id, core.mem.raw_slice(bytes), core.mem.len(bytes)); }
+    }
+    return Result.Ok();
 }
 
 fn collect_cpp_bare_members(s: Text, tree: &parser.Tree, heap: &HeapAllocator, owner: CppClass, first: usize, record_start: usize, header: &ParsedHeader, scratch: &mut Buffer, state: &mut State) -> Result<void, Problem> {

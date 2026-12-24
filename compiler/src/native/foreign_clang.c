@@ -180,6 +180,8 @@ typedef struct {
     Unit specialization;
     char *name;
     int owned;
+    Unit method_probe;
+    char *method_requests;
 } CppClass;
 
 typedef struct {
@@ -335,6 +337,8 @@ void zdev_foreign_close(uint8_t *opaque) {
     free(header->records);
     for (size_t i = 0; i < header->class_count; ++i) {
         if (header->classes[i].specialization) header->api.disposeTranslationUnit(header->classes[i].specialization);
+        if (header->classes[i].method_probe) header->api.disposeTranslationUnit(header->classes[i].method_probe);
+        free(header->classes[i].method_requests);
         free(header->classes[i].name);
     }
     free(header->classes);
@@ -2723,7 +2727,9 @@ uint32_t zdev_foreign_cpp_class(uint8_t *opaque, uint8_t *name, uintptr_t length
         return ALLOCATION;
     }
     header->classes = classes;
-    header->classes[header->class_count++] = (CppClass){lookup.found, specialization, saved, owned != 0};
+    header->classes[header->class_count++] = (CppClass){
+        .declaration = lookup.found, .specialization = specialization, .name = saved, .owned = owned != 0,
+    };
     header->declaration = lookup.found;
     *id = header->class_count;
     return OK;
@@ -2814,7 +2820,7 @@ uint32_t zdev_foreign_cpp_has_member(uint8_t *opaque, uintptr_t id, uint8_t *nam
     return member.selection.status == OK && api->getCXXAccessSpecifier(member.selection.cursor) == ACCESS_PUBLIC;
 }
 
-typedef struct { const Api *api; Cursor cursor; const uint8_t *name; size_t length; } MemberProbe;
+typedef struct { const Api *api; Cursor cursor; const uint8_t *name; size_t length; const char *probe_name; } MemberProbe;
 
 static unsigned find_probe_member_reference(Cursor cursor, Cursor parent, void *opaque) {
     (void)parent;
@@ -2832,7 +2838,7 @@ static unsigned find_probe_member_reference(Cursor cursor, Cursor parent, void *
 static unsigned find_probe_member_body(Cursor cursor, Cursor parent, void *opaque) {
     (void)parent;
     MemberProbe *probe = opaque;
-    if (cursor.kind != DECL_FUNCTION || !cursor_name_is(probe->api, cursor, "zdev_probe_member")) return NEXT;
+    if (cursor.kind != DECL_FUNCTION || !cursor_name_is(probe->api, cursor, probe->probe_name)) return NEXT;
     probe->api->visitChildren(cursor, find_probe_member_reference, probe);
     return BREAK;
 }
@@ -2927,12 +2933,12 @@ static Unit probe_cpp_explicit_member_pointer(const Header *header, const CppCla
     return unit;
 }
 
-static int select_cpp_member_probe(Header *header, MemberLookup *member, Unit unit, int exact_arity) {
+static int read_cpp_member_probe(const Header *header, MemberLookup *member, Unit unit, const char *probe_name, int exact_arity) {
     const Api *api = &header->api;
     Lookup *lookup = &member->selection;
     const uint8_t *open = memchr(lookup->name, '<', lookup->name_len);
-    MemberProbe probe = {api, api->getNullCursor(), lookup->name, open ? (size_t)(open - lookup->name) : lookup->name_len};
-    if (!has_errors(api, unit)) api->visitChildren(api->getTranslationUnitCursor(unit), find_probe_member_body, &probe);
+    MemberProbe probe = {api, api->getNullCursor(), lookup->name, open ? (size_t)(open - lookup->name) : lookup->name_len, probe_name};
+    api->visitChildren(api->getTranslationUnitCursor(unit), find_probe_member_body, &probe);
     if (cursor_missing(api, probe.cursor)) return 0;
     Type function = api->getCursorType(probe.cursor);
     int arity = signature_arity(api, function, lookup);
@@ -2942,9 +2948,116 @@ static int select_cpp_member_probe(Header *header, MemberLookup *member, Unit un
     lookup->status = OK;
     lookup->cursor = probe.cursor;
     lookup->arity = arity;
+    return 1;
+}
+
+static int select_cpp_member_probe(Header *header, MemberLookup *member, Unit unit, int exact_arity) {
+    const Api *api = &header->api;
+    if (has_errors(api, unit) || !read_cpp_member_probe(header, member, unit, "zdev_probe_member", exact_arity)) return 0;
     if (header->probe) api->disposeTranslationUnit(header->probe);
     header->probe = unit;
     return 1;
+}
+
+void zdev_foreign_cpp_prepare_template_methods(uint8_t *opaque, uintptr_t id, uint8_t *requests, uintptr_t length) {
+    Header *header = (Header *)opaque;
+    if (!id || id > header->class_count || !length || length > 32768 || requests[length - 1] != '\n') return;
+    CppClass *owner = &header->classes[id - 1];
+    if (owner->method_probe) return;
+    size_t count = 0;
+    for (size_t i = 0; i < length; ++i) if (requests[i] == '\n') ++count;
+    if (count < 2) return;
+    size_t line_limit = (SIZE_MAX - length - 1) / count;
+    size_t owner_length = strlen(owner->name);
+    if (line_limit < 140 || owner_length > line_limit - 140) return;
+    size_t capacity = length + count * (owner_length + 140) + 1;
+    char *body = malloc(capacity);
+    if (!body) return;
+    size_t used = 0, start = 0;
+    for (size_t i = 0; i < count; ++i) {
+        size_t end = (size_t)((uint8_t *)memchr(requests + start, '\n', length - start) - requests);
+        if (end <= start + 1 || (requests[start] != '+' && requests[start] != '-')) {
+            free(body);
+            return;
+        }
+        used += (size_t)snprintf(body + used, capacity - used,
+            "void zdev_probe_method_%zu(%s::%s* zdev_self) { (void)(zdev_self->%.*s()); }\n",
+            i, requests[start] == '+' ? "const " : "", owner->name, (int)(end - start - 1), requests + start + 1);
+        start = end + 1;
+    }
+    Unit unit = parse_cpp_probe(header, body, NULL);
+    free(body);
+    if (!unit) return;
+    if (!has_errors(&header->api, unit)) {
+        owner->method_requests = malloc(length + 1);
+        if (owner->method_requests) {
+            memcpy(owner->method_requests, requests, length);
+            owner->method_requests[length] = 0;
+            owner->method_probe = unit;
+            return;
+        }
+    }
+    header->api.disposeTranslationUnit(unit);
+}
+
+static int find_prepared_cpp_method(const Header *header, const CppClass *owner, MemberLookup *member) {
+    if (!owner->method_probe) return 0;
+    const char *request = owner->method_requests;
+    const Lookup *lookup = &member->selection;
+    char qualifier = member->require_const ? '+' : '-';
+    for (size_t i = 0; *request; ++i) {
+        const char *end = strchr(request, '\n');
+        if (*request == qualifier && (size_t)(end - request) == lookup->name_len + 1
+            && !memcmp(request + 1, lookup->name, lookup->name_len)) {
+            char probe_name[64];
+            snprintf(probe_name, sizeof probe_name, "zdev_probe_method_%zu", i);
+            return read_cpp_member_probe(header, member, owner->method_probe, probe_name, 1);
+        }
+        request = end + 1;
+    }
+    return 0;
+}
+
+typedef struct { const Api *api; const uint8_t *name; size_t length; int arity; int found; int possible; } TemplateArity;
+
+static unsigned find_template_arity(Cursor cursor, Cursor parent, void *opaque) {
+    (void)parent;
+    TemplateArity *lookup = opaque;
+    const Api *api = lookup->api;
+    if (cursor.kind != DECL_FUNCTION_TEMPLATE && cursor.kind != DECL_USING_DECL) return NEXT;
+    if (!cursor_name_eq(api, cursor, (const char *)lookup->name, lookup->length)) return NEXT;
+    lookup->found = 1;
+    Type type = api->getCursorType(cursor);
+    int count = api->getNumArgTypes(type);
+    if (cursor.kind == DECL_USING_DECL || count < 0 || count == lookup->arity) {
+        lookup->possible = 1;
+        return BREAK;
+    }
+    String spelling = api->getTypeSpelling(type);
+    const char *text = api->getCString(spelling);
+    lookup->possible = !text || strstr(text, "...") != NULL;
+    api->disposeString(spelling);
+    return lookup->possible ? BREAK : NEXT;
+}
+
+static int cpp_template_may_match_arity(const Header *header, const CppClass *owner, const Lookup *selection, int arity) {
+    const Api *api = &header->api;
+    const uint8_t *open = memchr(selection->name, '<', selection->name_len);
+    if (!open) return 1;
+    TemplateArity lookup = {api, selection->name, (size_t)(open - selection->name), arity, 0, 0};
+    api->visitChildren(owner->declaration, find_template_arity, &lookup);
+    if (lookup.found) return lookup.possible;
+    Cursor primary = api->getSpecializedCursorTemplate(owner->declaration);
+    if (cursor_missing(api, primary)) return 1;
+    Cursor definition = api->getCursorDefinition(primary);
+    if (!cursor_missing(api, definition)) primary = definition;
+    void *owner_file = NULL, *primary_file = NULL;
+    unsigned owner_offset = 0, primary_offset = 0;
+    api->getSpellingLocation(api->getCursorLocation(owner->declaration), &owner_file, NULL, NULL, &owner_offset);
+    api->getSpellingLocation(api->getCursorLocation(primary), &primary_file, NULL, NULL, &primary_offset);
+    if (!owner_file || owner_file != primary_file || owner_offset != primary_offset) return 1;
+    api->visitChildren(primary, find_template_arity, &lookup);
+    return !lookup.found || lookup.possible;
 }
 
 static void probe_cpp_member_template(Header *header, const CppClass *owner, MemberLookup *member, int count) {
@@ -2970,7 +3083,11 @@ static void probe_cpp_member_template(Header *header, const CppClass *owner, Mem
     }
     snprintf(body + used, capacity - used, ")); }\n");
     Unit call = count == 0 ? parse_cpp_probe(header, body, NULL) : NULL;
-    if (!call || !select_cpp_member_probe(header, member, call, 1)) {
+    if (call && select_cpp_member_probe(header, member, call, 1)) {
+        free(body);
+        return;
+    }
+    if (cpp_template_may_match_arity(header, owner, lookup, count)) {
         Unit pointer = probe_cpp_template_pointer(header, owner, member, count, capacity);
         if (pointer && !select_cpp_member_probe(header, member, pointer, 0)) {
             api->disposeTranslationUnit(pointer);
@@ -2980,10 +3097,9 @@ static void probe_cpp_member_template(Header *header, const CppClass *owner, Mem
             pointer = probe_cpp_explicit_member_pointer(header, owner, member, count, capacity);
             if (pointer && !select_cpp_member_probe(header, member, pointer, 0)) api->disposeTranslationUnit(pointer);
         }
-        if (lookup->status != OK && count != 0) call = parse_cpp_probe(header, body, NULL);
-        if (call && (lookup->status == OK || !select_cpp_member_probe(header, member, call, 0)))
-            api->disposeTranslationUnit(call);
     }
+    if (lookup->status != OK && count != 0) call = parse_cpp_probe(header, body, NULL);
+    if (call && (lookup->status == OK || !select_cpp_member_probe(header, member, call, 0))) api->disposeTranslationUnit(call);
     free(body);
 }
 
@@ -3135,7 +3251,8 @@ uint32_t zdev_foreign_cpp_member(uint8_t *opaque, uintptr_t id, uint8_t *name, u
     Spelling parameters = signature_len >= 2 ? trim((Spelling){(const char *)signature + 1, signature_len - 2}) : (Spelling){0};
     const int template_member = !member.constructor && memchr(name, '<', length) != NULL;
     if (lookup->status == MISSING && signature_len && template_member && (!parameters.length || word_is(parameters, "void"))) {
-        probe_cpp_member_template(header, &header->classes[id - 1], &member, 0);
+        const CppClass *owner = &header->classes[id - 1];
+        if (!find_prepared_cpp_method(header, owner, &member)) probe_cpp_member_template(header, owner, &member, 0);
     } else if (lookup->status == MISSING && signature_len) {
         cpp_signature_probe(header, lookup);
         if (lookup->signature_type.kind) {
