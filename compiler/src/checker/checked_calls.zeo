@@ -34,8 +34,23 @@ fn lower_value_bindings(
     function: usize,
     state: &mut State,
 ) -> Result<CheckedSequence, Problem> {
-    const parameters = child_kind(s, tree, function, parser.Kind.Generics);
     var sequence = checked_empty();
+    const container = method_container(s, tree, function);
+    if container != function && node_kind(s, tree, container) == parser.Kind.Implementation {
+        sequence = try lower_owner_value_bindings(s, tree, container, sequence, state);
+    }
+    return lower_owner_value_bindings(s, tree, function, sequence, state);
+}
+
+fn lower_owner_value_bindings(
+    s: Text,
+    tree: &parser.Tree,
+    function: usize,
+    initial: CheckedSequence,
+    state: &mut State,
+) -> Result<CheckedSequence, Problem> {
+    const parameters = child_kind(s, tree, function, parser.Kind.Generics);
+    var sequence = initial;
     if parameters == function {
         return Result.Ok(sequence);
     }

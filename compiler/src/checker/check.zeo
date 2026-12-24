@@ -2644,16 +2644,15 @@ fn aggregate_layout(
     state: &mut State,
 ) -> Result<usize, Problem> {
     try validate_bounds(s, tree, node);
+    try validate_value_parameters(s, tree, node, state);
     const generic = child_kind(s, tree, node, parser.Kind.Generics);
     var arguments = END;
     if generic != node {
         var boundary = generic;
         while boundary > tree.node(generic).first {
             const param = boundary - 1;
-            if node_kind(s, tree, param) == parser.Kind.ValueParameter {
-                return Result.Err(at_node(s, tree, param, ProblemKind.Unsupported));
-            }
-            if node_kind(s, tree, param) == parser.Kind.TypeParameter {
+            const pkind = node_kind(s, tree, param);
+            if pkind == parser.Kind.TypeParameter || pkind == parser.Kind.ValueParameter {
                 const ty = try state.intern(Shape.Variable(param));
                 arguments = try state.intern(Shape.Pair(ty, arguments));
             }

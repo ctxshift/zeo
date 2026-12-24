@@ -342,10 +342,29 @@ fn is_associated_constant_literal(s: Text, tree: &parser.Tree, node: usize) -> b
 fn validate_associated_constant_literal(
     s: Text,
     tree: &parser.Tree,
+    owner: usize,
     val_node: usize,
     ty: usize,
     state: &mut State,
 ) -> Result<FoldValue, Problem> {
+    const bare = ungroup(s, tree, val_node);
+    if node_kind(s, tree, bare) == parser.Kind.Name {
+        const param = value_parameter(s, tree, owner, node_text(s, tree, bare));
+        if param != child_kind(s, tree, owner, parser.Kind.Generics) {
+            const param_ty = try resolve_type(s, tree, owner, annotation(s, tree, param), state);
+            if param_ty != ty {
+                return Result.Err(at_node(s, tree, val_node, ProblemKind.AssociatedConstantLiteral));
+            }
+            return match value_argument(&*state, param) {
+                Option.Some(value) => Result.Ok(value),
+                Option.None => Result.Ok(if ty == BOOL {
+                    boolean_fold(false)
+                } else {
+                    integer_fold(ty, folded_integer(0, false))
+                }),
+            };
+        }
+    }
     if !is_associated_constant_literal(s, tree, val_node) {
         return Result.Err(at_node(s, tree, val_node, ProblemKind.AssociatedConstantLiteral));
     }
@@ -393,7 +412,7 @@ fn validate_interface_associated_items(
             }
             const val_node = next_child(s, tree, item, ty_node);
             if val_node != item {
-                _ = try validate_associated_constant_literal(s, tree, val_node, ty, state);
+                _ = try validate_associated_constant_literal(s, tree, contract, val_node, ty, state);
             }
         }
         item = next_child(s, tree, contract, item);
@@ -470,13 +489,13 @@ fn eval_impl_associated_constant(
         const impl_ty = next_child(s, tree, impl_item, impl_name);
         const impl_val = next_child(s, tree, impl_item, impl_ty);
         if impl_val != impl_item {
-            return validate_associated_constant_literal(s, tree, impl_val, ty, state);
+            return validate_associated_constant_literal(s, tree, implementation, impl_val, ty, state);
         }
     }
     const req_ty = next_child(s, tree, req, req_name);
     const req_val = next_child(s, tree, req, req_ty);
     if req_val != req {
-        return validate_associated_constant_literal(s, tree, req_val, ty, state);
+        return validate_associated_constant_literal(s, tree, contract, req_val, ty, state);
     }
     return Result.Err(at_node(s, tree, req, ProblemKind.MissingAssociatedConstant));
 }
@@ -529,16 +548,18 @@ fn resolve_associated_constant(
             if impl_node == root {
                 return Result.Ok(AssociatedConst.Abstract(ty));
             }
+            const impl_mark = vectors.len::<Substitution>(&(*state).substitutions);
+            defer restore::<Substitution>(&mut (*state).substitutions, impl_mark);
+            if impl_has_generics(s, tree, impl_node) {
+                try bind_generic_impl_args(s, tree, impl_node, self_ty, state);
+            }
             const value = try eval_impl_associated_constant(s, tree, container, req, impl_node, ty, state);
             return Result.Ok(AssociatedConst.Concrete(ty, value));
         }
         return Result.Ok(AssociatedConst.None);
     }
     const generics = child_kind(s, tree, owner, parser.Kind.Generics);
-    if generics == owner {
-        return Result.Ok(AssociatedConst.None);
-    }
-    const param = named_child(s, tree, generics, parser.Kind.TypeParameter, base_name);
+    const param = type_parameter(s, tree, owner, base_name);
     if param == generics {
         return Result.Ok(AssociatedConst.None);
     }
@@ -560,6 +581,11 @@ fn resolve_associated_constant(
     const impl_node = try find_implementation(s, tree, found.0, subst, state);
     if impl_node == root {
         return Result.Ok(AssociatedConst.Abstract(ty));
+    }
+    const impl_mark = vectors.len::<Substitution>(&(*state).substitutions);
+    defer restore::<Substitution>(&mut (*state).substitutions, impl_mark);
+    if impl_has_generics(s, tree, impl_node) {
+        try bind_generic_impl_args(s, tree, impl_node, subst, state);
     }
     const value = try eval_impl_associated_constant(s, tree, found.0, found.1, impl_node, ty, state);
     return Result.Ok(AssociatedConst.Concrete(ty, value));
@@ -598,10 +624,7 @@ fn associated_constant_kind(
         return ComptimeExprKind.Runtime;
     }
     const generics = child_kind(s, tree, owner, parser.Kind.Generics);
-    if generics == owner {
-        return ComptimeExprKind.Runtime;
-    }
-    const param = named_child(s, tree, generics, parser.Kind.TypeParameter, base_name);
+    const param = type_parameter(s, tree, owner, base_name);
     if param == generics {
         return ComptimeExprKind.Runtime;
     }
@@ -734,11 +757,7 @@ fn method_call(
                     },
                     _ => {
                         const generics = child_kind(s, tree, cx.owner, parser.Kind.Generics);
-                        const parameter = if generics != cx.owner {
-                            named_child(s, tree, generics, parser.Kind.TypeParameter, node_text(s, tree, subject))
-                        } else {
-                            generics
-                        };
+                        const parameter = type_parameter(s, tree, cx.owner, node_text(s, tree, subject));
                         if parameter != generics {
                             const qualifier = node_text(s, tree, base - 1);
                             var bound = first_child(s, tree, parameter);
@@ -775,11 +794,15 @@ fn method_call(
         if node_kind(s, tree, owner) == parser.Kind.Enum && named_child(s, tree, owner, parser.Kind.Variant, name) != owner {
             return Result.Err(at_node(s, tree, name_node, ProblemKind.BareSpecialization));
         }
-        const args = match type_list(
+        const written_args = child_kind(s, tree, base, parser.Kind.GenericArguments);
+        const args = match resolve_nominal_arguments(
             s,
             tree,
             cx.owner,
-            child_kind(s, tree, base, parser.Kind.GenericArguments),
+            owner,
+            written_args,
+            first_type_argument(s, tree, written_args),
+            Resolution.Checked,
             state,
         ) {
             Result.Ok(value) => value,
@@ -843,7 +866,7 @@ fn method_call(
             }
         }
         const parameters = child_kind(s, tree, cx.owner, parser.Kind.Generics);
-        const parameter = named_child(s, tree, parameters, parser.Kind.TypeParameter, node_text(s, tree, base));
+        const parameter = type_parameter(s, tree, cx.owner, node_text(s, tree, base));
         if parameter != parameters {
             match try bound_method(s, tree, parameter, name, head, form) {
                 BoundMethod.Source(requirement) => {
@@ -1181,7 +1204,7 @@ fn validate_bound_call_rewrite(
     const name = node_text(s, tree, head - 1);
     if node_kind(s, tree, base) == parser.Kind.Name {
         const text = node_text(s, tree, base);
-        const parameter = named_child(s, tree, params, parser.Kind.TypeParameter, text);
+        const parameter = type_parameter(s, tree, owner, text);
         if parameter != params {
             const candidate = match bound_method(s, tree, parameter, name, head, MethodForm.Associated) {
                 Result.Ok(method) => method,
@@ -1213,7 +1236,7 @@ fn validate_bound_call_rewrite(
             prefix = ungroup(s, tree, first_child(s, tree, prefix));
         }
         if node_kind(s, tree, prefix) == parser.Kind.Name {
-            const parameter = named_child(s, tree, params, parser.Kind.TypeParameter, node_text(s, tree, prefix));
+            const parameter = type_parameter(s, tree, owner, node_text(s, tree, prefix));
             if parameter != params && specialized {
                 return Result.Err(at_node(s, tree, head, ProblemKind.GenericCall));
             }
@@ -1584,6 +1607,7 @@ fn validate_impl_associated_items(
             }
             const impl_item = named_child(s, tree, implementation, parser.Kind.AssociatedConstant, spelling);
             var val_node = next_child(s, tree, req, req_ty_node);
+            var val_owner = contract;
             var has_val = val_node != req;
             if impl_item != implementation {
                 const impl_name = name_node(s, tree, impl_item);
@@ -1595,13 +1619,14 @@ fn validate_impl_associated_items(
                 const def = next_child(s, tree, impl_item, impl_ty_node);
                 if def != impl_item {
                     val_node = def;
+                    val_owner = implementation;
                     has_val = true;
                 }
             }
             if !has_val {
                 return Result.Err(at_node(s, tree, declared, ProblemKind.MissingAssociatedConstant));
             }
-            _ = try validate_associated_constant_literal(s, tree, val_node, req_ty, state);
+            _ = try validate_associated_constant_literal(s, tree, val_owner, val_node, req_ty, state);
         }
         req = next_child(s, tree, contract, req);
     }
@@ -1619,6 +1644,7 @@ fn validate_implementation(
     if declared == target {
         return validate_inherent(s, tree, implementation, target, state);
     }
+    try validate_value_parameters(s, tree, implementation, state);
     const contract = try resolve_interface(s, tree, declared);
     const root = tree.len() - 1;
     const ty = try resolve_expansion_type(s, tree, implementation, target, state);
@@ -1647,8 +1673,18 @@ fn validate_implementation(
     while prior != implementation && prior != root {
         if node_kind(s, tree, prior) == parser.Kind.Implementation {
             const other_target = implementation_type(s, tree, prior);
-            if implementation_contract(s, tree, prior) == contract && try resolve_type_shape(s, tree, prior, other_target, state) == ty {
-                return Result.Err(at_node(s, tree, declared, ProblemKind.Overlap));
+            if implementation_contract(s, tree, prior) == contract {
+                const other_ty = try resolve_type_shape(s, tree, prior, other_target, state);
+                var overlaps = other_ty == ty;
+                if !overlaps && impl_has_generics(s, tree, prior) {
+                    overlaps = try match_generic_impl(s, tree, prior, other_ty, ty, declared, state);
+                }
+                if !overlaps && impl_has_generics(s, tree, implementation) {
+                    overlaps = try match_generic_impl(s, tree, implementation, ty, other_ty, declared, state);
+                }
+                if overlaps {
+                    return Result.Err(at_node(s, tree, declared, ProblemKind.Overlap));
+                }
             }
         }
         prior = next_child(s, tree, root, prior);
@@ -1888,6 +1924,7 @@ fn validate_inherent(
     target: usize,
     state: &mut State,
 ) -> Result<void, Problem> {
+    try validate_value_parameters(s, tree, implementation, state);
     const ty = try resolve_expansion_type(s, tree, implementation, target, state);
     try validate_inherent_owner(s, tree, ty, target, state);
     const root = tree.len() - 1;

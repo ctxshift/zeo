@@ -1335,7 +1335,7 @@ fn statement(
             };
             const comptime_abstract = if !mutable && node - 1 != type_node {
                 match fold {
-                    Option.None => comptime_expr_kind(s, tree, cx, node - 1, &*state, 0) == ComptimeExprKind.Abstract,
+                    Option.None => comptime_expr_kind(s, tree, cx, node - 1, &*state, 0, false) == ComptimeExprKind.Abstract,
                     Option.Some(_) => false,
                 }
             } else {
@@ -1420,7 +1420,7 @@ derive(Eq) enum ComptimeExprKind {
     Abstract,
 }
 
-fn comptime_expr_kind(s: Text, tree: &parser.Tree, cx: Context, node: usize, state: &State, depth: usize) -> ComptimeExprKind {
+fn comptime_expr_kind(s: Text, tree: &parser.Tree, cx: Context, node: usize, state: &State, depth: usize, check_branches: bool) -> ComptimeExprKind {
     if depth >= 64 {
         return ComptimeExprKind.Runtime;
     } else {}
@@ -1429,11 +1429,11 @@ fn comptime_expr_kind(s: Text, tree: &parser.Tree, cx: Context, node: usize, sta
     if kind == parser.Kind.Literal {
         return ComptimeExprKind.Concrete;
     } else if kind == parser.Kind.Group || kind == parser.Kind.Unary {
-        return comptime_expr_kind(s, tree, cx, first_child(s, tree, bare), state, depth + 1);
+        return comptime_expr_kind(s, tree, cx, first_child(s, tree, bare), state, depth + 1, check_branches);
     } else if kind == parser.Kind.Binary {
         const left_node = first_child(s, tree, bare);
-        const left = comptime_expr_kind(s, tree, cx, left_node, state, depth + 1);
-        const right = comptime_expr_kind(s, tree, cx, bare - 1, state, depth + 1);
+        const left = comptime_expr_kind(s, tree, cx, left_node, state, depth + 1, check_branches);
+        const right = comptime_expr_kind(s, tree, cx, bare - 1, state, depth + 1, check_branches);
         if left == ComptimeExprKind.Runtime || right == ComptimeExprKind.Runtime {
             return ComptimeExprKind.Runtime;
         } else if left == ComptimeExprKind.Abstract || right == ComptimeExprKind.Abstract {
@@ -1479,32 +1479,35 @@ fn comptime_expr_kind(s: Text, tree: &parser.Tree, cx: Context, node: usize, sta
         return ComptimeExprKind.Runtime;
     } else if kind == parser.Kind.If && tree.node(bare).compile_time {
         const cond_node = first_child(s, tree, bare);
-        const cond_kind = comptime_expr_kind(s, tree, cx, cond_node, state, depth + 1);
+        const cond_kind = comptime_expr_kind(s, tree, cx, cond_node, state, depth + 1, check_branches);
         if cond_kind == ComptimeExprKind.Runtime {
             return ComptimeExprKind.Runtime;
-        } else if cond_kind == ComptimeExprKind.Abstract {
+        } else if cond_kind == ComptimeExprKind.Abstract && !check_branches {
             return ComptimeExprKind.Abstract;
         } else {}
         const yes = next_child(s, tree, bare, cond_node);
         const no = next_child(s, tree, bare, yes);
-        const left = comptime_expr_kind(s, tree, cx, yes, state, depth + 1);
+        const left = comptime_expr_kind(s, tree, cx, yes, state, depth + 1, check_branches);
         if no == bare {
+            if cond_kind == ComptimeExprKind.Abstract && left != ComptimeExprKind.Runtime {
+                return ComptimeExprKind.Abstract;
+            }
             return left;
         } else {}
-        const right = comptime_expr_kind(s, tree, cx, no, state, depth + 1);
+        const right = comptime_expr_kind(s, tree, cx, no, state, depth + 1, check_branches);
         if left == ComptimeExprKind.Runtime || right == ComptimeExprKind.Runtime {
             return ComptimeExprKind.Runtime;
-        } else if left == ComptimeExprKind.Abstract || right == ComptimeExprKind.Abstract {
+        } else if cond_kind == ComptimeExprKind.Abstract || left == ComptimeExprKind.Abstract || right == ComptimeExprKind.Abstract {
             return ComptimeExprKind.Abstract;
         } else {
             return ComptimeExprKind.Concrete;
         }
     } else if kind == parser.Kind.Tail {
-        return comptime_expr_kind(s, tree, cx, first_child(s, tree, bare), state, depth + 1);
+        return comptime_expr_kind(s, tree, cx, first_child(s, tree, bare), state, depth + 1, check_branches);
     } else if kind == parser.Kind.Block {
         const inner = first_child(s, tree, bare);
         if inner != bare && next_child(s, tree, bare, inner) == bare && node_kind(s, tree, inner) == parser.Kind.Tail {
-            return comptime_expr_kind(s, tree, cx, inner, state, depth + 1);
+            return comptime_expr_kind(s, tree, cx, inner, state, depth + 1, check_branches);
         } else {}
         return ComptimeExprKind.Runtime;
     } else {}
@@ -1512,7 +1515,7 @@ fn comptime_expr_kind(s: Text, tree: &parser.Tree, cx: Context, node: usize, sta
 }
 
 fn abstract_value_condition(s: Text, tree: &parser.Tree, cx: Context, node: usize, state: &State) -> bool {
-    return comptime_expr_kind(s, tree, cx, node, state, 0) == ComptimeExprKind.Abstract;
+    return comptime_expr_kind(s, tree, cx, node, state, 0, false) == ComptimeExprKind.Abstract;
 }
 
 fn checked_comptime_branch(

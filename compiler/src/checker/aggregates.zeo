@@ -423,18 +423,28 @@ fn record(
     var head = written;
     var args = END;
     if node_kind(s, tree, head) == parser.Kind.Specialize {
-        args = try type_list(
-            s,
-            tree,
-            cx.owner,
-            child_kind(s, tree, head, parser.Kind.GenericArguments),
-            state,
-        );
         head = first_child(s, tree, head);
     }
     const root = tree.len() - 1;
     var owner = find_aggregate(s, tree, node, node_text(s, tree, head));
     var target = owner;
+    if node_kind(s, tree, written) == parser.Kind.Specialize {
+        const written_args = child_kind(s, tree, written, parser.Kind.GenericArguments);
+        args = if owner != root && (node_kind(s, tree, head) != parser.Kind.Member || is_record_declaration(s, tree, owner)) {
+            try resolve_nominal_arguments(
+                s,
+                tree,
+                cx.owner,
+                owner,
+                written_args,
+                first_type_argument(s, tree, written_args),
+                Resolution.Checked,
+                state,
+            )
+        } else {
+            try type_list(s, tree, cx.owner, written_args, state)
+        };
+    }
     if node_kind(s, tree, head) == parser.Kind.Member && (owner == root || !is_record_declaration(s, tree, owner)) {
         owner = find_aggregate(s, tree, node, node_text(s, tree, first_child(s, tree, head)));
         target = named_child(s, tree, owner, parser.Kind.Variant, node_text(s, tree, head - 1));

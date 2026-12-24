@@ -571,15 +571,28 @@ fn resolve_type_shape_with(
             } else {
                 first_type_argument(s, tree, arguments)
             };
-            const parsed = type_items(
-                s,
-                tree,
-                owner,
-                arguments,
-                first_type,
-                nested_resolution(argument_resolution),
-                state,
-            );
+            const parsed = if !builtin && declaration != tree.len() - 1 {
+                resolve_nominal_arguments(
+                    s,
+                    tree,
+                    owner,
+                    declaration,
+                    arguments,
+                    first_type,
+                    nested_resolution(argument_resolution),
+                    state,
+                )
+            } else {
+                type_items(
+                    s,
+                    tree,
+                    owner,
+                    arguments,
+                    first_type,
+                    nested_resolution(argument_resolution),
+                    state,
+                )
+            };
             const types = if resolution == Resolution.Abstract && !builtin {
                 try parsed.map_err(aggregate_storage_problem)
             } else {
@@ -1557,6 +1570,11 @@ fn resolve_named_type(
                         _ => {
                             const impl_node = try find_implementation(s, tree, container, s_ty, state);
                             if impl_node != root {
+                                const impl_mark = vectors.len::<Substitution>(&(*state).substitutions);
+                                defer restore::<Substitution>(&mut (*state).substitutions, impl_mark);
+                                if impl_has_generics(s, tree, impl_node) {
+                                    try bind_generic_impl_args(s, tree, impl_node, s_ty, state);
+                                }
                                 return resolve_impl_associated_type(s, tree, container, impl_node, suffix, resolution, state);
                             }
                         },
@@ -1564,42 +1582,45 @@ fn resolve_named_type(
                 }
             }
         }
-        if generics != owner {
-            const assoc_param = named_child(s, tree, generics, parser.Kind.TypeParameter, prefix);
-            if assoc_param != generics {
-                if same(suffix, "Output") && has_bound(s, tree, assoc_param, "AsyncTask") {
-                    const subst = lookup_substitution(&*state, assoc_param);
-                    if subst != END {
-                        return match state.shape(subst) {
-                            Shape.Task(tk, _, _, _, res) if tk == TaskKind.Value => Result.Ok(res),
-                            Shape.Variable(p) if has_bound(s, tree, p, "AsyncTask") => state.intern(Shape.TaskOutput(p)),
-                            _ => Result.Err(at_node(s, tree, node, ProblemKind.AsyncTaskBound)),
-                        };
-                    }
-                    return state.intern(Shape.TaskOutput(assoc_param));
-                }
-                const sdot = path_dot(suffix);
-                const qualifier = if sdot < length(suffix) { fragment(suffix, 0, sdot) } else { "" };
-                const item_name = if sdot < length(suffix) { fragment(suffix, sdot + 1, length(suffix)) } else { suffix };
-                const found = try resolve_param_associated_item(
-                    s, tree, assoc_param, qualifier, item_name, parser.Kind.AssociatedType, node, ProblemKind.AmbiguousAssociatedType,
-                );
-                if found.1 != root {
-                    const subst = lookup_substitution(&*state, assoc_param);
-                    if subst == END {
-                        return state.intern(Shape.AssociatedType(assoc_param, found.1));
-                    }
+        const assoc_param = type_parameter(s, tree, owner, prefix);
+        if assoc_param != generics {
+            if same(suffix, "Output") && has_bound(s, tree, assoc_param, "AsyncTask") {
+                const subst = lookup_substitution(&*state, assoc_param);
+                if subst != END {
                     return match state.shape(subst) {
-                        Shape.Variable(other) => state.intern(Shape.AssociatedType(other, found.1)),
-                        _ => {
-                            const impl_node = try find_implementation(s, tree, found.0, subst, state);
-                            if impl_node != root {
-                                return resolve_impl_associated_type(s, tree, found.0, impl_node, item_name, resolution, state);
-                            }
-                            return Result.Err(at_node(s, tree, node, ProblemKind.UnknownType));
-                        },
+                        Shape.Task(tk, _, _, _, res) if tk == TaskKind.Value => Result.Ok(res),
+                        Shape.Variable(p) if has_bound(s, tree, p, "AsyncTask") => state.intern(Shape.TaskOutput(p)),
+                        _ => Result.Err(at_node(s, tree, node, ProblemKind.AsyncTaskBound)),
                     };
                 }
+                return state.intern(Shape.TaskOutput(assoc_param));
+            }
+            const sdot = path_dot(suffix);
+            const qualifier = if sdot < length(suffix) { fragment(suffix, 0, sdot) } else { "" };
+            const item_name = if sdot < length(suffix) { fragment(suffix, sdot + 1, length(suffix)) } else { suffix };
+            const found = try resolve_param_associated_item(
+                s, tree, assoc_param, qualifier, item_name, parser.Kind.AssociatedType, node, ProblemKind.AmbiguousAssociatedType,
+            );
+            if found.1 != root {
+                const subst = lookup_substitution(&*state, assoc_param);
+                if subst == END {
+                    return state.intern(Shape.AssociatedType(assoc_param, found.1));
+                }
+                return match state.shape(subst) {
+                    Shape.Variable(other) => state.intern(Shape.AssociatedType(other, found.1)),
+                    _ => {
+                        const impl_node = try find_implementation(s, tree, found.0, subst, state);
+                        if impl_node != root {
+                            const impl_mark = vectors.len::<Substitution>(&(*state).substitutions);
+                            defer restore::<Substitution>(&mut (*state).substitutions, impl_mark);
+                            if impl_has_generics(s, tree, impl_node) {
+                                try bind_generic_impl_args(s, tree, impl_node, subst, state);
+                            }
+                            return resolve_impl_associated_type(s, tree, found.0, impl_node, item_name, resolution, state);
+                        }
+                        return Result.Err(at_node(s, tree, node, ProblemKind.UnknownType));
+                    },
+                };
             }
         }
     }
@@ -1843,6 +1864,218 @@ fn first_type_argument(s: Text, tree: &parser.Tree, parent: usize) -> usize {
     return first;
 }
 
+fn nominal_fold_shape(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    param_ty: usize,
+    value: FoldValue,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const err_kind = if param_ty == BOOL {
+        ProblemKind.GenericValueBool
+    } else {
+        ProblemKind.GenericValueInteger
+    };
+    if value.ty != param_ty {
+        return Result.Err(at_node(s, tree, node, err_kind));
+    }
+    return match value.data {
+        FoldData.Boolean(flag) => {
+            if param_ty != BOOL {
+                return Result.Err(at_node(s, tree, node, ProblemKind.GenericValueInteger));
+            }
+            state.intern(Shape.Value(BOOL, if flag { 1 } else { 0 }, false))
+        },
+        FoldData.Integer(number) => {
+            if param_ty == BOOL {
+                return Result.Err(at_node(s, tree, node, ProblemKind.GenericValueBool));
+            }
+            state.intern(Shape.Value(param_ty, number.magnitude, number.negative && number.magnitude != 0))
+        },
+        _ => Result.Err(at_node(s, tree, node, err_kind)),
+    };
+}
+
+fn resolve_nominal_value_argument(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+    param: usize,
+    param_ty: usize,
+    item: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const err_kind = if param_ty == BOOL {
+        ProblemKind.GenericValueBool
+    } else {
+        ProblemKind.GenericValueInteger
+    };
+    const inner = first_child(s, tree, item);
+    if node_kind(s, tree, item) == parser.Kind.ValueArgument {
+        if node_kind(s, tree, inner) == parser.Kind.Name {
+            const forwarded = value_parameter(s, tree, owner, node_text(s, tree, inner));
+            if forwarded != child_kind(s, tree, owner, parser.Kind.Generics) {
+                const forwarded_ty = try resolve_type(s, tree, owner, annotation(s, tree, forwarded), state);
+                if forwarded_ty != param_ty {
+                    return Result.Err(at_node(s, tree, inner, err_kind));
+                }
+                return match value_argument(&*state, forwarded) {
+                    Option.Some(val) => nominal_fold_shape(s, tree, inner, param_ty, val, state),
+                    Option.None => state.intern(Shape.Variable(forwarded)),
+                };
+            }
+        }
+        return match fold_expression(s, tree, inner, param_ty, FoldMode.Constant, state) {
+            Result.Ok(value) => nominal_fold_shape(s, tree, inner, param_ty, value, state),
+            Result.Err(issue) => {
+                if issue.kind == ProblemKind.Width {
+                    return Result.Err(issue);
+                }
+                Result.Err(at_node(s, tree, inner, err_kind))
+            },
+        };
+    }
+    if node_kind(s, tree, inner) != parser.Kind.TypeName {
+        return Result.Err(at_node(s, tree, inner, err_kind));
+    }
+    const text = node_text(s, tree, inner);
+    const bytes = core.text.bytes(text);
+    if same(text, "true") || same(text, "false") {
+        if param_ty != BOOL {
+            return Result.Err(at_node(s, tree, inner, ProblemKind.GenericValueInteger));
+        }
+        return state.intern(Shape.Value(BOOL, if same(text, "true") { 1 } else { 0 }, false));
+    }
+    if length(text) > 0 && ((bytes[0] >= b'0' && bytes[0] <= b'9') || bytes[0] == b'-') {
+        if param_ty == BOOL {
+            return Result.Err(at_node(s, tree, inner, ProblemKind.GenericValueBool));
+        }
+        const neg = bytes[0] == b'-';
+        const limit = match integer_limit(&*state, param_ty, neg) {
+            Option.Some(value) => value,
+            Option.None => {
+                var issue = at_node(s, tree, inner, ProblemKind.Width);
+                issue.expected = param_ty;
+                return Result.Err(issue);
+            },
+        };
+        return match integer_value(text, limit) {
+            Result.Ok(magnitude) => state.intern(Shape.Value(param_ty, magnitude, neg && magnitude != 0)),
+            Result.Err(kind) => {
+                if kind == ProblemKind.Width {
+                    var issue = at_node(s, tree, inner, ProblemKind.Width);
+                    issue.expected = param_ty;
+                    return Result.Err(issue);
+                }
+                Result.Err(at_node(s, tree, inner, ProblemKind.GenericValueInteger))
+            },
+        };
+    }
+    const forwarded = value_parameter(s, tree, owner, text);
+    if forwarded != child_kind(s, tree, owner, parser.Kind.Generics) {
+        const forwarded_ty = try resolve_type(s, tree, owner, annotation(s, tree, forwarded), state);
+        if forwarded_ty != param_ty {
+            return Result.Err(at_node(s, tree, inner, err_kind));
+        }
+        return match value_argument(&*state, forwarded) {
+            Option.Some(val) => nominal_fold_shape(s, tree, inner, param_ty, val, state),
+            Option.None => state.intern(Shape.Variable(forwarded)),
+        };
+    }
+    match binding_at(s, tree, inner, &*state, 0) {
+        Option.Some(binding) => {
+            if binding.ty == param_ty {
+                match binding.fold {
+                    Option.Some(val) => return nominal_fold_shape(s, tree, inner, param_ty, val, state),
+                    Option.None => {},
+                }
+            } else {}
+        },
+        Option.None => {},
+    }
+    const dot = path_dot(text);
+    if dot < length(text) {
+        const base_name = fragment(text, 0, dot);
+        const item_name = fragment(text, dot + 1, length(text));
+        match try resolve_associated_constant(s, tree, owner, base_name, item_name, inner, state) {
+            AssociatedConst.Concrete(ty, val) => {
+                if ty != param_ty {
+                    return Result.Err(at_node(s, tree, inner, err_kind));
+                } else {}
+                return nominal_fold_shape(s, tree, inner, param_ty, val, state);
+            },
+            AssociatedConst.Abstract(ty) => {
+                if ty != param_ty {
+                    return Result.Err(at_node(s, tree, inner, err_kind));
+                } else {}
+                return state.intern(Shape.Variable(param));
+            },
+            AssociatedConst.None => {},
+        }
+    }
+    const declaration = top_named(s, tree, inner, parser.Kind.Constant, text);
+    if declaration != tree.len() - 1 {
+        const val = try fold_constant(s, tree, declaration, state);
+        return nominal_fold_shape(s, tree, inner, param_ty, val, state);
+    }
+    return Result.Err(at_node(s, tree, inner, err_kind));
+}
+
+fn resolve_nominal_arguments(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+    declaration: usize,
+    parent: usize,
+    first: usize,
+    resolution: Resolution,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const prev_owner = (*state).current_owner;
+    if owner != NO_NODE {
+        (*state).current_owner = owner;
+    }
+    defer { (*state).current_owner = prev_owner; }
+    const check = begin_slice_check(state);
+    defer end_slice_check(state, check);
+    const generics = child_kind(s, tree, declaration, parser.Kind.Generics);
+    var param = first_child(s, tree, generics);
+    var reversed = END;
+    var item = first;
+    while item != parent {
+        while generics != declaration && param != generics && node_kind(s, tree, param) == parser.Kind.LifetimeParameter {
+            param = next_child(s, tree, generics, param);
+        }
+        const is_value = generics != declaration && param != generics && node_kind(s, tree, param) == parser.Kind.ValueParameter;
+        const ty = if is_value {
+            const param_ty_node = annotation(s, tree, param);
+            const param_ty = try resolve_type(s, tree, declaration, param_ty_node, state);
+            if param_ty != BOOL && !is_integer(&*state, param_ty) {
+                return Result.Err(at_node(s, tree, param_ty_node, ProblemKind.ComptimeValueType));
+            }
+            try resolve_nominal_value_argument(s, tree, owner, param, param_ty, item, state)
+        } else {
+            if node_kind(s, tree, item) == parser.Kind.ValueArgument {
+                return Result.Err(at_anchor(s, tree, first_child(s, tree, item), ProblemKind.GenericArgumentKind));
+            }
+            const node = if node_kind(s, tree, item) == parser.Kind.TypeArgument {
+                first_child(s, tree, item)
+            } else {
+                item
+            };
+            try resolve_type_with(s, tree, owner, node, resolution, state)
+        };
+        reversed = try state.intern(Shape.Pair(ty, reversed));
+        if generics != declaration && param != generics {
+            param = next_child(s, tree, generics, param);
+        }
+        item = next_child(s, tree, parent, item);
+    }
+    try finish_slice_check(&*state, check);
+    return reverse_type_list(s, tree, parent, reversed, state);
+}
+
 fn type_items(
     s: Text,
     tree: &parser.Tree,
@@ -2049,9 +2282,6 @@ fn verify_type_arity_count(
     var param = first_child(s, tree, generic);
     while generic != owner && param != generic {
         const kind = node_kind(s, tree, param);
-        if kind == parser.Kind.ValueParameter && node_kind(s, tree, owner) != parser.Kind.Function {
-            return Result.Err(at_node(s, tree, node, ProblemKind.Unsupported));
-        }
         if kind == parser.Kind.TypeParameter || kind == parser.Kind.ValueParameter {
             expected = expected + 1;
         }

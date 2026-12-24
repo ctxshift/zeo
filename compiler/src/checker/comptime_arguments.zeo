@@ -2,28 +2,97 @@ use core;
 use core.vector as vectors;
 use parser;
 
+fn type_parameter(s: Text, tree: &parser.Tree, owner: usize, name: Text) -> usize {
+    const generics = child_kind(s, tree, owner, parser.Kind.Generics);
+    const found = named_child(s, tree, generics, parser.Kind.TypeParameter, name);
+    if found != generics {
+        return found;
+    }
+    const container = method_container(s, tree, owner);
+    if container != owner && node_kind(s, tree, container) == parser.Kind.Implementation {
+        const impl_generics = child_kind(s, tree, container, parser.Kind.Generics);
+        const impl_found = named_child(s, tree, impl_generics, parser.Kind.TypeParameter, name);
+        if impl_found != impl_generics {
+            return impl_found;
+        }
+    }
+    return generics;
+}
+
 fn value_parameter(s: Text, tree: &parser.Tree, owner: usize, name: Text) -> usize {
     const generics = child_kind(s, tree, owner, parser.Kind.Generics);
-    return named_child(s, tree, generics, parser.Kind.ValueParameter, name);
+    const found = named_child(s, tree, generics, parser.Kind.ValueParameter, name);
+    if found != generics {
+        return found;
+    }
+    const container = method_container(s, tree, owner);
+    if container != owner && node_kind(s, tree, container) == parser.Kind.Implementation {
+        const impl_generics = child_kind(s, tree, container, parser.Kind.Generics);
+        const impl_found = named_child(s, tree, impl_generics, parser.Kind.ValueParameter, name);
+        if impl_found != impl_generics {
+            return impl_found;
+        }
+    }
+    return generics;
 }
 
 fn value_argument(state: &State, parameter: usize) -> Option<FoldValue> {
-    var count = vectors.len::<Substitution>(&(*state).substitutions);
-    while count != 0 {
-        count = count - 1;
-        const binding = *vectors.get::<Substitution>(&(*state).substitutions, count);
-        if binding.parameter == parameter {
-            match state.shape(binding.ty) {
-                Shape.Value(ty, magnitude, negative) => return Option.Some(if ty == BOOL {
-                    boolean_fold(magnitude != 0)
-                } else {
-                    integer_fold(ty, folded_integer(magnitude, negative))
-                }),
-                _ => return Option.None(),
+    var current = parameter;
+    var hops: usize = 0;
+    while hops < 32 {
+        var found = false;
+        var next_param = current;
+        var count = vectors.len::<Substitution>(&(*state).substitutions);
+        while count != 0 {
+            count = count - 1;
+            const binding = *vectors.get::<Substitution>(&(*state).substitutions, count);
+            if binding.parameter == current {
+                match state.shape(binding.ty) {
+                    Shape.Value(ty, magnitude, negative) => return Option.Some(if ty == BOOL {
+                        boolean_fold(magnitude != 0)
+                    } else {
+                        integer_fold(ty, folded_integer(magnitude, negative))
+                    }),
+                    Shape.Variable(next) => {
+                        if next == current {
+                            return Option.None();
+                        } else {}
+                        next_param = next;
+                        found = true;
+                        break;
+                    },
+                    _ => return Option.None(),
+                }
             }
         }
+        if !found {
+            return Option.None();
+        }
+        current = next_param;
+        hops = hops + 1;
     }
     return Option.None();
+}
+
+fn validate_value_parameters(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+    state: &mut State,
+) -> Result<void, Problem> {
+    const generics = child_kind(s, tree, owner, parser.Kind.Generics);
+    var parameter = first_child(s, tree, generics);
+    while generics != owner && parameter != generics {
+        if node_kind(s, tree, parameter) == parser.Kind.ValueParameter {
+            const type_source = annotation(s, tree, parameter);
+            const ty = try resolve_type(s, tree, owner, type_source, state);
+            if ty != BOOL && !is_integer(&*state, ty) {
+                return Result.Err(at_node(s, tree, type_source, ProblemKind.ComptimeValueType));
+            }
+        }
+        parameter = next_child(s, tree, generics, parameter);
+    }
+    return Result.Ok();
 }
 
 fn resolve_value_argument(
@@ -70,7 +139,7 @@ fn resolve_value_argument(
     }
 }
 
-fn bind_value_parameters(
+fn bind_owner_value_parameters(
     s: Text,
     tree: &parser.Tree,
     owner: usize,
@@ -82,6 +151,9 @@ fn bind_value_parameters(
         if node_kind(s, tree, parameter) == parser.Kind.ValueParameter {
             const type_source = annotation(s, tree, parameter);
             const ty = try resolve_type(s, tree, owner, type_source, state);
+            if ty != BOOL && !is_integer(&*state, ty) {
+                return Result.Err(at_node(s, tree, type_source, ProblemKind.ComptimeValueType));
+            }
             const fold = value_argument(&*state, parameter);
             try push::<Binding>(
                 &mut (*state).locals,
@@ -101,6 +173,19 @@ fn bind_value_parameters(
         parameter = next_child(s, tree, generics, parameter);
     }
     return Result.Ok();
+}
+
+fn bind_value_parameters(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+    state: &mut State,
+) -> Result<void, Problem> {
+    const container = method_container(s, tree, owner);
+    if container != owner && node_kind(s, tree, container) == parser.Kind.Implementation {
+        try bind_owner_value_parameters(s, tree, container, state);
+    }
+    return bind_owner_value_parameters(s, tree, owner, state);
 }
 
 fn array_length(

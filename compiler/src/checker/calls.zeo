@@ -96,9 +96,11 @@ fn call(
             }
         }
         const written_arguments = child_kind(s, tree, head, parser.Kind.GenericArguments);
+        var specialized_nominal = root;
         if node_kind(s, tree, callee) == parser.Kind.Name {
             const name = node_text(s, tree, callee);
             const owner = find_aggregate(s, tree, node, name);
+            specialized_nominal = owner;
             specialized_function = visible_generic_function(s, tree, node, name);
             if specialized_function == root && owner != root && node_kind(s, tree, owner) == parser.Kind.Struct && child_kind(s, tree, owner, parser.Kind.Generics) == owner {
                 const count = child_count(s, tree, written_arguments, first_type_argument(s, tree, written_arguments));
@@ -106,7 +108,20 @@ fn call(
             }
         }
         arguments = if specialized_function == root {
-            try type_list(s, tree, cx.owner, written_arguments, state).map_err(specialization_type_problem)
+            if specialized_nominal != root {
+                try resolve_nominal_arguments(
+                    s,
+                    tree,
+                    cx.owner,
+                    specialized_nominal,
+                    written_arguments,
+                    first_type_argument(s, tree, written_arguments),
+                    Resolution.Checked,
+                    state,
+                ).map_err(specialization_type_problem)
+            } else {
+                try type_list(s, tree, cx.owner, written_arguments, state).map_err(specialization_type_problem)
+            }
         } else {
             try resolve_function_arguments(s, tree, cx.owner, specialized_function, head, callee, state)
         };
@@ -408,7 +423,7 @@ fn rewrite_call(
         const nominal = find_aggregate(s, tree, node, name);
         if nominal != root && node_kind(s, tree, nominal) == parser.Kind.Struct {
             if child_kind(s, tree, nominal, parser.Kind.Generics) == nominal {
-                try rewrite_type_argument_bounds(s, tree, owner, callee, state);
+                try rewrite_type_argument_bounds(s, tree, owner, nominal, callee, state);
             } else {
                 try rewrite_nominal_call_type(s, tree, owner, nominal, callee, state);
             }
@@ -525,10 +540,19 @@ fn rewrite_nominal_call_type(
     const head = ungroup(s, tree, first_child(s, tree, callee));
     const written = child_kind(s, tree, callee, parser.Kind.GenericArguments);
     try require_unambiguous_aggregate(s, tree, head, nominal).map_err(specialization_type_problem);
-    try rewrite_type_argument_bounds(s, tree, owner, callee, state);
+    try rewrite_type_argument_bounds(s, tree, owner, nominal, callee, state);
     const count = child_count(s, tree, written, first_type_argument(s, tree, written));
     try verify_nominal_arity_count(s, tree, nominal, callee, count, NominalArity.Bounds);
-    const arguments = try type_list(s, tree, owner, written, state).map_err(specialization_type_problem);
+    const arguments = try resolve_nominal_arguments(
+        s,
+        tree,
+        owner,
+        nominal,
+        written,
+        first_type_argument(s, tree, written),
+        Resolution.Checked,
+        state,
+    ).map_err(specialization_type_problem);
     try validate_nominal_arguments(s, tree, nominal, callee, head, arguments, ArgumentLayout.Checked, state);
     return state.intern(Shape.Nominal(nominal, arguments));
 }
@@ -537,14 +561,24 @@ fn rewrite_type_argument_bounds(
     s: Text,
     tree: &parser.Tree,
     owner: usize,
+    nominal: usize,
     callee: usize,
     state: &mut State,
 ) -> Result<void, Problem> {
     const written = child_kind(s, tree, callee, parser.Kind.GenericArguments);
+    const generics = child_kind(s, tree, nominal, parser.Kind.Generics);
+    var param = first_child(s, tree, generics);
     var argument = first_type_argument(s, tree, written);
     while argument != written {
-        if node_kind(s, tree, argument) == parser.Kind.TypeArgument {
+        while generics != nominal && param != generics && node_kind(s, tree, param) == parser.Kind.LifetimeParameter {
+            param = next_child(s, tree, generics, param);
+        }
+        const is_value = generics != nominal && param != generics && node_kind(s, tree, param) == parser.Kind.ValueParameter;
+        if !is_value && node_kind(s, tree, argument) == parser.Kind.TypeArgument {
             try validate_annotation_rewrite(s, tree, owner, first_child(s, tree, argument), state);
+        }
+        if generics != nominal && param != generics {
+            param = next_child(s, tree, generics, param);
         }
         argument = next_child(s, tree, written, argument);
     }

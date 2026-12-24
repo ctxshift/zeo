@@ -190,26 +190,33 @@ fn validate_specialization(
     site: usize,
     state: &mut State,
 ) -> Result<void, Problem> {
-    if ty == VOID || try pending_result(s, tree, ty, site, 0, state) {
-        const arguments = child_kind(s, tree, written, parser.Kind.GenericArguments);
-        if arguments != written {
-            const parameters = child_kind(s, tree, owner, parser.Kind.Generics);
-            var index: usize = 0;
-            var current = first_child(s, tree, parameters);
-            while current != param && current != parameters {
-                if node_kind(s, tree, current) == parser.Kind.TypeParameter {
-                    index = index + 1;
-                }
-                current = next_child(s, tree, parameters, current);
+    const arguments = child_kind(s, tree, written, parser.Kind.GenericArguments);
+    var written_arg = NO_NODE;
+    if arguments != written {
+        const parameters = child_kind(s, tree, owner, parser.Kind.Generics);
+        var index: usize = 0;
+        var current = first_child(s, tree, parameters);
+        while current != param && current != parameters {
+            const ckind = node_kind(s, tree, current);
+            if ckind == parser.Kind.TypeParameter || ckind == parser.Kind.ValueParameter {
+                index = index + 1;
             }
-            const argument = layout_argument(s, tree, written, index);
+            current = next_child(s, tree, parameters, current);
+        }
+        const candidate = layout_argument(s, tree, written, index);
+        if candidate != written {
+            written_arg = candidate;
+        }
+    }
+    if ty == VOID || try pending_result(s, tree, ty, site, 0, state) {
+        if written_arg != NO_NODE {
             var issue = at_node(
                 s,
                 tree,
-                argument,
+                written_arg,
                 ProblemKind.PendingResult,
             );
-            issue.span = type_span(tree, argument);
+            issue.span = type_span(tree, written_arg);
             return Result.Err(issue);
         }
         return Result.Err(at_node(s, tree, site, ProblemKind.PendingResult));
@@ -237,7 +244,7 @@ fn validate_specialization(
                 }
                 try builtin_eq_type(s, tree, ty, site, 0, state)
             } else {
-                try implements(s, tree, ty, contract, state)
+                try implements_with_ast(s, tree, ty, contract, written_arg, state)
             };
             if !satisfied {
                 var issue = at_node(s, tree, site, ProblemKind.InterfaceBound);
@@ -990,7 +997,21 @@ fn eq_application_demand(
     if !is_builtin && target == root {
         return Result.Ok(false);
     }
-    const types = match type_list_with(s, tree, owner, arguments, Resolution.Shape, state) {
+    const parsed_types = if !is_builtin && target != root {
+        resolve_nominal_arguments(
+            s,
+            tree,
+            owner,
+            target,
+            arguments,
+            first_type_argument(s, tree, arguments),
+            Resolution.Shape,
+            state,
+        )
+    } else {
+        type_list_with(s, tree, owner, arguments, Resolution.Shape, state)
+    };
+    const types = match parsed_types {
         Result.Ok(value) => value,
         Result.Err(issue) => {
             if issue.kind == ProblemKind.Storage {
@@ -1302,6 +1323,99 @@ fn implements(
     contract: usize,
     state: &mut State,
 ) -> Result<bool, Problem> {
+    return implements_with_ast(s, tree, ty, contract, NO_NODE, state);
+}
+
+fn impl_static_lifetimes_ok(
+    s: Text,
+    tree: &parser.Tree,
+    impl_ast: usize,
+    written_ast: usize,
+) -> bool {
+    if written_ast == NO_NODE || impl_ast == NO_NODE {
+        return true;
+    }
+    const ikind = node_kind(s, tree, impl_ast);
+    const wkind = node_kind(s, tree, written_ast);
+    if ikind == parser.Kind.TypeReference {
+        const i_first = first_child(s, tree, impl_ast);
+        if node_kind(s, tree, i_first) == parser.Kind.Name && same(node_text(s, tree, i_first), "'static") {
+            if wkind != parser.Kind.TypeReference {
+                return false;
+            }
+            const w_first = first_child(s, tree, written_ast);
+            if node_kind(s, tree, w_first) != parser.Kind.Name || !same(node_text(s, tree, w_first), "'static") {
+                return false;
+            }
+        }
+        if wkind == parser.Kind.TypeReference {
+            return impl_static_lifetimes_ok(s, tree, impl_ast - 1, written_ast - 1);
+        }
+        return true;
+    }
+    if ikind == parser.Kind.TypeApplied {
+        if wkind != parser.Kind.TypeApplied {
+            return true;
+        }
+        const i_args = child_kind(s, tree, impl_ast, parser.Kind.GenericArguments);
+        const w_args = child_kind(s, tree, written_ast, parser.Kind.GenericArguments);
+        if i_args == impl_ast || w_args == written_ast {
+            return true;
+        }
+        const i_first_type = first_type_argument(s, tree, i_args);
+        const w_first_type = first_type_argument(s, tree, w_args);
+        var i_lt = first_child(s, tree, i_args);
+        var w_lt = first_child(s, tree, w_args);
+        while i_lt != i_first_type {
+            if same(node_text(s, tree, i_lt), "'static") {
+                if w_lt == w_first_type || !same(node_text(s, tree, w_lt), "'static") {
+                    return false;
+                }
+            }
+            if w_lt != w_first_type {
+                w_lt = next_child(s, tree, w_args, w_lt);
+            }
+            i_lt = next_child(s, tree, i_args, i_lt);
+        }
+        var i_ty = i_first_type;
+        var w_ty = w_first_type;
+        while i_ty != i_args && w_ty != w_args {
+            if node_kind(s, tree, i_ty) == parser.Kind.TypeArgument && node_kind(s, tree, w_ty) == parser.Kind.TypeArgument {
+                if !impl_static_lifetimes_ok(s, tree, first_child(s, tree, i_ty), first_child(s, tree, w_ty)) {
+                    return false;
+                }
+            }
+            i_ty = next_child(s, tree, i_args, i_ty);
+            w_ty = next_child(s, tree, w_args, w_ty);
+        }
+        return true;
+    }
+    if ikind == parser.Kind.TypeArray && wkind == parser.Kind.TypeArray {
+        return impl_static_lifetimes_ok(s, tree, first_child(s, tree, impl_ast), first_child(s, tree, written_ast));
+    }
+    if ikind == parser.Kind.TypeTuple && wkind == parser.Kind.TypeTuple {
+        var i_el = first_child(s, tree, impl_ast);
+        var w_el = first_child(s, tree, written_ast);
+        while i_el != impl_ast && w_el != written_ast {
+            if !impl_static_lifetimes_ok(s, tree, i_el, w_el) {
+                return false;
+            }
+            i_el = next_child(s, tree, impl_ast, i_el);
+            w_el = next_child(s, tree, written_ast, w_el);
+        }
+        return true;
+    }
+    return true;
+}
+
+fn implements_with_ast(
+    s: Text,
+    tree: &parser.Tree,
+    ty: usize,
+    contract: usize,
+    written_ast: usize,
+    state: &mut State,
+) -> Result<bool, Problem> {
     match state.shape(ty) {
         Shape.Variable(parameter) => {
             var bound = first_child(s, tree, parameter);
@@ -1422,10 +1536,10 @@ fn implements(
             if implementation_contract(s, tree, entry) == contract {
                 const shape = try resolve_type_shape(s, tree, entry, target, state);
                 if impl_has_generics(s, tree, entry) {
-                    if try match_generic_impl(s, tree, entry, shape, ty, contract, state) {
+                    if try match_generic_impl(s, tree, entry, shape, ty, contract, state) && impl_static_lifetimes_ok(s, tree, target, written_ast) {
                         return Result.Ok(true);
                     }
-                } else if shape == ty {
+                } else if shape == ty && impl_static_lifetimes_ok(s, tree, target, written_ast) {
                     try resolve_type(s, tree, entry, target, state);
                     return Result.Ok(true);
                 }
@@ -1606,6 +1720,26 @@ fn impl_param_bounds_ok(
     return Result.Ok(true);
 }
 
+fn value_param_matches_type(
+    s: Text,
+    tree: &parser.Tree,
+    bound_val: usize,
+    expected_val_ty: usize,
+    state: &mut State,
+) -> Result<bool, Problem> {
+    var vp = NO_NODE;
+    match state.shape(bound_val) {
+        Shape.Value(vty, _, _) => return Result.Ok(vty == expected_val_ty),
+        Shape.Variable(param) => { vp = param; },
+        _ => return Result.Ok(false),
+    }
+    if node_kind(s, tree, vp) != parser.Kind.ValueParameter {
+        return Result.Ok(false);
+    }
+    const vp_ty = try resolve_type(s, tree, vp, annotation(s, tree, vp), state);
+    return Result.Ok(vp_ty == expected_val_ty);
+}
+
 fn match_generic_impl(
     s: Text,
     tree: &parser.Tree,
@@ -1623,12 +1757,22 @@ fn match_generic_impl(
     }
     var param = first_child(s, tree, gens);
     while param != gens {
-        if node_kind(s, tree, param) == parser.Kind.TypeParameter {
+        const pkind = node_kind(s, tree, param);
+        if pkind == parser.Kind.TypeParameter {
             const bound_ty = match lookup_sub_since(&*state, mark, param) {
                 Option.Some(value) => value,
                 Option.None => return Result.Ok(false),
             };
             if !try impl_param_bounds_ok(s, tree, param, bound_ty, site, state) {
+                return Result.Ok(false);
+            }
+        } else if pkind == parser.Kind.ValueParameter {
+            const bound_val = match lookup_sub_since(&*state, mark, param) {
+                Option.Some(value) => value,
+                Option.None => return Result.Ok(false),
+            };
+            const expected_val_ty = try resolve_type(s, tree, entry, annotation(s, tree, param), state);
+            if !try value_param_matches_type(s, tree, bound_val, expected_val_ty, state) {
                 return Result.Ok(false);
             }
         }
@@ -2298,7 +2442,16 @@ fn validate_nominal_arguments(
     var rest = arguments;
     var index: usize = 0;
     while params != owner && param != params {
-        if node_kind(s, tree, param) == parser.Kind.TypeParameter {
+        const pkind = node_kind(s, tree, param);
+        if pkind == parser.Kind.ValueParameter {
+            match state.shape(rest) {
+                Shape.Pair(_, next) => {
+                    rest = next;
+                    index = index + 1;
+                },
+                _ => break,
+            }
+        } else if pkind == parser.Kind.TypeParameter {
             match state.shape(rest) {
                 Shape.Pair(ty, next) => {
                     match layout_check {

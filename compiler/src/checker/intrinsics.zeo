@@ -909,7 +909,7 @@ fn small_c_string_call(
         heap_node = second;
         text_node = third;
         try expression(s, tree, cx, first, word, state);
-        const expr_kind = comptime_expr_kind(s, tree, cx, first, &*state, 0);
+        const expr_kind = comptime_expr_kind(s, tree, cx, first, &*state, 0, true);
         if expr_kind == ComptimeExprKind.Runtime {
             return Result.Err(at_node(s, tree, first, ProblemKind.SmallCStringArgNotConst));
         } else if expr_kind == ComptimeExprKind.Abstract {
