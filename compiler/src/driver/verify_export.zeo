@@ -61,7 +61,6 @@ fn proof_translation(exported: &mut ProofExport, artifacts: &mut ProofArtifacts,
         const entry = *vectors.get::<ProofBody>(&(*model).bodies, position);
         const function = try proof_function_row(program, entry.function);
         const index = try ir_ordinal(&ordinals, function, entry.body);
-        const bits = try proof_input_bits(program, function.params);
         strings.clear(&mut label);
         if equals(function.kind, "law") {
             try proof_write::<comptime 2>(&mut label, [inline_clause_prefix(if function.body == entry.body { InlineClause.Ensures } else { InlineClause.Requires }), function.name]);
@@ -73,7 +72,34 @@ fn proof_translation(exported: &mut ProofExport, artifacts: &mut ProofArtifacts,
         strings.clear(&mut code);
         var reason_buf = try strings.heap(heap, 0).map_err(proof_alloc);
         defer strings.release(move reason_buf);
-        if bits > 8 {
+        var bits: usize = 0;
+        if model_has_borrows(model, function.id) {
+            try proof_write::<comptime 1>(&mut reason_buf, ["local borrow and owned storage effects are outside scalar translation coverage"]);
+        } else if match model_find_loop(model, function.id) { Option.Some(_) => true, Option.None => false } {
+            try proof_write::<comptime 1>(&mut reason_buf, ["loop"]);
+        } else if model_is_recursive(model, function.id) {
+            try proof_write::<comptime 1>(&mut reason_buf, ["recursive function"]);
+        } else if !proof_is_scalar_ty(program, function.result) {
+            try proof_write::<comptime 1>(&mut reason_buf, ["non-scalar checked type"]);
+        } else {
+            var non_scalar_param = false;
+            var check_p = function.params;
+            while check_p != PROOF_NONE {
+                const pnode = try proof_node(program, check_p);
+                if !proof_is_scalar_ty(program, pnode.ty) || equals(pnode.ty, "void") {
+                    non_scalar_param = true;
+                    break;
+                }
+                check_p = pnode.next;
+            }
+            if non_scalar_param {
+                try proof_write::<comptime 1>(&mut reason_buf, ["non-scalar parameter"]);
+            } else {
+                bits = try proof_input_bits(program, function.params);
+            }
+        }
+        if strings.len(&reason_buf) != 0 {
+        } else if bits > 8 {
             try proof_write::<comptime 1>(&mut reason_buf, ["input width "]);
             try proof_nat(&mut reason_buf, bits);
             try proof_write::<comptime 1>(&mut reason_buf, [" exceeds 8-bit domain"]);

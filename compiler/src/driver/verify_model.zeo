@@ -11,42 +11,86 @@ struct ProofBody {
     body: usize,
 }
 
+struct ProofLocalBorrow {
+    func_id: usize,
+    binding: usize,
+    owner: usize,
+    exclusive: bool,
+    parent_loan: usize,
+}
+
+struct ProofLoopSlot {
+    func_id: usize,
+    is_exit: bool,
+    slot_index: usize,
+    ast_binding: usize,
+    ty: ProofText,
+}
+
+struct ProofLoopMeta {
+    func_id: usize,
+    cond_offset: usize,
+    header_type: ProofText,
+    exit_type: ProofText,
+    step: ProofText,
+    finish: ProofText,
+}
+
+struct ProofRecCall {
+    func_id: usize,
+    offset: usize,
+}
+
+struct ProofTypeEntry {
+    raw: ProofText,
+    origin: ProofText,
+}
+
 resource struct ProofModel {
     symbols: ProofPool,
     bodies: vectors.Vec<ProofBody>,
     active: vectors.Vec<usize>,
+    borrows: vectors.Vec<ProofLocalBorrow>,
+    loop_meta: vectors.Vec<ProofLoopMeta>,
+    loop_slots: vectors.Vec<ProofLoopSlot>,
+    rec_calls: vectors.Vec<ProofRecCall>,
+    types: vectors.Vec<ProofTypeEntry>,
     definitions: strings.StringBuilder,
     serial: usize,
     all_linear: bool,
 }
 
 fn new_proof_model(heap: &HeapAllocator) -> Result<ProofModel, ProofError> {
-    const symbols = try ProofPool.new(heap);
-    const bodies = match vectors.heap::<ProofBody>(heap, 0).map_err(proof_alloc) {
-        Result.Ok(value) => move value,
-        Result.Err(problem) => {
-            ProofPool.close(move symbols);
-            return Result.Err(problem);
-        },
-    };
-    const active = match vectors.heap::<usize>(heap, 0).map_err(proof_alloc) {
-        Result.Ok(value) => move value,
-        Result.Err(problem) => {
-            ProofPool.close(move symbols);
-            vectors.release::<ProofBody>(move bodies);
-            return Result.Err(problem);
-        },
-    };
-    const definitions = match strings.heap(heap, 0).map_err(proof_alloc) {
-        Result.Ok(value) => move value,
-        Result.Err(problem) => {
-            ProofPool.close(move symbols);
-            vectors.release::<ProofBody>(move bodies);
-            vectors.release::<usize>(move active);
-            return Result.Err(problem);
-        },
-    };
-    return Result.Ok(ProofModel { symbols: move symbols, bodies: move bodies, active: move active, definitions: move definitions, serial: 0, all_linear: true });
+    var symbols = try ProofPool.new(heap);
+    errdefer ProofPool.close(move symbols);
+    var bodies = try vectors.heap::<ProofBody>(heap, 0).map_err(proof_alloc);
+    errdefer vectors.release::<ProofBody>(move bodies);
+    var active = try vectors.heap::<usize>(heap, 0).map_err(proof_alloc);
+    errdefer vectors.release::<usize>(move active);
+    var borrows = try vectors.heap::<ProofLocalBorrow>(heap, 0).map_err(proof_alloc);
+    errdefer vectors.release::<ProofLocalBorrow>(move borrows);
+    var loop_meta = try vectors.heap::<ProofLoopMeta>(heap, 0).map_err(proof_alloc);
+    errdefer vectors.release::<ProofLoopMeta>(move loop_meta);
+    var loop_slots = try vectors.heap::<ProofLoopSlot>(heap, 0).map_err(proof_alloc);
+    errdefer vectors.release::<ProofLoopSlot>(move loop_slots);
+    var rec_calls = try vectors.heap::<ProofRecCall>(heap, 0).map_err(proof_alloc);
+    errdefer vectors.release::<ProofRecCall>(move rec_calls);
+    var types = try vectors.heap::<ProofTypeEntry>(heap, 0).map_err(proof_alloc);
+    errdefer vectors.release::<ProofTypeEntry>(move types);
+    var definitions = try strings.heap(heap, 0).map_err(proof_alloc);
+    return Result.Ok(ProofModel {
+        symbols: move symbols,
+        bodies: move bodies,
+        active: move active,
+        borrows: move borrows,
+        loop_meta: move loop_meta,
+        loop_slots: move loop_slots,
+        rec_calls: move rec_calls,
+        types: move types,
+        definitions: move definitions,
+        serial: 0,
+        all_linear: true,
+    });
 }
 
 fn proof_finish_linear_model(model: &mut ProofModel, heap: &HeapAllocator, contracts: bool) -> Result<void, ProofError> {
@@ -65,7 +109,249 @@ fn release_proof_model(model: ProofModel) -> void {
     ProofPool.close(move model.symbols);
     vectors.release::<ProofBody>(move model.bodies);
     vectors.release::<usize>(move model.active);
+    vectors.release::<ProofLocalBorrow>(move model.borrows);
+    vectors.release::<ProofLoopMeta>(move model.loop_meta);
+    vectors.release::<ProofLoopSlot>(move model.loop_slots);
+    vectors.release::<ProofRecCall>(move model.rec_calls);
+    vectors.release::<ProofTypeEntry>(move model.types);
     strings.release(move model.definitions);
+}
+
+fn model_has_borrows(model: &ProofModel, func_id: usize) -> bool {
+    for i in 0..vectors.len::<ProofLocalBorrow>(&(*model).borrows) {
+        if (*vectors.get::<ProofLocalBorrow>(&(*model).borrows, i)).func_id == func_id {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn model_find_borrow(model: &ProofModel, func_id: usize, binding: usize) -> Option<ProofLocalBorrow> {
+    for i in 0..vectors.len::<ProofLocalBorrow>(&(*model).borrows) {
+        const entry = *vectors.get::<ProofLocalBorrow>(&(*model).borrows, i);
+        if entry.func_id == func_id && entry.binding == binding {
+            return Option.Some(entry);
+        }
+    }
+    return Option.None();
+}
+
+fn model_find_loop(model: &ProofModel, func_id: usize) -> Option<ProofLoopMeta> {
+    for i in 0..vectors.len::<ProofLoopMeta>(&(*model).loop_meta) {
+        const entry = *vectors.get::<ProofLoopMeta>(&(*model).loop_meta, i);
+        if entry.func_id == func_id {
+            return Option.Some(entry);
+        }
+    }
+    return Option.None();
+}
+
+fn model_is_recursive(model: &ProofModel, func_id: usize) -> bool {
+    for i in 0..vectors.len::<ProofRecCall>(&(*model).rec_calls) {
+        if (*vectors.get::<ProofRecCall>(&(*model).rec_calls, i)).func_id == func_id {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn model_register_type(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocator, origin: Text, raw_ty: Text) -> Result<void, ProofError> {
+    const ty = proof_unwrap_ref(raw_ty);
+    if equals(ty, "bool") || equals(ty, "void") || equals(ty, "never") {
+        return Result.Ok();
+    }
+    if proof_is_scalar_ty(program, ty) {
+        return Result.Ok();
+    }
+    try proof_validate_type(program, ty, true, false);
+    if proof_is_slice(ty) {
+        try model_register_type(model, program, heap, origin, proof_slice_elem(ty));
+    } else if proof_is_option(ty) {
+        try model_register_type(model, program, heap, origin, proof_option_elem(ty));
+    } else if proof_is_array(ty) {
+        try model_register_type(model, program, heap, origin, proof_array_elem(ty));
+    } else if proof_is_nominal(ty) {
+        for i in 0..vectors.len::<ProofText>(&(*program).layout_fields) {
+            const row = proof_row(program, *vectors.get::<ProofText>(&(*program).layout_fields, i));
+            if equals(proof_col(row, 1), ty) {
+                try model_register_type(model, program, heap, origin, proof_col(row, 5));
+            }
+        }
+    } else {
+        return Result.Err(ProofError.TypeIsOutsideCheckedScalarProofCoverage);
+    }
+    (*model).all_linear = false;
+    for i in 0..vectors.len::<ProofTypeEntry>(&(*model).types) {
+        const entry = *vectors.get::<ProofTypeEntry>(&(*model).types, i);
+        if equals((*model).symbols.get(entry.raw), ty) &&
+            (!proof_is_nominal(ty) || equals((*model).symbols.get(entry.origin), origin)) {
+            return Result.Ok();
+        }
+    }
+    const stored_raw = try (*model).symbols.put(ty);
+    const stored_origin = try (*model).symbols.put(if proof_is_nominal(ty) { origin } else { "" });
+    try proof_push::<ProofTypeEntry>(&mut (*model).types, ProofTypeEntry { raw: stored_raw, origin: stored_origin });
+    if proof_is_nominal(ty) {
+        var def_buf = try strings.heap(heap, 0).map_err(proof_alloc);
+        defer strings.release(move def_buf);
+        try proof_write::<comptime 1>(&mut def_buf, ["\nstructure "]);
+        try proof_qualified_type_in(&mut def_buf, program, origin, ty);
+        try proof_write::<comptime 1>(&mut def_buf, [" where\n"]);
+        for i in 0..vectors.len::<ProofText>(&(*program).layout_fields) {
+            const row = proof_row(program, *vectors.get::<ProofText>(&(*program).layout_fields, i));
+            if equals(proof_col(row, 1), ty) {
+                try proof_write::<comptime 3>(&mut def_buf, ["  field_", proof_col(row, 3), " : "]);
+                try proof_qualified_type_in(&mut def_buf, program, origin, proof_col(row, 5));
+                try proof_write::<comptime 1>(&mut def_buf, ["\n"]);
+            }
+        }
+        try proof_write::<comptime 1>(&mut (*model).definitions, [try proof_view(&def_buf)]);
+    }
+    return Result.Ok();
+}
+
+fn model_find_top_while(program: &ProofProgram, body: usize) -> usize {
+    if body == PROOF_NONE { return PROOF_NONE; }
+    const block = match proof_node(program, body) {
+        Result.Ok(n) => n,
+        Result.Err(_) => return PROOF_NONE,
+    };
+    if !equals(block.op, "block") { return PROOF_NONE; }
+    var cursor = block.child(0);
+    while cursor != PROOF_NONE {
+        const stmt = match proof_node(program, cursor) {
+            Result.Ok(n) => n,
+            Result.Err(_) => return PROOF_NONE,
+        };
+        if equals(stmt.op, "while") { return cursor; }
+        cursor = stmt.next;
+    }
+    return PROOF_NONE;
+}
+
+fn model_push_rec_call(model: &mut ProofModel, func_id: usize, offset: usize) -> Result<void, ProofError> {
+    for i in 0..vectors.len::<ProofRecCall>(&(*model).rec_calls) {
+        const item = *vectors.get::<ProofRecCall>(&(*model).rec_calls, i);
+        if item.func_id == func_id && item.offset == offset {
+            return Result.Ok();
+        }
+    }
+    var pos = vectors.len::<ProofRecCall>(&(*model).rec_calls);
+    try proof_push::<ProofRecCall>(&mut (*model).rec_calls, ProofRecCall { func_id, offset });
+    while pos > 0 {
+        const prev = *vectors.get::<ProofRecCall>(&(*model).rec_calls, pos - 1);
+        if prev.func_id < func_id || (prev.func_id == func_id && prev.offset <= offset) { break; }
+        *vectors.get_mut::<ProofRecCall>(&mut (*model).rec_calls, pos) = prev;
+        pos -= 1;
+    }
+    *vectors.get_mut::<ProofRecCall>(&mut (*model).rec_calls, pos) = ProofRecCall { func_id, offset };
+    return Result.Ok();
+}
+
+fn model_scan_meta(model: &mut ProofModel, program: &ProofProgram, func_id: usize, node_id: usize, depth: usize) -> Result<void, ProofError> {
+    if node_id == PROOF_NONE || depth >= 512 { return Result.Ok(); }
+    const node = try proof_node(program, node_id);
+    const op = node.op;
+    if equals(op, "call") && equals(node.arg(1), "") {
+        if node.child(0) == func_id {
+            try model_push_rec_call(model, func_id, node.start);
+        }
+        var arg = node.child(2);
+        while arg != PROOF_NONE {
+            try model_scan_meta(model, program, func_id, arg, depth + 1);
+            arg = try proof_next(program, arg);
+        }
+        return Result.Ok();
+    }
+    if equals(op, "declare") {
+        const binding = node.child(0);
+        const init_id = node.child(1);
+        if proof_is_ref(node.ty) && init_id != PROOF_NONE {
+            const exclusive = proof_is_mut_ref(node.ty);
+            var unwrapped_id = init_id;
+            var unwrap_steps: usize = 0;
+            while unwrapped_id != PROOF_NONE && unwrap_steps < 16 {
+                unwrap_steps += 1;
+                const cand = try proof_node(program, unwrapped_id);
+                if equals(cand.op, "transfer") || equals(cand.op, "reborrow") {
+                    unwrapped_id = cand.child(0);
+                } else {
+                    break;
+                }
+            }
+            const rhs = try proof_node(program, unwrapped_id);
+            if equals(rhs.op, "borrow") {
+                const target = try proof_node(program, rhs.child(0));
+                if equals(target.op, "local") {
+                    try proof_push::<ProofLocalBorrow>(&mut (*model).borrows, ProofLocalBorrow {
+                        func_id, binding, owner: target.child(0), exclusive, parent_loan: PROOF_NONE,
+                    });
+                }
+            } else if equals(rhs.op, "local") {
+                match model_find_borrow(&*model, func_id, rhs.child(0)) {
+                    Option.Some(src) if src.exclusive == exclusive => {
+                        try proof_push::<ProofLocalBorrow>(&mut (*model).borrows, ProofLocalBorrow {
+                            func_id, binding, owner: src.owner, exclusive, parent_loan: src.binding,
+                        });
+                    },
+                    _ => {},
+                }
+            }
+        }
+        return model_scan_meta(model, program, func_id, init_id, depth + 1);
+    }
+    if equals(op, "block") || equals(op, "aggregate") || equals(op, "array") {
+        var cur = node.child(0);
+        while cur != PROOF_NONE {
+            try model_scan_meta(model, program, func_id, cur, depth + 1);
+            cur = try proof_next(program, cur);
+        }
+        return Result.Ok();
+    }
+    if equals(op, "field-value") || equals(op, "variant") {
+        return model_scan_meta(model, program, func_id, node.child(1), depth + 1);
+    }
+    if equals(op, "variant-fields") || equals(op, "intrinsic") {
+        var cur = node.child(1);
+        while cur != PROOF_NONE {
+            try model_scan_meta(model, program, func_id, cur, depth + 1);
+            cur = try proof_next(program, cur);
+        }
+        return Result.Ok();
+    }
+    if equals(op, "return") || equals(op, "evaluate") || equals(op, "tail") || equals(op, "discard") ||
+        equals(op, "transfer") || equals(op, "dereference") || equals(op, "borrow") ||
+        equals(op, "borrow-temporary") || equals(op, "field") || equals(op, "repeat") || equals(op, "reborrow") {
+        return model_scan_meta(model, program, func_id, node.child(0), depth + 1);
+    }
+    if equals(op, "if") {
+        try model_scan_meta(model, program, func_id, node.child(0), depth + 1);
+        try model_scan_meta(model, program, func_id, node.child(1), depth + 1);
+        return model_scan_meta(model, program, func_id, node.child(2), depth + 1);
+    }
+    if equals(op, "match") {
+        try model_scan_meta(model, program, func_id, node.child(0), depth + 1);
+        var arm = node.child(1);
+        while arm != PROOF_NONE {
+            const anode = try proof_node(program, arm);
+            try model_scan_meta(model, program, func_id, anode.child(3), depth + 1);
+            try model_scan_meta(model, program, func_id, anode.child(4), depth + 1);
+            arm = anode.next;
+        }
+        return Result.Ok();
+    }
+    if equals(op, "while") || equals(op, "index") || equals(op, "slice-index") || equals(op, "assign") {
+        try model_scan_meta(model, program, func_id, node.child(0), depth + 1);
+        return model_scan_meta(model, program, func_id, node.child(1), depth + 1);
+    }
+    if equals(op, "unary") {
+        return model_scan_meta(model, program, func_id, node.child(1), depth + 1);
+    }
+    if equals(op, "binary") || equals(op, "compound-assign") {
+        try model_scan_meta(model, program, func_id, node.child(1), depth + 1);
+        return model_scan_meta(model, program, func_id, node.child(2), depth + 1);
+    }
+    return Result.Ok();
 }
 
 fn model_function(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocator, id: usize) -> Result<ProofText, ProofError> {
@@ -92,19 +378,23 @@ fn model_function(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAll
             return Result.Err(ProofError.AmbiguousCheckedFunction);
         }
     }
+    try model_scan_meta(model, program, id, function.body, 0);
     try proof_push::<usize>(&mut (*model).active, id);
-    const built = model_add(model, program, heap, function, symbol, function.body, PROOF_NONE, "");
+    const top_while = model_find_top_while(program, function.body);
+    const built = if top_while != PROOF_NONE {
+        model_add_loop(model, program, heap, function, symbol, top_while)
+    } else if model_is_recursive(&*model, id) {
+        model_add_recursive(model, program, heap, function, symbol)
+    } else {
+        model_add(model, program, heap, function, symbol, function.body, PROOF_NONE, "")
+    };
     _ = vectors.pop::<usize>(&mut (*model).active);
     return built;
 }
 
-// Pure branches can repeat a continuation without allocating a Lean
-// temporary. Limit the rendered source by the verifier's staged file limit.
 const MODEL_SOURCE_LIMIT: usize = PROOF_SOURCE_LIMIT;
 const MODEL_TEMPORARY_LIMIT: usize = 20000;
-const MODEL_DEPTH_LIMIT: usize = 512;
-// Pure discarded expressions leave nothing in the output. Charge both node
-// visits and continuation resumes to bound the retained slots and steps too.
+const MODEL_DEPTH_LIMIT: usize = 1024;
 const MODEL_WORK_LIMIT: usize = 1048576;
 const MODEL_VALUE_STORAGE_LIMIT: usize = 16777216;
 
@@ -117,18 +407,36 @@ struct ModelSlot {
 enum ModelStep {
     Finish,
     Return,
+    LoopStartExit,
+    LoopCond(usize, usize, usize),
+    LoopAfter(usize, usize),
     Ignore(usize),
     Sequence(usize, usize),
     Store(usize, usize),
+    StoreArray(usize, ProofText, usize),
+    CompoundArray(usize, usize, ProofText, ProofText, ProofText, usize),
+    CompoundArrayIdx(usize, usize, usize, usize),
+    CompoundArrayRhs(usize, usize, ProofText, usize),
+    AssignArrayIdx(usize, usize, usize),
+    AssignArrayRhs(usize, ProofText, usize),
     Update(usize, usize, usize),
     Branch(usize, usize, usize),
     Match(usize, usize),
     Guard(ProofText, usize, usize, usize),
-    FieldValue(usize, usize, usize, ProofText, usize),
+    FieldSelect(usize, usize),
+    VariantSome(usize),
+    LengthWord(usize),
+    SubsliceArg(usize, ProofText, usize),
+    IndexBase(usize, usize),
+    IndexIdx(ProofText, usize, bool),
+    RepeatElem(usize, usize),
+    AggElem(usize, usize, usize, ProofText, ProofText, usize),
+    ArrayElem(usize, usize, ProofText, ProofText, usize),
     Unary(usize, usize),
     Left(usize, usize),
     Right(usize, ProofText, usize),
     Argument(usize, ProofText, ProofText, usize, usize),
+    RecArgument(usize, ProofText, ProofText, usize),
 }
 
 resource struct ModelBody {
@@ -139,9 +447,268 @@ resource struct ModelBody {
     site: usize,
     predicate: ProofText,
     work: usize,
+    func_id: usize,
+    origin: ProofText,
+    mode: usize, // 0=normal, 1=loop_start, 2=loop_step, 3=loop_finish, 4=recursive
+    header_slots_start: usize,
+    header_slots_count: usize,
+    loop_body: usize,
+}
+
+fn model_mode_ok(mode: usize) -> Text<'static> {
+    return if mode == 4 { ".done " } else { ".ok " };
+}
+
+fn model_mode_bind(mode: usize, site: usize) -> Text<'static> {
+    if site != PROOF_NONE { return "ContractObservation.bindOutcome ("; }
+    if mode == 4 { return "Zeo.Recursion.Step.bind (Zeo.Recursion.Step.outcome ("; }
+    return "Outcome.bind (";
+}
+
+fn model_mode_bind_close(mode: usize, site: usize) -> Text<'static> {
+    if site == PROOF_NONE && mode == 4 { return ")) (fun "; }
+    return ") (fun ";
+}
+
+fn model_add_loop(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocator, function: ProofFunction, name: Text, while_id: usize) -> Result<ProofText, ProofError> {
+    (*model).all_linear = false;
+    var p = function.params;
+    while p != PROOF_NONE {
+        const pn = try proof_node(program, p);
+        try model_register_type(model, program, heap, function.source, pn.ty);
+        p = pn.next;
+    }
+    try model_register_type(model, program, heap, function.source, function.result);
+    const block = try proof_node(program, function.body);
+    var cur = block.child(0);
+    while cur != PROOF_NONE && cur != while_id {
+        const stmt = try proof_node(program, cur);
+        if equals(stmt.op, "declare") {
+            try model_register_type(model, program, heap, function.source, stmt.ty);
+        }
+        cur = stmt.next;
+    }
+    const wnode = try proof_node(program, while_id);
+    const cond_node = try proof_node(program, wnode.child(0));
+    const slot_start = vectors.len::<ProofLoopSlot>(&(*model).loop_slots);
+    var slot_count: usize = 0;
+    p = function.params;
+    while p != PROOF_NONE {
+        const pn = try proof_node(program, p);
+        const stored_ty = try (*model).symbols.put(pn.ty);
+        try proof_push::<ProofLoopSlot>(&mut (*model).loop_slots, ProofLoopSlot {
+            func_id: function.id, is_exit: false, slot_index: slot_count, ast_binding: pn.child(0), ty: stored_ty,
+        });
+        try proof_push::<ProofLoopSlot>(&mut (*model).loop_slots, ProofLoopSlot {
+            func_id: function.id, is_exit: true, slot_index: slot_count, ast_binding: pn.child(0), ty: stored_ty,
+        });
+        slot_count += 1;
+        p = pn.next;
+    }
+    cur = block.child(0);
+    while cur != PROOF_NONE && cur != while_id {
+        const stmt = try proof_node(program, cur);
+        if equals(stmt.op, "declare") {
+            const stored_ty = try (*model).symbols.put(stmt.ty);
+            try proof_push::<ProofLoopSlot>(&mut (*model).loop_slots, ProofLoopSlot {
+                func_id: function.id, is_exit: false, slot_index: slot_count, ast_binding: stmt.child(0), ty: stored_ty,
+            });
+            try proof_push::<ProofLoopSlot>(&mut (*model).loop_slots, ProofLoopSlot {
+                func_id: function.id, is_exit: true, slot_index: slot_count, ast_binding: stmt.child(0), ty: stored_ty,
+            });
+            slot_count += 1;
+        }
+        cur = stmt.next;
+    }
+    var hname = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move hname);
+    var ename = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move ename);
+    var sname = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move sname);
+    var fname = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move fname);
+    try proof_write::<comptime 2>(&mut hname, [name, "_header"]);
+    try proof_write::<comptime 2>(&mut ename, [name, "_exit"]);
+    try proof_write::<comptime 2>(&mut sname, [name, "_step"]);
+    try proof_write::<comptime 2>(&mut fname, [name, "_finish"]);
+    const header_type = try (*model).symbols.put(try proof_view(&hname));
+    const exit_type = try (*model).symbols.put(try proof_view(&ename));
+    const step_name = try (*model).symbols.put(try proof_view(&sname));
+    const finish_name = try (*model).symbols.put(try proof_view(&fname));
+    try proof_push::<ProofLoopMeta>(&mut (*model).loop_meta, ProofLoopMeta {
+        func_id: function.id,
+        cond_offset: cond_node.start,
+        header_type,
+        exit_type,
+        step: step_name,
+        finish: finish_name,
+    });
+
+    var out = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move out);
+    try proof_write::<comptime 3>(&mut out, ["\nstructure ", (*model).symbols.get(header_type), " where\n"]);
+    for i in 0..vectors.len::<ProofLoopSlot>(&(*model).loop_slots) {
+        const s = *vectors.get::<ProofLoopSlot>(&(*model).loop_slots, i);
+        if s.func_id == function.id && !s.is_exit {
+            try proof_write::<comptime 1>(&mut out, ["  slot_"]);
+            try proof_nat(&mut out, s.slot_index);
+            try proof_write::<comptime 1>(&mut out, [" : "]);
+            try proof_qualified_type_in(&mut out, program, function.source, (*model).symbols.get(s.ty));
+            try proof_write::<comptime 1>(&mut out, ["\n"]);
+        }
+    }
+    try proof_write::<comptime 3>(&mut out, ["\nstructure ", (*model).symbols.get(exit_type), " where\n"]);
+    for i in 0..vectors.len::<ProofLoopSlot>(&(*model).loop_slots) {
+        const s = *vectors.get::<ProofLoopSlot>(&(*model).loop_slots, i);
+        if s.func_id == function.id && s.is_exit {
+            try proof_write::<comptime 1>(&mut out, ["  slot_"]);
+            try proof_nat(&mut out, s.slot_index);
+            try proof_write::<comptime 1>(&mut out, [" : "]);
+            try proof_qualified_type_in(&mut out, program, function.source, (*model).symbols.get(s.ty));
+            try proof_write::<comptime 1>(&mut out, ["\n"]);
+        }
+    }
+    try proof_write::<comptime 3>(&mut out, ["\ndef ", name, " "]);
+    var state = try open_model_body(heap, PROOF_NONE, function.id, 1, slot_start, slot_count, wnode.child(1));
+    defer release_model_body(move state);
+    state.origin = try state.values.put(function.source);
+    p = function.params;
+    var env = PROOF_NONE;
+    while p != PROOF_NONE {
+        const parameter = try proof_node(program, p);
+        const binding = try model_parameter(&mut out, &mut state.values, program, function.source, parameter, env != PROOF_NONE);
+        env = try model_slot(&mut state, proof_id(parameter.arg(0)), binding, env);
+        p = parameter.next;
+    }
+    try proof_write::<comptime 1>(&mut out, [" : Zeo.Outcome (Sum ("]);
+    try proof_qualified_type_in(&mut out, program, function.source, function.result);
+    try proof_write::<comptime 3>(&mut out, [") ", (*model).symbols.get(header_type), ") :=\n  "]);
+    const finish_step = try model_step(&mut state, ModelStep.LoopStartExit());
+    var before_cursor = block.child(0);
+    if before_cursor == while_id {
+        try model_continue(model, program, heap, &mut state, empty_proof_text(), env, finish_step, 0);
+    } else {
+        try model_before_while(model, program, heap, &mut state, before_cursor, while_id, env, finish_step, 0);
+    }
+    try proof_write::<comptime 5>(&mut out, [try proof_view(&state.out), "\n\ndef ", (*model).symbols.get(step_name), " (state : ", (*model).symbols.get(header_type)]);
+    try proof_write::<comptime 5>(&mut out, [") : Zeo.Outcome (Zeo.Loop.Control ", (*model).symbols.get(header_type), " ", (*model).symbols.get(exit_type), " ("]);
+    try proof_qualified_type_in(&mut out, program, function.source, function.result);
+    try proof_write::<comptime 1>(&mut out, [")) :=\n  "]);
+    strings.clear(&mut state.out);
+    vectors.clear::<ModelSlot>(&mut state.slots);
+    vectors.clear::<ModelStep>(&mut state.steps);
+    state.mode = 2;
+    state.work = 0;
+    var step_env = PROOF_NONE;
+    for i in 0..vectors.len::<ProofLoopSlot>(&(*model).loop_slots) {
+        const s = *vectors.get::<ProofLoopSlot>(&(*model).loop_slots, i);
+        if s.func_id == function.id && !s.is_exit {
+            var sbuf = try strings.heap(heap, 0).map_err(proof_alloc);
+            defer strings.release(move sbuf);
+            try proof_write::<comptime 1>(&mut sbuf, ["state.slot_"]);
+            try proof_nat(&mut sbuf, s.slot_index);
+            const sval = try state.values.put(try proof_view(&sbuf));
+            step_env = try model_slot(&mut state, s.ast_binding, sval, step_env);
+        }
+    }
+    const cond_step = try model_step(&mut state, ModelStep.LoopCond(wnode.child(1), 0, 0));
+    try model_node(model, program, heap, &mut state, wnode.child(0), step_env, cond_step, 0);
+    try proof_write::<comptime 5>(&mut out, [try proof_view(&state.out), "\n\ndef ", (*model).symbols.get(finish_name), " (state : ", (*model).symbols.get(exit_type)]);
+    try proof_write::<comptime 1>(&mut out, [") : Zeo.Outcome ("]);
+    try proof_qualified_type_in(&mut out, program, function.source, function.result);
+    try proof_write::<comptime 1>(&mut out, [") :=\n  "]);
+    strings.clear(&mut state.out);
+    vectors.clear::<ModelSlot>(&mut state.slots);
+    vectors.clear::<ModelStep>(&mut state.steps);
+    state.mode = 3;
+    state.work = 0;
+    var exit_env = PROOF_NONE;
+    for i in 0..vectors.len::<ProofLoopSlot>(&(*model).loop_slots) {
+        const s = *vectors.get::<ProofLoopSlot>(&(*model).loop_slots, i);
+        if s.func_id == function.id && s.is_exit {
+            var sbuf = try strings.heap(heap, 0).map_err(proof_alloc);
+            defer strings.release(move sbuf);
+            try proof_write::<comptime 1>(&mut sbuf, ["state.slot_"]);
+            try proof_nat(&mut sbuf, s.slot_index);
+            const sval = try state.values.put(try proof_view(&sbuf));
+            exit_env = try model_slot(&mut state, s.ast_binding, sval, exit_env);
+        }
+    }
+    const fin_step = try model_step(&mut state, ModelStep.Finish());
+    try model_sequence(model, program, heap, &mut state, wnode.next, exit_env, fin_step, 0);
+    try proof_write::<comptime 2>(&mut out, [try proof_view(&state.out), "\n"]);
+    try proof_write::<comptime 1>(&mut (*model).definitions, [try proof_view(&out)]);
+    const sym = try (*model).symbols.put(name);
+    try proof_push::<ProofBody>(&mut (*model).bodies, ProofBody { function: function.row, symbol: sym, body: function.body });
+    return Result.Ok(sym);
+}
+
+fn model_before_while(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocator, state: &mut ModelBody, cur: usize, while_id: usize, env: usize, next: usize, depth: usize) -> Result<void, ProofError> {
+    if cur == PROOF_NONE || cur == while_id {
+        return model_simple(model, program, heap, state, "()", env, next, depth);
+    }
+    const node = try proof_node(program, cur);
+    const step = if node.next == while_id || node.next == PROOF_NONE {
+        next
+    } else {
+        try model_step(state, ModelStep.LoopAfter(node.next, while_id))
+    };
+    return model_node(model, program, heap, state, cur, env, step, depth);
+}
+
+fn model_add_recursive(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocator, function: ProofFunction, name: Text) -> Result<ProofText, ProofError> {
+    (*model).all_linear = false;
+    var p = function.params;
+    while p != PROOF_NONE {
+        const pn = try proof_node(program, p);
+        try model_register_type(model, program, heap, function.source, pn.ty);
+        p = pn.next;
+    }
+    try model_register_type(model, program, heap, function.source, function.result);
+    var out = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move out);
+    var state = try open_model_body(heap, PROOF_NONE, function.id, 4, 0, 0, PROOF_NONE);
+    defer release_model_body(move state);
+    state.origin = try state.values.put(function.source);
+    try proof_write::<comptime 3>(&mut out, ["\ndef ", name, " "]);
+    var product = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move product);
+    p = function.params;
+    var env = PROOF_NONE;
+    var pcount: usize = 0;
+    while p != PROOF_NONE {
+        const parameter = try proof_node(program, p);
+        const binding = try model_parameter(&mut out, &mut state.values, program, function.source, parameter, env != PROOF_NONE);
+        env = try model_slot(&mut state, proof_id(parameter.arg(0)), binding, env);
+        if pcount != 0 { try proof_write::<comptime 1>(&mut product, [" × "]); }
+        try proof_qualified_type_in(&mut product, program, function.source, parameter.ty);
+        pcount += 1;
+        p = parameter.next;
+    }
+    if pcount == 0 { try proof_write::<comptime 1>(&mut product, ["Unit"]); }
+    try proof_write::<comptime 3>(&mut out, [" : Zeo.Recursion.Step (", try proof_view(&product), ") ("]);
+    try proof_qualified_type_in(&mut out, program, function.source, function.result);
+    try proof_write::<comptime 1>(&mut out, [") ("]);
+    try proof_qualified_type_in(&mut out, program, function.source, function.result);
+    try proof_write::<comptime 1>(&mut out, [") :=\n  "]);
+    try proof_push::<ModelStep>(&mut state.steps, ModelStep.Finish());
+    try model_node(model, program, heap, &mut state, function.body, env, 0, 0);
+    try proof_write::<comptime 2>(&mut out, [try proof_view(&state.out), "\n"]);
+    try proof_write::<comptime 1>(&mut (*model).definitions, [try proof_view(&out)]);
+    const sym = try (*model).symbols.put(name);
+    try proof_push::<ProofBody>(&mut (*model).bodies, ProofBody { function: function.row, symbol: sym, body: function.body });
+    return Result.Ok(sym);
 }
 
 fn model_add(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocator, function: ProofFunction, name: Text, body: usize, site: usize, predicate: Text) -> Result<ProofText, ProofError> {
+    var p = function.params;
+    while p != PROOF_NONE {
+        const pn = try proof_node(program, p);
+        try model_register_type(model, program, heap, function.source, pn.ty);
+        p = pn.next;
+    }
+    try model_register_type(model, program, heap, function.source, function.result);
     var out = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move out);
     if strings.len(&(*model).definitions) != 0 {
@@ -177,23 +744,28 @@ fn model_add(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocato
             return Result.Err(problem);
         },
     };
-    var state = ModelBody { out: move rendered, values: move values, slots: move slots, steps: move steps, site, predicate: probe, work: 0 };
+    var state = ModelBody {
+        out: move rendered, values: move values, slots: move slots, steps: move steps,
+        site, predicate: probe, work: 0,
+        func_id: function.id, origin: empty_proof_text(), mode: 0,
+        header_slots_start: 0, header_slots_count: 0, loop_body: PROOF_NONE,
+    };
     defer release_model_body(move state);
+    state.origin = try state.values.put(function.source);
     var params = function.params;
     var environment = PROOF_NONE;
     while params != PROOF_NONE {
         const parameter = try proof_node(program, params);
-        const binding = try model_parameter(&mut out, &mut state.values, program, parameter, environment != PROOF_NONE);
+        const binding = try model_parameter(&mut out, &mut state.values, program, function.source, parameter, environment != PROOF_NONE);
         environment = try model_slot(&mut state, proof_id(parameter.arg(0)), binding, environment);
         params = try proof_next(program, params);
     }
     try proof_write::<comptime 1>(&mut out, [if site == PROOF_NONE { " : Outcome (" } else { " : ContractObservation (" }]);
-    try proof_type(&mut out, program, function.result);
+    try proof_type_in(&mut out, program, function.source, function.result);
     try proof_write::<comptime 1>(&mut out, [") :=\n  "]);
     try proof_push::<ModelStep>(&mut state.steps, ModelStep.Finish());
     try model_node(model, program, heap, &mut state, body, environment, 0, 0);
     try proof_write::<comptime 2>(&mut out, [try proof_view(&state.out), "\n"]);
-    // Recursive callees are emitted first. Insert the separator after they have been visited.
     const definition = try proof_view(&out);
     const prior_size = strings.len(&(*model).definitions);
     if prior_size >= MODEL_SOURCE_LIMIT || proof_len(definition) >= MODEL_SOURCE_LIMIT - prior_size {
@@ -201,19 +773,22 @@ fn model_add(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocato
     }
     var canonical = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move canonical);
-    // Keep the original checker and expansion limits for every admitted body.
-    const linear = match proof_linear_model(&mut canonical, program, &*model, heap, function, name, body, site, predicate) {
-        Result.Ok => true,
-        Result.Err(problem) if problem == ProofError.OperationIsOutsideCheckedScalarProofCoverage => false,
-        Result.Err(problem) => return Result.Err(problem),
+    const linear = if (*model).all_linear && !model_has_borrows(&*model, function.id) {
+        match proof_linear_model(&mut canonical, program, &*model, heap, function, name, body, site, predicate) {
+            Result.Ok => true,
+            Result.Err(problem) if problem == ProofError.OperationIsOutsideCheckedScalarProofCoverage => false,
+            Result.Err(problem) => return Result.Err(problem),
+        }
+    } else {
+        false
     };
     (*model).all_linear = (*model).all_linear && linear;
     if linear {
-        const rendered = try proof_view(&canonical);
-        if proof_len(rendered) >= MODEL_SOURCE_LIMIT - prior_size {
+        const rendered_lin = try proof_view(&canonical);
+        if proof_len(rendered_lin) >= MODEL_SOURCE_LIMIT - prior_size {
             return Result.Err(ProofError.CheckedScalarModelExceedsExpansionLimit);
         }
-        try proof_write::<comptime 1>(&mut (*model).definitions, [rendered]);
+        try proof_write::<comptime 1>(&mut (*model).definitions, [rendered_lin]);
     } else {
         if vectors.len::<ProofBody>(&(*model).bodies) != 0 && !core.bytes.starts_with(core.text.bytes(definition), b"\n") {
             try proof_write::<comptime 1>(&mut (*model).definitions, ["\n"]);
@@ -227,6 +802,47 @@ fn model_add(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocato
     return Result.Ok(symbol);
 }
 
+fn open_model_body(
+    heap: &HeapAllocator, site: usize, func_id: usize, mode: usize,
+    header_slots_start: usize, header_slots_count: usize, loop_body: usize,
+) -> Result<ModelBody, ProofError> {
+    var values = try ProofPool.new(heap);
+    const probe = match values.put("") {
+        Result.Ok(value) => value,
+        Result.Err(problem) => { ProofPool.close(move values); return Result.Err(problem); },
+    };
+    const slots = match vectors.heap::<ModelSlot>(heap, 0).map_err(proof_alloc) {
+        Result.Ok(value) => move value,
+        Result.Err(problem) => {
+            ProofPool.close(move values);
+            return Result.Err(problem);
+        },
+    };
+    const steps = match vectors.heap::<ModelStep>(heap, 0).map_err(proof_alloc) {
+        Result.Ok(value) => move value,
+        Result.Err(problem) => {
+            ProofPool.close(move values);
+            vectors.release::<ModelSlot>(move slots);
+            return Result.Err(problem);
+        },
+    };
+    const rendered = match strings.heap(heap, 0).map_err(proof_alloc) {
+        Result.Ok(value) => move value,
+        Result.Err(problem) => {
+            ProofPool.close(move values);
+            vectors.release::<ModelSlot>(move slots);
+            vectors.release::<ModelStep>(move steps);
+            return Result.Err(problem);
+        },
+    };
+    return Result.Ok(ModelBody {
+        out: move rendered, values: move values, slots: move slots, steps: move steps,
+        site, predicate: probe, work: 0,
+        func_id, origin: empty_proof_text(), mode,
+        header_slots_start, header_slots_count, loop_body,
+    });
+}
+
 fn release_model_body(state: ModelBody) -> void {
     strings.release(move state.out);
     ProofPool.close(move state.values);
@@ -234,10 +850,10 @@ fn release_model_body(state: ModelBody) -> void {
     vectors.release::<ModelStep>(move state.steps);
 }
 
-fn model_parameter(out: &mut strings.StringBuilder, values: &mut ProofPool, program: &ProofProgram, parameter: ProofNode, separated: bool) -> Result<ProofText, ProofError> {
+fn model_parameter(out: &mut strings.StringBuilder, values: &mut ProofPool, program: &ProofProgram, origin: Text, parameter: ProofNode, separated: bool) -> Result<ProofText, ProofError> {
     const binding = parameter.arg(0);
     try proof_write::<comptime 4>(out, [if separated { " " } else { "" }, "(a", binding, " : "]);
-    try proof_type(out, program, parameter.ty);
+    try proof_type_in(out, program, origin, parameter.ty);
     try proof_write::<comptime 1>(out, [")"]);
     const offset = buffers.len(&(*values).data);
     _ = try values.put("a");
@@ -282,31 +898,146 @@ fn model_charge(state: &mut ModelBody, depth: usize) -> Result<void, ProofError>
     return Result.Ok();
 }
 
+fn model_pack_header_slots(model: &ProofModel, state: &mut ModelBody, heap: &HeapAllocator, env: usize) -> Result<ProofText, ProofError> {
+    var buf = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move buf);
+    try proof_write::<comptime 1>(&mut buf, ["⟨"]);
+    var first = true;
+    for i in 0..vectors.len::<ProofLoopSlot>(&(*model).loop_slots) {
+        const s = *vectors.get::<ProofLoopSlot>(&(*model).loop_slots, i);
+        if s.func_id == (*state).func_id && !s.is_exit {
+            if !first { try proof_write::<comptime 1>(&mut buf, [", "]); }
+            first = false;
+            const v = try model_local(&*state, s.ast_binding, env);
+            try proof_write::<comptime 1>(&mut buf, [(*state).values.get(v)]);
+        }
+    }
+    try proof_write::<comptime 1>(&mut buf, ["⟩"]);
+    return Result.Ok(try (*state).values.put(try proof_view(&buf)));
+}
+
+fn model_is_pure_literal_or_array(program: &ProofProgram, node_id: usize, depth: usize) -> bool {
+    if node_id == PROOF_NONE || depth > 32 { return false; }
+    const node = match proof_node(program, node_id) {
+        Result.Ok(n) => n,
+        Result.Err(_) => return false,
+    };
+    const op = node.op;
+    if equals(op, "integer") || equals(op, "boolean") || equals(op, "void") {
+        return true;
+    }
+    if equals(op, "array") {
+        var cur = node.child(0);
+        while cur != PROOF_NONE {
+            if !model_is_pure_literal_or_array(program, cur, depth + 1) {
+                return false;
+            }
+            cur = match proof_next(program, cur) {
+                Result.Ok(n) => n,
+                Result.Err(_) => return false,
+            };
+        }
+        return true;
+    }
+    return false;
+}
+
+fn model_emit_pure_array(out: &mut strings.StringBuilder, program: &ProofProgram, node_id: usize) -> Result<void, ProofError> {
+    const node = try proof_node(program, node_id);
+    if equals(node.op, "boolean") { return proof_write::<comptime 1>(out, [node.arg(0)]); }
+    if equals(node.op, "void") { return proof_write::<comptime 1>(out, ["()"]); }
+    if equals(node.op, "integer") {
+        try proof_write::<comptime 1>(out, ["(Word.ofInt ("]);
+        try proof_int_type(out, program, node.ty);
+        return proof_write::<comptime 3>(out, [") (", node.arg(0), "))"]);
+    }
+    if equals(node.op, "array") {
+        var count: usize = 0;
+        var cur = node.child(0);
+        while cur != PROOF_NONE {
+            count += 1;
+            cur = try proof_next(program, cur);
+        }
+        if count == 0 { return proof_write::<comptime 1>(out, ["⟨[], rfl⟩"]); }
+        const chunks = (count + 15) / 16;
+        if chunks == 1 {
+            try proof_write::<comptime 1>(out, ["⟨["]);
+            cur = node.child(0);
+            var first = true;
+            while cur != PROOF_NONE {
+                if !first { try proof_write::<comptime 1>(out, [", "]); }
+                first = false;
+                try model_emit_pure_array(out, program, cur);
+                cur = try proof_next(program, cur);
+            }
+            return proof_write::<comptime 1>(out, ["], rfl⟩"]);
+        }
+        for _ in 1..chunks {
+            try proof_write::<comptime 1>(out, ["(Zeo.FixedArray.append "]);
+        }
+        cur = node.child(0);
+        var chunk_idx: usize = 0;
+        while cur != PROOF_NONE {
+            if chunk_idx != 0 { try proof_write::<comptime 1>(out, [" "]); }
+            try proof_write::<comptime 1>(out, ["⟨["]);
+            var in_chunk: usize = 0;
+            while cur != PROOF_NONE && in_chunk < 16 {
+                if in_chunk != 0 { try proof_write::<comptime 1>(out, [", "]); }
+                try model_emit_pure_array(out, program, cur);
+                cur = try proof_next(program, cur);
+                in_chunk += 1;
+            }
+            try proof_write::<comptime 1>(out, ["], rfl⟩"]);
+            if chunk_idx != 0 { try proof_write::<comptime 1>(out, [")"]); }
+            chunk_idx += 1;
+        }
+        return Result.Ok();
+    }
+    return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
+}
+
+fn model_array_owner(model: &ProofModel, program: &ProofProgram, func_id: usize, place_id: usize) -> Result<usize, ProofError> {
+    const place = try proof_node(program, place_id);
+    if equals(place.op, "local") {
+        return Result.Ok(place.child(0));
+    }
+    if equals(place.op, "dereference") {
+        const inner = try proof_node(program, place.child(0));
+        if equals(inner.op, "local") {
+            match model_find_borrow(model, func_id, inner.child(0)) {
+                Option.Some(loan) => return Result.Ok(loan.owner),
+                Option.None => {},
+            }
+        }
+    }
+    return Result.Err(ProofError.AssignmentDestinationIsNotAScalarLocal);
+}
+
 fn model_node(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocator, state: &mut ModelBody, id: usize, env: usize, next: usize, depth: usize) -> Result<void, ProofError> {
     try model_charge(state, depth);
     const node = try proof_node(program, id);
     const op = node.op;
-    if !equals(node.ty, "bool") && !equals(node.ty, "void") && !equals(node.ty, "never") &&
-        !equals(op, "aggregate") && !equals(op, "field-value") {
-        _ = try proof_width(program, node.ty);
+    const origin = (*state).values.get((*state).origin);
+    if !equals(op, "field-value") {
+        try proof_validate_type(program, node.ty, true, true);
+        try model_register_type(model, program, heap, origin, node.ty);
     }
     if equals(op, "boolean") { return model_simple(model, program, heap, state, node.arg(0), env, next, depth); }
     if equals(op, "void") { return model_simple(model, program, heap, state, "()", env, next, depth); }
     if equals(op, "field-value") { return model_node(model, program, heap, state, node.child(1), env, next, depth + 1); }
-    if equals(op, "field") {
-        const base = try proof_node(program, node.child(0));
-        if equals(base.op, "aggregate") {
-            const target_field = node.child(1);
-            const first_fv = base.child(0);
-            if first_fv == PROOF_NONE {
-                return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
+    if equals(op, "transfer") || equals(op, "reborrow") || equals(op, "borrow") {
+        return model_node(model, program, heap, state, node.child(0), env, next, depth + 1);
+    }
+    if equals(op, "dereference") {
+        const inner = try proof_node(program, node.child(0));
+        if equals(inner.op, "local") {
+            match model_find_borrow(&*model, (*state).func_id, inner.child(0)) {
+                Option.Some(loan) => {
+                    const val = try model_local(&*state, loan.owner, env);
+                    return model_continue(model, program, heap, state, val, env, next, depth);
+                },
+                Option.None => {},
             }
-            const fv = try proof_node(program, first_fv);
-            if !equals(fv.op, "field-value") {
-                return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
-            }
-            const step = try model_step(state, ModelStep.FieldValue(fv.child(0), target_field, fv.next, empty_proof_text(), next));
-            return model_node(model, program, heap, state, fv.child(1), env, step, depth + 1);
         }
         return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
     }
@@ -326,13 +1057,96 @@ fn model_node(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocat
         return model_sequence(model, program, heap, state, node.child(0), env, next, depth + 1);
     }
     if equals(op, "tail") { return model_node(model, program, heap, state, node.child(0), env, next, depth + 1); }
-    if equals(op, "return") && equals(node.arg(1), "-") && equals(node.arg(2), "-") && equals(node.arg(3), "normal") {
-        if node.child(0) == PROOF_NONE { return proof_write::<comptime 1>(&mut (*state).out, [".ok ()"]); }
+    if equals(op, "return") && equals(node.arg(1), "-") && equals(node.arg(2), "-") && (equals(node.arg(3), "normal") || equals(node.arg(3), "error")) {
+        if node.child(0) == PROOF_NONE {
+            const ret_ok = if (*state).mode == 1 { ".ok (.inl ())" } else { model_mode_ok((*state).mode) };
+            return proof_write::<comptime 2>(&mut (*state).out, [ret_ok, "()"]);
+        }
         const step = try model_step(state, ModelStep.Return());
         return model_node(model, program, heap, state, node.child(0), env, step, depth + 1);
     }
+    if equals(op, "array") {
+        if model_is_pure_literal_or_array(program, id, 0) {
+            var arr_buf = try strings.heap(heap, 0).map_err(proof_alloc);
+            defer strings.release(move arr_buf);
+            try model_emit_pure_array(&mut arr_buf, program, id);
+            return model_simple(model, program, heap, state, try proof_view(&arr_buf), env, next, depth);
+        }
+        const first = node.child(0);
+        if first == PROOF_NONE {
+            return model_simple(model, program, heap, state, "⟨[], rfl⟩", env, next, depth);
+        }
+        const first_node = try proof_node(program, first);
+        const cont = try model_step(state, ModelStep.ArrayElem(first_node.next, 0, empty_proof_text(), empty_proof_text(), next));
+        return model_node(model, program, heap, state, first, env, cont, depth + 1);
+    }
+    if equals(op, "repeat") {
+        const cont = try model_step(state, ModelStep.RepeatElem(node.child(1), next));
+        return model_node(model, program, heap, state, node.child(0), env, cont, depth + 1);
+    }
+    if equals(op, "index") || equals(op, "slice-index") {
+        const flag: usize = if equals(op, "slice-index") { 0x40000000 } else { 0 };
+        const idx_step = try model_step(state, ModelStep.IndexBase(node.child(1), next | flag));
+        return model_node(model, program, heap, state, node.child(0), env, idx_step, depth + 1);
+    }
+    if equals(op, "aggregate") {
+        const first_fv = node.child(0);
+        if first_fv == PROOF_NONE {
+            var empty_mk = try strings.heap(heap, 0).map_err(proof_alloc);
+            defer strings.release(move empty_mk);
+            try proof_qualified_type_in(&mut empty_mk, program, origin, node.ty);
+            try proof_write::<comptime 1>(&mut empty_mk, [".mk"]);
+            return model_simple(model, program, heap, state, try proof_view(&empty_mk), env, next, depth);
+        }
+        const fv = try proof_node(program, first_fv);
+        var ty_buf = try strings.heap(heap, 0).map_err(proof_alloc);
+        defer strings.release(move ty_buf);
+        try proof_qualified_type_in(&mut ty_buf, program, origin, node.ty);
+        const ty_lean = try (*state).values.put(try proof_view(&ty_buf));
+        const cont = try model_step(state, ModelStep.AggElem(fv.next, fv.child(0), next, ty_lean, empty_proof_text(), 0));
+        return model_node(model, program, heap, state, fv.child(1), env, cont, depth + 1);
+    }
+    if equals(op, "field") {
+        const cont = try model_step(state, ModelStep.FieldSelect(node.child(1), next));
+        return model_node(model, program, heap, state, node.child(0), env, cont, depth + 1);
+    }
+    if equals(op, "variant") && proof_is_option(node.ty) {
+        const tag = node.child(0);
+        if tag == 0 {
+            return model_simple(model, program, heap, state, "Option.none", env, next, depth);
+        }
+        if tag == 1 && node.child(1) != PROOF_NONE {
+            const cont = try model_step(state, ModelStep.VariantSome(next));
+            return model_node(model, program, heap, state, node.child(1), env, cont, depth + 1);
+        }
+        return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
+    }
+    if equals(op, "intrinsic") {
+        const iname = node.arg(0);
+        if equals(iname, "length") && node.child(1) != PROOF_NONE {
+            const cont = try model_step(state, ModelStep.LengthWord(next));
+            return model_node(model, program, heap, state, node.child(1), env, cont, depth + 1);
+        }
+        if equals(iname, "array-slice") && node.child(1) != PROOF_NONE {
+            const arg0 = try proof_node(program, node.child(1));
+            const base = if equals(arg0.op, "borrow") { arg0.child(0) } else { node.child(1) };
+            const cont = try model_step(state, ModelStep.LengthWord(next | 0x40000000));
+            return model_node(model, program, heap, state, base, env, cont, depth + 1);
+        }
+        if equals(iname, "subslice") && node.child(1) != PROOF_NONE {
+            const a0 = node.child(1);
+            const a0n = try proof_node(program, a0);
+            const cont = try model_step(state, ModelStep.SubsliceArg(a0n.next, empty_proof_text(), next));
+            return model_node(model, program, heap, state, a0, env, cont, depth + 1);
+        }
+        return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
+    }
     if equals(op, "call") && equals(node.arg(1), "") {
-        const symbol = try model_function(model, program, heap, node.child(0));
+        const callee_id = node.child(0);
+        if callee_id == (*state).func_id && (*state).mode == 4 {
+            return model_rec_arguments(model, program, heap, state, node.child(2), empty_proof_text(), env, next, depth + 1);
+        }
+        const symbol = try model_function(model, program, heap, callee_id);
         const observed: usize = if id == (*state).site { 1 } else { 0 };
         return model_arguments(model, program, heap, state, node.child(2), symbol, empty_proof_text(), observed, env, next, depth + 1);
     }
@@ -355,12 +1169,26 @@ fn model_node(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocat
             const nested = try model_slot(state, binding, empty_proof_text(), env);
             return model_simple(model, program, heap, state, "()", nested, next, depth);
         }
+        if proof_is_ref(node.ty) {
+            return model_simple(model, program, heap, state, "()", env, next, depth);
+        }
         step = ModelStep.Store(binding, next);
     } else if equals(op, "assign") || equals(op, "compound-assign") {
         const compound = equals(op, "compound-assign");
-        const place = try proof_node(program, node.child(if compound { 1 } else { 0 }));
+        const place_id = node.child(if compound { 1 } else { 0 });
+        const rhs_id = node.child(if compound { 2 } else { 1 });
+        const place = try proof_node(program, place_id);
+        if equals(place.op, "index") {
+            const owner = try model_array_owner(&*model, program, (*state).func_id, place.child(0));
+            const cont = if compound {
+                try model_step(state, ModelStep.CompoundArrayIdx(id, owner, rhs_id, next))
+            } else {
+                try model_step(state, ModelStep.AssignArrayIdx(owner, rhs_id, next))
+            };
+            return model_node(model, program, heap, state, place.child(1), env, cont, depth + 1);
+        }
         if !equals(place.op, "local") { return Result.Err(ProofError.AssignmentDestinationIsNotAScalarLocal); }
-        child = node.child(if compound { 2 } else { 1 });
+        child = rhs_id;
         const binding = place.child(0);
         step = if compound { ModelStep.Update(id, binding, next) } else { ModelStep.Store(binding, next) };
     } else if !equals(op, "discard") && !equals(op, "evaluate") {
@@ -382,13 +1210,95 @@ fn model_continue(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAll
     const step = *vectors.get::<ModelStep>(&(*state).steps, index);
     const next_depth = depth + 1;
     match step {
-        ModelStep.Finish => { return proof_write::<comptime 2>(&mut (*state).out, [".ok ", (*state).values.get(value)]); },
-        ModelStep.Return => { return proof_write::<comptime 2>(&mut (*state).out, [".ok ", (*state).values.get(value)]); },
+        ModelStep.Finish => {
+            if (*state).mode == 2 {
+                const packed = try model_pack_header_slots(&*model, state, heap, env);
+                return proof_write::<comptime 3>(&mut (*state).out, [".ok (.again ", (*state).values.get(packed), ")"]);
+            }
+            return proof_write::<comptime 2>(&mut (*state).out, [model_mode_ok((*state).mode), (*state).values.get(value)]);
+        },
+        ModelStep.Return => {
+            if (*state).mode == 1 {
+                return proof_write::<comptime 3>(&mut (*state).out, [".ok (.inl ", (*state).values.get(value), ")"]);
+            }
+            if (*state).mode == 2 {
+                return proof_write::<comptime 3>(&mut (*state).out, [".ok (.done ", (*state).values.get(value), ")"]);
+            }
+            return proof_write::<comptime 2>(&mut (*state).out, [model_mode_ok((*state).mode), (*state).values.get(value)]);
+        },
+        ModelStep.LoopStartExit => {
+            const packed = try model_pack_header_slots(&*model, state, heap, env);
+            return proof_write::<comptime 3>(&mut (*state).out, [".ok (.inr ", (*state).values.get(packed), ")"]);
+        },
+        ModelStep.LoopAfter(node, stop_at) => {
+            const finish_step = try model_step(state, ModelStep.LoopStartExit());
+            return model_before_while(model, program, heap, state, node, stop_at, env, finish_step, next_depth);
+        },
+        ModelStep.LoopCond(body, _, _) => {
+            try proof_write::<comptime 3>(&mut (*state).out, ["(if ", (*state).values.get(value), " then "]);
+            const back = try model_step(state, ModelStep.Finish());
+            try model_node(model, program, heap, state, body, env, back, next_depth);
+            try proof_write::<comptime 1>(&mut (*state).out, [" else "]);
+            const packed = try model_pack_header_slots(&*model, state, heap, env);
+            try proof_write::<comptime 3>(&mut (*state).out, [".ok (.exit ", (*state).values.get(packed), "))"]);
+            return Result.Ok();
+        },
         ModelStep.Ignore(next) => { return model_simple(model, program, heap, state, "()", env, next, next_depth); },
         ModelStep.Sequence(node, next) => { return model_sequence(model, program, heap, state, node, env, next, next_depth); },
         ModelStep.Store(binding, next) => {
             const nested = try model_slot(state, binding, value, env);
             return model_simple(model, program, heap, state, "()", nested, next, next_depth);
+        },
+        ModelStep.StoreArray(binding, val, next) => {
+            const nested = try model_slot(state, binding, val, env);
+            return model_simple(model, program, heap, state, "()", nested, next, next_depth);
+        },
+        ModelStep.AssignArrayIdx(owner, rhs_id, next) => {
+            const cont = try model_step(state, ModelStep.AssignArrayRhs(owner, value, next));
+            return model_node(model, program, heap, state, rhs_id, env, cont, next_depth);
+        },
+        ModelStep.AssignArrayRhs(owner, idx_val, next) => {
+            const arr = try model_local(&*state, owner, env);
+            var expr = try strings.heap(heap, 0).map_err(proof_alloc);
+            defer strings.release(move expr);
+            try proof_write::<comptime 6>(&mut expr, ["Zeo.FixedArray.set ", (*state).values.get(arr), " ", (*state).values.get(idx_val), " ", (*state).values.get(value)]);
+            try model_bind_start(state, try proof_view(&expr), empty_proof_text(), "");
+            (*model).serial += 1;
+            var vname = try strings.heap(heap, 0).map_err(proof_alloc);
+            defer strings.release(move vname);
+            try proof_write::<comptime 1>(&mut vname, ["v"]);
+            try proof_nat(&mut vname, (*model).serial);
+            const vn = try (*state).values.put(try proof_view(&vname));
+            try proof_write::<comptime 3>(&mut (*state).out, [model_mode_bind_close((*state).mode, (*state).site), (*state).values.get(vn), " => "]);
+            const nested = try model_slot(state, owner, vn, env);
+            try model_simple(model, program, heap, state, "()", nested, next, next_depth);
+            return proof_write::<comptime 1>(&mut (*state).out, [")"]);
+        },
+        ModelStep.CompoundArrayIdx(id, owner, rhs_id, next) => {
+            const cont = try model_step(state, ModelStep.CompoundArrayRhs(id, owner, value, next));
+            return model_node(model, program, heap, state, rhs_id, env, cont, next_depth);
+        },
+        ModelStep.CompoundArrayRhs(id, owner, idx_val, next) => {
+            const arr = try model_local(&*state, owner, env);
+            const node = try proof_node(program, id);
+            var gexpr = try strings.heap(heap, 0).map_err(proof_alloc);
+            defer strings.release(move gexpr);
+            try proof_write::<comptime 4>(&mut gexpr, ["Zeo.FixedArray.get ", (*state).values.get(arr), " ", (*state).values.get(idx_val)]);
+            try model_bind_start(state, try proof_view(&gexpr), empty_proof_text(), "");
+            (*model).serial += 1;
+            var vname = try strings.heap(heap, 0).map_err(proof_alloc);
+            defer strings.release(move vname);
+            try proof_write::<comptime 1>(&mut vname, ["v"]);
+            try proof_nat(&mut vname, (*model).serial);
+            const old_elem = try (*state).values.put(try proof_view(&vname));
+            try proof_write::<comptime 3>(&mut (*state).out, [model_mode_bind_close((*state).mode, (*state).site), (*state).values.get(old_elem), " => "]);
+            const place = try proof_node(program, node.child(1));
+            const set_step = try model_step(state, ModelStep.AssignArrayRhs(owner, idx_val, next));
+            try model_binary(model, program, heap, state, node.arg(0), place.ty, old_elem, value, env, set_step, next_depth);
+            return proof_write::<comptime 1>(&mut (*state).out, [")"]);
+        },
+        ModelStep.CompoundArray(_, _, _, _, _, _) => {
+            return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
         },
         ModelStep.Update(id, binding, next) => {
             const left = try model_local(&*state, binding, env);
@@ -418,20 +1328,108 @@ fn model_continue(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAll
             try model_match_arm(model, program, heap, state, subject, next_arm, env, next, next_depth);
             return proof_write::<comptime 1>(&mut (*state).out, [")"]);
         },
-        ModelStep.FieldValue(field_index, target_field, next_fv, saved_value, next) => {
-            const kept = if field_index == target_field { value } else { saved_value };
+        ModelStep.FieldSelect(field_idx, next) => {
+            var expr = try strings.heap(heap, 0).map_err(proof_alloc);
+            defer strings.release(move expr);
+            try proof_write::<comptime 2>(&mut expr, [(*state).values.get(value), ".field_"]);
+            try proof_nat(&mut expr, field_idx);
+            return model_simple(model, program, heap, state, try proof_view(&expr), env, next, next_depth);
+        },
+        ModelStep.VariantSome(next) => {
+            var expr = try strings.heap(heap, 0).map_err(proof_alloc);
+            defer strings.release(move expr);
+            try proof_write::<comptime 3>(&mut expr, ["(Option.some ", (*state).values.get(value), ")"]);
+            return model_simple(model, program, heap, state, try proof_view(&expr), env, next, next_depth);
+        },
+        ModelStep.LengthWord(raw_next) => {
+            const is_of_array = (raw_next & 0x40000000) != 0;
+            const next = raw_next & 0x3fffffff;
+            var expr = try strings.heap(heap, 0).map_err(proof_alloc);
+            defer strings.release(move expr);
+            if is_of_array {
+                try proof_write::<comptime 3>(&mut expr, ["(Zeo.ReadOnlySlice.ofArray ", (*state).values.get(value), ")"]);
+            } else {
+                try proof_write::<comptime 3>(&mut expr, ["(Zeo.ReadOnlySlice.lengthWord ", (*state).values.get(value), ")"]);
+            }
+            return model_simple(model, program, heap, state, try proof_view(&expr), env, next, next_depth);
+        },
+        ModelStep.SubsliceArg(rest, saved, next) => {
+            var acc = try strings.heap(heap, 0).map_err(proof_alloc);
+            defer strings.release(move acc);
+            if saved.size == 0 {
+                try proof_write::<comptime 1>(&mut acc, [(*state).values.get(value)]);
+            } else {
+                try proof_write::<comptime 3>(&mut acc, [(*state).values.get(saved), " ", (*state).values.get(value)]);
+            }
+            if rest == PROOF_NONE {
+                const sub_args = try (*state).values.put(try proof_view(&acc));
+                try model_bind_start(state, "Zeo.ReadOnlySlice.subslice ", sub_args, "");
+                return model_bind_end(model, program, heap, state, env, next, next_depth);
+            }
+            const rnode = try proof_node(program, rest);
+            const saved_next = try (*state).values.put(try proof_view(&acc));
+            const cont = try model_step(state, ModelStep.SubsliceArg(rnode.next, saved_next, next));
+            return model_node(model, program, heap, state, rest, env, cont, next_depth);
+        },
+        ModelStep.IndexBase(idx_node, raw_next) => {
+            const cont = try model_step(state, ModelStep.IndexIdx(value, raw_next & 0x3fffffff, (raw_next & 0x40000000) != 0));
+            return model_node(model, program, heap, state, idx_node, env, cont, next_depth);
+        },
+        ModelStep.IndexIdx(base, next, is_slice) => {
+            var expr = try strings.heap(heap, 0).map_err(proof_alloc);
+            defer strings.release(move expr);
+            try proof_write::<comptime 4>(&mut expr, [
+                if is_slice { "Zeo.ReadOnlySlice.get " } else { "Zeo.FixedArray.get " },
+                (*state).values.get(base), " ", (*state).values.get(value),
+            ]);
+            try model_bind_start(state, try proof_view(&expr), empty_proof_text(), "");
+            return model_bind_end(model, program, heap, state, env, next, next_depth);
+        },
+        ModelStep.RepeatElem(count, next) => {
+            var expr = try strings.heap(heap, 0).map_err(proof_alloc);
+            defer strings.release(move expr);
+            try proof_write::<comptime 1>(&mut expr, ["(Zeo.FixedArray.replicate "]);
+            try proof_nat(&mut expr, count);
+            try proof_write::<comptime 3>(&mut expr, [" ", (*state).values.get(value), ")"]);
+            return model_simple(model, program, heap, state, try proof_view(&expr), env, next, next_depth);
+        },
+        ModelStep.AggElem(next_fv, _, next, ty_lean, acc, _) => {
+            var joined = try strings.heap(heap, 0).map_err(proof_alloc);
+            defer strings.release(move joined);
+            if acc.size == 0 {
+                try proof_write::<comptime 1>(&mut joined, [(*state).values.get(value)]);
+            } else {
+                try proof_write::<comptime 3>(&mut joined, [(*state).values.get(acc), " ", (*state).values.get(value)]);
+            }
             if next_fv == PROOF_NONE {
-                if kept.size == 0 {
-                    return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
-                }
-                return model_continue(model, program, heap, state, kept, env, next, next_depth);
+                var full = try strings.heap(heap, 0).map_err(proof_alloc);
+                defer strings.release(move full);
+                try proof_write::<comptime 5>(&mut full, ["(", (*state).values.get(ty_lean), ".mk ", try proof_view(&joined), ")"]);
+                return model_simple(model, program, heap, state, try proof_view(&full), env, next, next_depth);
             }
             const fv = try proof_node(program, next_fv);
-            if !equals(fv.op, "field-value") {
-                return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
+            const saved = try (*state).values.put(try proof_view(&joined));
+            const cont = try model_step(state, ModelStep.AggElem(fv.next, fv.child(0), next, ty_lean, saved, 0));
+            return model_node(model, program, heap, state, fv.child(1), env, cont, next_depth);
+        },
+        ModelStep.ArrayElem(next_el, _, acc, _, next) => {
+            var joined = try strings.heap(heap, 0).map_err(proof_alloc);
+            defer strings.release(move joined);
+            if acc.size == 0 {
+                try proof_write::<comptime 1>(&mut joined, [(*state).values.get(value)]);
+            } else {
+                try proof_write::<comptime 3>(&mut joined, [(*state).values.get(acc), ", ", (*state).values.get(value)]);
             }
-            const continuation = try model_step(state, ModelStep.FieldValue(fv.child(0), target_field, fv.next, kept, next));
-            return model_node(model, program, heap, state, fv.child(1), env, continuation, next_depth);
+            if next_el == PROOF_NONE {
+                var full = try strings.heap(heap, 0).map_err(proof_alloc);
+                defer strings.release(move full);
+                try proof_write::<comptime 3>(&mut full, ["⟨[", try proof_view(&joined), "], rfl⟩"]);
+                return model_simple(model, program, heap, state, try proof_view(&full), env, next, next_depth);
+            }
+            const el = try proof_node(program, next_el);
+            const saved = try (*state).values.put(try proof_view(&joined));
+            const cont = try model_step(state, ModelStep.ArrayElem(el.next, 0, saved, empty_proof_text(), next));
+            return model_node(model, program, heap, state, next_el, env, cont, depth);
         },
         ModelStep.Unary(id, next) => {
             const node = try proof_node(program, id);
@@ -449,7 +1447,6 @@ fn model_continue(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAll
             const rhs = node.child(2);
             if equals(op, "&&") || equals(op, "||") {
                 const conjunction = equals(op, "&&");
-                // Discover callees in the RHS before rendering the bypass continuation.
                 if conjunction {
                     try proof_write::<comptime 3>(&mut (*state).out, ["(if ", (*state).values.get(value), " then "]);
                 } else {
@@ -474,6 +1471,17 @@ fn model_continue(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAll
             try proof_write::<comptime 3>(&mut joined, [(*state).values.get(previous), " ", (*state).values.get(value)]);
             const arguments = try (*state).values.put(try proof_view(&joined));
             return model_arguments(model, program, heap, state, node, symbol, arguments, observed, env, next, next_depth);
+        },
+        ModelStep.RecArgument(node, previous, _, next) => {
+            var joined = try strings.heap(heap, 0).map_err(proof_alloc);
+            defer strings.release(move joined);
+            if previous.size == 0 {
+                try proof_write::<comptime 1>(&mut joined, [(*state).values.get(value)]);
+            } else {
+                try proof_write::<comptime 3>(&mut joined, [(*state).values.get(previous), ", ", (*state).values.get(value)]);
+            }
+            const arguments = try (*state).values.put(try proof_view(&joined));
+            return model_rec_arguments(model, program, heap, state, node, arguments, env, next, next_depth);
         },
     }
 }
@@ -500,8 +1508,6 @@ fn model_match_arm(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAl
     if equals(selector, "integer") {
         var lit = try strings.heap(heap, 0).map_err(proof_alloc);
         defer strings.release(move lit);
-        const subject_node = try proof_node(program, arm_id);
-        _ = subject_node;
         try proof_write::<comptime 5>(&mut lit, ["(Word.eq ", (*state).values.get(subject), " (Word.ofInt _ (", arm.arg(1), ")))"]);
         try proof_write::<comptime 3>(&mut (*state).out, ["(if ", try proof_view(&lit), " then "]);
         if guard == PROOF_NONE {
@@ -515,6 +1521,25 @@ fn model_match_arm(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAl
         return proof_write::<comptime 1>(&mut (*state).out, [")"]);
     }
     return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
+}
+
+fn model_rec_arguments(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocator, state: &mut ModelBody, node: usize, args: ProofText, env: usize, next: usize, depth: usize) -> Result<void, ProofError> {
+    if node != PROOF_NONE {
+        const operand = try proof_node(program, node);
+        const cont = try model_step(state, ModelStep.RecArgument(operand.next, args, empty_proof_text(), next));
+        return model_node(model, program, heap, state, node, env, cont, depth);
+    }
+    (*model).serial += 1;
+    if (*model).serial > MODEL_TEMPORARY_LIMIT { return Result.Err(ProofError.CheckedScalarModelExceedsExpansionLimit); }
+    var name = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move name);
+    try proof_write::<comptime 1>(&mut name, ["v"]);
+    try proof_nat(&mut name, (*model).serial);
+    const v = try proof_view(&name);
+    const packed = if args.size == 0 { "()" } else { (*state).values.get(args) };
+    try proof_write::<comptime 5>(&mut (*state).out, ["Zeo.Recursion.Step.bind (Zeo.Recursion.Step.call (", packed, ")) (fun ", v, " => "]);
+    try model_simple(model, program, heap, state, v, env, next, depth);
+    return proof_write::<comptime 1>(&mut (*state).out, [")"]);
 }
 
 fn model_arguments(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocator, state: &mut ModelBody, node: usize, symbol: ProofText, args: ProofText, observed: usize, env: usize, next: usize, depth: usize) -> Result<void, ProofError> {
@@ -533,7 +1558,10 @@ fn model_arguments(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAl
 }
 
 fn model_bind_start(state: &mut ModelBody, prefix: Text, left: ProofText, suffix: Text) -> Result<void, ProofError> {
-    const bind = if (*state).site == PROOF_NONE { "Outcome.bind (" } else { "ContractObservation.bindOutcome (" };
+    const bind = model_mode_bind((*state).mode, (*state).site);
+    if left.size == 0 {
+        return proof_write::<comptime 3>(&mut (*state).out, [bind, prefix, suffix]);
+    }
     return proof_write::<comptime 4>(&mut (*state).out, [bind, prefix, (*state).values.get(left), suffix]);
 }
 
@@ -545,7 +1573,7 @@ fn model_bind_end(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAll
     try proof_write::<comptime 1>(&mut name, ["v"]);
     try proof_nat(&mut name, (*model).serial);
     const value = try proof_view(&name);
-    try proof_write::<comptime 3>(&mut (*state).out, [") (fun ", value, " => "]);
+    try proof_write::<comptime 3>(&mut (*state).out, [model_mode_bind_close((*state).mode, (*state).site), value, " => "]);
     try model_simple(model, program, heap, state, value, env, next, depth);
     return proof_write::<comptime 1>(&mut (*state).out, [")"]);
 }

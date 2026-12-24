@@ -1137,6 +1137,43 @@ fn c_statics(
     return Result.Ok();
 }
 
+fn c_statics_filtered(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    filter: &Buffer,
+    definition: bool,
+) -> Result<void, Problem> {
+    for i in 0..vectors.len::<Row>(&(*state).checked.statics) {
+        if core.mem.slice(filter)[i] == 0 {
+            continue;
+        }
+        const row = *vectors.get::<Row>(&(*state).checked.statics, i);
+        const item = match row.flow {
+            Option.Some(entry) => match entry {
+                FlowEntry.CheckedStatic(value) => value,
+                _ => return Result.Err(checked_invariant()),
+            },
+            Option.None => return Result.Err(checked_invariant()),
+        };
+        if !definition {
+            try w.put("extern ");
+        }
+        if !item.mutable && !static_is_interior_mutable(state, item.ty, 0) {
+            try w.put("const ");
+        }
+        try c_type(w, input, tree, state, item.ty);
+        try w.ids(" zs@", item.declaration, 0, 0, 0);
+        if definition {
+            try w.put(" = ");
+            try c_initializer(w, input, tree, state, item.initializer);
+        }
+        try w.put(";\n");
+    }
+    return Result.Ok();
+}
+
 fn c_initializer(
     w: &mut CWriter,
     input: CheckInput,

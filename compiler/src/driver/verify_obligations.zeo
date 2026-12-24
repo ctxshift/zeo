@@ -41,13 +41,17 @@ fn proof_obligation_header(out: &mut strings.StringBuilder) -> Result<void, Proo
     return proof_write::<comptime 1>(out, ["import Model\nimport Zeo.LawInput\n\nset_option autoImplicit false\nopen Zeo\n"]);
 }
 
-fn proof_build_goals(exported: &mut ProofExport, model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocator, contracts: bool, total: bool, laws: Text) -> Result<void, ProofError> {
+fn proof_build_goals(
+    exported: &mut ProofExport, model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocator,
+    contracts: bool, total: bool, laws: Text, paths: VerifyLocation,
+    details: &mut strings.StringBuilder, diagnostics: &mut strings.StringBuilder,
+) -> Result<void, ProofError> {
     try proof_obligation_header(&mut (*exported).obligations);
     if contracts {
         return proof_build_contracts(exported, model, program, heap, total);
     }
     if !equals(laws, "") {
-        return proof_external_laws(exported, model, program, heap, laws);
+        return proof_external_laws(exported, model, program, heap, laws, paths, details, diagnostics);
     }
     try proof_write::<comptime 1>(&mut (*exported).obligations, ["\n"]);
     var order = try vectors.heap::<usize>(heap, 0).map_err(proof_alloc);
@@ -179,7 +183,7 @@ fn proof_inline_law(exported: &mut ProofExport, program: &ProofProgram, law: Pro
     if law.requires != PROOF_NONE {
         try proof_add_root(exported, law.source, try proof_name::<comptime 2>(&mut scratch, [inline_clause_prefix(InlineClause.Requires), law.name]));
     }
-    return proof_law_record(heap, exported, law, identity, "total", Option.Some(InlineLawSpans { ensures, requires }));
+    return proof_law_record(heap, exported, law, identity, "total", Option.Some(InlineLawSpans { ensures, requires }), false, false);
 }
 
 fn proof_inline_property(out: &mut strings.StringBuilder, program: &ProofProgram, law: ProofFunction, id: Text) -> Result<void, ProofError> {
@@ -240,7 +244,10 @@ fn proof_arguments(out: &mut strings.StringBuilder, program: &ProofProgram, firs
     return Result.Ok();
 }
 
-fn proof_law_record(heap: &HeapAllocator, exported: &mut ProofExport, function: ProofFunction, id: Text, mode: Text, spans: Option<InlineLawSpans>) -> Result<void, ProofError> {
+fn proof_law_record(
+    heap: &HeapAllocator, exported: &mut ProofExport, function: ProofFunction, id: Text, mode: Text,
+    spans: Option<InlineLawSpans>, has_loop: bool, has_recursion: bool,
+) -> Result<void, ProofError> {
     const origins = match spans {
         Option.Some(locations) => {
             const pre = match locations.requires {
@@ -267,6 +274,14 @@ fn proof_law_record(heap: &HeapAllocator, exported: &mut ProofExport, function: 
             ProofLawOrigins { property: ProofGoalOrigin.ExternalLaw(law), witness: ProofGoalOrigin.ExternalLaw(law) }
         },
     };
+    if has_loop {
+        _ = try proof_goal(heap, exported, ["law-", id, ".loop.lean"], ["ZeoProofs.law_", id, ".loopValid"],
+            ["ZeoLaws.law_", id, ".loopValid"], function.params, false, origins.property);
+    }
+    if has_recursion {
+        _ = try proof_goal(heap, exported, ["law-", id, ".recursion.lean"], ["ZeoProofs.law_", id, ".recursionValid"],
+            ["ZeoLaws.law_", id, ".recursionValid"], function.params, false, origins.property);
+    }
     const property = try proof_goal(heap, exported, ["law-", id, ".lean"], ["ZeoProofs.law_", id, ".property"],
         ["ZeoLaws.law_", id, ".property"], function.params, false, origins.property);
     const witness = try proof_goal(heap, exported, ["law-", id, ".witness.lean"], ["ZeoProofs.law_", id, ".hasInput"],
@@ -289,6 +304,12 @@ fn proof_law_record(heap: &HeapAllocator, exported: &mut ProofExport, function: 
             try proof_write::<comptime 1>(out, ["}"]);
         },
         Option.None => {},
+    }
+    if has_loop {
+        try proof_write::<comptime 5>(out, [",\"loop_proof\":{\"proposition\":\"ZeoLaws.law_", id, ".loopValid\",\"theorem\":\"ZeoProofs.law_", id, ".loopValid\"}"]);
+    }
+    if has_recursion {
+        try proof_write::<comptime 5>(out, [",\"recursion_proof\":{\"proposition\":\"ZeoLaws.law_", id, ".recursionValid\",\"theorem\":\"ZeoProofs.law_", id, ".recursionValid\"}"]);
     }
     try proof_write::<comptime 5>(out, [",\"mode\":\"", mode, "\",\"proposition\":\"", pool.get(property.proposition), "\",\"selector\":"]);
     try proof_selector(out, function, function.name);

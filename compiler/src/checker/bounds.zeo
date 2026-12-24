@@ -680,7 +680,7 @@ struct EqInstances {
 }
 
 // Bound specialization growth while leaving room for the compiler's host driver.
-const MAX_EQ_INSTANCES: usize = 1024;
+const MAX_EQ_INSTANCES: usize = 4096;
 
 fn ordered_eq_instances(bodies: usize, state: &mut State) -> Result<usize, Problem> {
     var ordered = END;

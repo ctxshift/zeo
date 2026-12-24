@@ -47,6 +47,8 @@ resource struct ProofProgram<'a> {
     laws: vectors.Vec<ProofText>,
     slots: vectors.Vec<ProofText>,
     nodes: vectors.Vec<ProofText>,
+    layouts: vectors.Vec<ProofText>,
+    layout_fields: vectors.Vec<ProofText>,
     contracts: vectors.Vec<ProofContract>,
     bits: usize,
     incomplete: bool,
@@ -117,8 +119,36 @@ fn proof_program<'a>(heap: &'a HeapAllocator, checked: Text, path: Text, paired:
             return Result.Err(problem);
         },
     };
+    const layouts = match vectors.heap::<ProofText>(heap, 0).map_err(proof_alloc) {
+        Result.Ok(value) => move value,
+        Result.Err(problem) => {
+            vectors.release::<ProofText>(move inputs);
+            vectors.release::<ProofText>(move functions);
+            vectors.release::<ProofText>(move laws);
+            vectors.release::<ProofText>(move nodes);
+            vectors.release::<ProofContract>(move contracts);
+            ProofPool.close(move data);
+            vectors.release::<ProofText>(move slots);
+            return Result.Err(problem);
+        },
+    };
+    const layout_fields = match vectors.heap::<ProofText>(heap, 0).map_err(proof_alloc) {
+        Result.Ok(value) => move value,
+        Result.Err(problem) => {
+            vectors.release::<ProofText>(move inputs);
+            vectors.release::<ProofText>(move functions);
+            vectors.release::<ProofText>(move laws);
+            vectors.release::<ProofText>(move nodes);
+            vectors.release::<ProofContract>(move contracts);
+            ProofPool.close(move data);
+            vectors.release::<ProofText>(move slots);
+            vectors.release::<ProofText>(move layouts);
+            return Result.Err(problem);
+        },
+    };
     var program = ProofProgram {
         inputs: move inputs, functions: move functions, laws: move laws, slots: move slots, nodes: move nodes,
+        layouts: move layouts, layout_fields: move layout_fields,
         contracts: move contracts, bits: 0, incomplete: false, target_row: empty_proof_text(), project_row: empty_proof_text(), data: move data,
         checked: empty_proof_text(), input: empty_proof_text(), paired,
     };
@@ -140,6 +170,8 @@ fn release_proof_program(program: ProofProgram) -> void {
     vectors.release::<ProofText>(move program.laws);
     vectors.release::<ProofText>(move program.slots);
     vectors.release::<ProofText>(move program.nodes);
+    vectors.release::<ProofText>(move program.layouts);
+    vectors.release::<ProofText>(move program.layout_fields);
     vectors.release::<ProofContract>(move program.contracts);
     ProofPool.close(move program.data);
 }
@@ -206,6 +238,8 @@ fn read_proof_row(program: &mut ProofProgram, row: Text, entry: ProofText) -> Re
     }
     if equals(tag, "law") { return proof_push::<ProofText>(&mut (*program).laws, entry); }
     if equals(tag, "proof-slot") { return proof_push::<ProofText>(&mut (*program).slots, entry); }
+    if equals(tag, "layout") { return proof_push::<ProofText>(&mut (*program).layouts, entry); }
+    if equals(tag, "layout-field") { return proof_push::<ProofText>(&mut (*program).layout_fields, entry); }
     if equals(tag, "node") {
         if id != vectors.len::<ProofText>(&(*program).nodes) { return Result.Err(ProofError.UnexpectedCheckedNodeIndex); }
         return proof_push::<ProofText>(&mut (*program).nodes, entry);
@@ -287,16 +321,221 @@ fn proof_int_type(out: &mut strings.StringBuilder, program: &ProofProgram, ty: T
     return proof_write::<comptime 2>(out, [if signed { "IntType.i " } else { "IntType.u " }, bits]);
 }
 
+fn proof_starts_with(value: Text, prefix: Text) -> bool {
+    return core.bytes.starts_with(core.text.bytes(value), core.text.bytes(prefix));
+}
+
+fn proof_ends_with(value: Text, suffix: Text) -> bool {
+    return core.bytes.ends_with(core.text.bytes(value), core.text.bytes(suffix));
+}
+
+fn proof_is_ref(ty: Text) -> bool {
+    return proof_starts_with(ty, "&");
+}
+
+fn proof_is_mut_ref(ty: Text) -> bool {
+    return proof_starts_with(ty, "&mut ");
+}
+
+fn proof_unwrap_ref<'a>(ty: Text<'a>) -> Text<'a> {
+    if proof_starts_with(ty, "&mut ") { return proof_part(ty, 5, proof_len(ty)); }
+    if proof_starts_with(ty, "&") { return proof_part(ty, 1, proof_len(ty)); }
+    return ty;
+}
+
+fn proof_is_slice(ty: Text) -> bool {
+    return equals(ty, "Slice") || (proof_starts_with(ty, "Slice<") && proof_ends_with(ty, ">"));
+}
+
+fn proof_slice_elem<'a>(ty: Text<'a>) -> Text<'a> {
+    if equals(ty, "Slice") { return "u8"; }
+    if proof_starts_with(ty, "Slice<") && proof_ends_with(ty, ">") {
+        return proof_part(ty, 6, proof_len(ty) - 1);
+    }
+    return "";
+}
+
+fn proof_is_option(ty: Text) -> bool {
+    return proof_starts_with(ty, "Option<") && proof_ends_with(ty, ">");
+}
+
+fn proof_option_elem<'a>(ty: Text<'a>) -> Text<'a> {
+    if proof_is_option(ty) {
+        return proof_part(ty, 7, proof_len(ty) - 1);
+    }
+    return "";
+}
+
+fn proof_find_array_sep(ty: Text) -> usize {
+    if !proof_starts_with(ty, "[") || !proof_ends_with(ty, "]") { return 0; }
+    const data = core.text.bytes(ty);
+    const n = core.mem.len(data);
+    var depth: usize = 0;
+    for i in 1..(n - 1) {
+        const b = data[i];
+        if b == b'[' { depth += 1; }
+        else if b == b']' && depth > 0 { depth -= 1; }
+        else if b == b';' && depth == 0 { return i; }
+    }
+    return 0;
+}
+
+fn proof_is_array(ty: Text) -> bool {
+    return proof_find_array_sep(ty) != 0;
+}
+
+fn proof_array_elem<'a>(ty: Text<'a>) -> Text<'a> {
+    const sep = proof_find_array_sep(ty);
+    if sep == 0 { return ""; }
+    return proof_trim(proof_part(ty, 1, sep));
+}
+
+fn proof_array_len<'a>(ty: Text<'a>) -> Text<'a> {
+    const sep = proof_find_array_sep(ty);
+    if sep == 0 { return ""; }
+    return proof_trim(proof_part(ty, sep + 1, proof_len(ty) - 1));
+}
+
+fn proof_find_double_colon(ty: Text) -> usize {
+    const data = core.text.bytes(ty);
+    const n = core.mem.len(data);
+    if n < 2 { return PROOF_NONE; }
+    for i in 0..(n - 1) {
+        if data[i] == b':' && data[i + 1] == b':' { return i; }
+    }
+    return PROOF_NONE;
+}
+
+fn proof_is_nominal(ty: Text) -> bool {
+    return proof_find_double_colon(ty) != PROOF_NONE;
+}
+
+fn proof_nominal_name<'a>(ty: Text<'a>) -> Text<'a> {
+    const idx = proof_find_double_colon(ty);
+    if idx != PROOF_NONE { return proof_part(ty, idx + 2, proof_len(ty)); }
+    return ty;
+}
+
+fn proof_find_record_layout<'a>(program: &'a ProofProgram, raw_ty: Text) -> Option<Text<'a>> {
+    for i in 0..vectors.len::<ProofText>(&(*program).layouts) {
+        const row = proof_row(program, *vectors.get::<ProofText>(&(*program).layouts, i));
+        if equals(proof_col(row, 1), raw_ty) && equals(proof_col(row, 2), "record") {
+            return Option.Some(row);
+        }
+    }
+    return Option.None();
+}
+
+fn proof_is_scalar_ty(program: &ProofProgram, ty: Text) -> bool {
+    if equals(ty, "bool") || equals(ty, "void") || equals(ty, "never") { return true; }
+    return match proof_width(program, ty) {
+        Result.Ok(_) => true,
+        Result.Err(_) => false,
+    };
+}
+
+fn proof_validate_type(program: &ProofProgram, ty: Text, allow_slice: bool, allow_ref: bool) -> Result<void, ProofError> {
+    if equals(ty, "SliceMut") || proof_starts_with(ty, "SliceMut<") {
+        return Result.Err(ProofError.SliceMutUnsupported);
+    }
+    if proof_is_ref(ty) {
+        if !allow_ref { return Result.Err(ProofError.TypeIsOutsideCheckedScalarProofCoverage); }
+        return proof_validate_type(program, proof_unwrap_ref(ty), false, false);
+    }
+    if proof_is_slice(ty) {
+        if !allow_slice { return Result.Err(ProofError.TypeIsOutsideCheckedScalarProofCoverage); }
+        return proof_validate_type(program, proof_slice_elem(ty), false, false);
+    }
+    if proof_is_option(ty) {
+        return proof_validate_type(program, proof_option_elem(ty), false, false);
+    }
+    if proof_is_array(ty) {
+        const len_text = proof_array_len(ty);
+        if proof_id(len_text) == PROOF_NONE { return Result.Err(ProofError.TypeIsOutsideCheckedScalarProofCoverage); }
+        return proof_validate_type(program, proof_array_elem(ty), false, false);
+    }
+    if proof_is_nominal(ty) {
+        return match proof_find_record_layout(program, ty) {
+            Option.Some(_) => Result.Ok(),
+            Option.None => Result.Err(ProofError.TypeIsOutsideCheckedScalarProofCoverage),
+        };
+    }
+    if equals(ty, "bool") || equals(ty, "void") || equals(ty, "never") { return Result.Ok(); }
+    _ = try proof_width(program, ty);
+    return Result.Ok();
+}
+
+fn proof_canonical_zeo_type(out: &mut strings.StringBuilder, program: &ProofProgram, origin: Text, raw_ty: Text) -> Result<void, ProofError> {
+    const ty = proof_unwrap_ref(raw_ty);
+    if proof_is_slice(ty) {
+        try proof_write::<comptime 1>(out, ["Slice<"]);
+        try proof_canonical_zeo_type(out, program, origin, proof_slice_elem(ty));
+        return proof_write::<comptime 1>(out, [">"]);
+    }
+    if proof_is_option(ty) {
+        try proof_write::<comptime 1>(out, ["Option<"]);
+        try proof_canonical_zeo_type(out, program, origin, proof_option_elem(ty));
+        return proof_write::<comptime 1>(out, [">"]);
+    }
+    if proof_is_array(ty) {
+        try proof_write::<comptime 1>(out, ["["]);
+        try proof_canonical_zeo_type(out, program, origin, proof_array_elem(ty));
+        return proof_write::<comptime 3>(out, ["; ", proof_array_len(ty), "]"]);
+    }
+    if proof_is_nominal(ty) {
+        return proof_write::<comptime 3>(out, [origin, "#", proof_nominal_name(ty)]);
+    }
+    return proof_write::<comptime 1>(out, [ty]);
+}
+
 fn proof_type(out: &mut strings.StringBuilder, program: &ProofProgram, ty: Text) -> Result<void, ProofError> {
+    return proof_type_in(out, program, "", ty);
+}
+
+fn proof_type_in(out: &mut strings.StringBuilder, program: &ProofProgram, origin: Text, raw_ty: Text) -> Result<void, ProofError> {
+    const ty = proof_unwrap_ref(raw_ty);
     if equals(ty, "bool") { return proof_write::<comptime 1>(out, ["Bool"]); }
     if equals(ty, "void") || equals(ty, "never") { return proof_write::<comptime 1>(out, ["Unit"]); }
+    if proof_is_slice(ty) || proof_is_option(ty) || proof_is_array(ty) || proof_is_nominal(ty) {
+        return proof_qualified_type_in(out, program, origin, ty);
+    }
     try proof_write::<comptime 1>(out, ["Word ("]);
     try proof_int_type(out, program, ty);
     return proof_write::<comptime 1>(out, [")"]);
 }
 
 fn proof_qualified_type(out: &mut strings.StringBuilder, program: &ProofProgram, ty: Text) -> Result<void, ProofError> {
-    if equals(ty, "bool") || equals(ty, "void") || equals(ty, "never") { return proof_type(out, program, ty); }
+    return proof_qualified_type_in(out, program, "", ty);
+}
+
+fn proof_qualified_type_in(out: &mut strings.StringBuilder, program: &ProofProgram, origin: Text, raw_ty: Text) -> Result<void, ProofError> {
+    const ty = proof_unwrap_ref(raw_ty);
+    if equals(ty, "bool") { return proof_write::<comptime 1>(out, ["Bool"]); }
+    if equals(ty, "void") || equals(ty, "never") { return proof_write::<comptime 1>(out, ["Unit"]); }
+    if proof_is_slice(ty) {
+        try proof_write::<comptime 1>(out, ["(Zeo.ReadOnlySlice "]);
+        try proof_qualified_type_in(out, program, origin, proof_slice_elem(ty));
+        try proof_write::<comptime 1>(out, [" "]);
+        try proof_nat(out, (*program).bits);
+        return proof_write::<comptime 1>(out, [")"]);
+    }
+    if proof_is_option(ty) {
+        try proof_write::<comptime 1>(out, ["(Option "]);
+        try proof_qualified_type_in(out, program, origin, proof_option_elem(ty));
+        return proof_write::<comptime 1>(out, [")"]);
+    }
+    if proof_is_array(ty) {
+        try proof_write::<comptime 1>(out, ["(Zeo.FixedArray "]);
+        try proof_qualified_type_in(out, program, origin, proof_array_elem(ty));
+        return proof_write::<comptime 3>(out, [" ", proof_array_len(ty), ")"]);
+    }
+    if proof_is_nominal(ty) {
+        try proof_write::<comptime 1>(out, ["ZeoGenerated.type_"]);
+        try proof_hex(out, origin);
+        try proof_write::<comptime 1>(out, ["_"]);
+        try proof_hex(out, proof_nominal_name(ty));
+        return proof_write::<comptime 1>(out, ["_"]);
+    }
     const bits = try proof_width(program, ty);
     const sign = if core.text.bytes(ty)[0] == b'i' { "i" } else { "u" };
     return proof_write::<comptime 5>(out, ["(Zeo.Word (Zeo.IntType.", sign, " ", bits, "))"]);

@@ -288,12 +288,12 @@ fn report_check_graph(heap: &HeapAllocator, format: diagnostic.Format, out: &mut
 fn check_selected_targets(
     heap: &HeapAllocator, format: diagnostic.Format, request: resolver.Request, graph_option: Option<usize>,
 ) -> Exit {
-    return check_selected_targets_with(heap, format, request, graph_option, false, Option.None());
+    return check_selected_targets_with(heap, format, request, graph_option, false, Option.None(), Option.None());
 }
 
 fn check_selected_targets_with(
     heap: &HeapAllocator, format: diagnostic.Format, request: resolver.Request, graph_option: Option<usize>,
-    single_threaded: bool, atomics: Option<bool>,
+    single_threaded: bool, atomics: Option<bool>, native_target: Option<checker.Target>,
 ) -> Exit {
     const inspection = match graph_option {
         Option.Some(_) => checker.Inspection.Graph,
@@ -307,9 +307,9 @@ fn check_selected_targets_with(
     defer strings.release(move out);
     if inspect && !begin_check_graph(&mut out) { return error(heap, "could not allocate inspection graph", format); }
     const result = if equals(request.target, "") {
-        check_manifest_graph_targets(heap, format, request, inspection, &mut out, single_threaded, atomics)
+        check_manifest_graph_targets(heap, format, request, inspection, &mut out, single_threaded, atomics, native_target)
     } else {
-        check_one_graph_target(heap, format, request, inspection, &mut out, single_threaded, atomics)
+        check_one_graph_target(heap, format, request, inspection, &mut out, single_threaded, atomics, native_target)
     };
     if result.status() != 0 || !inspect { return result; }
     return report_check_graph(heap, format, &mut out);
@@ -317,14 +317,14 @@ fn check_selected_targets_with(
 
 fn check_one_graph_target(
     heap: &HeapAllocator, format: diagnostic.Format, request: resolver.Request, inspection: checker.Inspection, out: &mut strings.StringBuilder,
-    single_threaded: bool, atomics: Option<bool>,
+    single_threaded: bool, atomics: Option<bool>, native_target: Option<checker.Target>,
 ) -> Exit {
     var selected = match strings.heap(heap, 0) {
         Result.Ok(value) => move value,
         Result.Err(_) => return error(heap, "could not allocate target inspection graph", format),
     };
     defer strings.release(move selected);
-    const result = check_package_targets_with(heap, format, request, inspection, &mut selected, single_threaded, atomics);
+    const result = check_package_targets_with(heap, format, request, inspection, &mut selected, single_threaded, atomics, native_target);
     if result.status() != 0 || inspection == checker.Inspection.Disabled { return result; }
     const text = match strings.view(&selected) {
         Result.Ok(value) => value,
@@ -338,7 +338,7 @@ fn check_one_graph_target(
 
 fn check_manifest_graph_targets(
     heap: &HeapAllocator, format: diagnostic.Format, request: resolver.Request, inspection: checker.Inspection, out: &mut strings.StringBuilder,
-    single_threaded: bool, atomics: Option<bool>,
+    single_threaded: bool, atomics: Option<bool>, native_target: Option<checker.Target>,
 ) -> Exit {
     const buffer = match source.load(request.manifest, heap) {
         Result.Ok(value) => move value,
@@ -386,7 +386,7 @@ fn check_manifest_graph_targets(
         }
         const result = check_one_graph_target(heap, format, resolver.Request {
             manifest: request.manifest, target, cache: request.cache, mode: request.mode, lock: request.lock,
-        }, inspection, &mut *out, single_threaded, atomics);
+        }, inspection, &mut *out, single_threaded, atomics, native_target);
         if result.status() != 0 { return result; }
     }
     return Exit.Success;

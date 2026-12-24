@@ -9,6 +9,7 @@ enum ResolveOption {
     Cache,
     Mode,
     Atomics,
+    NativeTarget,
 }
 
 derive(Eq) enum PackageCommand {
@@ -79,6 +80,7 @@ fn package_command_at(
     var partial = false;
     var single_threaded = false;
     var atomics: Option<bool> = Option.None();
+    var native_target: Option<checker.Target> = Option.None();
     var index = first_option;
     while index < arguments.count {
         if is_argument_at(path_index, index) {
@@ -123,6 +125,8 @@ fn package_command_at(
             ResolveOption.Mode
         } else if equals(flag, "--target-atomics") {
             ResolveOption.Atomics
+        } else if equals(flag, "--native-target") {
+            ResolveOption.NativeTarget
         } else {
             return error(heap, "unknown or incomplete option", format);
         };
@@ -154,6 +158,25 @@ fn package_command_at(
                     Option.Some(true)
                 } else {
                     return error(heap, "target atomics must be none or 32", format);
+                };
+            },
+            ResolveOption.NativeTarget => {
+                match native_target {
+                    Option.Some(_) => return error(heap, "duplicate --native-target", format),
+                    Option.None => {},
+                }
+                const value = match arguments.read(index + 1, &mut scratch) {
+                    Result.Ok(text) => text,
+                    Result.Err(problem) => return error(heap, argument_message(problem), format),
+                };
+                var nt_details = match strings.heap(heap, 0) {
+                    Result.Ok(buf) => move buf,
+                    Result.Err(_) => return error(heap, "could not allocate option diagnostic storage", format),
+                };
+                defer strings.release(move nt_details);
+                native_target = match parse_check_target("--native-target", value, &mut nt_details) {
+                    Result.Ok(parsed) => Option.Some(parsed),
+                    Result.Err(msg) => return error(heap, msg, format),
                 };
             },
             ResolveOption.Mode => {
@@ -196,7 +219,7 @@ fn package_command_at(
         return lint_build_targets(heap, format, resolver.Request { manifest, target, cache, mode, lock }, deny);
     }
     if command == PackageCommand.Check && mode == resolver.Mode.Build {
-        return check_selected_targets_with(heap, format, resolver.Request { manifest, target, cache, mode: resolver.Mode.CheckProduction, lock }, arguments.graph_index, single_threaded, atomics);
+        return check_selected_targets_with(heap, format, resolver.Request { manifest, target, cache, mode: resolver.Mode.CheckProduction, lock }, arguments.graph_index, single_threaded, atomics, native_target);
     }
     const request = resolver.Request { manifest, target, cache, mode, lock };
     if command == PackageCommand.Index {
@@ -252,7 +275,7 @@ fn check_package_targets(
     inspection: checker.Inspection,
     graph: &mut strings.StringBuilder,
 ) -> Exit {
-    return check_package_targets_with(heap, format, request, inspection, graph, false, Option.None());
+    return check_package_targets_with(heap, format, request, inspection, graph, false, Option.None(), Option.None());
 }
 
 fn check_package_targets_with(
@@ -261,13 +284,14 @@ fn check_package_targets_with(
     graph: &mut strings.StringBuilder,
     single_threaded: bool,
     atomics: Option<bool>,
+    native_target: Option<checker.Target>,
 ) -> Exit {
     const production = match resolver.analyze_program(request, format, heap) {
         Result.Ok(value) => move value,
         Result.Err(problem) => return resolution_error(heap, problem, format),
     };
     defer resolver.release_program(move production);
-    const validated = check_selected_program_with(&production, heap, format, inspection, graph, single_threaded, atomics);
+    const validated = check_selected_program_with(&production, heap, format, inspection, graph, single_threaded, atomics, native_target);
     if validated.status() != 0 {
         return validated;
     }
@@ -289,7 +313,7 @@ fn check_package_targets_with(
         } else {
             checker.Inspection.Disabled
         };
-        const checked = check_selected_program_with(&tests, heap, format, selected, graph, single_threaded, atomics);
+        const checked = check_selected_program_with(&tests, heap, format, selected, graph, single_threaded, atomics, native_target);
         if checked.status() != 0 {
             return checked;
         }
@@ -301,16 +325,16 @@ fn check_selected_program(
     program: &resolver.Program, heap: &HeapAllocator, format: diagnostic.Format,
     inspection: checker.Inspection, graph: &mut strings.StringBuilder,
 ) -> Exit {
-    return check_selected_program_with(program, heap, format, inspection, graph, false, Option.None());
+    return check_selected_program_with(program, heap, format, inspection, graph, false, Option.None(), Option.None());
 }
 
 fn check_selected_program_with(
     program: &resolver.Program, heap: &HeapAllocator, format: diagnostic.Format,
     inspection: checker.Inspection, graph: &mut strings.StringBuilder,
-    single_threaded: bool, atomics: Option<bool>,
+    single_threaded: bool, atomics: Option<bool>, native_target: Option<checker.Target>,
 ) -> Exit {
     if inspection == checker.Inspection.Disabled {
-        return check_package_graph_with(program, heap, format, single_threaded, atomics);
+        return check_package_graph_with(program, heap, format, single_threaded, atomics, native_target);
     }
     return match checker.inspect_program(program, heap, format, graph) {
         Result.Ok(accepted) => if accepted { Exit.Success } else { Exit.Failure },
@@ -319,12 +343,12 @@ fn check_selected_program_with(
 }
 
 fn check_package_graph(program: &resolver.Program, heap: &HeapAllocator, format: diagnostic.Format) -> Exit {
-    return check_package_graph_with(program, heap, format, false, Option.None());
+    return check_package_graph_with(program, heap, format, false, Option.None(), Option.None());
 }
 
 fn check_package_graph_with(
     program: &resolver.Program, heap: &HeapAllocator, format: diagnostic.Format,
-    single_threaded: bool, atomics: Option<bool>,
+    single_threaded: bool, atomics: Option<bool>, native_target: Option<checker.Target>,
 ) -> Exit {
     const platform = program.selected_platform();
     var target = if equals(platform, "wasm32-wasip3") {
@@ -336,6 +360,15 @@ fn check_package_graph_with(
     } else {
         checker.host_target()
     };
+    match native_target {
+        Option.Some(nt) => {
+            if target.architecture == checker.Architecture.Wasm {
+                return error(heap, "--native-target conflicts with the selected WASM platform", format);
+            }
+            target = nt;
+        },
+        Option.None => {},
+    }
     if program.selected_single_threaded() {
         match atomics {
             Option.Some(enabled) if enabled => return error(heap, "single-threaded target cannot be combined with --target-atomics 32", format),

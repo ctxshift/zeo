@@ -467,6 +467,10 @@ fn run_check_body(
         try write_check_graph(input, tree, &*state, heap, graph);
     }
     if proof_mode(mode) {
+        match collect_checked_layouts(s, tree, &mut *state) {
+            Result.Ok => {},
+            Result.Err(_) => {},
+        }
         try write_proof_program(input, tree, &*state, heap, &mut buffer);
         try write(&buffer);
         return Result.Ok(true);

@@ -270,6 +270,402 @@ fn c_layouts(
     return Result.Ok();
 }
 
+fn c_mark_type_deps(
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    ty: usize,
+    seen_types: &mut Buffer,
+    needed_frames: &mut Buffer,
+    changed: &mut bool,
+) -> Result<void, Problem> {
+    if ty == END || ty >= vectors.len::<Shape>(&(*state).shapes) {
+        return Result.Ok();
+    }
+    if core.mem.slice(&*seen_types)[ty] != 0 {
+        return Result.Ok();
+    }
+    core.mem.slice_mut(&mut *seen_types)[ty] = 1;
+    *changed = true;
+    match (*state).shape(ty) {
+        Shape.Function(params, returns) => {
+            try c_mark_type_deps(input, tree, state, params, seen_types, needed_frames, changed);
+            return c_mark_type_deps(input, tree, state, returns, seen_types, needed_frames, changed);
+        },
+        Shape.Closure(_, captures, _, _) => {
+            var list = captures;
+            while list != END {
+                match (*state).shape(list) {
+                    Shape.Pair(cap_ty, next) => {
+                        try c_mark_type_deps(input, tree, state, cap_ty, seen_types, needed_frames, changed);
+                        list = next;
+                    },
+                    _ => return Result.Err(checked_invariant()),
+                }
+            }
+        },
+        Shape.Task(kind, fn_decl, fn_args, params, res) => {
+            var list = params;
+            while list != END {
+                match (*state).shape(list) {
+                    Shape.Pair(pty, next) => {
+                        try c_mark_type_deps(input, tree, state, pty, seen_types, needed_frames, changed);
+                        list = next;
+                    },
+                    _ => return Result.Err(checked_invariant()),
+                }
+            }
+            try c_mark_type_deps(input, tree, state, res, seen_types, needed_frames, changed);
+            if kind != TaskKind.Value {
+                const fn_idx = try c_find_function_index(input, tree, state, fn_decl, fn_args);
+                if core.mem.slice(&*needed_frames)[fn_idx] == 0 {
+                    core.mem.slice_mut(&mut *needed_frames)[fn_idx] = 1;
+                    *changed = true;
+                }
+            }
+        },
+        Shape.Pair(first, rest) => {
+            try c_mark_type_deps(input, tree, state, first, seen_types, needed_frames, changed);
+            return c_mark_type_deps(input, tree, state, rest, seen_types, needed_frames, changed);
+        },
+        Shape.Reference(_, inner) => return c_mark_type_deps(input, tree, state, inner, seen_types, needed_frames, changed),
+        Shape.RawPtr(inner) => return c_mark_type_deps(input, tree, state, inner, seen_types, needed_frames, changed),
+        Shape.TypedSlice(_, inner) => return c_mark_type_deps(input, tree, state, inner, seen_types, needed_frames, changed),
+        Shape.View(_, _, assoc) => {
+            try c_mark_type_deps(input, tree, state, assoc, seen_types, needed_frames, changed);
+            var i: usize = 0;
+            while i < vectors.len::<Row>(&(*state).checked.layouts) {
+                const row = *vectors.get::<Row>(&(*state).checked.layouts, i);
+                if row.ty == ty {
+                    match try c_layout(input, tree, state, i) {
+                        CheckedLayout.ViewMethod(_, _, _, params, res) => {
+                            try c_mark_type_deps(input, tree, state, params, seen_types, needed_frames, changed);
+                            try c_mark_type_deps(input, tree, state, res, seen_types, needed_frames, changed);
+                        },
+                        _ => {},
+                    }
+                }
+                i += 1;
+            }
+        },
+        Shape.OwnedView(view_ty) => return c_mark_type_deps(input, tree, state, view_ty, seen_types, needed_frames, changed),
+        Shape.MemoryOwner(kind) => match kind {
+            MemoryOwner.OwnerStorage(inner) => return c_mark_type_deps(input, tree, state, inner, seen_types, needed_frames, changed),
+            MemoryOwner.OwnerArena(inner) => return c_mark_type_deps(input, tree, state, inner, seen_types, needed_frames, changed),
+            MemoryOwner.OwnerRegion(inner) => return c_mark_type_deps(input, tree, state, inner, seen_types, needed_frames, changed),
+            MemoryOwner.VacantSlot(inner) => return c_mark_type_deps(input, tree, state, inner, seen_types, needed_frames, changed),
+            MemoryOwner.RegionOwner(inner) => return c_mark_type_deps(input, tree, state, inner, seen_types, needed_frames, changed),
+            MemoryOwner.VectorStorage(inner) => return c_mark_type_deps(input, tree, state, inner, seen_types, needed_frames, changed),
+            _ => {},
+        },
+        Shape.Array(inner, _) => return c_mark_type_deps(input, tree, state, inner, seen_types, needed_frames, changed),
+        Shape.Optional(inner) => return c_mark_type_deps(input, tree, state, inner, seen_types, needed_frames, changed),
+        Shape.Sync(kind) => {
+            const inner = kind.inner();
+            if inner != END {
+                return c_mark_type_deps(input, tree, state, inner, seen_types, needed_frames, changed);
+            }
+        },
+        Shape.Result(ok, err) => {
+            try c_mark_type_deps(input, tree, state, ok, seen_types, needed_frames, changed);
+            return c_mark_type_deps(input, tree, state, err, seen_types, needed_frames, changed);
+        },
+        Shape.Tuple(items) => {
+            var list = items;
+            while list != END {
+                match (*state).shape(list) {
+                    Shape.Pair(item_ty, next) => {
+                        try c_mark_type_deps(input, tree, state, item_ty, seen_types, needed_frames, changed);
+                        list = next;
+                    },
+                    _ => return Result.Err(checked_invariant()),
+                }
+            }
+        },
+        Shape.Nominal(_, _) => {
+            var i: usize = 0;
+            while i < vectors.len::<Row>(&(*state).checked.layouts) {
+                const row = *vectors.get::<Row>(&(*state).checked.layouts, i);
+                if row.ty == ty {
+                    match try c_layout(input, tree, state, i) {
+                        CheckedLayout.Field(_, _, _, _, field) => try c_mark_type_deps(input, tree, state, field, seen_types, needed_frames, changed),
+                        _ => {},
+                    }
+                }
+                i += 1;
+            }
+        },
+        _ => {},
+    }
+    return Result.Ok();
+}
+
+fn c_mark_frame_deps(
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    index: usize,
+    seen_types: &mut Buffer,
+    needed_frames: &mut Buffer,
+    changed: &mut bool,
+) -> Result<void, Problem> {
+    const node = try c_node(input, tree, state, index);
+    match node.operation {
+        CheckedOperation.Block(items, _) => {
+            var item = c_optional(items.first);
+            while item != NO_NODE {
+                try c_mark_frame_deps(input, tree, state, item, seen_types, needed_frames, changed);
+                item = c_next(input, tree, state, item);
+            }
+        },
+        CheckedOperation.Declare(_, init) => {
+            try c_mark_type_deps(input, tree, state, node.ty, seen_types, needed_frames, changed);
+            match init {
+                Option.Some(v) => try c_mark_frame_deps(input, tree, state, v, seen_types, needed_frames, changed),
+                Option.None => {},
+            }
+        },
+        CheckedOperation.Return(value, _, _, _) => match value {
+            Option.Some(v) => try c_mark_frame_deps(input, tree, state, v, seen_types, needed_frames, changed),
+            Option.None => {},
+        },
+        CheckedOperation.If(cond, yes, no) => {
+            try c_mark_frame_deps(input, tree, state, cond, seen_types, needed_frames, changed);
+            try c_mark_frame_deps(input, tree, state, yes, seen_types, needed_frames, changed);
+            match no {
+                Option.Some(v) => try c_mark_frame_deps(input, tree, state, v, seen_types, needed_frames, changed),
+                Option.None => {},
+            }
+        },
+        CheckedOperation.Match(subj, arms, _) => {
+            try c_mark_frame_deps(input, tree, state, subj, seen_types, needed_frames, changed);
+            var arm = c_optional(arms.first);
+            while arm != NO_NODE {
+                const anode = try c_node(input, tree, state, arm);
+                match anode.operation {
+                    CheckedOperation.Arm(pat, guard, body) => {
+                        var bind = c_optional(pat.bindings.first);
+                        while bind != NO_NODE {
+                            const bnode = try c_node(input, tree, state, bind);
+                            try c_mark_type_deps(input, tree, state, bnode.ty, seen_types, needed_frames, changed);
+                            bind = c_next(input, tree, state, bind);
+                        }
+                        match guard {
+                            Option.Some(g) => try c_mark_frame_deps(input, tree, state, g, seen_types, needed_frames, changed),
+                            Option.None => {},
+                        }
+                        try c_mark_frame_deps(input, tree, state, body, seen_types, needed_frames, changed);
+                    },
+                    _ => {},
+                }
+                arm = c_next(input, tree, state, arm);
+            }
+        },
+        CheckedOperation.While(cond, body) => {
+            try c_mark_frame_deps(input, tree, state, cond, seen_types, needed_frames, changed);
+            try c_mark_frame_deps(input, tree, state, body, seen_types, needed_frames, changed);
+        },
+        CheckedOperation.ForRange(_, lower, upper, body, _) => {
+            try c_mark_type_deps(input, tree, state, node.ty, seen_types, needed_frames, changed);
+            try c_mark_frame_deps(input, tree, state, lower, seen_types, needed_frames, changed);
+            try c_mark_frame_deps(input, tree, state, upper, seen_types, needed_frames, changed);
+            try c_mark_frame_deps(input, tree, state, body, seen_types, needed_frames, changed);
+        },
+        CheckedOperation.Unsafe(body) => try c_mark_frame_deps(input, tree, state, body, seen_types, needed_frames, changed),
+        CheckedOperation.Defer(action) => try c_mark_frame_deps(input, tree, state, action, seen_types, needed_frames, changed),
+        CheckedOperation.Evaluate(v) => try c_mark_frame_deps(input, tree, state, v, seen_types, needed_frames, changed),
+        CheckedOperation.Tail(v) => try c_mark_frame_deps(input, tree, state, v, seen_types, needed_frames, changed),
+        CheckedOperation.Transfer(v) => try c_mark_frame_deps(input, tree, state, v, seen_types, needed_frames, changed),
+        CheckedOperation.Reborrow(v) => try c_mark_frame_deps(input, tree, state, v, seen_types, needed_frames, changed),
+        CheckedOperation.Discard(v) => try c_mark_frame_deps(input, tree, state, v, seen_types, needed_frames, changed),
+        CheckedOperation.Discharge(_, v) => try c_mark_frame_deps(input, tree, state, v, seen_types, needed_frames, changed),
+        CheckedOperation.Try(v, _, _) => try c_mark_frame_deps(input, tree, state, v, seen_types, needed_frames, changed),
+        CheckedOperation.MapError(v, _) => try c_mark_frame_deps(input, tree, state, v, seen_types, needed_frames, changed),
+        CheckedOperation.AwaitTask(child_fn, child_args, task_expr) => {
+            try c_mark_frame_deps(input, tree, state, task_expr, seen_types, needed_frames, changed);
+            const child_idx = try c_find_function_index(input, tree, state, child_fn, child_args);
+            if core.mem.slice(&*needed_frames)[child_idx] == 0 {
+                core.mem.slice_mut(&mut *needed_frames)[child_idx] = 1;
+                *changed = true;
+            }
+        },
+        CheckedOperation.AwaitScoped(tasks_seq, src_expr) => {
+            try c_mark_frame_deps(input, tree, state, src_expr, seen_types, needed_frames, changed);
+            try c_mark_type_deps(input, tree, state, (try c_node(input, tree, state, src_expr)).ty, seen_types, needed_frames, changed);
+            var cursor = c_optional(tasks_seq.first);
+            while cursor != NO_NODE {
+                try c_mark_frame_deps(input, tree, state, cursor, seen_types, needed_frames, changed);
+                const tnode = try c_node(input, tree, state, cursor);
+                match (*state).shape(tnode.ty) {
+                    Shape.Task(tk, child_fn, child_args, _, _) if tk == TaskKind.Value => {
+                        const child_idx = try c_find_function_index(input, tree, state, child_fn, child_args);
+                        if core.mem.slice(&*needed_frames)[child_idx] == 0 {
+                            core.mem.slice_mut(&mut *needed_frames)[child_idx] = 1;
+                            *changed = true;
+                        }
+                    },
+                    _ => return Result.Err(checked_invariant()),
+                }
+                cursor = c_next(input, tree, state, cursor);
+            }
+        },
+        CheckedOperation.AwaitCpuJoin(worker_expr) => {
+            try c_mark_frame_deps(input, tree, state, worker_expr, seen_types, needed_frames, changed);
+            try c_mark_type_deps(input, tree, state, (try c_node(input, tree, state, worker_expr)).ty, seen_types, needed_frames, changed);
+        },
+        CheckedOperation.Call(_, _, args) => {
+            var cursor = c_optional(args.first);
+            while cursor != NO_NODE {
+                try c_mark_frame_deps(input, tree, state, cursor, seen_types, needed_frames, changed);
+                cursor = c_next(input, tree, state, cursor);
+            }
+        },
+        CheckedOperation.Intrinsic(_, args) => {
+            var cursor = c_optional(args.first);
+            while cursor != NO_NODE {
+                try c_mark_frame_deps(input, tree, state, cursor, seen_types, needed_frames, changed);
+                cursor = c_next(input, tree, state, cursor);
+            }
+        },
+        CheckedOperation.Aggregate(fields) => {
+            var cursor = c_optional(fields.first);
+            while cursor != NO_NODE {
+                try c_mark_frame_deps(input, tree, state, cursor, seen_types, needed_frames, changed);
+                cursor = c_next(input, tree, state, cursor);
+            }
+        },
+        CheckedOperation.FieldValue(_, v) => try c_mark_frame_deps(input, tree, state, v, seen_types, needed_frames, changed),
+        CheckedOperation.Variant(_, payload) => match payload {
+            Option.Some(v) => try c_mark_frame_deps(input, tree, state, v, seen_types, needed_frames, changed),
+            Option.None => {},
+        },
+        CheckedOperation.VariantFields(_, fields) => {
+            var cursor = c_optional(fields.first);
+            while cursor != NO_NODE {
+                try c_mark_frame_deps(input, tree, state, cursor, seen_types, needed_frames, changed);
+                cursor = c_next(input, tree, state, cursor);
+            }
+        },
+        CheckedOperation.Array(items, _) => {
+            var cursor = c_optional(items.first);
+            while cursor != NO_NODE {
+                try c_mark_frame_deps(input, tree, state, cursor, seen_types, needed_frames, changed);
+                cursor = c_next(input, tree, state, cursor);
+            }
+        },
+        CheckedOperation.Repeat(v, _, _) => try c_mark_frame_deps(input, tree, state, v, seen_types, needed_frames, changed),
+        CheckedOperation.Unary(_, v) => try c_mark_frame_deps(input, tree, state, v, seen_types, needed_frames, changed),
+        CheckedOperation.Binary(_, l, r) => {
+            try c_mark_frame_deps(input, tree, state, l, seen_types, needed_frames, changed);
+            try c_mark_frame_deps(input, tree, state, r, seen_types, needed_frames, changed);
+        },
+        CheckedOperation.Assign(l, r) => {
+            try c_mark_frame_deps(input, tree, state, l, seen_types, needed_frames, changed);
+            try c_mark_frame_deps(input, tree, state, r, seen_types, needed_frames, changed);
+        },
+        CheckedOperation.CompoundAssign(_, l, r) => {
+            try c_mark_frame_deps(input, tree, state, l, seen_types, needed_frames, changed);
+            try c_mark_frame_deps(input, tree, state, r, seen_types, needed_frames, changed);
+        },
+        CheckedOperation.Borrow(v) => try c_mark_frame_deps(input, tree, state, v, seen_types, needed_frames, changed),
+        CheckedOperation.BorrowTemporary(v) => try c_mark_frame_deps(input, tree, state, v, seen_types, needed_frames, changed),
+        CheckedOperation.Dereference(v) => try c_mark_frame_deps(input, tree, state, v, seen_types, needed_frames, changed),
+        CheckedOperation.Convert(_, _, v) => try c_mark_frame_deps(input, tree, state, v, seen_types, needed_frames, changed),
+        CheckedOperation.Index(a, b, _) => {
+            try c_mark_frame_deps(input, tree, state, a, seen_types, needed_frames, changed);
+            try c_mark_frame_deps(input, tree, state, b, seen_types, needed_frames, changed);
+        },
+        CheckedOperation.SliceIndex(a, b) => {
+            try c_mark_frame_deps(input, tree, state, a, seen_types, needed_frames, changed);
+            try c_mark_frame_deps(input, tree, state, b, seen_types, needed_frames, changed);
+        },
+        CheckedOperation.Field(a, _) => try c_mark_frame_deps(input, tree, state, a, seen_types, needed_frames, changed),
+        _ => {},
+    }
+    return Result.Ok();
+}
+
+fn c_layouts_filtered(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    heap: &HeapAllocator,
+    root_types: &Buffer,
+    needed_frames: &mut Buffer,
+) -> Result<void, Problem> {
+    const shapes = vectors.len::<Shape>(&(*state).shapes);
+    var seen_types = try core.mem.allocate_heap(heap, if shapes == 0 { 1 } else { shapes }, 0).map_err(storage);
+    defer core.mem.release(move seen_types);
+    var emitted = try core.mem.allocate_heap(heap, if shapes == 0 { 1 } else { shapes }, 0).map_err(storage);
+    defer core.mem.release(move emitted);
+    const fn_count = (*state).checked.function_count();
+    var scanned_frames = try core.mem.allocate_heap(heap, if fn_count == 0 { 1 } else { fn_count }, 0).map_err(storage);
+    defer core.mem.release(move scanned_frames);
+    var emitted_frames = try core.mem.allocate_heap(heap, if fn_count == 0 { 1 } else { fn_count }, 0).map_err(storage);
+    defer core.mem.release(move emitted_frames);
+
+    var changed = false;
+    for ty in 0..shapes {
+        if core.mem.slice(root_types)[ty] != 0 {
+            try c_mark_type_deps(input, tree, state, ty, &mut seen_types, needed_frames, &mut changed);
+        }
+    }
+    changed = true;
+    while changed {
+        changed = false;
+        for fi in 0..fn_count {
+            if core.mem.slice(&*needed_frames)[fi] != 0 && core.mem.slice(&scanned_frames)[fi] == 0 {
+                core.mem.slice_mut(&mut scanned_frames)[fi] = 1;
+                const item = try c_function(input, tree, state, fi);
+                var param = c_optional(item.parameters.first);
+                while param != NO_NODE {
+                    const pnode = try c_node(input, tree, state, param);
+                    try c_mark_type_deps(input, tree, state, pnode.ty, &mut seen_types, needed_frames, &mut changed);
+                    param = c_next(input, tree, state, param);
+                }
+                if item.result != VOID && item.result != NEVER {
+                    try c_mark_type_deps(input, tree, state, item.result, &mut seen_types, needed_frames, &mut changed);
+                }
+                const body = match item.body {
+                    CheckedBody.Zeo(node) => node,
+                    _ => NO_NODE,
+                };
+                if body != NO_NODE {
+                    try c_mark_frame_deps(input, tree, state, body, &mut seen_types, needed_frames, &mut changed);
+                }
+            }
+        }
+    }
+    for fi in 0..fn_count {
+        const item = try c_function(input, tree, state, fi);
+        if item.async_task_ty != END && core.mem.slice(&*needed_frames)[fi] != 0 {
+            try w.put("typedef struct ");
+            try c_symbol(w, input, tree, state, item);
+            try w.put("_frame ");
+            try c_symbol(w, input, tree, state, item);
+            try w.put("_frame;\n");
+        }
+    }
+    for ty in 0..shapes {
+        if core.mem.slice(&seen_types)[ty] != 0 {
+            try c_forward(w, input, tree, state, ty, &mut emitted);
+        }
+    }
+    for ty in 0..shapes {
+        if (core.mem.slice(&emitted)[ty] & 3) == 1 {
+            try c_define_type(w, input, tree, state, ty, &mut emitted, &mut emitted_frames);
+        }
+    }
+    for fi in 0..fn_count {
+        const item = try c_function(input, tree, state, fi);
+        if item.async_task_ty != END && core.mem.slice(&*needed_frames)[fi] != 0 && core.mem.slice(&emitted_frames)[fi] == 0 {
+            try c_define_frame(w, input, tree, state, fi, &mut emitted, &mut emitted_frames);
+        }
+    }
+    return Result.Ok();
+}
+
 fn c_forward(
     w: &mut CWriter,
     input: CheckInput,

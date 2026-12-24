@@ -1469,7 +1469,7 @@ fn native_emit(
             _ => checker.CArtifact.Executable,
         },
         destination,
-        native_target: request.cross != CrossTarget.Host,
+        native_target: request.cross != CrossTarget.Host || request.mode != BuildMode.EmitC,
         wasm,
     };
     var inputs = try checker.comptime_inputs(heap).map_err(checker_message);

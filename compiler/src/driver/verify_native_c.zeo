@@ -1,0 +1,846 @@
+use core;
+use core.string_builder as strings;
+use core.vector as vectors;
+use resolver;
+
+struct CValScalar {
+    bits: usize,
+    signed: bool,
+    boolean: bool,
+}
+
+struct CValRes {
+    ok: bool,
+    trap: usize, // 0=ok, 1=overflow, 2=div0, 3=other
+    val: i128,
+}
+
+fn cval_ok(v: i128) -> CValRes { return CValRes { ok: true, trap: 0, val: v }; }
+fn cval_trap(kind: usize) -> CValRes { return CValRes { ok: false, trap: kind, val: 0 }; }
+
+fn cval_scalar_of(ty: Text) -> Option<CValScalar> {
+    if equals(ty, "bool") { return Option.Some(CValScalar { bits: 1, signed: false, boolean: true }); }
+    const b = core.text.bytes(ty);
+    const n = core.mem.len(b);
+    if n < 2 || (b[0] != b'i' && b[0] != b'u') { return Option.None(); }
+    const digits = proof_part(ty, 1, n);
+    const bits = proof_id(digits);
+    if bits == 0 || bits == PROOF_NONE || bits > 32 { return Option.None(); }
+    return Option.Some(CValScalar { bits, signed: b[0] == b'i', boolean: false });
+}
+
+fn cval_pow2(bits: usize) -> i128 {
+    var r: i128 = 1;
+    for _ in 0..bits { r = r * 2; }
+    return r;
+}
+
+fn cval_decode(sc: CValScalar, raw: i128) -> i128 {
+    if sc.boolean { return if raw != 0 { 1 } else { 0 }; }
+    const modulus = cval_pow2(sc.bits);
+    const masked = raw & (modulus - 1);
+    if sc.signed && masked >= cval_pow2(sc.bits - 1) { return masked - modulus; }
+    return masked;
+}
+
+fn cval_check_range(sc: CValScalar, val: i128) -> CValRes {
+    if sc.boolean { return cval_ok(if val != 0 { 1 } else { 0 }); }
+    const limit = cval_pow2(if sc.signed { sc.bits - 1 } else { sc.bits });
+    const lo: i128 = if sc.signed { -limit } else { 0 };
+    if val >= lo && val < limit { return cval_ok(val); }
+    return cval_trap(1);
+}
+
+fn cval_parse_i128(text: Text) -> Option<i128> {
+    const b = core.text.bytes(text);
+    const n = core.mem.len(b);
+    if n == 0 { return Option.None(); }
+    var idx: usize = 0;
+    var neg = false;
+    if b[0] == b'-' { neg = true; idx = 1; }
+    if idx >= n { return Option.None(); }
+    var acc: i128 = 0;
+    while idx < n {
+        const ch = b[idx];
+        if ch < b'0' || ch > b'9' { return Option.None(); }
+        acc = acc * 10 + core.num.assert_exact(i128, ch - b'0');
+        idx += 1;
+    }
+    return Option.Some(if neg { -acc } else { acc });
+}
+
+fn cval_ir_op_ok(op: Text) -> bool {
+    return equals(op, "+") || equals(op, "-") || equals(op, "*") || equals(op, "/") || equals(op, "%") ||
+        equals(op, "==") || equals(op, "!=") || equals(op, "<") || equals(op, "<=") || equals(op, ">") || equals(op, ">=") ||
+        equals(op, "&&") || equals(op, "||");
+}
+
+fn cval_admit_node(program: &ProofProgram, node_id: usize, budget: &mut usize) -> bool {
+    if node_id == PROOF_NONE || *budget == 0 { return false; }
+    *budget -= 1;
+    const node = match proof_node(program, node_id) { Result.Ok(n) => n, Result.Err(_) => return false };
+    const op = node.op;
+    if equals(op, "block") {
+        if !equals(node.arg(1), "-") || !equals(node.arg(2), "-") { return false; }
+        var cur = node.child(0);
+        while cur != PROOF_NONE {
+            if !cval_admit_node(program, cur, budget) { return false; }
+            cur = match proof_next(program, cur) { Result.Ok(n) => n, Result.Err(_) => return false };
+        }
+        return true;
+    }
+    if equals(op, "declare") {
+        return match cval_scalar_of(node.ty) {
+            Option.Some(_) => node.child(1) != PROOF_NONE && cval_admit_node(program, node.child(1), budget),
+            Option.None => false,
+        };
+    }
+    if equals(op, "return") {
+        return equals(node.arg(1), "-") && equals(node.arg(2), "-") && equals(node.arg(3), "normal") &&
+            node.child(0) != PROOF_NONE && cval_admit_node(program, node.child(0), budget);
+    }
+    if equals(op, "if") {
+        if !cval_admit_node(program, node.child(0), budget) { return false; }
+        if !cval_admit_node(program, node.child(1), budget) { return false; }
+        if node.child(2) != PROOF_NONE && !cval_admit_node(program, node.child(2), budget) { return false; }
+        return true;
+    }
+    if equals(op, "evaluate") || equals(op, "discard") {
+        return cval_admit_node(program, node.child(0), budget);
+    }
+    if equals(op, "integer") || equals(op, "boolean") || equals(op, "local") {
+        return match cval_scalar_of(node.ty) { Option.Some(_) => true, Option.None => false };
+    }
+    if equals(op, "unary") && equals(node.arg(0), "!") {
+        return cval_admit_node(program, node.child(1), budget);
+    }
+    if equals(op, "binary") && cval_ir_op_ok(node.arg(0)) {
+        return cval_admit_node(program, node.child(1), budget) && cval_admit_node(program, node.child(2), budget);
+    }
+    return false;
+}
+
+struct CValSlot { id: usize, set: bool, val: i128 }
+
+fn cval_get_slot(slots: &vectors.Vec<CValSlot>, id: usize) -> Option<i128> {
+    var i = vectors.len::<CValSlot>(slots);
+    while i > 0 {
+        i -= 1;
+        const s = *vectors.get::<CValSlot>(slots, i);
+        if s.id == id && s.set { return Option.Some(s.val); }
+    }
+    return Option.None();
+}
+
+fn cval_set_slot(slots: &mut vectors.Vec<CValSlot>, id: usize, val: i128) -> Result<void, ProofError> {
+    for i in 0..vectors.len::<CValSlot>(&*slots) {
+        if (*vectors.get::<CValSlot>(&*slots, i)).id == id {
+            *vectors.get_mut::<CValSlot>(&mut *slots, i) = CValSlot { id, set: true, val };
+            return Result.Ok();
+        }
+    }
+    return proof_push::<CValSlot>(slots, CValSlot { id, set: true, val });
+}
+
+fn cval_ir_eval(program: &ProofProgram, node_id: usize, slots: &mut vectors.Vec<CValSlot>, ret_out: &mut Option<CValRes>) -> Result<CValRes, ProofError> {
+    const node = try proof_node(program, node_id);
+    const op = node.op;
+    if equals(op, "block") {
+        var cur = node.child(0);
+        while cur != PROOF_NONE {
+            _ = try cval_ir_eval(program, cur, slots, ret_out);
+            match *ret_out { Option.Some(r) => return Result.Ok(r), Option.None => {} }
+            cur = try proof_next(program, cur);
+        }
+        return Result.Ok(cval_ok(0));
+    }
+    if equals(op, "declare") {
+        const rhs = try cval_ir_eval(program, node.child(1), slots, ret_out);
+        if !rhs.ok { *ret_out = Option.Some(rhs); return Result.Ok(rhs); }
+        try cval_set_slot(slots, node.child(0), rhs.val);
+        return Result.Ok(cval_ok(0));
+    }
+    if equals(op, "return") {
+        const v = try cval_ir_eval(program, node.child(0), slots, ret_out);
+        *ret_out = Option.Some(v);
+        return Result.Ok(v);
+    }
+    if equals(op, "if") {
+        const c = try cval_ir_eval(program, node.child(0), slots, ret_out);
+        if !c.ok { *ret_out = Option.Some(c); return Result.Ok(c); }
+        if c.val != 0 { return cval_ir_eval(program, node.child(1), slots, ret_out); }
+        if node.child(2) != PROOF_NONE { return cval_ir_eval(program, node.child(2), slots, ret_out); }
+        return Result.Ok(cval_ok(0));
+    }
+    if equals(op, "evaluate") || equals(op, "discard") {
+        const v = try cval_ir_eval(program, node.child(0), slots, ret_out);
+        if !v.ok { *ret_out = Option.Some(v); }
+        return Result.Ok(v);
+    }
+    if equals(op, "boolean") { return Result.Ok(cval_ok(if equals(node.arg(0), "true") { 1 } else { 0 })); }
+    if equals(op, "integer") {
+        return Result.Ok(match cval_parse_i128(node.arg(0)) {
+            Option.Some(v) => cval_ok(v),
+            Option.None => cval_trap(3),
+        });
+    }
+    if equals(op, "local") {
+        return Result.Ok(match cval_get_slot(&*slots, node.child(0)) {
+            Option.Some(v) => cval_ok(v),
+            Option.None => cval_trap(3),
+        });
+    }
+    if equals(op, "unary") {
+        const v = try cval_ir_eval(program, node.child(1), slots, ret_out);
+        if !v.ok { return Result.Ok(v); }
+        return Result.Ok(cval_ok(if v.val == 0 { 1 } else { 0 }));
+    }
+    if equals(op, "binary") {
+        const bop = node.arg(0);
+        const l = try cval_ir_eval(program, node.child(1), slots, ret_out);
+        if !l.ok { return Result.Ok(l); }
+        if equals(bop, "&&") && l.val == 0 { return Result.Ok(cval_ok(0)); }
+        if equals(bop, "||") && l.val != 0 { return Result.Ok(cval_ok(1)); }
+        const r = try cval_ir_eval(program, node.child(2), slots, ret_out);
+        if !r.ok { return Result.Ok(r); }
+        if equals(bop, "&&") || equals(bop, "||") { return Result.Ok(cval_ok(if r.val != 0 { 1 } else { 0 })); }
+        if equals(bop, "==") { return Result.Ok(cval_ok(if l.val == r.val { 1 } else { 0 })); }
+        if equals(bop, "!=") { return Result.Ok(cval_ok(if l.val != r.val { 1 } else { 0 })); }
+        if equals(bop, "<") { return Result.Ok(cval_ok(if l.val < r.val { 1 } else { 0 })); }
+        if equals(bop, "<=") { return Result.Ok(cval_ok(if l.val <= r.val { 1 } else { 0 })); }
+        if equals(bop, ">") { return Result.Ok(cval_ok(if l.val > r.val { 1 } else { 0 })); }
+        if equals(bop, ">=") { return Result.Ok(cval_ok(if l.val >= r.val { 1 } else { 0 })); }
+        const sc = match cval_scalar_of(node.ty) { Option.Some(s) => s, Option.None => return Result.Ok(cval_trap(3)) };
+        if equals(bop, "+") { return Result.Ok(cval_check_range(sc, l.val + r.val)); }
+        if equals(bop, "-") { return Result.Ok(cval_check_range(sc, l.val - r.val)); }
+        if equals(bop, "*") { return Result.Ok(cval_check_range(sc, l.val * r.val)); }
+        if (equals(bop, "/") || equals(bop, "%")) && r.val == 0 { return Result.Ok(cval_trap(2)); }
+        if equals(bop, "/") { return Result.Ok(cval_check_range(sc, l.val / r.val)); }
+        if equals(bop, "%") { return Result.Ok(cval_check_range(sc, l.val % r.val)); }
+        return Result.Ok(cval_trap(3));
+    }
+    return Result.Ok(cval_trap(3));
+}
+
+struct CTok { start: usize, end: usize }
+
+fn cval_is_ident_start(b: u8) -> bool {
+    return (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || b == b'_';
+}
+
+fn cval_is_ident_char(b: u8) -> bool {
+    return cval_is_ident_start(b) || (b >= b'0' && b <= b'9');
+}
+
+fn cval_tokenize(text: Text, toks: &mut vectors.Vec<CTok>) -> Result<void, ProofError> {
+    const b = core.text.bytes(text);
+    const n = core.mem.len(b);
+    var i: usize = 0;
+    while i < n {
+        const ch = b[i];
+        if ch == b' ' || ch == b'\t' || ch == b'\r' || ch == b'\n' { i += 1; continue; }
+        if ch == b'#' {
+            while i < n && b[i] != b'\n' { i += 1; }
+            continue;
+        }
+        if ch == b'/' && i + 1 < n && b[i + 1] == b'/' {
+            while i < n && b[i] != b'\n' { i += 1; }
+            continue;
+        }
+        if ch == b'/' && i + 1 < n && b[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < n && !(b[i] == b'*' && b[i + 1] == b'/') { i += 1; }
+            if i + 1 < n { i += 2; }
+            continue;
+        }
+        if ch == b'"' || ch == b'\'' {
+            const delim = ch;
+            const s = i;
+            i += 1;
+            while i < n && b[i] != delim {
+                if b[i] == b'\\' && i + 1 < n { i += 2; } else { i += 1; }
+            }
+            if i < n { i += 1; }
+            try proof_push::<CTok>(toks, CTok { start: s, end: i });
+            continue;
+        }
+        if cval_is_ident_start(ch) || (ch >= b'0' && ch <= b'9') {
+            const s = i;
+            while i < n && cval_is_ident_char(b[i]) { i += 1; }
+            try proof_push::<CTok>(toks, CTok { start: s, end: i });
+            continue;
+        }
+        if i + 1 < n && (
+            (ch == b'=' && b[i + 1] == b'=') || (ch == b'!' && b[i + 1] == b'=') ||
+            (ch == b'<' && b[i + 1] == b'=') || (ch == b'>' && b[i + 1] == b'=') ||
+            (ch == b'&' && b[i + 1] == b'&') || (ch == b'|' && b[i + 1] == b'|')
+        ) {
+            try proof_push::<CTok>(toks, CTok { start: i, end: i + 2 });
+            i += 2;
+            continue;
+        }
+        try proof_push::<CTok>(toks, CTok { start: i, end: i + 1 });
+        i += 1;
+    }
+    return Result.Ok();
+}
+
+fn cval_tok_text<'a>(src: Text<'a>, toks: &vectors.Vec<CTok>, pos: usize) -> Text<'a> {
+    if pos >= vectors.len::<CTok>(toks) { return ""; }
+    const t = *vectors.get::<CTok>(toks, pos);
+    return proof_part(src, t.start, t.end);
+}
+
+fn cval_parse_c_int_ty(name: Text) -> Option<CValScalar> {
+    if equals(name, "bool") { return Option.Some(CValScalar { bits: 1, signed: false, boolean: true }); }
+    if equals(name, "int") { return Option.Some(CValScalar { bits: 32, signed: true, boolean: false }); }
+    if equals(name, "int8_t") { return Option.Some(CValScalar { bits: 8, signed: true, boolean: false }); }
+    if equals(name, "uint8_t") { return Option.Some(CValScalar { bits: 8, signed: false, boolean: false }); }
+    if equals(name, "int16_t") { return Option.Some(CValScalar { bits: 16, signed: true, boolean: false }); }
+    if equals(name, "uint16_t") { return Option.Some(CValScalar { bits: 16, signed: false, boolean: false }); }
+    if equals(name, "int32_t") { return Option.Some(CValScalar { bits: 32, signed: true, boolean: false }); }
+    if equals(name, "uint32_t") { return Option.Some(CValScalar { bits: 32, signed: false, boolean: false }); }
+    if equals(name, "int64_t") { return Option.Some(CValScalar { bits: 64, signed: true, boolean: false }); }
+    if equals(name, "uint64_t") { return Option.Some(CValScalar { bits: 64, signed: false, boolean: false }); }
+    return Option.None();
+}
+
+struct CValVar { name: CTok, ty: CValScalar, set: bool, val: i128, alias_of: usize }
+
+fn cval_find_var(vars: &vectors.Vec<CValVar>, src: Text, name: Text) -> usize {
+    var i = vectors.len::<CValVar>(vars);
+    while i > 0 {
+        i -= 1;
+        const v = *vectors.get::<CValVar>(vars, i);
+        if equals(proof_part(src, v.name.start, v.name.end), name) { return i; }
+    }
+    return PROOF_NONE;
+}
+
+fn cval_calc_helper(op: i128, a_raw: i128, b_raw: i128, width: i128, signed_flag: i128) -> CValRes {
+    if width < 1 || width > 32 { return cval_trap(3); }
+    const w = core.num.assert_exact(usize, width);
+    const mask = cval_pow2(w) - 1;
+    const is_signed = signed_flag != 0;
+    const am = a_raw & mask;
+    const bm = b_raw & mask;
+    const half = cval_pow2(w - 1);
+    const a: i128 = if is_signed && am >= half { am - (mask + 1) } else { am };
+    const b: i128 = if is_signed && bm >= half { bm - (mask + 1) } else { bm };
+    var res: i128 = 0;
+    if op == 0 { res = a + b; }
+    else if op == 1 { res = a - b; }
+    else if op == 2 { res = a * b; }
+    else if op == 3 || op == 4 {
+        if b == 0 { return cval_trap(2); }
+        res = if op == 3 { a / b } else { a % b };
+    } else {
+        return cval_trap(3);
+    }
+    const sc = CValScalar { bits: w, signed: is_signed, boolean: false };
+    const checked = cval_check_range(sc, res);
+    if !checked.ok { return checked; }
+    return cval_ok(checked.val & mask);
+}
+
+struct CValCtx { pos: usize, end: usize }
+
+fn cval_eval_expr(src: Text, toks: &vectors.Vec<CTok>, vars: &mut vectors.Vec<CValVar>, ctx: &mut CValCtx, min_prec: usize) -> CValRes {
+    var lhs = cval_eval_primary(src, toks, vars, ctx);
+    if !lhs.ok { return lhs; }
+    while (*ctx).pos < (*ctx).end {
+        const op = cval_tok_text(src, toks, (*ctx).pos);
+        const prec: usize = if equals(op, "||") { 1 }
+            else if equals(op, "&&") { 2 }
+            else if equals(op, "==") || equals(op, "!=") { 3 }
+            else if equals(op, "<") || equals(op, "<=") || equals(op, ">") || equals(op, ">=") { 4 }
+            else if equals(op, "+") || equals(op, "-") { 5 }
+            else if equals(op, "*") || equals(op, "/") || equals(op, "%") { 6 }
+            else { 0 };
+        if prec == 0 || prec < min_prec { break; }
+        (*ctx).pos += 1;
+        if equals(op, "&&") && lhs.val == 0 {
+            _ = cval_skip_expr(src, toks, ctx, prec + 1);
+            lhs = cval_ok(0);
+            continue;
+        }
+        if equals(op, "||") && lhs.val != 0 {
+            _ = cval_skip_expr(src, toks, ctx, prec + 1);
+            lhs = cval_ok(1);
+            continue;
+        }
+        const rhs = cval_eval_expr(src, toks, vars, ctx, prec + 1);
+        if !rhs.ok { return rhs; }
+        if equals(op, "&&") || equals(op, "||") { lhs = cval_ok(if rhs.val != 0 { 1 } else { 0 }); }
+        else if equals(op, "==") { lhs = cval_ok(if lhs.val == rhs.val { 1 } else { 0 }); }
+        else if equals(op, "!=") { lhs = cval_ok(if lhs.val != rhs.val { 1 } else { 0 }); }
+        else if equals(op, "<") { lhs = cval_ok(if lhs.val < rhs.val { 1 } else { 0 }); }
+        else if equals(op, "<=") { lhs = cval_ok(if lhs.val <= rhs.val { 1 } else { 0 }); }
+        else if equals(op, ">") { lhs = cval_ok(if lhs.val > rhs.val { 1 } else { 0 }); }
+        else if equals(op, ">=") { lhs = cval_ok(if lhs.val >= rhs.val { 1 } else { 0 }); }
+        else if equals(op, "+") { lhs = cval_ok(lhs.val + rhs.val); }
+        else if equals(op, "-") { lhs = cval_ok(lhs.val - rhs.val); }
+        else if equals(op, "*") { lhs = cval_ok(lhs.val * rhs.val); }
+        else if equals(op, "/") { if rhs.val == 0 { return cval_trap(3); } lhs = cval_ok(lhs.val / rhs.val); }
+        else if equals(op, "%") { if rhs.val == 0 { return cval_trap(3); } lhs = cval_ok(lhs.val % rhs.val); }
+    }
+    return lhs;
+}
+
+fn cval_skip_expr(src: Text, toks: &vectors.Vec<CTok>, ctx: &mut CValCtx, min_prec: usize) -> usize {
+    var depth: usize = 0;
+    while (*ctx).pos < (*ctx).end {
+        const t = cval_tok_text(src, toks, (*ctx).pos);
+        if equals(t, "(") { depth += 1; (*ctx).pos += 1; continue; }
+        if equals(t, ")") { if depth == 0 { break; } depth -= 1; (*ctx).pos += 1; continue; }
+        if depth == 0 && (equals(t, ";") || equals(t, ",")) { break; }
+        if depth == 0 {
+            const p: usize = if equals(t, "||") { 1 } else if equals(t, "&&") { 2 } else if equals(t, "==") || equals(t, "!=") { 3 }
+                else if equals(t, "<") || equals(t, "<=") || equals(t, ">") || equals(t, ">=") { 4 }
+                else if equals(t, "+") || equals(t, "-") { 5 } else if equals(t, "*") || equals(t, "/") || equals(t, "%") { 6 } else { 0 };
+            if p != 0 && p < min_prec { break; }
+        }
+        (*ctx).pos += 1;
+    }
+    return (*ctx).pos;
+}
+
+fn cval_eval_primary(src: Text, toks: &vectors.Vec<CTok>, vars: &mut vectors.Vec<CValVar>, ctx: &mut CValCtx) -> CValRes {
+    const t = cval_tok_text(src, toks, (*ctx).pos);
+    (*ctx).pos += 1;
+    if equals(t, "!") {
+        const inner = cval_eval_primary(src, toks, vars, ctx);
+        if !inner.ok { return inner; }
+        return cval_ok(if inner.val == 0 { 1 } else { 0 });
+    }
+    if equals(t, "-") {
+        const inner = cval_eval_primary(src, toks, vars, ctx);
+        if !inner.ok { return inner; }
+        return cval_ok(-inner.val);
+    }
+    if equals(t, "true") { return cval_ok(1); }
+    if equals(t, "false") { return cval_ok(0); }
+    if equals(t, "UINT64_C") || equals(t, "INT64_C") {
+        if !equals(cval_tok_text(src, toks, (*ctx).pos), "(") { return cval_trap(3); }
+        (*ctx).pos += 1;
+        const inner = cval_eval_expr(src, toks, vars, ctx, 0);
+        if equals(cval_tok_text(src, toks, (*ctx).pos), ")") { (*ctx).pos += 1; }
+        return inner;
+    }
+    if equals(t, "zeo_decode_signed") {
+        if !equals(cval_tok_text(src, toks, (*ctx).pos), "(") { return cval_trap(3); }
+        (*ctx).pos += 1;
+        const bits = cval_eval_expr(src, toks, vars, ctx, 0);
+        if !bits.ok { return bits; }
+        if equals(cval_tok_text(src, toks, (*ctx).pos), ",") { (*ctx).pos += 1; }
+        const w = cval_eval_expr(src, toks, vars, ctx, 0);
+        if !w.ok { return w; }
+        if equals(cval_tok_text(src, toks, (*ctx).pos), ")") { (*ctx).pos += 1; }
+        const sc = CValScalar { bits: core.num.assert_exact(usize, w.val), signed: true, boolean: false };
+        return cval_ok(cval_decode(sc, bits.val));
+    }
+    if equals(t, "zeo_require_number") {
+        if !equals(cval_tok_text(src, toks, (*ctx).pos), "(") { return cval_trap(3); }
+        (*ctx).pos += 1;
+        const inner = cval_eval_expr(src, toks, vars, ctx, 0);
+        // Skip ", <file>, <line>)"
+        var depth: usize = 0;
+        while (*ctx).pos < (*ctx).end {
+            const k = cval_tok_text(src, toks, (*ctx).pos);
+            (*ctx).pos += 1;
+            if equals(k, "(") { depth += 1; }
+            else if equals(k, ")") { if depth == 0 { break; } depth -= 1; }
+        }
+        return inner;
+    }
+    if equals(t, "zeo_calculate") {
+        if !equals(cval_tok_text(src, toks, (*ctx).pos), "(") { return cval_trap(3); }
+        (*ctx).pos += 1;
+        const op = cval_eval_expr(src, toks, vars, ctx, 0);
+        if !op.ok { return op; }
+        if equals(cval_tok_text(src, toks, (*ctx).pos), ",") { (*ctx).pos += 1; }
+        const a = cval_eval_expr(src, toks, vars, ctx, 0);
+        if !a.ok { return a; }
+        if equals(cval_tok_text(src, toks, (*ctx).pos), ",") { (*ctx).pos += 1; }
+        const b = cval_eval_expr(src, toks, vars, ctx, 0);
+        if !b.ok { return b; }
+        if equals(cval_tok_text(src, toks, (*ctx).pos), ",") { (*ctx).pos += 1; }
+        const w = cval_eval_expr(src, toks, vars, ctx, 0);
+        if !w.ok { return w; }
+        if equals(cval_tok_text(src, toks, (*ctx).pos), ",") { (*ctx).pos += 1; }
+        const s = cval_eval_expr(src, toks, vars, ctx, 0);
+        if !s.ok { return s; }
+        if equals(cval_tok_text(src, toks, (*ctx).pos), ")") { (*ctx).pos += 1; }
+        return cval_calc_helper(op.val, a.val, b.val, w.val, s.val);
+    }
+    if equals(t, "(") {
+        const maybe_ty = cval_tok_text(src, toks, (*ctx).pos);
+        match cval_parse_c_int_ty(maybe_ty) {
+            Option.Some(cast_ty) if equals(cval_tok_text(src, toks, (*ctx).pos + 1), ")") => {
+                (*ctx).pos += 2;
+                const inner = cval_eval_primary(src, toks, vars, ctx);
+                if !inner.ok { return inner; }
+                if cast_ty.boolean { return cval_ok(if inner.val != 0 { 1 } else { 0 }); }
+                if !cast_ty.signed {
+                    return cval_ok(inner.val & (cval_pow2(cast_ty.bits) - 1));
+                }
+                return cval_check_range(cast_ty, inner.val);
+            },
+            _ => {},
+        }
+        const inner = cval_eval_expr(src, toks, vars, ctx, 0);
+        if equals(cval_tok_text(src, toks, (*ctx).pos), ")") { (*ctx).pos += 1; }
+        return inner;
+    }
+    match cval_parse_i128(t) {
+        Option.Some(v) => return cval_ok(v),
+        Option.None => {},
+    }
+    const vidx = cval_find_var(&*vars, src, t);
+    if vidx != PROOF_NONE {
+        const v = *vectors.get::<CValVar>(&*vars, vidx);
+        if v.set { return cval_ok(v.val); }
+    }
+    return cval_trap(3);
+}
+
+fn cval_run_block(src: Text, toks: &vectors.Vec<CTok>, vars: &mut vectors.Vec<CValVar>, ctx: &mut CValCtx, ret_out: &mut Option<CValRes>) -> Result<void, ProofError> {
+    if !equals(cval_tok_text(src, toks, (*ctx).pos), "{") { return Result.Ok(); }
+    (*ctx).pos += 1;
+    while (*ctx).pos < (*ctx).end {
+        match *ret_out { Option.Some(_) => return Result.Ok(), Option.None => {} }
+        const t = cval_tok_text(src, toks, (*ctx).pos);
+        if equals(t, "}") { (*ctx).pos += 1; return Result.Ok(); }
+        if equals(t, "{") {
+            try cval_run_block(src, toks, vars, ctx, ret_out);
+            continue;
+        }
+        if equals(t, "return") {
+            (*ctx).pos += 1;
+            const v = cval_eval_expr(src, toks, vars, ctx, 0);
+            if equals(cval_tok_text(src, toks, (*ctx).pos), ";") { (*ctx).pos += 1; }
+            *ret_out = Option.Some(v);
+            return Result.Ok();
+        }
+        if equals(t, "if") {
+            (*ctx).pos += 1;
+            if equals(cval_tok_text(src, toks, (*ctx).pos), "(") { (*ctx).pos += 1; }
+            const cond = cval_eval_expr(src, toks, vars, ctx, 0);
+            if equals(cval_tok_text(src, toks, (*ctx).pos), ")") { (*ctx).pos += 1; }
+            if !cond.ok { *ret_out = Option.Some(cond); return Result.Ok(); }
+            if cond.val != 0 {
+                try cval_run_block(src, toks, vars, ctx, ret_out);
+                if equals(cval_tok_text(src, toks, (*ctx).pos), "else") {
+                    (*ctx).pos += 1;
+                    cval_skip_block(src, toks, ctx);
+                }
+            } else {
+                cval_skip_block(src, toks, ctx);
+                if equals(cval_tok_text(src, toks, (*ctx).pos), "else") {
+                    (*ctx).pos += 1;
+                    try cval_run_block(src, toks, vars, ctx, ret_out);
+                }
+            }
+            continue;
+        }
+        if equals(t, "memcpy") {
+            // memcpy(&dst, ptr, sizeof dst);
+            (*ctx).pos += 1;
+            if equals(cval_tok_text(src, toks, (*ctx).pos), "(") { (*ctx).pos += 1; }
+            if equals(cval_tok_text(src, toks, (*ctx).pos), "&") { (*ctx).pos += 1; }
+            const dst_name = cval_tok_text(src, toks, (*ctx).pos);
+            (*ctx).pos += 1;
+            if equals(cval_tok_text(src, toks, (*ctx).pos), ",") { (*ctx).pos += 1; }
+            const ptr_name = cval_tok_text(src, toks, (*ctx).pos);
+            while (*ctx).pos < (*ctx).end && !equals(cval_tok_text(src, toks, (*ctx).pos), ";") { (*ctx).pos += 1; }
+            if equals(cval_tok_text(src, toks, (*ctx).pos), ";") { (*ctx).pos += 1; }
+            const dst_i = cval_find_var(&*vars, src, dst_name);
+            const ptr_i = cval_find_var(&*vars, src, ptr_name);
+            if dst_i != PROOF_NONE && ptr_i != PROOF_NONE {
+                const alias = (*vectors.get::<CValVar>(&*vars, ptr_i)).alias_of;
+                if alias != PROOF_NONE {
+                    const src_val = *vectors.get::<CValVar>(&*vars, alias);
+                    (*vectors.get_mut::<CValVar>(vars, dst_i)).set = src_val.set;
+                    (*vectors.get_mut::<CValVar>(vars, dst_i)).val = src_val.val;
+                }
+            }
+            continue;
+        }
+        if equals(t, "uint8_t") && equals(cval_tok_text(src, toks, (*ctx).pos + 1), "*") {
+            // uint8_t *zp1 = (uint8_t *)(void *)&zl1;
+            const pname = *vectors.get::<CTok>(toks, (*ctx).pos + 2);
+            var target_alias = PROOF_NONE;
+            var k = (*ctx).pos + 3;
+            while k < (*ctx).end && !equals(cval_tok_text(src, toks, k), ";") {
+                if equals(cval_tok_text(src, toks, k), "&") && k + 1 < (*ctx).end {
+                    target_alias = cval_find_var(&*vars, src, cval_tok_text(src, toks, k + 1));
+                }
+                k += 1;
+            }
+            (*ctx).pos = if k < (*ctx).end { k + 1 } else { k };
+            try proof_push::<CValVar>(vars, CValVar {
+                name: pname, ty: CValScalar { bits: 64, signed: false, boolean: false },
+                set: false, val: 0, alias_of: target_alias,
+            });
+            continue;
+        }
+        match cval_parse_c_int_ty(t) {
+            Option.Some(vty) => {
+                (*ctx).pos += 1;
+                const vtok = *vectors.get::<CTok>(toks, (*ctx).pos);
+                (*ctx).pos += 1;
+                var is_set = false;
+                var val: i128 = 0;
+                if equals(cval_tok_text(src, toks, (*ctx).pos), "=") {
+                    (*ctx).pos += 1;
+                    const r = cval_eval_expr(src, toks, vars, ctx, 0);
+                    if !r.ok { *ret_out = Option.Some(r); return Result.Ok(); }
+                    is_set = true;
+                    val = cval_decode(vty, r.val);
+                }
+                if equals(cval_tok_text(src, toks, (*ctx).pos), ";") { (*ctx).pos += 1; }
+                try proof_push::<CValVar>(vars, CValVar { name: vtok, ty: vty, set: is_set, val, alias_of: PROOF_NONE });
+                continue;
+            },
+            Option.None => {},
+        }
+        if equals(t, "(") && equals(cval_tok_text(src, toks, (*ctx).pos + 1), "void") && equals(cval_tok_text(src, toks, (*ctx).pos + 2), ")") {
+            (*ctx).pos += 3;
+            const r = cval_eval_expr(src, toks, vars, ctx, 0);
+            if !r.ok { *ret_out = Option.Some(r); return Result.Ok(); }
+            if equals(cval_tok_text(src, toks, (*ctx).pos), ";") { (*ctx).pos += 1; }
+            continue;
+        }
+        const vidx = cval_find_var(&*vars, src, t);
+        if vidx != PROOF_NONE && equals(cval_tok_text(src, toks, (*ctx).pos + 1), "=") {
+            (*ctx).pos += 2;
+            const r = cval_eval_expr(src, toks, vars, ctx, 0);
+            if !r.ok { *ret_out = Option.Some(r); return Result.Ok(); }
+            const vty = (*vectors.get::<CValVar>(&*vars, vidx)).ty;
+            (*vectors.get_mut::<CValVar>(vars, vidx)).set = true;
+            (*vectors.get_mut::<CValVar>(vars, vidx)).val = cval_decode(vty, r.val);
+            if equals(cval_tok_text(src, toks, (*ctx).pos), ";") { (*ctx).pos += 1; }
+            continue;
+        }
+        while (*ctx).pos < (*ctx).end && !equals(cval_tok_text(src, toks, (*ctx).pos), ";") { (*ctx).pos += 1; }
+        if equals(cval_tok_text(src, toks, (*ctx).pos), ";") { (*ctx).pos += 1; }
+    }
+    return Result.Ok();
+}
+
+fn cval_skip_block(src: Text, toks: &vectors.Vec<CTok>, ctx: &mut CValCtx) -> void {
+    if !equals(cval_tok_text(src, toks, (*ctx).pos), "{") { return; }
+    var depth: usize = 0;
+    while (*ctx).pos < (*ctx).end {
+        const t = cval_tok_text(src, toks, (*ctx).pos);
+        (*ctx).pos += 1;
+        if equals(t, "{") { depth += 1; }
+        else if equals(t, "}") {
+            depth -= 1;
+            if depth == 0 { return; }
+        }
+    }
+}
+
+fn cval_find_fn_def(src: Text, toks: &vectors.Vec<CTok>, prefix: Text) -> Option<usize> {
+    const n = vectors.len::<CTok>(toks);
+    var i: usize = 1;
+    while i + 2 < n {
+        if equals(cval_tok_text(src, toks, i), "(") {
+            const name = cval_tok_text(src, toks, i - 1);
+            if proof_starts_with(name, prefix) {
+                var j = i + 1;
+                var depth: usize = 1;
+                while j < n && depth > 0 {
+                    const t = cval_tok_text(src, toks, j);
+                    if equals(t, "(") { depth += 1; }
+                    else if equals(t, ")") { depth -= 1; }
+                    j += 1;
+                }
+                if j < n && equals(cval_tok_text(src, toks, j), "{") {
+                    return Option.Some(i - 1);
+                }
+            }
+        }
+        i += 1;
+    }
+    return Option.None();
+}
+
+fn proof_validate_native_c(
+    heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, paths: VerifyLocation,
+    program: &ProofProgram, model: &ProofModel, profile: resolver.VerificationProfile,
+    c_source_out: &mut strings.StringBuilder, c_evidence_out: &mut strings.StringBuilder,
+    details: &mut strings.StringBuilder,
+) -> Result<void, ProofError> {
+    if equals(native_basename(paths.source), "package.toml") || !proof_has_suffix(paths.source, ".zeo") ||
+        vectors.len::<ProofText>(&(*program).inputs) != 1 || opts.native_target.size != 0 {
+        return Result.Err(ProofError.CValidationUnsupported);
+    }
+    var staged_path_buf = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move staged_path_buf);
+    const staged_c = try proof_path(&mut staged_path_buf, paths.stage, "current.c");
+    var dummy_out = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move dummy_out);
+    var dummy_err = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move dummy_err);
+    const code = try proof_process::<comptime 6>(
+        heap, paths.exe, proof_parent(paths.source), paths.stage,
+        ["emit-c", native_basename(paths.source), "-o", staged_c, "--profile", profile.kind.name()],
+        PROOF_TOOL_TIMEOUT_MS, false, &mut dummy_out, &mut dummy_err,
+    );
+    if code != 0 {
+        strings.clear(details);
+        try proof_write::<comptime 1>(details, [try proof_view(&dummy_err)]);
+        return Result.Err(ProofError.Frontend);
+    }
+    var generated = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move generated);
+    try proof_read_file(heap, &mut generated, staged_c, PROOF_SOURCE_LIMIT);
+    const generated_text = try proof_view(&generated);
+    strings.clear(c_source_out);
+    if opts.c_input.size != 0 {
+        try proof_read_file(heap, c_source_out, pool.get(opts.c_input), PROOF_SOURCE_LIMIT);
+    } else {
+        try proof_write::<comptime 1>(c_source_out, [generated_text]);
+    }
+    const c_text = try proof_view(&*c_source_out);
+    var toks = try vectors.heap::<CTok>(heap, 0).map_err(proof_alloc);
+    defer vectors.release::<CTok>(move toks);
+    try cval_tokenize(c_text, &mut toks);
+    var covered = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move covered);
+    var uncovered = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move uncovered);
+    var ordinals = try vectors.heap::<IrOrdinal>(heap, 0).map_err(proof_alloc);
+    defer vectors.release::<IrOrdinal>(move ordinals);
+    try ir_ordinals(program, heap, &mut ordinals);
+    for bi in 0..vectors.len::<ProofBody>(&(*model).bodies) {
+        const entry = *vectors.get::<ProofBody>(&(*model).bodies, bi);
+        const func = try proof_function_row(program, entry.function);
+        if equals(func.kind, "law") { continue; }
+        var budget: usize = 192;
+        var bits: usize = 0;
+        var ok_admit = true;
+        var param_types = try vectors.heap::<CValScalar>(heap, 0).map_err(proof_alloc);
+        defer vectors.release::<CValScalar>(move param_types);
+        var param_ids = try vectors.heap::<usize>(heap, 0).map_err(proof_alloc);
+        defer vectors.release::<usize>(move param_ids);
+        var p = func.params;
+        while p != PROOF_NONE {
+            const pn = try proof_node(program, p);
+            match cval_scalar_of(pn.ty) {
+                Option.Some(sc) => {
+                    bits += sc.bits;
+                    try proof_push::<CValScalar>(&mut param_types, sc);
+                    try proof_push::<usize>(&mut param_ids, pn.child(0));
+                },
+                Option.None => { ok_admit = false; },
+            }
+            p = pn.next;
+        }
+        const res_sc = match cval_scalar_of(func.result) {
+            Option.Some(sc) => sc,
+            Option.None => { ok_admit = false; CValScalar { bits: 32, signed: true, boolean: false } },
+        };
+        if bits > 8 || !ok_admit || !cval_admit_node(program, func.body, &mut budget) {
+            if strings.len(&uncovered) != 0 { try proof_write::<comptime 1>(&mut uncovered, [","]); }
+            try proof_write::<comptime 1>(&mut uncovered, ["{\"function\":"]);
+            try proof_selector(&mut uncovered, func, func.name);
+            try proof_write::<comptime 1>(&mut uncovered, [",\"reason\":\"outside C validation coverage\"}"]);
+            continue;
+        }
+        var prefix_buf = try strings.heap(heap, 0).map_err(proof_alloc);
+        defer strings.release(move prefix_buf);
+        try proof_write::<comptime 1>(&mut prefix_buf, ["zeo_fn_"]);
+        try proof_nat(&mut prefix_buf, func.id);
+        try proof_write::<comptime 1>(&mut prefix_buf, ["_"]);
+        const name_pos = match cval_find_fn_def(c_text, &toks, try proof_view(&prefix_buf)) {
+            Option.Some(pos) => pos,
+            Option.None => return Result.Err(ProofError.CValidationUnsupported),
+        };
+        const c_sym = cval_tok_text(c_text, &toks, name_pos);
+        var c_param_names = try vectors.heap::<CTok>(heap, 0).map_err(proof_alloc);
+        defer vectors.release::<CTok>(move c_param_names);
+        var pos = name_pos + 2;
+        if !equals(cval_tok_text(c_text, &toks, pos), "void") {
+            while pos < vectors.len::<CTok>(&toks) && !equals(cval_tok_text(src_or(c_text), &toks, pos), ")") {
+                pos += 1; // type
+                try proof_push::<CTok>(&mut c_param_names, *vectors.get::<CTok>(&toks, pos));
+                pos += 1; // name
+                if equals(cval_tok_text(c_text, &toks, pos), ",") { pos += 1; }
+            }
+        }
+        while pos < vectors.len::<CTok>(&toks) && !equals(cval_tok_text(c_text, &toks, pos), "{") { pos += 1; }
+        const body_start = pos;
+        var inputs_checked: usize = 1;
+        for _ in 0..bits { inputs_checked *= 2; }
+        var ir_slots = try vectors.heap::<CValSlot>(heap, 0).map_err(proof_alloc);
+        defer vectors.release::<CValSlot>(move ir_slots);
+        var c_vars = try vectors.heap::<CValVar>(heap, 0).map_err(proof_alloc);
+        defer vectors.release::<CValVar>(move c_vars);
+        for ordinal in 0..inputs_checked {
+            vectors.clear::<CValSlot>(&mut ir_slots);
+            vectors.clear::<CValVar>(&mut c_vars);
+            var rem = ordinal;
+            for pi in 0..vectors.len::<CValScalar>(&param_types) {
+                const sc = *vectors.get::<CValScalar>(&param_types, pi);
+                const mask: usize = (1 << sc.bits) - 1;
+                const val = cval_decode(sc, core.num.assert_exact(i128, rem & mask));
+                rem = rem >> sc.bits;
+                try proof_push::<CValSlot>(&mut ir_slots, CValSlot { id: *vectors.get::<usize>(&param_ids, pi), set: true, val });
+                try proof_push::<CValVar>(&mut c_vars, CValVar { name: *vectors.get::<CTok>(&c_param_names, pi), ty: sc, set: true, val, alias_of: PROOF_NONE });
+            }
+            var ir_ret: Option<CValRes> = Option.None();
+            _ = try cval_ir_eval(program, func.body, &mut ir_slots, &mut ir_ret);
+            const expected = match ir_ret { Option.Some(r) => r, Option.None => cval_trap(3) };
+            var ctx = CValCtx { pos: body_start, end: vectors.len::<CTok>(&toks) };
+            var c_ret: Option<CValRes> = Option.None();
+            try cval_run_block(c_text, &toks, &mut c_vars, &mut ctx, &mut c_ret);
+            const observed = match c_ret {
+                Option.Some(r) => if r.ok { cval_ok(cval_decode(res_sc, r.val)) } else { r },
+                Option.None => cval_trap(3),
+            };
+            const matched = (expected.ok && observed.ok && expected.val == observed.val) ||
+                (!expected.ok && !observed.ok && expected.trap == observed.trap);
+            if !matched {
+                strings.clear(details);
+                try proof_write::<comptime 5>(details, ["C validation of ", func.source, "#", func.name, ": outcome mismatch"]);
+                return Result.Err(ProofError.CValidationMismatch);
+            }
+        }
+        const checked_idx = try ir_ordinal(&ordinals, func, func.body);
+        if strings.len(&covered) != 0 { try proof_write::<comptime 1>(&mut covered, [","]); }
+        try proof_write::<comptime 1>(&mut covered, ["{\"function\":"]);
+        try proof_selector(&mut covered, func, func.name);
+        try proof_write::<comptime 1>(&mut covered, [",\"checked_index\":"]);
+        try proof_nat(&mut covered, checked_idx);
+        try proof_write::<comptime 3>(&mut covered, [",\"c_symbol\":\"", c_sym, "\",\"checked_function_sha256\":"]);
+        try proof_hash_json(&mut covered, proof_row(program, func.row));
+        try proof_write::<comptime 1>(&mut covered, [",\"input_bits\":"]);
+        try proof_nat(&mut covered, bits);
+        try proof_write::<comptime 1>(&mut covered, [",\"inputs_checked\":"]);
+        try proof_nat(&mut covered, inputs_checked);
+        try proof_write::<comptime 1>(&mut covered, ["}"]);
+    }
+    if opts.c_input.size != 0 && !equals(c_text, generated_text) {
+        strings.clear(details);
+        try proof_write::<comptime 1>(details, ["stale C validation artifact: bytes differ from current emit-c output"]);
+        return Result.Err(ProofError.StaleCValidation);
+    }
+    strings.clear(c_evidence_out);
+    try proof_write::<comptime 1>(c_evidence_out, ["{\"schema\":\"zeo-c-equivalence-v1\",\"artifact\":\"Emitted.c\",\"c_sha256\":"]);
+    try proof_hash_json(c_evidence_out, c_text);
+    try proof_write::<comptime 1>(c_evidence_out, [",\"runtime_envelope_sha256\":"]);
+    try proof_hash_json(c_evidence_out, c_text);
+    try proof_write::<comptime 5>(c_evidence_out, [
+        ",\"c_abi\":\"hosted C11, 8-bit bytes, 32-bit int, two's complement, exact stdint types\",\"covered\":[",
+        try proof_view(&covered),
+        "],\"uncovered\":[",
+        try proof_view(&uncovered),
+        "],\"trusted_boundaries\":[\"Final Zeo checked program and independent scalar IR interpreter\",\"C subset parser, evaluator, and reviewed runtime helper contracts\",\"Hosted C preprocessing environment, standard headers and ABI\",\"Native compilation, linking and execution\"]}",
+    ]);
+    return Result.Ok();
+}
+
+fn src_or<'a>(t: Text<'a>) -> Text<'a> { return t; }

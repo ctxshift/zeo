@@ -47,13 +47,151 @@ fn proof_manifest_functions(
             try proof_write::<comptime 1>(out, [",\"binding\":"]);
             try proof_nat(out, ordinal);
             try proof_write::<comptime 1>(out, [",\"ty\":"]);
-            try proof_type_json(out, &mut scratch, program, node.ty);
+            try proof_type_json_in(out, &mut scratch, program, function.source, node.ty);
             try proof_write::<comptime 1>(out, ["}"]);
             parameter = node.next;
             ordinal += 1;
         }
         try proof_write::<comptime 1>(out, ["],\"result\":"]);
-        try proof_type_json(out, &mut scratch, program, function.result);
+        try proof_type_json_in(out, &mut scratch, program, function.source, function.result);
+        match model_find_loop(model, function.id) {
+            Option.Some(lm) => {
+                try proof_write::<comptime 1>(out, [",\"while_loop\":{\"condition_offset\":"]);
+                try proof_nat(out, lm.cond_offset);
+                try proof_write::<comptime 1>(out, [",\"header_type\":"]);
+                try proof_escape(out, (*model).symbols.get(lm.header_type), false);
+                try proof_write::<comptime 1>(out, [",\"exit_type\":"]);
+                try proof_escape(out, (*model).symbols.get(lm.exit_type), false);
+                try proof_write::<comptime 1>(out, [",\"header_slots\":"]);
+                try proof_write_loop_slots(out, &mut scratch, program, model, function.id, function.source, false);
+                try proof_write::<comptime 1>(out, [",\"exit_slots\":"]);
+                try proof_write_loop_slots(out, &mut scratch, program, model, function.id, function.source, true);
+                try proof_write::<comptime 1>(out, [",\"step\":"]);
+                try proof_escape(out, (*model).symbols.get(lm.step), false);
+                try proof_write::<comptime 1>(out, [",\"finish\":"]);
+                try proof_escape(out, (*model).symbols.get(lm.finish), false);
+                try proof_write::<comptime 1>(out, ["}"]);
+            },
+            Option.None => {},
+        }
+        var rec_count: usize = 0;
+        for ri in 0..vectors.len::<ProofRecCall>(&(*model).rec_calls) {
+            const rc = *vectors.get::<ProofRecCall>(&(*model).rec_calls, ri);
+            if rc.func_id == function.id { rec_count += 1; }
+        }
+        if rec_count != 0 {
+            try proof_write::<comptime 1>(out, [",\"recursion\":{\"call_offsets\":["]);
+            var first_rc = true;
+            for ri in 0..vectors.len::<ProofRecCall>(&(*model).rec_calls) {
+                const rc = *vectors.get::<ProofRecCall>(&(*model).rec_calls, ri);
+                if rc.func_id == function.id {
+                    if !first_rc { try proof_write::<comptime 1>(out, [","]); }
+                    first_rc = false;
+                    try proof_nat(out, rc.offset);
+                }
+            }
+            try proof_write::<comptime 1>(out, ["],\"stack_assumption\":\"native execution requires enough stack for all active calls\"}"]);
+        }
+        var borrow_count: usize = 0;
+        for bi in 0..vectors.len::<ProofLocalBorrow>(&(*model).borrows) {
+            if (*vectors.get::<ProofLocalBorrow>(&(*model).borrows, bi)).func_id == function.id {
+                borrow_count += 1;
+            }
+        }
+        if borrow_count != 0 {
+            try proof_write::<comptime 1>(out, [",\"local_borrows\":["]);
+            var first_b = true;
+            for bi in 0..vectors.len::<ProofLocalBorrow>(&(*model).borrows) {
+                const b = *vectors.get::<ProofLocalBorrow>(&(*model).borrows, bi);
+                if b.func_id != function.id { continue; }
+                if !first_b { try proof_write::<comptime 1>(out, [","]); }
+                first_b = false;
+                try proof_write::<comptime 1>(out, ["{\"binding\":"]);
+                try proof_nat(out, b.binding);
+                try proof_write::<comptime 1>(out, [",\"owner\":"]);
+                try proof_nat(out, b.owner);
+                try proof_write::<comptime 2>(out, [",\"exclusive\":", if b.exclusive { "true" } else { "false" }]);
+                if b.parent_loan != PROOF_NONE {
+                    try proof_write::<comptime 1>(out, [",\"from\":"]);
+                    try proof_nat(out, b.parent_loan);
+                }
+                try proof_write::<comptime 1>(out, ["}"]);
+            }
+            try proof_write::<comptime 1>(out, ["]"]);
+        }
+        try proof_write::<comptime 1>(out, ["}"]);
+    }
+    return proof_write::<comptime 1>(out, ["]"]);
+}
+
+fn proof_write_loop_slots(
+    out: &mut strings.StringBuilder, scratch: &mut strings.StringBuilder,
+    program: &ProofProgram, model: &ProofModel, func_id: usize, origin: Text, is_exit: bool,
+) -> Result<void, ProofError> {
+    try proof_write::<comptime 1>(out, ["["]);
+    var first = true;
+    for i in 0..vectors.len::<ProofLoopSlot>(&(*model).loop_slots) {
+        const s = *vectors.get::<ProofLoopSlot>(&(*model).loop_slots, i);
+        if s.func_id != func_id || s.is_exit != is_exit { continue; }
+        if !first { try proof_write::<comptime 1>(out, [","]); }
+        first = false;
+        try proof_write::<comptime 1>(out, ["{\"binding\":"]);
+        try proof_nat(out, s.ast_binding);
+        try proof_write::<comptime 1>(out, [",\"field_path\":[],\"lean_name\":\"slot_"]);
+        try proof_nat(out, s.slot_index);
+        try proof_write::<comptime 1>(out, ["\",\"ty\":"]);
+        try proof_type_json_in(out, scratch, program, origin, (*model).symbols.get(s.ty));
+        try proof_write::<comptime 1>(out, ["}"]);
+    }
+    return proof_write::<comptime 1>(out, ["]"]);
+}
+
+fn proof_manifest_types(
+    heap: &HeapAllocator, out: &mut strings.StringBuilder, program: &ProofProgram, model: &ProofModel,
+) -> Result<void, ProofError> {
+    var scratch = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move scratch);
+    try proof_write::<comptime 1>(out, ["["]);
+    for i in 0..vectors.len::<ProofTypeEntry>(&(*model).types) {
+        if i != 0 { try proof_write::<comptime 1>(out, [","]); }
+        const entry = *vectors.get::<ProofTypeEntry>(&(*model).types, i);
+        const raw = (*model).symbols.get(entry.raw);
+        const origin = (*model).symbols.get(entry.origin);
+        try proof_write::<comptime 1>(out, ["{\"checked_key\":"]);
+        try proof_escape(out, raw, false);
+        try proof_write::<comptime 1>(out, [",\"ty\":"]);
+        try proof_type_json_in(out, &mut scratch, program, origin, raw);
+        try proof_write::<comptime 1>(out, [",\"span\":null,\"shape\":"]);
+        if proof_is_slice(raw) {
+            try proof_write::<comptime 1>(out, ["{\"kind\":\"read_only_slice\",\"element\":"]);
+            try proof_type_json_in(out, &mut scratch, program, origin, proof_slice_elem(raw));
+            try proof_write::<comptime 1>(out, [",\"input_assumption\":\"The caller supplies a valid view of initialized storage that remains live and unchanged throughout the call.\"}"]);
+        } else if proof_is_option(raw) {
+            try proof_write::<comptime 1>(out, ["{\"kind\":\"option\",\"element\":"]);
+            try proof_type_json_in(out, &mut scratch, program, origin, proof_option_elem(raw));
+            try proof_write::<comptime 1>(out, ["}"]);
+        } else if proof_is_array(raw) {
+            try proof_write::<comptime 1>(out, ["{\"kind\":\"array\",\"element\":"]);
+            try proof_type_json_in(out, &mut scratch, program, origin, proof_array_elem(raw));
+            try proof_write::<comptime 3>(out, [",\"length\":", proof_array_len(raw), "}"]);
+        } else if proof_is_nominal(raw) {
+            try proof_write::<comptime 1>(out, ["{\"kind\":\"record\",\"fields\":["]);
+            var first_f = true;
+            for fi in 0..vectors.len::<ProofText>(&(*program).layout_fields) {
+                const row = proof_row(program, *vectors.get::<ProofText>(&(*program).layout_fields, fi));
+                if !equals(proof_col(row, 1), raw) { continue; }
+                if !first_f { try proof_write::<comptime 1>(out, [","]); }
+                first_f = false;
+                try proof_write::<comptime 1>(out, ["{\"name\":"]);
+                try proof_escape(out, proof_col(row, 4), false);
+                try proof_write::<comptime 3>(out, [",\"lean_name\":\"field_", proof_col(row, 3), "\",\"ty\":"]);
+                try proof_type_json_in(out, &mut scratch, program, origin, proof_col(row, 5));
+                try proof_write::<comptime 1>(out, ["}"]);
+            }
+            try proof_write::<comptime 1>(out, ["]}"]);
+        } else {
+            try proof_write::<comptime 1>(out, ["{\"kind\":\"record\",\"fields\":[]}"]);
+        }
         try proof_write::<comptime 1>(out, ["}"]);
     }
     return proof_write::<comptime 1>(out, ["]"]);
@@ -70,11 +208,17 @@ fn proof_span_json(out: &mut strings.StringBuilder, origin: Text, start: usize, 
 }
 
 fn proof_type_json(out: &mut strings.StringBuilder, scratch: &mut strings.StringBuilder, program: &ProofProgram, ty: Text) -> Result<void, ProofError> {
+    return proof_type_json_in(out, scratch, program, "", ty);
+}
+
+fn proof_type_json_in(out: &mut strings.StringBuilder, scratch: &mut strings.StringBuilder, program: &ProofProgram, origin: Text, ty: Text) -> Result<void, ProofError> {
     try proof_write::<comptime 1>(out, ["{\"zeo\":"]);
-    try proof_escape(out, ty, false);
+    strings.clear(scratch);
+    try proof_canonical_zeo_type(scratch, program, origin, ty);
+    try proof_escape(out, try proof_view(&*scratch), false);
     try proof_write::<comptime 1>(out, [",\"lean\":"]);
     strings.clear(scratch);
-    try proof_qualified_type(scratch, program, ty);
+    try proof_qualified_type_in(scratch, program, origin, ty);
     try proof_escape(out, try proof_view(&*scratch), false);
     return proof_write::<comptime 1>(out, ["}"]);
 }

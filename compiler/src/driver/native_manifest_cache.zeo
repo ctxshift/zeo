@@ -1004,6 +1004,25 @@ fn manifest_save_success(
         try strings.append(&mut cg_body, h_sha).map_err(native_alloc);
         try strings.append(&mut cg_body, "\n").map_err(native_alloc);
     }
+    const cg_path = try native_join::<comptime 4>(&mut scratch, [cache, "/codegen/cg-", codegen_key, ".txt"]);
+    var prev_raw = try buffers.heap(heap, 0).map_err(native_alloc);
+    defer buffers.release(move prev_raw);
+    const has_prev_cg = if native_exists(cg_path) {
+        match native_read_text_file(heap, cg_path, &mut prev_raw) {
+            Result.Ok => true,
+            Result.Err(_) => false,
+        }
+    } else { false };
+    const prev_cg_body = if has_prev_cg {
+        match core.text.validate(buffers.view(&prev_raw)) {
+            Result.Ok(v) => match manifest_verify_envelope(v, "zeo-codegen-v1") {
+                Option.Some(b) => b,
+                Option.None => "",
+            },
+            Result.Err(_) => "",
+        }
+    } else { "" };
+    const has_valid_prev_cg = native_length(prev_cg_body) != 0;
     const ucount = unit_list_count(units);
     for i in 0..ucount {
         const uname = unit_list_filename(units, i);
@@ -1023,13 +1042,15 @@ fn manifest_save_success(
                 Result.Err(_) => {},
             }
         }
-        if reused_unit {
-            (*timings).c_units_reused += 1;
-        } else {
+        if !reused_unit {
             const tmp = try native_join::<comptime 4>(&mut tmp_path_buf, [gen_path, ".", stage_base, ".tmp"]);
             defer { _ = file.remove_file(tmp); }
             try native_copy_file(heap, src_path, tmp);
             try file.rename(tmp, gen_path).map_err(native_file_error);
+        }
+        if reused_unit && (!has_valid_prev_cg || manifest_prev_cg_has_unit(prev_cg_body, uname, ulabel, c_sha)) {
+            (*timings).c_units_reused += 1;
+        } else {
             (*timings).c_units_emitted += 1;
         }
         try strings.append(&mut cg_body, "unit\t").map_err(native_alloc);
@@ -1048,8 +1069,27 @@ fn manifest_save_success(
     try strings.append(&mut cg_doc, try native_digest_text(&cg_sum)).map_err(native_alloc);
     try strings.append(&mut cg_doc, "\n").map_err(native_alloc);
     try strings.append(&mut cg_doc, cg_text).map_err(native_alloc);
-    const cg_path = try native_join::<comptime 4>(&mut scratch, [cache, "/codegen/cg-", codegen_key, ".txt"]);
     return manifest_write_atomic(heap, cg_path, stage_base, try strings.view(&cg_doc).map_err(native_text));
+}
+
+fn manifest_prev_cg_has_unit(prev_body: Text, uname: Text, ulabel: Text, c_sha: Text) -> bool {
+    const b = core.text.bytes(prev_body);
+    const n = core.mem.len(b);
+    var start: usize = 0;
+    while start < n {
+        var end = start;
+        while end < n && b[end] != b'\n' { end += 1; }
+        const line = native_trim_ascii(native_part(prev_body, start, end));
+        start = end + 1;
+        if native_length(line) == 0 { continue; }
+        if equals(manifest_col(line, 0), "unit") &&
+            equals(manifest_col(line, 1), uname) &&
+            equals(manifest_col(line, 2), ulabel) &&
+            equals(manifest_col(line, 3), c_sha) {
+            return true;
+        }
+    }
+    return false;
 }
 
 fn manifest_sync_host_steps(

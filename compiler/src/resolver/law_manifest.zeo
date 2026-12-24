@@ -15,6 +15,11 @@ pub struct LawSpec {
     pub mode: lexer.Span,
     pub requires: lexer.Span,
     pub ensures: lexer.Span,
+    pub has_loop: bool,
+    pub loop_invariant: lexer.Span,
+    pub loop_measure: lexer.Span,
+    pub has_recursion: bool,
+    pub recursion_measure: lexer.Span,
 }
 
 pub struct LawParameter {
@@ -30,6 +35,8 @@ fn empty_law(params: &vectors.Vec<LawParameter>) -> LawSpec {
         id: empty, source: empty, function: empty, parameters: empty,
         parameter_start: vectors.len::<LawParameter>(params), parameter_count: 0,
         result: empty, mode: empty, requires: empty, ensures: empty,
+        has_loop: false, loop_invariant: empty, loop_measure: empty,
+        has_recursion: false, recursion_measure: empty,
     };
 }
 
@@ -38,7 +45,7 @@ fn empty_law_parameter() -> LawParameter {
     return LawParameter { name: empty, ty: empty };
 }
 
-derive(Eq) enum LawSection { Root, Law, Parameter }
+derive(Eq) enum LawSection { Root, Law, Parameter, Loop, Recursion }
 
 fn law_section(raw: Text, scratch: &mut strings.StringBuilder) -> Result<LawSection, Error> {
     if same(raw, "") { return Result.Ok(LawSection.Root); }
@@ -50,10 +57,20 @@ fn law_section(raw: Text, scratch: &mut strings.StringBuilder) -> Result<LawSect
     try cursor.require(b'.');
     cursor.spaces();
     const second = try cursor.key_in(TomlMode.Law);
-    if cursor.offset != length(raw) || !same(try law_toml_key(at(raw, second), &mut *scratch), "parameters") {
+    const second_key = try law_toml_key(at(raw, second), &mut *scratch);
+    if cursor.offset != length(raw) {
         return Result.Err(Error.Manifest);
     }
-    return Result.Ok(LawSection.Parameter);
+    if same(second_key, "parameters") {
+        return Result.Ok(LawSection.Parameter);
+    }
+    if same(second_key, "loop") {
+        return Result.Ok(LawSection.Loop);
+    }
+    if same(second_key, "recursion") {
+        return Result.Ok(LawSection.Recursion);
+    }
+    return Result.Err(Error.Manifest);
 }
 
 pub fn read_law_manifest(input: Text, heap: &HeapAllocator, laws: &mut vectors.Vec<LawSpec>, params: &mut vectors.Vec<LawParameter>) -> Result<void, Error> {
@@ -107,12 +124,35 @@ pub fn read_law_manifest(input: Text, heap: &HeapAllocator, laws: &mut vectors.V
                 const parameter = vectors.get_mut::<LawParameter>(&mut *params, last);
                 try law_parameter_field(parameter, key, law_span(field.value));
             }
+        } else if section == LawSection.Loop {
+            if field.key.len == 0 {
+                if field.value.len != 0 || (*law).has_loop { return Result.Err(Error.Manifest); }
+                (*law).has_loop = true;
+            } else {
+                if !(*law).has_loop { return Result.Err(Error.Manifest); }
+                const dest = if same(key, "invariant") { &mut (*law).loop_invariant }
+                    else if same(key, "measure") { &mut (*law).loop_measure }
+                    else { return Result.Err(Error.Manifest); };
+                if (*dest).end != 0 { return Result.Err(Error.Manifest); }
+                *dest = law_span(field.value);
+            }
+        } else if section == LawSection.Recursion {
+            if field.key.len == 0 {
+                if field.value.len != 0 || (*law).has_recursion { return Result.Err(Error.Manifest); }
+                (*law).has_recursion = true;
+            } else {
+                if !(*law).has_recursion { return Result.Err(Error.Manifest); }
+                if !same(key, "measure") || (*law).recursion_measure.end != 0 { return Result.Err(Error.Manifest); }
+                (*law).recursion_measure = law_span(field.value);
+            }
         } else { return Result.Err(Error.Manifest); }
     }
     if !schema { return Result.Err(Error.Manifest); }
     for index in 0..vectors.len::<LawSpec>(&*laws) {
         const law = *vectors.get::<LawSpec>(&*laws, index);
         if law.parameters.end == 0 && law.parameter_count == 0 { return Result.Err(Error.Manifest); }
+        if law.has_loop && (law.loop_invariant.end == 0 || law.loop_measure.end == 0) { return Result.Err(Error.Manifest); }
+        if law.has_recursion && law.recursion_measure.end == 0 { return Result.Err(Error.Manifest); }
     }
     for index in 0..vectors.len::<LawParameter>(&*params) {
         const parameter = *vectors.get::<LawParameter>(&*params, index);

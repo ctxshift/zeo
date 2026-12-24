@@ -38,6 +38,9 @@ fn check_options(
         }
         const flag = try arguments.read(index, args).map_err(argument_message);
         index = index + 1;
+        if equals(flag, "--locked") {
+            return Result.Err("--target, --package-cache, and --locked require a TOML manifest");
+        }
         if equals(flag, "--single-threaded") {
             single_threaded = true;
             continue;
@@ -64,6 +67,8 @@ fn check_options(
         index = index + 1;
         if equals(flag, "--platform") {
             platform = try parse_check_target(flag, value, &mut *details);
+        } else if equals(flag, "--target") || equals(flag, "--package-cache") {
+            return Result.Err("--target, --package-cache, and --locked require a TOML manifest");
         } else if equals(flag, "--native-target") {
             if selected_native { return Result.Err("duplicate --native-target"); }
             options.target = try parse_check_target(flag, value, &mut *details);
@@ -225,7 +230,7 @@ fn parse_check_target(flag: Text, value: Text, details: &mut builder.StringBuild
     } else if valid_native_architecture(arch) {
         checker.Architecture.OtherNative
     } else {
-        return Result.Err("unsupported native architecture");
+        return Result.Err("invalid native target; unsupported native architecture");
     };
     const platform = if equals(os, "windows") {
         checker.Platform.Windows
@@ -234,7 +239,7 @@ fn parse_check_target(flag: Text, value: Text, details: &mut builder.StringBuild
     } else if equals(os, "macos") {
         checker.Platform.Macos
     } else {
-        return Result.Err("--native-target expects ARCH-OS (linux, windows, or macos)");
+        return Result.Err("invalid native target; expected ARCH-OS (linux, windows, or macos)");
     };
     const bits: u32 = if architecture == checker.Architecture.OtherNative { checker.host_target().bits } else { 64 };
     const atomic32 = architecture == checker.Architecture.X64 || architecture == checker.Architecture.Arm64 || architecture == checker.Architecture.Arm64Ec;

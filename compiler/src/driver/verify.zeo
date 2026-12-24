@@ -62,7 +62,7 @@ fn verify_command(heap: &HeapAllocator, args: Arguments, format: diagnostic.Form
     return match verify_options(heap, args) {
         Result.Ok => Exit.Success,
         Result.Err(problem) if problem == ProofError.Reported => Exit.Failure,
-        Result.Err(problem) if problem == ProofError.CheckUsage || problem == ProofError.VerifyUsage || problem == ProofError.BackendRequiresCheck => {
+        Result.Err(problem) if problem == ProofError.CheckUsage || problem == ProofError.VerifyUsage || problem == ProofError.BackendRequiresCheck || problem == ProofError.CValidationUsage || problem == ProofError.CInputRequiresFlag => {
             _ = error(heap, problem.message(), format);
             Exit.Child(2)
         },
@@ -182,6 +182,15 @@ fn parse_verify_options(heap: &HeapAllocator, args: Arguments, pool: &mut ProofP
     }
     if options.prove_backend && action != ProofAction.Check {
         return Result.Err(ProofError.BackendRequiresCheck);
+    } else {}
+    if options.c_input.size != 0 && !options.validate_c {
+        return Result.Err(ProofError.CInputRequiresFlag);
+    } else {}
+    if options.validate_c && action == ProofAction.Suggest {
+        return Result.Err(ProofError.VerifyUsage);
+    } else {}
+    if options.validate_c && !options.contracts && options.laws.size == 0 {
+        return Result.Err(ProofError.CValidationUsage);
     } else {}
     if options.input.size == 0 || options.output.size == 0 || (action == ProofAction.Check && options.proofs.size == 0) ||
         (action != ProofAction.Check && options.proofs.size != 0) ||

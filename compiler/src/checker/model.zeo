@@ -1130,7 +1130,7 @@ impl ProblemKind {
             ProblemKind.EmptyTupleVariant => empty_tuple_variant_message(),
             ProblemKind.EmptyTupleVariantLayout => empty_tuple_variant_message(),
             ProblemKind.UnaryOperand => "integer operand required",
-            ProblemKind.SpecializationLimit => "generic specialization limit exceeded (1024)",
+            ProblemKind.SpecializationLimit => "generic specialization limit exceeded (4096)",
             ProblemKind.FunctionGenericArity => "generic argument count does not match parameters",
             ProblemKind.GenericCall => "generic call requires one visible generic function",
             ProblemKind.CopyBound => "Copy requires a copyable value type without owned resources, borrows, or pending Results",

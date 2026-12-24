@@ -169,7 +169,7 @@ fn verify_checked(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, c
     try proof_write::<comptime 1>(&mut model.definitions, [MODEL_OPEN_HEADER]);
     var exported = try new_proof_export(heap);
     defer release_proof_export(move exported);
-    try proof_build_goals(&mut exported, &mut model, program, heap, opts.contracts, opts.total, laws);
+    try proof_build_goals(&mut exported, &mut model, program, heap, opts.contracts, opts.total, laws, paths, details, diagnostics);
     if model.all_linear { try proof_finish_linear_model(&mut model, heap, opts.contracts); }
     if vectors.len::<ProofGoal>(&exported.goals) == 0 { return Result.Err(ProofError.NoObligations); }
     var artifacts = try new_proof_artifacts(heap);
@@ -178,11 +178,18 @@ fn verify_checked(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, c
     if opts.prove_backend {
         try proof_validate_backend(program, &exported);
     } else {}
+    var c_source = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move c_source);
+    var c_evidence = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move c_evidence);
+    if opts.validate_c {
+        try proof_validate_native_c(heap, pool, opts, paths, program, &model, profile, &mut c_source, &mut c_evidence, details);
+    } else {}
     var manifest = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move manifest);
     const exe_digest = proof_col(base, 0);
     try proof_write::<comptime 3>(&mut manifest, ["{\"zeo_executable_sha256\":\"", exe_digest, "\","]);
-    try proof_manifest(heap, &mut manifest, opts, paths, program, &model, &exported, &artifacts, profile, inputs, comptime_json, try proof_view(&sources), semantics, base);
+    try proof_manifest(heap, &mut manifest, opts, paths, program, &model, &exported, &artifacts, profile, inputs, comptime_json, try proof_view(&sources), semantics, base, try proof_view(&c_evidence));
     const manifest_text = try proof_view(&manifest);
     const hash = resolver.native_text_digest(manifest_text);
     const snapshot = try core.text.validate(core.mem.slice_from_array(&hash)).map_err(proof_utf8);
@@ -216,7 +223,18 @@ fn verify_checked(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, c
     const final_mode = if opts.action == ProofAction.Export { ProofSemanticsMode.Export } else { ProofSemanticsMode.Revalidate };
     try proof_semantics(heap, paths, &mut sources, final_mode, proof_support(opts));
     if !equals(try proof_view(&sources), semantics) { return Result.Err(ProofError.InputChanged); }
+    if opts.validate_c && opts.c_input.size != 0 {
+        var c_now = try strings.heap(heap, 0).map_err(proof_alloc);
+        defer strings.release(move c_now);
+        try proof_file_hash(heap, pool.get(opts.c_input), false, &mut c_now);
+        const orig_c = resolver.native_text_digest(try proof_view(&c_source));
+        const orig_c_hex = try core.text.validate(core.mem.slice_from_array(&orig_c)).map_err(proof_utf8);
+        if !equals(try proof_view(&c_now), orig_c_hex) { return Result.Err(ProofError.InputChanged); }
+    }
     try publish_proof_artifacts(heap, paths.stage, paths.output, &model, &exported, &artifacts);
+    if opts.validate_c {
+        try proof_publish(heap, paths.stage, paths.output, "Emitted.c", try proof_view(&c_source));
+    }
     if opts.action != ProofAction.Export { try proof_publish_run(heap, opts, paths, &run, &stages); }
     try proof_publish(heap, paths.stage, paths.output, "manifest.json", manifest_text);
     try proof_write::<comptime 1>(&mut report, [",\"permitted_axioms\":"]);
@@ -496,7 +514,7 @@ fn proof_source_name<'a>(program: &'a ProofProgram, entry: ProofInput<'a>) -> Te
     return if (*program).paired { native_basename(entry.path) } else { entry.logical };
 }
 
-fn proof_manifest(heap: &HeapAllocator, out: &mut strings.StringBuilder, opts: VerifyOptions, paths: VerifyLocation, program: &ProofProgram, model: &ProofModel, exported: &ProofExport, artifacts: &ProofArtifacts, profile: resolver.VerificationProfile, inputs: Text, comptime_json: Text, sources: Text, semantics: Text, base: Text) -> Result<void, ProofError> {
+fn proof_manifest(heap: &HeapAllocator, out: &mut strings.StringBuilder, opts: VerifyOptions, paths: VerifyLocation, program: &ProofProgram, model: &ProofModel, exported: &ProofExport, artifacts: &ProofArtifacts, profile: resolver.VerificationProfile, inputs: Text, comptime_json: Text, sources: Text, semantics: Text, base: Text, c_evidence: Text) -> Result<void, ProofError> {
     try proof_write::<comptime 3>(out, ["\"schema\":\"zeo-lean-export-v2\",\"state\":\"exported\",\"laws\":[", try proof_view(&(*exported).laws), "]"]);
     if opts.contracts {
         try proof_write::<comptime 3>(out, [",\"contracts\":[", try proof_view(&(*exported).contracts), "],\"contract_mode\":"]);
@@ -506,7 +524,9 @@ fn proof_manifest(heap: &HeapAllocator, out: &mut strings.StringBuilder, opts: V
     try proof_write_roots(out, exported);
     try proof_write::<comptime 1>(out, [",\"functions\":"]);
     try proof_manifest_functions(heap, out, program, model);
-    try proof_write::<comptime 4>(out, [",\"types\":[],\"sources\":", sources, ",", proof_dependencies(semantics)]);
+    try proof_write::<comptime 1>(out, [",\"types\":"]);
+    try proof_manifest_types(heap, out, program, model);
+    try proof_write::<comptime 4>(out, [",\"sources\":", sources, ",", proof_dependencies(semantics)]);
     try proof_write::<comptime 1>(out, [","]);
     try proof_configuration(out, program, paths, opts, profile, comptime_json);
     try proof_write::<comptime 1>(out, [",\"project\":"]);
@@ -520,6 +540,9 @@ fn proof_manifest(heap: &HeapAllocator, out: &mut strings.StringBuilder, opts: V
     try proof_named_hash(out, "obligations_sha256", try proof_view(&(*exported).obligations));
     try proof_write::<comptime 1>(out, [",\"translation_validation\":"]);
     try proof_translation_manifest(out, artifacts);
+    if !equals(c_evidence, "") {
+        try proof_write::<comptime 2>(out, [",\"c_translation_validation\":", c_evidence]);
+    }
     return proof_write::<comptime 1>(out, ["}\n"]);
 }
 
@@ -564,6 +587,73 @@ fn proof_contains_id(items: &vectors.Vec<usize>, target: usize) -> bool {
     return false;
 }
 
+fn proof_fn_has_self_call(program: &ProofProgram, func_id: usize, node_id: usize, depth: usize) -> bool {
+    if node_id == PROOF_NONE || depth >= 512 { return false; }
+    const node = match proof_node(program, node_id) {
+        Result.Ok(n) => n,
+        Result.Err(_) => return false,
+    };
+    const op = node.op;
+    if equals(op, "call") && equals(node.arg(1), "") {
+        if node.child(0) == func_id { return true; }
+        var a = node.child(2);
+        while a != PROOF_NONE {
+            if proof_fn_has_self_call(program, func_id, a, depth + 1) { return true; }
+            a = match proof_next(program, a) { Result.Ok(n) => n, Result.Err(_) => return false };
+        }
+        return false;
+    }
+    if equals(op, "block") || equals(op, "aggregate") || equals(op, "array") {
+        var c = node.child(0);
+        while c != PROOF_NONE {
+            if proof_fn_has_self_call(program, func_id, c, depth + 1) { return true; }
+            c = match proof_next(program, c) { Result.Ok(n) => n, Result.Err(_) => return false };
+        }
+        return false;
+    }
+    if equals(op, "declare") || equals(op, "field-value") || equals(op, "variant") || equals(op, "unary") {
+        return proof_fn_has_self_call(program, func_id, node.child(1), depth + 1);
+    }
+    if equals(op, "variant-fields") || equals(op, "intrinsic") {
+        var c = node.child(1);
+        while c != PROOF_NONE {
+            if proof_fn_has_self_call(program, func_id, c, depth + 1) { return true; }
+            c = match proof_next(program, c) { Result.Ok(n) => n, Result.Err(_) => return false };
+        }
+        return false;
+    }
+    if equals(op, "return") || equals(op, "evaluate") || equals(op, "tail") || equals(op, "discard") ||
+        equals(op, "transfer") || equals(op, "dereference") || equals(op, "borrow") ||
+        equals(op, "borrow-temporary") || equals(op, "field") || equals(op, "repeat") || equals(op, "reborrow") {
+        return proof_fn_has_self_call(program, func_id, node.child(0), depth + 1);
+    }
+    if equals(op, "if") {
+        return proof_fn_has_self_call(program, func_id, node.child(0), depth + 1) ||
+            proof_fn_has_self_call(program, func_id, node.child(1), depth + 1) ||
+            proof_fn_has_self_call(program, func_id, node.child(2), depth + 1);
+    }
+    if equals(op, "match") {
+        if proof_fn_has_self_call(program, func_id, node.child(0), depth + 1) { return true; }
+        var arm = node.child(1);
+        while arm != PROOF_NONE {
+            const an = match proof_node(program, arm) { Result.Ok(n) => n, Result.Err(_) => return false };
+            if proof_fn_has_self_call(program, func_id, an.child(3), depth + 1) ||
+                proof_fn_has_self_call(program, func_id, an.child(4), depth + 1) { return true; }
+            arm = an.next;
+        }
+        return false;
+    }
+    if equals(op, "while") || equals(op, "index") || equals(op, "slice-index") || equals(op, "assign") {
+        return proof_fn_has_self_call(program, func_id, node.child(0), depth + 1) ||
+            proof_fn_has_self_call(program, func_id, node.child(1), depth + 1);
+    }
+    if equals(op, "binary") || equals(op, "compound-assign") {
+        return proof_fn_has_self_call(program, func_id, node.child(1), depth + 1) ||
+            proof_fn_has_self_call(program, func_id, node.child(2), depth + 1);
+    }
+    return false;
+}
+
 fn proof_prescan_program(
     heap: &HeapAllocator,
     paths: VerifyLocation,
@@ -578,13 +668,15 @@ fn proof_prescan_program(
     }
     var visited = try vectors.heap::<usize>(heap, 0).map_err(proof_alloc);
     defer vectors.release::<usize>(move visited);
+    var active = try vectors.heap::<usize>(heap, 0).map_err(proof_alloc);
+    defer vectors.release::<usize>(move active);
     if equals(laws, "") {
         for index in 0..vectors.len::<ProofText>(&(*program).laws) {
             const law = try proof_function_row(program, *vectors.get::<ProofText>(&(*program).laws, index));
             var sliced = try vectors.heap::<usize>(heap, 0).map_err(proof_alloc);
             defer vectors.release::<usize>(move sliced);
-            try proof_scan_node(heap, paths, program, law.requires, &mut visited, &mut sliced, details, diagnostics, 0);
-            try proof_scan_node(heap, paths, program, law.body, &mut visited, &mut sliced, details, diagnostics, 0);
+            try proof_scan_node(heap, paths, program, law.id, PROOF_NONE, law.requires, &mut visited, &mut active, &mut sliced, details, diagnostics, 0);
+            try proof_scan_node(heap, paths, program, law.id, PROOF_NONE, law.body, &mut visited, &mut active, &mut sliced, details, diagnostics, 0);
         }
         return Result.Ok();
     }
@@ -616,9 +708,12 @@ fn proof_prescan_program(
         }
         if equals(func.kind, "zeo") && !proof_contains_id(&visited, func.id) {
             try proof_push::<usize>(&mut visited, func.id);
+            try proof_push::<usize>(&mut active, func.id);
+            const top_while = model_find_top_while(program, func.body);
             var sliced = try vectors.heap::<usize>(heap, 0).map_err(proof_alloc);
             defer vectors.release::<usize>(move sliced);
-            try proof_scan_node(heap, paths, program, func.body, &mut visited, &mut sliced, details, diagnostics, 0);
+            try proof_scan_node(heap, paths, program, func.id, top_while, func.body, &mut visited, &mut active, &mut sliced, details, diagnostics, 0);
+            _ = vectors.pop::<usize>(&mut active);
         }
     }
     return Result.Ok();
@@ -628,8 +723,11 @@ fn proof_scan_seq(
     heap: &HeapAllocator,
     paths: VerifyLocation,
     program: &ProofProgram,
+    func_id: usize,
+    top_while: usize,
     first_id: usize,
     visited: &mut vectors.Vec<usize>,
+    active: &mut vectors.Vec<usize>,
     sliced: &mut vectors.Vec<usize>,
     details: &mut strings.StringBuilder,
     diagnostics: &mut strings.StringBuilder,
@@ -637,7 +735,7 @@ fn proof_scan_seq(
 ) -> Result<void, ProofError> {
     var cursor = first_id;
     while cursor != PROOF_NONE {
-        try proof_scan_node(heap, paths, program, cursor, visited, sliced, details, diagnostics, depth);
+        try proof_scan_node(heap, paths, program, func_id, top_while, cursor, visited, active, sliced, details, diagnostics, depth);
         cursor = try proof_next(program, cursor);
     }
     return Result.Ok();
@@ -676,8 +774,11 @@ fn proof_scan_node(
     heap: &HeapAllocator,
     paths: VerifyLocation,
     program: &ProofProgram,
+    func_id: usize,
+    top_while: usize,
     node_id: usize,
     visited: &mut vectors.Vec<usize>,
+    active: &mut vectors.Vec<usize>,
     sliced: &mut vectors.Vec<usize>,
     details: &mut strings.StringBuilder,
     diagnostics: &mut strings.StringBuilder,
@@ -694,6 +795,23 @@ fn proof_scan_node(
     }
     if equals(op, "unsafe") {
         return proof_report_node_error(heap, paths, program, node.source, node.start, ProofError.UnsafeUnsupported, details, diagnostics);
+    }
+    if equals(op, "for") {
+        const lower_off = match proof_node(program, node.child(1)) {
+            Result.Ok(lo) => lo.start,
+            Result.Err(_) => node.start,
+        };
+        return proof_report_node_error(heap, paths, program, node.source, lower_off, ProofError.ForLoopUnsupported, details, diagnostics);
+    }
+    if equals(op, "break") || equals(op, "continue") {
+        return proof_report_node_error(heap, paths, program, node.source, node.start, ProofError.LoopControlUnsupported, details, diagnostics);
+    }
+    if equals(op, "while") && node_id != top_while {
+        const cond_off = match proof_node(program, node.child(0)) {
+            Result.Ok(c) => c.start,
+            Result.Err(_) => node.start,
+        };
+        return proof_report_node_error(heap, paths, program, node.source, cond_off, ProofError.OnlyOneTopWhile, details, diagnostics);
     }
     if equals(op, "reborrow") {
         return proof_report_node_error(heap, paths, program, node.source, node.start, ProofError.BorrowNamedOwned, details, diagnostics);
@@ -723,29 +841,73 @@ fn proof_scan_node(
             try proof_push::<usize>(sliced, inner.child(0));
             return Result.Ok();
         }
-        return proof_scan_seq(heap, paths, program, node.child(1), visited, sliced, details, diagnostics, next_depth);
+        return proof_scan_seq(heap, paths, program, func_id, top_while, node.child(1), visited, active, sliced, details, diagnostics, next_depth);
     }
     if equals(op, "assign") || equals(op, "compound-assign") {
         const compound = equals(op, "compound-assign");
         const place_id = node.child(if compound { 1 } else { 0 });
         const rhs_id = node.child(if compound { 2 } else { 1 });
         try proof_check_place_backing(heap, paths, program, place_id, &*sliced, details, diagnostics);
-        try proof_scan_node(heap, paths, program, place_id, visited, sliced, details, diagnostics, next_depth);
-        return proof_scan_node(heap, paths, program, rhs_id, visited, sliced, details, diagnostics, next_depth);
+        try proof_scan_node(heap, paths, program, func_id, top_while, place_id, visited, active, sliced, details, diagnostics, next_depth);
+        return proof_scan_node(heap, paths, program, func_id, top_while, rhs_id, visited, active, sliced, details, diagnostics, next_depth);
     }
     if equals(op, "call") && equals(node.arg(1), "") {
-        try proof_scan_seq(heap, paths, program, node.child(2), visited, sliced, details, diagnostics, next_depth);
+        try proof_scan_seq(heap, paths, program, func_id, top_while, node.child(2), visited, active, sliced, details, diagnostics, next_depth);
         const callee_id = node.child(0);
+        if callee_id == func_id {
+            if top_while != PROOF_NONE {
+                const self_fn = try proof_function(program, func_id);
+                var msg = try strings.heap(heap, 0).map_err(proof_alloc);
+                defer strings.release(move msg);
+                try proof_write::<comptime 4>(&mut msg, ["calls to functions with loops are unsupported: ", self_fn.source, "#", self_fn.name]);
+                return proof_report_msg_at(heap, paths, program, node.source, node.start, try proof_view(&msg), ProofError.LoopCallUnsupported, details, diagnostics);
+            }
+            return Result.Ok();
+        }
+        if proof_contains_id(&*active, callee_id) {
+            var msg = try strings.heap(heap, 0).map_err(proof_alloc);
+            defer strings.release(move msg);
+            try proof_write::<comptime 1>(&mut msg, ["unsupported mutual recursion in recursive call cycle "]);
+            var start_idx: usize = 0;
+            for ai in 0..vectors.len::<usize>(&*active) {
+                if *vectors.get::<usize>(&*active, ai) == callee_id { start_idx = ai; break; }
+            }
+            for ai in start_idx..vectors.len::<usize>(&*active) {
+                const af = try proof_function(program, *vectors.get::<usize>(&*active, ai));
+                if ai != start_idx { try proof_write::<comptime 1>(&mut msg, [" -> "]); }
+                try proof_write::<comptime 3>(&mut msg, [af.source, "#", af.name]);
+            }
+            const cf = try proof_function(program, callee_id);
+            try proof_write::<comptime 4>(&mut msg, [" -> ", cf.source, "#", cf.name]);
+            return proof_report_msg_at(heap, paths, program, node.source, node.start, try proof_view(&msg), ProofError.MutualRecursion, details, diagnostics);
+        }
         match proof_function(program, callee_id) {
             Result.Ok(callee) => {
                 if equals(callee.kind, "c-import") {
                     return proof_report_node_error(heap, paths, program, node.source, node.start, ProofError.ForeignBoundaryUnsupported, details, diagnostics);
                 }
-                if equals(callee.kind, "zeo") && !proof_contains_id(&*visited, callee.id) {
-                    try proof_push::<usize>(visited, callee.id);
-                    var callee_sliced = try vectors.heap::<usize>(heap, 0).map_err(proof_alloc);
-                    defer vectors.release::<usize>(move callee_sliced);
-                    return proof_scan_node(heap, paths, program, callee.body, visited, &mut callee_sliced, details, diagnostics, next_depth);
+                if equals(callee.kind, "zeo") {
+                    const callee_while = model_find_top_while(program, callee.body);
+                    if callee_while != PROOF_NONE {
+                        var msg = try strings.heap(heap, 0).map_err(proof_alloc);
+                        defer strings.release(move msg);
+                        try proof_write::<comptime 4>(&mut msg, ["calls to functions with loops are unsupported: ", callee.source, "#", callee.name]);
+                        return proof_report_msg_at(heap, paths, program, node.source, node.start, try proof_view(&msg), ProofError.LoopCallUnsupported, details, diagnostics);
+                    }
+                    if !proof_contains_id(&*visited, callee.id) {
+                        try proof_push::<usize>(visited, callee.id);
+                        try proof_push::<usize>(active, callee.id);
+                        var callee_sliced = try vectors.heap::<usize>(heap, 0).map_err(proof_alloc);
+                        defer vectors.release::<usize>(move callee_sliced);
+                        try proof_scan_node(heap, paths, program, callee.id, callee_while, callee.body, visited, active, &mut callee_sliced, details, diagnostics, next_depth);
+                        _ = vectors.pop::<usize>(active);
+                    }
+                    if proof_fn_has_self_call(program, callee.id, callee.body, 0) {
+                        var msg = try strings.heap(heap, 0).map_err(proof_alloc);
+                        defer strings.release(move msg);
+                        try proof_write::<comptime 4>(&mut msg, ["calls into recursive functions are unsupported: ", callee.source, "#", callee.name]);
+                        return proof_report_msg_at(heap, paths, program, node.source, node.start, try proof_view(&msg), ProofError.RecursiveCallUnsupported, details, diagnostics);
+                    }
                 }
             },
             Result.Err(_) => {},
@@ -753,47 +915,42 @@ fn proof_scan_node(
         return Result.Ok();
     }
     if equals(op, "block") || equals(op, "aggregate") || equals(op, "array") {
-        return proof_scan_seq(heap, paths, program, node.child(0), visited, sliced, details, diagnostics, next_depth);
+        return proof_scan_seq(heap, paths, program, func_id, top_while, node.child(0), visited, active, sliced, details, diagnostics, next_depth);
     }
     if equals(op, "declare") || equals(op, "field-value") || equals(op, "variant") {
-        return proof_scan_node(heap, paths, program, node.child(1), visited, sliced, details, diagnostics, next_depth);
+        return proof_scan_node(heap, paths, program, func_id, top_while, node.child(1), visited, active, sliced, details, diagnostics, next_depth);
     }
     if equals(op, "variant-fields") {
-        return proof_scan_seq(heap, paths, program, node.child(1), visited, sliced, details, diagnostics, next_depth);
+        return proof_scan_seq(heap, paths, program, func_id, top_while, node.child(1), visited, active, sliced, details, diagnostics, next_depth);
     }
     if equals(op, "return") || equals(op, "evaluate") || equals(op, "tail") || equals(op, "discard") ||
         equals(op, "transfer") || equals(op, "dereference") || equals(op, "borrow") ||
         equals(op, "borrow-temporary") || equals(op, "field") || equals(op, "repeat") {
-        return proof_scan_node(heap, paths, program, node.child(0), visited, sliced, details, diagnostics, next_depth);
+        return proof_scan_node(heap, paths, program, func_id, top_while, node.child(0), visited, active, sliced, details, diagnostics, next_depth);
     }
     if equals(op, "if") {
-        try proof_scan_node(heap, paths, program, node.child(0), visited, sliced, details, diagnostics, next_depth);
-        try proof_scan_node(heap, paths, program, node.child(1), visited, sliced, details, diagnostics, next_depth);
-        return proof_scan_node(heap, paths, program, node.child(2), visited, sliced, details, diagnostics, next_depth);
+        try proof_scan_node(heap, paths, program, func_id, top_while, node.child(0), visited, active, sliced, details, diagnostics, next_depth);
+        try proof_scan_node(heap, paths, program, func_id, top_while, node.child(1), visited, active, sliced, details, diagnostics, next_depth);
+        return proof_scan_node(heap, paths, program, func_id, top_while, node.child(2), visited, active, sliced, details, diagnostics, next_depth);
     }
     if equals(op, "match") {
-        try proof_scan_node(heap, paths, program, node.child(0), visited, sliced, details, diagnostics, next_depth);
-        return proof_scan_seq(heap, paths, program, node.child(1), visited, sliced, details, diagnostics, next_depth);
+        try proof_scan_node(heap, paths, program, func_id, top_while, node.child(0), visited, active, sliced, details, diagnostics, next_depth);
+        return proof_scan_seq(heap, paths, program, func_id, top_while, node.child(1), visited, active, sliced, details, diagnostics, next_depth);
     }
     if equals(op, "arm") {
-        try proof_scan_node(heap, paths, program, node.child(3), visited, sliced, details, diagnostics, next_depth);
-        return proof_scan_node(heap, paths, program, node.child(4), visited, sliced, details, diagnostics, next_depth);
+        try proof_scan_node(heap, paths, program, func_id, top_while, node.child(3), visited, active, sliced, details, diagnostics, next_depth);
+        return proof_scan_node(heap, paths, program, func_id, top_while, node.child(4), visited, active, sliced, details, diagnostics, next_depth);
     }
     if equals(op, "while") || equals(op, "index") || equals(op, "slice-index") {
-        try proof_scan_node(heap, paths, program, node.child(0), visited, sliced, details, diagnostics, next_depth);
-        return proof_scan_node(heap, paths, program, node.child(1), visited, sliced, details, diagnostics, next_depth);
-    }
-    if equals(op, "for") {
-        try proof_scan_node(heap, paths, program, node.child(1), visited, sliced, details, diagnostics, next_depth);
-        try proof_scan_node(heap, paths, program, node.child(2), visited, sliced, details, diagnostics, next_depth);
-        return proof_scan_node(heap, paths, program, node.child(3), visited, sliced, details, diagnostics, next_depth);
+        try proof_scan_node(heap, paths, program, func_id, top_while, node.child(0), visited, active, sliced, details, diagnostics, next_depth);
+        return proof_scan_node(heap, paths, program, func_id, top_while, node.child(1), visited, active, sliced, details, diagnostics, next_depth);
     }
     if equals(op, "unary") {
-        return proof_scan_node(heap, paths, program, node.child(1), visited, sliced, details, diagnostics, next_depth);
+        return proof_scan_node(heap, paths, program, func_id, top_while, node.child(1), visited, active, sliced, details, diagnostics, next_depth);
     }
     if equals(op, "binary") {
-        try proof_scan_node(heap, paths, program, node.child(1), visited, sliced, details, diagnostics, next_depth);
-        return proof_scan_node(heap, paths, program, node.child(2), visited, sliced, details, diagnostics, next_depth);
+        try proof_scan_node(heap, paths, program, func_id, top_while, node.child(1), visited, active, sliced, details, diagnostics, next_depth);
+        return proof_scan_node(heap, paths, program, func_id, top_while, node.child(2), visited, active, sliced, details, diagnostics, next_depth);
     }
     return Result.Ok();
 }
