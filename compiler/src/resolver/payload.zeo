@@ -22,6 +22,12 @@ pub fn native_text_digest(text: Text) -> [u8; SHA256_HEX] {
     return digest.finish();
 }
 
+pub fn native_bytes_digest(bytes: Slice) -> [u8; SHA256_HEX] {
+    var digest = Digest.new();
+    digest.update(bytes);
+    return digest.finish();
+}
+
 fn regular_payload_entry(path: Text) -> bool {
     return source.is_regular_entry(path);
 }

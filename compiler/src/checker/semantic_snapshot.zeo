@@ -1,0 +1,761 @@
+use core;
+use core.string_builder as strings;
+use core.vector as vectors;
+use lexer;
+use parser;
+use resolver;
+
+struct SemUnit {
+    declaration: usize,
+    file_idx: usize,
+    offset: usize,
+    name_start: usize,
+    name_len: usize,
+    sym_start: usize,
+    sym_len: usize,
+    log_start: usize,
+    log_len: usize,
+    portable: bool,
+    inline_fn: bool,
+    transfer: bool,
+    is_async: bool,
+    is_private: bool,
+    is_public: bool,
+    body_node: usize,
+    sig_start: usize,
+    sig_len: usize,
+    body_sha_start: usize,
+}
+
+struct SemEdge {
+    from_idx: usize,
+    to_idx: usize,
+    kind: u8,
+}
+
+fn sem_digest_text(text: Text, out: &mut strings.StringBuilder) -> Result<void, Problem> {
+    const sum = resolver.native_text_digest(text);
+    const hex = match core.text.validate(core.mem.slice_from_array(&sum)) {
+        Result.Ok(v) => v,
+        Result.Err(_) => return Result.Err(checked_invariant()),
+    };
+    return add(out, hex);
+}
+
+fn sem_store_text(pool: &mut strings.StringBuilder, text: Text) -> Result<(usize, usize), Problem> {
+    const start = strings.len(&*pool);
+    try add(pool, text);
+    return Result.Ok((start, length(text)));
+}
+
+fn sem_slice_text<'a>(pool: &'a strings.StringBuilder, start: usize, len: usize) -> Result<Text<'a>, Problem> {
+    const view = try strings.view(pool).map_err(package_text_storage);
+    return Result.Ok(fragment(view, start, start + len));
+}
+
+fn sem_push_tokens(text: Text, out: &mut strings.StringBuilder) -> Result<void, Problem> {
+    var scan = lexer.Scanner.new(text);
+    while true {
+        const tok = match scan.next() {
+            lexer.Item.Token(token) => token,
+            lexer.Item.Error(_) => continue,
+        };
+        if tok.kind == lexer.Kind.Eof {
+            break;
+        }
+        try add(out, fragment(text, tok.span.start, tok.span.end));
+        try add(out, "\0");
+    }
+    return Result.Ok();
+}
+
+fn sem_has_modifier(s: Text, tree: &parser.Tree, node: usize, word: Text) -> bool {
+    var child = first_child(s, tree, node);
+    while child != node {
+        if node_kind(s, tree, child) == parser.Kind.Modifier {
+            var scan = lexer.Scanner.new(node_text(s, tree, child));
+            while true {
+                const tok = match scan.next() {
+                    lexer.Item.Token(t) => t,
+                    lexer.Item.Error(_) => continue,
+                };
+                if tok.kind == lexer.Kind.Eof {
+                    break;
+                }
+                const w = fragment(node_text(s, tree, child), tok.span.start, tok.span.end);
+                if same(w, word) {
+                    return true;
+                }
+            }
+        }
+        child = next_child(s, tree, node, child);
+    }
+    return false;
+}
+
+fn sem_append_fn_sig_tokens(s: Text, tree: &parser.Tree, node: usize, out: &mut strings.StringBuilder) -> Result<void, Problem> {
+    const span = tree.node(node).span;
+    const body = child_kind(s, tree, node, parser.Kind.Block);
+    const sig_end = if body != node { tree.node(body).span.start } else { span.end };
+    const sig_text = if sig_end >= span.start { fragment(s, span.start, sig_end) } else { "" };
+    return sem_push_tokens(sig_text, out);
+}
+
+fn sem_append_impl_sig_tokens(s: Text, tree: &parser.Tree, impl_node: usize, include_bodies: bool, out: &mut strings.StringBuilder) -> Result<void, Problem> {
+    if include_bodies {
+        return sem_push_tokens(node_text(s, tree, impl_node), out);
+    }
+    const span = tree.node(impl_node).span;
+    var cursor = span.start;
+    var child = first_child(s, tree, impl_node);
+    while child != impl_node {
+        if node_kind(s, tree, child) == parser.Kind.Function {
+            const fspan = tree.node(child).span;
+            if fspan.start > cursor {
+                try sem_push_tokens(fragment(s, cursor, fspan.start), out);
+            }
+            try sem_append_fn_sig_tokens(s, tree, child, out);
+            cursor = fspan.end;
+        }
+        child = next_child(s, tree, impl_node, child);
+    }
+    if span.end > cursor {
+        try sem_push_tokens(fragment(s, cursor, span.end), out);
+    }
+    return Result.Ok();
+}
+
+fn sem_logical_for_file(input: CheckInput, file_idx: usize) -> Text {
+    return match input.program {
+        Option.Some(pkg) => {
+            if file_idx < pkg.source_count() {
+                pkg.source_file(file_idx).logical_path
+            } else {
+                "<loose>"
+            }
+        },
+        Option.None => "<loose>",
+    };
+}
+
+fn sem_append_decl_contract(s: Text, tree: &parser.Tree, node: usize, out: &mut strings.StringBuilder) -> Result<void, Problem> {
+    const kind = node_kind(s, tree, node);
+    if kind == parser.Kind.Function {
+        try add(out, "fn:");
+        try sem_append_fn_sig_tokens(s, tree, node, out);
+        try add(out, "\n");
+    } else if kind == parser.Kind.Implementation {
+        try add(out, "impl:");
+        try sem_append_impl_sig_tokens(s, tree, node, false, out);
+        try add(out, "\n");
+    } else if kind == parser.Kind.Interface || kind == parser.Kind.Struct || kind == parser.Kind.Enum
+        || kind == parser.Kind.Schema || kind == parser.Kind.GeneratedRecord
+        || kind == parser.Kind.Static || kind == parser.Kind.Constant {
+        try add(out, "decl:");
+        try sem_push_tokens(node_text(s, tree, node), out);
+        try add(out, "\n");
+    }
+    return Result.Ok();
+}
+
+fn sem_append_generic_fp(s: Text, tree: &parser.Tree, node: usize, file_idx: usize, out: &mut strings.StringBuilder) -> Result<void, Problem> {
+    const kind = node_kind(s, tree, node);
+    const is_gen_fn = kind == parser.Kind.Function && has_type_parameters(s, tree, node);
+    const is_iface = kind == parser.Kind.Interface;
+    const is_impl = kind == parser.Kind.Implementation;
+    if !is_gen_fn && !is_iface && !is_impl {
+        return Result.Ok();
+    }
+    const span = tree.node(node).span;
+    try add(out, "g:");
+    try strings.append_usize(out, file_idx).map_err(format_error);
+    try add(out, ":");
+    try strings.append_usize(out, span.start).map_err(format_error);
+    try add(out, ":");
+    try strings.append_usize(out, span.end).map_err(format_error);
+    try add(out, ":");
+    if is_impl {
+        try sem_append_impl_sig_tokens(s, tree, node, has_type_parameters(s, tree, node), out);
+    } else {
+        try add(out, node_text(s, tree, node));
+    }
+    return add(out, "\n");
+}
+
+fn sem_add_edge(edges: &mut vectors.Vec<SemEdge>, from_idx: usize, to_idx: usize, kind: u8) -> Result<void, Problem> {
+    if from_idx == to_idx && kind == 0 {
+        // Keep self-recursion edges valid if emitted cleanly.
+    }
+    for i in 0..vectors.len::<SemEdge>(&*edges) {
+        const e = *vectors.get::<SemEdge>(&*edges, i);
+        if e.from_idx == from_idx && e.to_idx == to_idx && e.kind == kind {
+            return Result.Ok();
+        }
+    }
+    try vectors.reserve::<SemEdge>(edges, 1).map_err(storage);
+    return match vectors.push::<SemEdge>(edges, SemEdge { from_idx, to_idx, kind }) {
+        Result.Ok => Result.Ok(),
+        Result.Err(_) => Result.Err(checked_invariant()),
+    };
+}
+
+fn sem_find_unit_by_decl(units: &vectors.Vec<SemUnit>, decl: usize) -> Option<usize> {
+    for i in 0..vectors.len::<SemUnit>(units) {
+        if (*vectors.get::<SemUnit>(units, i)).declaration == decl {
+            return Option.Some(i);
+        }
+    }
+    return Option.None();
+}
+
+fn sem_find_unit_by_name(pool: &strings.StringBuilder, units: &vectors.Vec<SemUnit>, name: Text) -> Option<usize> {
+    const view = match strings.view(pool) {
+        Result.Ok(v) => v,
+        Result.Err(_) => return Option.None(),
+    };
+    for i in 0..vectors.len::<SemUnit>(units) {
+        const u = *vectors.get::<SemUnit>(units, i);
+        if same(fragment(view, u.name_start, u.name_start + u.name_len), name) {
+            return Option.Some(i);
+        }
+    }
+    return Option.None();
+}
+
+fn sem_mark_task_type(state: &State, units: &vectors.Vec<SemUnit>, edges: &mut vectors.Vec<SemEdge>, from_idx: usize, ty: usize) -> Result<void, Problem> {
+    if ty == END {
+        return Result.Ok();
+    }
+    return match (*state).shape(ty) {
+        Shape.Task(_, fn_decl, _, _, _) => match sem_find_unit_by_decl(units, fn_decl) {
+            Option.Some(to_idx) => sem_add_edge(edges, from_idx, to_idx, 2),
+            Option.None => Result.Ok(),
+        },
+        _ => Result.Ok(),
+    };
+}
+
+fn sem_scan_seq(
+    input: CheckInput, tree: &parser.Tree, state: &State, seq: CheckedSequence,
+    units: &vectors.Vec<SemUnit>, edges: &mut vectors.Vec<SemEdge>, from_idx: usize,
+) -> Result<void, Problem> {
+    var cursor = c_optional(seq.first);
+    while cursor != NO_NODE {
+        try sem_scan_node(input, tree, state, cursor, units, edges, from_idx);
+        cursor = c_next(input, tree, state, cursor);
+    }
+    return Result.Ok();
+}
+
+fn sem_scan_node(
+    input: CheckInput, tree: &parser.Tree, state: &State, index: usize,
+    units: &vectors.Vec<SemUnit>, edges: &mut vectors.Vec<SemEdge>, from_idx: usize,
+) -> Result<void, Problem> {
+    if index == NO_NODE {
+        return Result.Ok();
+    }
+    const node = try c_node(input, tree, state, index);
+    try sem_mark_task_type(state, units, edges, from_idx, node.ty);
+    match node.operation {
+        CheckedOperation.Block(items, _) => try sem_scan_seq(input, tree, state, items, units, edges, from_idx),
+        CheckedOperation.Declare(_, init) => match init {
+            Option.Some(v) => try sem_scan_node(input, tree, state, v, units, edges, from_idx),
+            Option.None => {},
+        },
+        CheckedOperation.Return(value, _, _, _) => match value {
+            Option.Some(v) => try sem_scan_node(input, tree, state, v, units, edges, from_idx),
+            Option.None => {},
+        },
+        CheckedOperation.If(cond, yes, no) => {
+            try sem_scan_node(input, tree, state, cond, units, edges, from_idx);
+            try sem_scan_node(input, tree, state, yes, units, edges, from_idx);
+            match no {
+                Option.Some(v) => try sem_scan_node(input, tree, state, v, units, edges, from_idx),
+                Option.None => {},
+            }
+        },
+        CheckedOperation.Match(subj, arms, _) => {
+            try sem_scan_node(input, tree, state, subj, units, edges, from_idx);
+            try sem_scan_seq(input, tree, state, arms, units, edges, from_idx);
+        },
+        CheckedOperation.Arm(pat, guard, body) => {
+            try sem_scan_seq(input, tree, state, pat.bindings, units, edges, from_idx);
+            match guard {
+                Option.Some(g) => try sem_scan_node(input, tree, state, g, units, edges, from_idx),
+                Option.None => {},
+            }
+            try sem_scan_node(input, tree, state, body, units, edges, from_idx);
+        },
+        CheckedOperation.While(cond, body) => {
+            try sem_scan_node(input, tree, state, cond, units, edges, from_idx);
+            try sem_scan_node(input, tree, state, body, units, edges, from_idx);
+        },
+        CheckedOperation.ForRange(_, lower, upper, body, _) => {
+            try sem_scan_node(input, tree, state, lower, units, edges, from_idx);
+            try sem_scan_node(input, tree, state, upper, units, edges, from_idx);
+            try sem_scan_node(input, tree, state, body, units, edges, from_idx);
+        },
+        CheckedOperation.Unsafe(body) => try sem_scan_node(input, tree, state, body, units, edges, from_idx),
+        CheckedOperation.Defer(action) => try sem_scan_node(input, tree, state, action, units, edges, from_idx),
+        CheckedOperation.Cleanup(action, _, _) => try sem_scan_node(input, tree, state, action, units, edges, from_idx),
+        CheckedOperation.Evaluate(v) => try sem_scan_node(input, tree, state, v, units, edges, from_idx),
+        CheckedOperation.Tail(v) => try sem_scan_node(input, tree, state, v, units, edges, from_idx),
+        CheckedOperation.Transfer(v) => try sem_scan_node(input, tree, state, v, units, edges, from_idx),
+        CheckedOperation.Reborrow(v) => try sem_scan_node(input, tree, state, v, units, edges, from_idx),
+        CheckedOperation.Discard(v) => try sem_scan_node(input, tree, state, v, units, edges, from_idx),
+        CheckedOperation.Discharge(_, v) => try sem_scan_node(input, tree, state, v, units, edges, from_idx),
+        CheckedOperation.Try(v, _, _) => try sem_scan_node(input, tree, state, v, units, edges, from_idx),
+        CheckedOperation.MapError(v, mapper) => {
+            match sem_find_unit_by_decl(units, mapper) {
+                Option.Some(to_idx) => try sem_add_edge(edges, from_idx, to_idx, 0),
+                Option.None => {},
+            }
+            try sem_scan_node(input, tree, state, v, units, edges, from_idx);
+        },
+        CheckedOperation.AwaitTask(child_fn, _, task_expr) => {
+            try sem_scan_node(input, tree, state, task_expr, units, edges, from_idx);
+            match sem_find_unit_by_decl(units, child_fn) {
+                Option.Some(to_idx) => try sem_add_edge(edges, from_idx, to_idx, 2),
+                Option.None => {},
+            }
+        },
+        CheckedOperation.AwaitScoped(tasks_seq, src_expr) => {
+            try sem_scan_node(input, tree, state, src_expr, units, edges, from_idx);
+            try sem_scan_seq(input, tree, state, tasks_seq, units, edges, from_idx);
+        },
+        CheckedOperation.AwaitCpuJoin(wexpr) => try sem_scan_node(input, tree, state, wexpr, units, edges, from_idx),
+        CheckedOperation.Call(declaration, _, args) => {
+            match sem_find_unit_by_decl(units, declaration) {
+                Option.Some(to_idx) => {
+                    try sem_add_edge(edges, from_idx, to_idx, 0);
+                    if (*vectors.get::<SemUnit>(units, to_idx)).is_async {
+                        try sem_add_edge(edges, from_idx, to_idx, 2);
+                    }
+                },
+                Option.None => {},
+            }
+            try sem_scan_seq(input, tree, state, args, units, edges, from_idx);
+        },
+        CheckedOperation.IndirectCall(callee, args) => {
+            try sem_scan_node(input, tree, state, callee, units, edges, from_idx);
+            try sem_scan_seq(input, tree, state, args, units, edges, from_idx);
+        },
+        CheckedOperation.Closure(captures) => try sem_scan_seq(input, tree, state, captures, units, edges, from_idx),
+        CheckedOperation.ClosureCall(fn_decl, env, operands) => {
+            match sem_find_unit_by_decl(units, fn_decl) {
+                Option.Some(to_idx) => try sem_add_edge(edges, from_idx, to_idx, 0),
+                Option.None => {},
+            }
+            try sem_scan_node(input, tree, state, env, units, edges, from_idx);
+            try sem_scan_seq(input, tree, state, operands, units, edges, from_idx);
+        },
+        CheckedOperation.SyncSpawnClosure(fn_decl, closure_node) => {
+            match sem_find_unit_by_decl(units, fn_decl) {
+                Option.Some(to_idx) => try sem_add_edge(edges, from_idx, to_idx, 0),
+                Option.None => {},
+            }
+            try sem_scan_node(input, tree, state, closure_node, units, edges, from_idx);
+        },
+        CheckedOperation.Intrinsic(_, args) => try sem_scan_seq(input, tree, state, args, units, edges, from_idx),
+        CheckedOperation.Numeric(_, args) => try sem_scan_seq(input, tree, state, args, units, edges, from_idx),
+        CheckedOperation.Convert(_, _, v) => try sem_scan_node(input, tree, state, v, units, edges, from_idx),
+        CheckedOperation.Vector(_, _, args) => try sem_scan_seq(input, tree, state, args, units, edges, from_idx),
+        CheckedOperation.Raw(_, args) => try sem_scan_seq(input, tree, state, args, units, edges, from_idx),
+        CheckedOperation.Aggregate(fields) => try sem_scan_seq(input, tree, state, fields, units, edges, from_idx),
+        CheckedOperation.FieldValue(_, v) => try sem_scan_node(input, tree, state, v, units, edges, from_idx),
+        CheckedOperation.Variant(_, payload) => match payload {
+            Option.Some(v) => try sem_scan_node(input, tree, state, v, units, edges, from_idx),
+            Option.None => {},
+        },
+        CheckedOperation.VariantFields(_, fields) => try sem_scan_seq(input, tree, state, fields, units, edges, from_idx),
+        CheckedOperation.Array(items, _) => try sem_scan_seq(input, tree, state, items, units, edges, from_idx),
+        CheckedOperation.Repeat(v, _, _) => try sem_scan_node(input, tree, state, v, units, edges, from_idx),
+        CheckedOperation.Unary(_, v) => try sem_scan_node(input, tree, state, v, units, edges, from_idx),
+        CheckedOperation.Binary(_, l, r) => {
+            try sem_scan_node(input, tree, state, l, units, edges, from_idx);
+            try sem_scan_node(input, tree, state, r, units, edges, from_idx);
+        },
+        CheckedOperation.VariantEqual(l, r) => {
+            try sem_scan_node(input, tree, state, l, units, edges, from_idx);
+            try sem_scan_node(input, tree, state, r, units, edges, from_idx);
+        },
+        CheckedOperation.RecordEqual(l, r) => {
+            try sem_scan_node(input, tree, state, l, units, edges, from_idx);
+            try sem_scan_node(input, tree, state, r, units, edges, from_idx);
+        },
+        CheckedOperation.StructuralOrder(_, l, r) => {
+            try sem_scan_node(input, tree, state, l, units, edges, from_idx);
+            try sem_scan_node(input, tree, state, r, units, edges, from_idx);
+        },
+        CheckedOperation.OrderCompare(_, v) => try sem_scan_node(input, tree, state, v, units, edges, from_idx),
+        CheckedOperation.Assign(l, r) => {
+            try sem_scan_node(input, tree, state, l, units, edges, from_idx);
+            try sem_scan_node(input, tree, state, r, units, edges, from_idx);
+        },
+        CheckedOperation.CompoundAssign(_, l, r) => {
+            try sem_scan_node(input, tree, state, l, units, edges, from_idx);
+            try sem_scan_node(input, tree, state, r, units, edges, from_idx);
+        },
+        CheckedOperation.Borrow(v) => try sem_scan_node(input, tree, state, v, units, edges, from_idx),
+        CheckedOperation.BorrowTemporary(v) => try sem_scan_node(input, tree, state, v, units, edges, from_idx),
+        CheckedOperation.Dereference(v) => try sem_scan_node(input, tree, state, v, units, edges, from_idx),
+        CheckedOperation.Index(a, b, _) => {
+            try sem_scan_node(input, tree, state, a, units, edges, from_idx);
+            try sem_scan_node(input, tree, state, b, units, edges, from_idx);
+        },
+        CheckedOperation.SliceIndex(a, b) => {
+            try sem_scan_node(input, tree, state, a, units, edges, from_idx);
+            try sem_scan_node(input, tree, state, b, units, edges, from_idx);
+        },
+        CheckedOperation.RawPtrIndex(a, b) => {
+            try sem_scan_node(input, tree, state, a, units, edges, from_idx);
+            try sem_scan_node(input, tree, state, b, units, edges, from_idx);
+        },
+        CheckedOperation.Field(a, _) => try sem_scan_node(input, tree, state, a, units, edges, from_idx),
+        _ => {},
+    }
+    return Result.Ok();
+}
+
+fn sem_scan_async_ast_edges(
+    s: Text, pool: &strings.StringBuilder, units: &vectors.Vec<SemUnit>,
+    edges: &mut vectors.Vec<SemEdge>, from_idx: usize,
+) -> Result<void, Problem> {
+    var scan = lexer.Scanner.new(s);
+    var prev_dot = false;
+    var has_prev_ident = false;
+    var prev_start: usize = 0;
+    var prev_end: usize = 0;
+    while true {
+        const tok = match scan.next() {
+            lexer.Item.Token(t) => t,
+            lexer.Item.Error(_) => continue,
+        };
+        if tok.kind == lexer.Kind.Eof {
+            break;
+        }
+        const word = fragment(s, tok.span.start, tok.span.end);
+        if tok.kind == lexer.Kind.Identifier {
+            has_prev_ident = !prev_dot;
+            prev_start = tok.span.start;
+            prev_end = tok.span.end;
+            prev_dot = false;
+        } else if same(word, "(") {
+            if has_prev_ident {
+                const ident = fragment(s, prev_start, prev_end);
+                match sem_find_unit_by_name(pool, units, ident) {
+                    Option.Some(to_idx) if to_idx != from_idx && (*vectors.get::<SemUnit>(units, to_idx)).is_async => {
+                        try sem_add_edge(edges, from_idx, to_idx, 0);
+                        try sem_add_edge(edges, from_idx, to_idx, 2);
+                    },
+                    _ => {},
+                }
+            }
+            has_prev_ident = false;
+            prev_dot = false;
+        } else if same(word, ".") {
+            has_prev_ident = false;
+            prev_dot = true;
+        } else {
+            has_prev_ident = false;
+            prev_dot = false;
+        }
+    }
+    return Result.Ok();
+}
+
+fn sem_scan_comptime_eval_edges(
+    s: Text, pool: &strings.StringBuilder, units: &vectors.Vec<SemUnit>,
+    edges: &mut vectors.Vec<SemEdge>, from_idx: usize,
+) -> Result<void, Problem> {
+    var scan = lexer.Scanner.new(s);
+    var stage: usize = 0;
+    var depth: usize = 0;
+    while true {
+        const tok = match scan.next() {
+            lexer.Item.Token(t) => t,
+            lexer.Item.Error(_) => continue,
+        };
+        if tok.kind == lexer.Kind.Eof {
+            break;
+        }
+        const word = fragment(s, tok.span.start, tok.span.end);
+        if depth > 0 {
+            if same(word, "(") {
+                depth += 1;
+            } else if same(word, ")") {
+                depth -= 1;
+                if depth == 0 { stage = 0; }
+            } else if tok.kind == lexer.Kind.Identifier {
+                match sem_find_unit_by_name(pool, units, word) {
+                    Option.Some(to_idx) => try sem_add_edge(edges, from_idx, to_idx, 1),
+                    Option.None => {},
+                }
+            }
+            continue;
+        }
+        if stage == 0 {
+            stage = if same(word, "comptime") { 1 } else { 0 };
+        } else if stage == 1 {
+            stage = if same(word, ".") { 2 } else if same(word, "comptime") { 1 } else { 0 };
+        } else if stage == 2 {
+            stage = if same(word, "eval") { 3 } else if same(word, "comptime") { 1 } else { 0 };
+        } else if stage == 3 {
+            if same(word, "(") {
+                depth = 1;
+                stage = 0;
+            } else {
+                stage = if same(word, "comptime") { 1 } else { 0 };
+            }
+        }
+    }
+    return Result.Ok();
+}
+
+fn sem_record_unit(
+    input: CheckInput, tree: &parser.Tree, state: &State, heap: &HeapAllocator,
+    decl: usize, file_idx: usize, impl_prefix: Text, impl_idx: usize,
+    pool: &mut strings.StringBuilder, tmp: &mut strings.StringBuilder,
+    units: &mut vectors.Vec<SemUnit>,
+) -> Result<void, Problem> {
+    if has_type_parameters(input.text(), tree, decl) {
+        return Result.Ok();
+    }
+    const s = input.text();
+    const name_n = name_node(s, tree, decl);
+    const fname = node_text(s, tree, name_n);
+    const log = sem_logical_for_file(input, file_idx);
+    const name_sp = try sem_store_text(pool, fname);
+    const log_sp = try sem_store_text(pool, log);
+    strings.clear(tmp);
+    try add(tmp, log);
+    try add(tmp, "::");
+    if length(impl_prefix) != 0 {
+        try add(tmp, "impl");
+        try strings.append_usize(tmp, impl_idx).map_err(format_error);
+        try add(tmp, "::");
+    }
+    try add(tmp, fname);
+    const sym_sp = try sem_store_text(pool, try strings.view(&*tmp).map_err(package_text_storage));
+
+    var portable = sem_has_modifier(s, tree, decl, "portable");
+    var inline_fn = false;
+    var transfer = false;
+    var is_async = is_async_function(s, tree, decl);
+    var body_node = NO_NODE;
+    const count = (*state).checked.function_count();
+    for ci in 0..count {
+        const cf = try c_function(input, tree, state, ci);
+        if cf.declaration == decl && cf.arguments == END {
+            inline_fn = cf.inline_fn;
+            is_async = is_async || cf.async_task_ty != END;
+            body_node = match cf.body {
+                CheckedBody.Zeo(node) => node,
+                CheckedBody.CExport(node) => node,
+                CheckedBody.CImport => NO_NODE,
+            };
+            break;
+        }
+    }
+    strings.clear(tmp);
+    try sem_append_fn_sig_tokens(s, tree, decl, tmp);
+    var sig_sha_buf = try strings.heap(heap, 64).map_err(storage);
+    defer strings.release(move sig_sha_buf);
+    try sem_digest_text(try strings.view(&*tmp).map_err(package_text_storage), &mut sig_sha_buf);
+    const sig_sp = try sem_store_text(pool, try strings.view(&sig_sha_buf).map_err(package_text_storage));
+
+    const body_ast = child_kind(s, tree, decl, parser.Kind.Block);
+    strings.clear(tmp);
+    if body_ast != decl {
+        try sem_push_tokens(node_text(s, tree, body_ast), tmp);
+    }
+    var body_sha_buf = try strings.heap(heap, 64).map_err(storage);
+    defer strings.release(move body_sha_buf);
+    try sem_digest_text(try strings.view(&*tmp).map_err(package_text_storage), &mut body_sha_buf);
+    const body_sha_sp = try sem_store_text(pool, try strings.view(&body_sha_buf).map_err(package_text_storage));
+
+    try vectors.reserve::<SemUnit>(units, 1).map_err(storage);
+    return match vectors.push::<SemUnit>(units, SemUnit {
+        declaration: decl,
+        file_idx,
+        offset: tree.node(decl).span.start,
+        name_start: name_sp.0,
+        name_len: name_sp.1,
+        sym_start: sym_sp.0,
+        sym_len: sym_sp.1,
+        log_start: log_sp.0,
+        log_len: log_sp.1,
+        portable,
+        inline_fn,
+        transfer,
+        is_async,
+        is_private: private_declaration(s, tree, decl),
+        is_public: sem_has_modifier(s, tree, decl, "pub"),
+        body_node,
+        sig_start: sig_sp.0,
+        sig_len: sig_sp.1,
+        body_sha_start: body_sha_sp.0,
+    }) {
+        Result.Ok => Result.Ok(),
+        Result.Err(_) => Result.Err(checked_invariant()),
+    };
+}
+
+fn c_save_semantic_snapshot(
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    heap: &HeapAllocator,
+    path: &mut CWriter,
+    directory: Text,
+) -> Result<void, Problem> {
+    const s = input.text();
+    const root = tree.len() - 1;
+    const fcount: usize = if tree.file_count() == 0 { 1 } else { tree.file_count() };
+    var shared_buf = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move shared_buf);
+    var generic_buf = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move generic_buf);
+    var pool = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move pool);
+    var tmp = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move tmp);
+    var units = try vectors.heap::<SemUnit>(heap, 0).map_err(storage);
+    defer vectors.release::<SemUnit>(move units);
+    var edges = try vectors.heap::<SemEdge>(heap, 0).map_err(storage);
+    defer vectors.release::<SemEdge>(move edges);
+    var out = try new_c_writer(heap, false, false, false, false);
+    defer strings.release(move out.text);
+    defer strings.release(move out.line_prefix);
+    defer strings.release(move out.sym_scratch);
+    defer vectors.release::<usize>(move out.inlined_callees);
+    defer vectors.release::<usize>(move out.inlined_helper_protos);
+
+    var impl_counter: usize = 0;
+    var node = first_child(s, tree, root);
+    while node != root {
+        const kind = node_kind(s, tree, node);
+        const file_idx = match tree.file_of_node(node) {
+            Option.Some(v) => v,
+            Option.None => 0,
+        };
+        if !private_declaration(s, tree, node) {
+            try sem_append_decl_contract(s, tree, node, &mut shared_buf);
+        }
+        try sem_append_generic_fp(s, tree, node, file_idx, &mut generic_buf);
+        if kind == parser.Kind.Function {
+            try sem_record_unit(input, tree, state, heap, node, file_idx, "", 0, &mut pool, &mut tmp, &mut units);
+        } else if kind == parser.Kind.Implementation && !has_type_parameters(s, tree, node) {
+            const cur_impl = impl_counter;
+            impl_counter += 1;
+            var method = first_child(s, tree, node);
+            while method != node {
+                if node_kind(s, tree, method) == parser.Kind.Function {
+                    try sem_record_unit(input, tree, state, heap, method, file_idx, "impl", cur_impl, &mut pool, &mut tmp, &mut units);
+                }
+                method = next_child(s, tree, node, method);
+            }
+        }
+        node = next_child(s, tree, root, node);
+    }
+
+    var shared_sha = try strings.heap(heap, 64).map_err(storage);
+    defer strings.release(move shared_sha);
+    try sem_digest_text(try strings.view(&shared_buf).map_err(package_text_storage), &mut shared_sha);
+    try out.put("shared_contract\t");
+    try out.put(try strings.view(&shared_sha).map_err(package_text_storage));
+    try out.put("\n");
+
+    var gen_sha = try strings.heap(heap, 64).map_err(storage);
+    defer strings.release(move gen_sha);
+    try sem_digest_text(try strings.view(&generic_buf).map_err(package_text_storage), &mut gen_sha);
+    try out.put("generic_fp\t");
+    try out.put(try strings.view(&gen_sha).map_err(package_text_storage));
+    try out.put("\n");
+
+    var file_buf = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move file_buf);
+    var file_sha = try strings.heap(heap, 64).map_err(storage);
+    defer strings.release(move file_sha);
+    for fi in 0..fcount {
+        strings.clear(&mut file_buf);
+        var fnode = first_child(s, tree, root);
+        while fnode != root {
+            const nf = match tree.file_of_node(fnode) {
+                Option.Some(v) => v,
+                Option.None => 0,
+            };
+            if nf == fi && private_declaration(s, tree, fnode) {
+                try sem_append_decl_contract(s, tree, fnode, &mut file_buf);
+            }
+            fnode = next_child(s, tree, root, fnode);
+        }
+        strings.clear(&mut file_sha);
+        try sem_digest_text(try strings.view(&file_buf).map_err(package_text_storage), &mut file_sha);
+        try out.put("file_contract\t");
+        try out.put(sem_logical_for_file(input, fi));
+        try out.put("\t");
+        try out.put(try strings.view(&file_sha).map_err(package_text_storage));
+        try out.put("\n");
+    }
+
+    const entry = c_optional((*state).checked.entry);
+    var main_idx: Option<usize> = Option.None();
+    if entry != NO_NODE {
+        main_idx = sem_find_unit_by_decl(&units, entry);
+    }
+    try out.put("main\t");
+    match main_idx {
+        Option.Some(idx) => try out.num(idx),
+        Option.None => try out.put("-1"),
+    }
+    try out.put("\n");
+
+    const ucount = vectors.len::<SemUnit>(&units);
+    for ui in 0..ucount {
+        const u = *vectors.get::<SemUnit>(&units, ui);
+        if u.body_node != NO_NODE {
+            try sem_scan_node(input, tree, state, u.body_node, &units, &mut edges, ui);
+        }
+        const body_ast = child_kind(s, tree, u.declaration, parser.Kind.Block);
+        if body_ast != u.declaration {
+            const body_text = node_text(s, tree, body_ast);
+            try sem_scan_comptime_eval_edges(body_text, &pool, &units, &mut edges, ui);
+            if u.body_node == NO_NODE && u.is_async {
+                try sem_scan_async_ast_edges(body_text, &pool, &units, &mut edges, ui);
+            }
+        }
+        try out.put("unit\t");
+        try out.put(try sem_slice_text(&pool, u.sym_start, u.sym_len));
+        try out.put("\t");
+        try out.put(try sem_slice_text(&pool, u.log_start, u.log_len));
+        try out.put("\t");
+        try out.num(u.file_idx);
+        try out.put("\t");
+        try out.num(u.offset);
+        try out.put(if u.portable { "\t1" } else { "\t0" });
+        try out.put(if u.inline_fn { "\t1" } else { "\t0" });
+        try out.put(if u.transfer { "\t1" } else { "\t0" });
+        try out.put(if u.is_async { "\t1" } else { "\t0" });
+        try out.put(if u.is_private { "\t1" } else { "\t0" });
+        try out.put(if u.is_public { "\t1" } else { "\t0" });
+        try out.put("\t");
+        try out.put(try sem_slice_text(&pool, u.body_sha_start, 64));
+        try out.put("\t");
+        try out.put(try sem_slice_text(&pool, u.sig_start, 64));
+        try out.put("\n");
+    }
+
+    for ei in 0..vectors.len::<SemEdge>(&edges) {
+        const e = *vectors.get::<SemEdge>(&edges, ei);
+        try out.put("edge\t");
+        try out.num(e.from_idx);
+        try out.put("\t");
+        try out.num(e.to_idx);
+        try out.put("\t");
+        try out.num(core.num.assert_exact(usize, e.kind));
+        try out.put("\n");
+    }
+
+    return c_save_unit(&mut out, path, directory, ".semantic-units", Option.None());
+}

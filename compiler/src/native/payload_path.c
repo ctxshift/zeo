@@ -1129,3 +1129,22 @@ void zdev_cache_unlock(uintptr_t handle) {
     close(fd);
 #endif
 }
+
+uint64_t zdev_file_mtime_ns(uint8_t *path, uintptr_t length) {
+    if (!length || length >= PATH_CAPACITY || memchr(path, 0, length)) return 0;
+#ifdef _WIN32
+    wchar_t name[PATH_CAPACITY];
+    if (!windows_path(path, length, name)) return 0;
+    WIN32_FILE_ATTRIBUTE_DATA info;
+    if (!GetFileAttributesExW(name, GetFileExInfoStandard, &info)) return 0;
+    uint64_t ticks = ((uint64_t)info.ftLastWriteTime.dwHighDateTime << 32) |
+                     (uint64_t)info.ftLastWriteTime.dwLowDateTime;
+    return ticks * 100ULL;
+#else
+    char name[PATH_CAPACITY];
+    if (!format_path(path, length, name)) return 0;
+    struct stat info;
+    if (stat(name, &info) != 0) return 0;
+    return (uint64_t)info.st_mtime * 1000000000ULL;
+#endif
+}

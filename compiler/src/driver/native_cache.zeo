@@ -35,8 +35,14 @@ fn native_create_cache_dirs(heap: &HeapAllocator, cache: Text) -> Result<void, N
     try file.create_directory_all(cache).map_err(native_file_error);
     var scratch = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move scratch);
-    const subs = ["/source-manifests", "/checked", "/codegen", "/generated", "/test-plans", "/objects", "/observed", "/links", "/c-import-observed", "/native-objects", "/incremental-links", "/thinlto"];
-    for i in 0..12 {
+    const subs = [
+        "/parsed", "/source-manifests", "/checked", "/checked-units",
+        "/semantic-state", "/semantic-units", "/codegen", "/generated",
+        "/test-plans", "/objects", "/observed", "/links",
+        "/object-closures", "/link-closures", "/native-probes",
+        "/c-import-observed", "/native-objects", "/incremental-links", "/thinlto",
+    ];
+    for i in 0..19 {
         const sub = try native_join::<comptime 2>(&mut scratch, [cache, subs[i]]);
         try file.create_directory_all(sub).map_err(native_file_error);
     }

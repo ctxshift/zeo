@@ -354,6 +354,7 @@ struct NativeBuild<'a> {
     clang_cl: bool,
     is_cl: bool,
     archive: bool,
+    force_recompile: bool,
     effective_lto: resolver.VerificationLto,
 }
 
@@ -1495,7 +1496,7 @@ fn native_write_link_meta(
 fn native_link(
     heap: &HeapAllocator, request: BuildRequest, format: diagnostic.Format, stage: Text, runtime: Text,
     inputs: Option<&resolver.NativeInputs>, units: &NativeUnitList, output: Text, cache: Text, image: Text, import_path: Text,
-    check_reused: bool, timings: &mut NativeTimings,
+    check_reused: bool, force_recompile: bool, timings: &mut NativeTimings,
 ) -> Result<void, NativeError> {
     // A Windows environment value can occupy up to 32,767 UTF-16 units.
     // Reserve enough space for its UTF-8 representation.
@@ -1672,6 +1673,7 @@ fn native_link(
         clang_cl: is_clang_cl,
         is_cl,
         archive,
+        force_recompile,
         effective_lto,
     };
     if request.explain {
@@ -2262,7 +2264,7 @@ fn native_object(
         resolver.native_text_digest(inputs)
     } else { [0; 64] };
     const key = try native_digest_text(&key_data);
-    if build.request.cache && !build.reuse_disabled {
+    if build.request.cache && !build.reuse_disabled && !build.force_recompile {
         const int_start = time.now().ticks_ns;
         match native_read_object_record(heap, build.cache.directory, key, absolute, &mut *bytes) {
             Result.Ok(hit) => {
@@ -2352,7 +2354,7 @@ fn native_object(
     }
     (*link_state).native_compile_ns += time.now().ticks_ns - nc_start;
     (*link_state).has_native_compile = true;
-    if build.request.cache && !build.reuse_disabled {
+    if build.request.cache && !build.reuse_disabled && !build.force_recompile {
         _ = native_write_object_record(heap, build.cache.directory, native_basename(build.stage), key, absolute, bytes);
         (*link_state).static_dependency_captures += 1;
         (*link_state).static_dependency_validations += 1;
@@ -2769,7 +2771,7 @@ fn native_source_unit(
     var cache_meta_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move cache_meta_buf);
     var hit = false;
-    if build.request.cache && !build.reuse_disabled {
+    if build.request.cache && !build.reuse_disabled && !build.force_recompile {
         const cache_obj = try native_join::<comptime 4>(&mut cache_obj_buf, [build.cache.directory, "/native-objects/", slot_key, ".obj"]);
         const cache_meta = try native_join::<comptime 4>(&mut cache_meta_buf, [build.cache.directory, "/native-objects/", slot_key, ".meta"]);
         if native_exists(cache_obj) && native_exists(cache_meta) {
@@ -2829,7 +2831,7 @@ fn native_source_unit(
         if try native_tool_wait(&compile, NativeToolOutput.Compile(native_basename(preprocessed))) != 0 {
             return Result.Err(NativeError.Compile);
         }
-        if build.request.cache && !build.reuse_disabled {
+        if build.request.cache && !build.reuse_disabled && !build.force_recompile {
             const cache_obj = try native_join::<comptime 4>(&mut cache_obj_buf, [build.cache.directory, "/native-objects/", slot_key, ".obj"]);
             const cache_meta = try native_join::<comptime 4>(&mut cache_meta_buf, [build.cache.directory, "/native-objects/", slot_key, ".meta"]);
             var tmp_buf = try strings.heap(heap, 0).map_err(native_alloc);

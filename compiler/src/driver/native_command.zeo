@@ -44,6 +44,10 @@ struct NativeTimings {
     checker_invocations: usize,
     c_units_reused: usize,
     c_units_emitted: usize,
+    semantic_units_rechecked: usize,
+    semantic_units_reused: usize,
+    generic_validations_reused: usize,
+    cache_entries_evicted: usize,
     generated_c_probes: usize,
     generated_c_files: usize,
     generated_c_bytes: u64,
@@ -109,6 +113,10 @@ fn new_native_timings() -> NativeTimings {
         checker_invocations: 0,
         c_units_reused: 0,
         c_units_emitted: 0,
+        semantic_units_rechecked: 0,
+        semantic_units_reused: 0,
+        generic_validations_reused: 0,
+        cache_entries_evicted: 0,
         generated_c_probes: 0,
         generated_c_files: 0,
         generated_c_bytes: 0,
@@ -267,6 +275,22 @@ fn native_emit_timings(heap: &HeapAllocator, t: &NativeTimings, success: bool) -
     if (*t).c_units_emitted > 0 {
         _ = strings.append(&mut out, ",\"c_units_emitted\":");
         _ = strings.append_usize(&mut out, (*t).c_units_emitted);
+    }
+    if (*t).semantic_units_rechecked > 0 {
+        _ = strings.append(&mut out, ",\"semantic_units_rechecked\":");
+        _ = strings.append_usize(&mut out, (*t).semantic_units_rechecked);
+    }
+    if (*t).semantic_units_reused > 0 {
+        _ = strings.append(&mut out, ",\"semantic_units_reused\":");
+        _ = strings.append_usize(&mut out, (*t).semantic_units_reused);
+    }
+    if (*t).generic_validations_reused > 0 {
+        _ = strings.append(&mut out, ",\"generic_validations_reused\":");
+        _ = strings.append_usize(&mut out, (*t).generic_validations_reused);
+    }
+    if (*t).cache_entries_evicted > 0 {
+        _ = strings.append(&mut out, ",\"cache_entries_evicted\":");
+        _ = strings.append_usize(&mut out, (*t).cache_entries_evicted);
     }
     if (*t).generated_c_probes > 0 {
         _ = strings.append(&mut out, ",\"generated_c_probes\":");
@@ -1420,6 +1444,11 @@ fn native_output_inner(
                 (*timings).parsed_ast_hits = (*timings).source_files;
                 (*timings).parsed_source_files = 0;
                 (*timings).checker_invocations = 1;
+            } else if mstatus.lookup == ManifestLookup.CodegenCorrupt || mstatus.lookup == ManifestLookup.GeneratedCorrupt {
+                (*timings).source_manifest_hits = 1;
+                (*timings).parsed_ast_hits = (*timings).source_files;
+                (*timings).parsed_source_files = 0;
+                (*timings).checker_invocations = 0;
             } else {
                 (*timings).source_manifest_misses = 1;
                 (*timings).parser_invocations = 1;
@@ -1487,17 +1516,27 @@ fn native_output_inner(
         }
         try manifest_populate_units(heap, program, request.path, stage, &mut units);
         if use_manifest_cache {
-            _ = manifest_save_success(heap, cwd, cache, manifest_key, codegen_key, exe_digest, request, format, program, stage, &units, timings);
+            if mstatus.lookup == ManifestLookup.GeneratedCorrupt {
+                _ = manifest_repair_generated(heap, cache, stage, native_basename(stage), &units, timings);
+            } else if mstatus.lookup == ManifestLookup.CodegenCorrupt {
+                _ = manifest_repair_codegen_units(heap, cwd, cache, codegen_key, request, program, stage, &units, timings);
+            } else {
+                _ = manifest_save_success(heap, cwd, cache, manifest_key, codegen_key, exe_digest, request, format, program, stage, &units, timings);
+            }
         }
     }
     if request.mode == BuildMode.EmitC {
         if !use_manifest_cache {
             try cross_generated(heap, stage, cache);
+        } else {
+            _ = native_prune_cache(heap, cache, "", timings);
         }
         var meta_clean = try strings.heap(heap, 0).map_err(native_alloc);
         defer strings.release(move meta_clean);
         const header_meta = try native_join::<comptime 2>(&mut meta_clean, [stage, "/.header-imports"]);
         _ = file.remove_file(header_meta);
+        const sem_meta = try native_join::<comptime 2>(&mut meta_clean, [stage, "/.semantic-units"]);
+        _ = file.remove_file(sem_meta);
         match program {
             Option.Some(_) => {
                 if (manifest_path(request.path) || native_is_directory(request.path)) && !try native_has_header_units(heap, stage) {
@@ -1590,7 +1629,11 @@ fn native_output_inner(
             }
         }
     } else { comptime if core.comptime.is_windows() {
-        try native_link(heap, request, format, stage, runtime, inputs, &units, output, cache, image, import_path, check_reused, timings);
+        const force_recompile = use_manifest_cache && mstatus.lookup == ManifestLookup.GeneratedCorrupt;
+        try native_link(heap, request, format, stage, runtime, inputs, &units, output, cache, image, import_path, check_reused, force_recompile, timings);
+        if use_manifest_cache {
+            _ = native_prune_cache(heap, cache, "", timings);
+        }
     } else {
         try native_link_posix(heap, request, stage, runtime, inputs);
         try posix_publish(heap, image, stage, output, request.mode);

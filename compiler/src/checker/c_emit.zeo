@@ -861,6 +861,7 @@ fn emit_checked_c(
         if vectors.len::<HeaderImport>(&(*state).headers.imports) != 0 {
             try c_save_header_imports_meta(input, tree, state, heap, &mut path, output.directory);
         }
+        try c_save_semantic_snapshot(input, tree, state, heap, &mut path, output.directory);
         return Result.Ok();
     } else {}
     try c_layouts(&mut w, input, tree, state, heap);
@@ -1026,6 +1027,9 @@ fn emit_checked_c(
     try c_header_units(&mut w, &mut path, input, tree, state, output.directory);
     if output.layout != CLayout.SingleFile && vectors.len::<HeaderImport>(&(*state).headers.imports) != 0 {
         try c_save_header_imports_meta(input, tree, state, heap, &mut path, output.directory);
+    }
+    if output.layout != CLayout.SingleFile {
+        try c_save_semantic_snapshot(input, tree, state, heap, &mut path, output.directory);
     }
     return Result.Ok();
 }
@@ -1619,7 +1623,95 @@ fn c_emit_public_unit(
             (*w).at_line_start = true;
         }
     }
+    try c_canonicalize_public_type_ids(heap, w);
     return c_save_unit(w, path, output.directory, unit_name, Option.None());
+}
+
+fn c_is_ident_char(b: u8) -> bool {
+    return (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9') || b == b'_';
+}
+
+fn c_canonicalize_public_type_ids(heap: &HeapAllocator, w: &mut CWriter) -> Result<void, Problem> {
+    const view = try strings.view(&(*w).text).map_err(package_text_storage);
+    const data = core.text.bytes(view);
+    const n = core.mem.len(data);
+    const prefix = b"zeo_type_";
+    const plen: usize = 9;
+    if n < plen + 1 {
+        return Result.Ok();
+    }
+    var out = try strings.heap(heap, n).map_err(storage);
+    defer strings.release(move out);
+    var seen_ids = try vectors.heap::<u64>(heap, 0).map_err(storage);
+    defer vectors.release::<u64>(move seen_ids);
+    var in_str = false;
+    var in_chr = false;
+    var i: usize = 0;
+    var copy_from: usize = 0;
+    var changed = false;
+    while i < n {
+        const ch = data[i];
+        if in_str {
+            if ch == b'\\' && i + 1 < n { i += 2; continue; }
+            if ch == b'"' { in_str = false; }
+            i += 1;
+            continue;
+        }
+        if in_chr {
+            if ch == b'\\' && i + 1 < n { i += 2; continue; }
+            if ch == b'\'' { in_chr = false; }
+            i += 1;
+            continue;
+        }
+        if ch == b'"' { in_str = true; i += 1; continue; }
+        if ch == b'\'' { in_chr = true; i += 1; continue; }
+        if ch == b'z' && i + plen < n && (i == 0 || !c_is_ident_char(data[i - 1])) && core.bytes.starts_with(core.mem.subslice(data, i, n - i), prefix) {
+            var j = i + plen;
+            var val: u64 = 0;
+            var digits: usize = 0;
+            while j < n && data[j] >= b'0' && data[j] <= b'9' {
+                val = val * 10 + core.num.assert_exact(u64, data[j] - b'0');
+                digits += 1;
+                j += 1;
+            }
+            if digits != 0 && (j == n || data[j] == b'_' || !c_is_ident_char(data[j])) {
+                var mapped: usize = 0;
+                const scount = vectors.len::<u64>(&seen_ids);
+                for k in 0..scount {
+                    if *vectors.get::<u64>(&seen_ids, k) == val {
+                        mapped = k + 1;
+                        break;
+                    }
+                }
+                if mapped == 0 {
+                    try vectors.reserve::<u64>(&mut seen_ids, 1).map_err(storage);
+                    match vectors.push::<u64>(&mut seen_ids, val) {
+                        Result.Ok => {},
+                        Result.Err(_) => return Result.Err(checked_invariant()),
+                    }
+                    mapped = scount + 1;
+                }
+                if core.num.assert_exact(u64, mapped) != val {
+                    changed = true;
+                }
+                try add(&mut out, fragment(view, copy_from, i + plen));
+                try strings.append_usize(&mut out, mapped).map_err(format_error);
+                i = j;
+                copy_from = j;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    if !changed {
+        return Result.Ok();
+    }
+    if copy_from < n {
+        try add(&mut out, fragment(view, copy_from, n));
+    }
+    const rebuilt = try strings.view(&out).map_err(package_text_storage);
+    strings.clear(&mut (*w).text);
+    return add(&mut (*w).text, rebuilt);
 }
 
 fn c_wit_edge_types(w: &mut CWriter, input: CheckInput, tree: &parser.Tree, state: &State, item: CheckedFunction) -> Result<void, Problem> {
