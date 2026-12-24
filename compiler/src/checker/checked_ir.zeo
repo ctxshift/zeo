@@ -109,6 +109,8 @@ fn checked_supported_type(state: &State, ty: usize) -> bool {
         Shape.RawPtr(_) => true,
         Shape.Function(_, _) => true,
         Shape.Closure(_, captures, params, result) => checked_supported_type(state, captures) && checked_supported_type(state, params) && checked_supported_type(state, result),
+        Shape.Cancel(_) => true,
+        Shape.Task(_, _, _, params, result) => checked_supported_type(state, params) && checked_supported_type(state, result),
         Shape.Pair(first, rest) => checked_supported_type(state, first) && checked_supported_type(state, rest),
         Shape.End => true,
         Shape.Nominal(_, _) => true,
@@ -217,10 +219,35 @@ fn lower_function(
     } else {
         CheckedBody.Zeo(try lower_block(s, tree, body, cx, VOID, state))
     };
+    const async_fn = is_async_function(s, tree, declaration);
+    var async_task_ty = END;
+    if async_fn {
+        var param_types = END;
+        var param_node = c_optional(sequence.first);
+        var rev = END;
+        while param_node != NO_NODE {
+            const pty = (*state).checked.node_row(param_node).ty;
+            const next_param = (*state).checked.node_row(param_node).target;
+            rev = try state.intern(Shape.Pair(pty, rev));
+            param_node = next_param;
+        }
+        while rev != END {
+            match state.shape(rev) {
+                Shape.Pair(pty, next) => {
+                    param_types = try state.intern(Shape.Pair(pty, param_types));
+                    rev = next;
+                },
+                _ => return Result.Err(at_node(s, tree, declaration, ProblemKind.LoweringInvariant)),
+            }
+        }
+        const lower_args = (*state).lowering_arguments;
+        async_task_ty = try state.intern(Shape.Task(TaskKind.Value, declaration, lower_args, param_types, returns));
+    } else {}
     const function = CheckedFunction {
         declaration,
         arguments: (*state).lowering_arguments,
         result: returns,
+        async_task_ty,
         parameters: sequence,
         body: lowered,
     };
@@ -263,7 +290,7 @@ fn lower_law(s: Text, tree: &parser.Tree, declaration: usize, requires: usize, e
     };
     const body = try lower_expression(s, tree, first_child(s, tree, ensures), cx, state);
     const function = CheckedFunction {
-        declaration, arguments: END, result: BOOL, parameters, body: CheckedBody.Zeo(body),
+        declaration, arguments: END, result: BOOL, async_task_ty: END, parameters, body: CheckedBody.Zeo(body),
     };
     return push::<Row>(&mut (*state).checked.functions, Row {
         kind: RowKind.Local, node: declaration, target: precondition, ty: BOOL,
@@ -280,7 +307,7 @@ fn plain_checked_function(prefix: Text) -> bool {
                 if same(text, "fn") {
                     return true;
                 }
-                if !same(text, "pub") && !same(text, "private") {
+                if !same(text, "pub") && !same(text, "private") && !same(text, "async") && !same(text, "portable") {
                     return false;
                 }
             },
@@ -766,6 +793,7 @@ fn lower_expression(
         parser.Kind.Block => return lower_block(s, tree, node, cx, fact.ty, state),
         parser.Kind.Unsafe => CheckedOperation.Unsafe(try lower_block(s, tree, first, cx, fact.ty, state)),
         parser.Kind.Closure => return lower_closure(s, tree, node, fact.ty, cx, state),
+        parser.Kind.Await => return lower_await(s, tree, node, fact.ty, cx, state),
         parser.Kind.Call => { return lower_call(s, tree, node, fact.ty, cx, state); },
         parser.Kind.Unary => {
             const prefix = tree.node(node).span.start;
@@ -1165,6 +1193,65 @@ fn lower_quoted_literal(
         literal = checked_append(state, literal, item);
     }
     return Result.Ok(CheckedOperation.Bytes(literal));
+}
+
+fn lower_await(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    ty: usize,
+    cx: Lowering,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const first = first_child(s, tree, node);
+    const inner = ungroup(s, tree, first);
+    const span = tree.node(node).span;
+    if node_kind(s, tree, inner) == parser.Kind.Call {
+        match checked_row(&*state, cx.rows, inner, RowKind.Call) {
+            Option.Some(call) => match call.flow {
+                Option.Some(entry) => match entry {
+                    FlowEntry.CheckedIntrinsic(op) => {
+                        if op == BootstrapIntrinsic.TaskSuspend {
+                            return checked_add(state, CheckedOperation.AwaitSuspend, ty, span, Option.None());
+                        } else if op == BootstrapIntrinsic.CpuJoin {
+                            const arg = next_child(s, tree, inner, first_child(s, tree, inner));
+                            const worker = try lower_expression(s, tree, arg, cx, state);
+                            return checked_add(state, CheckedOperation.AwaitCpuJoin(worker), ty, span, Option.None());
+                        } else if op == BootstrapIntrinsic.TaskScoped {
+                            const written = first_child(s, tree, inner);
+                            var arg = next_child(s, tree, inner, written);
+                            var tasks_seq = checked_empty();
+                            var src_node: usize = NO_NODE;
+                            while arg != inner {
+                                const next = next_child(s, tree, inner, arg);
+                                const lowered = try lower_expression(s, tree, arg, cx, state);
+                                if next == inner {
+                                    src_node = lowered;
+                                } else {
+                                    tasks_seq = checked_append(state, tasks_seq, lowered);
+                                }
+                                arg = next;
+                            }
+                            if src_node == NO_NODE {
+                                return Result.Err(at_node(s, tree, node, ProblemKind.LoweringInvariant));
+                            }
+                            return checked_add(state, CheckedOperation.AwaitScoped(tasks_seq, src_node), ty, span, Option.None());
+                        } else {}
+                    },
+                    _ => {},
+                },
+                Option.None => {},
+            },
+            Option.None => {},
+        }
+    }
+    const task_expr = try lower_expression(s, tree, first, cx, state);
+    const task_ty = (*state).checked.node_row(task_expr).ty;
+    const target = match state.shape(task_ty) {
+        Shape.Task(tk, child_fn, child_args, _, _) if tk == TaskKind.Value => (child_fn, child_args),
+        _ => return Result.Err(at_node(s, tree, node, ProblemKind.LoweringInvariant)),
+    };
+    return checked_add(state, CheckedOperation.AwaitTask(target.0, target.1, task_expr), ty, span, Option.None());
 }
 
 fn lower_closure(

@@ -35,6 +35,7 @@ fn match_expression(
         Shape.TextError => { builtin = true; },
         Shape.Ordering => { builtin = true; },
         Shape.NetError => { builtin = true; },
+        Shape.Cancel(ck) if ck == CancelKind.Cancelled => { builtin = true; },
         Shape.AllocError => { builtin = true; },
         Shape.Optional(_) => { builtin = true; },
         Shape.Result(_, _) => { builtin = true; },
@@ -270,6 +271,7 @@ fn error_pattern_tag(s: Text, tree: &parser.Tree, pattern: usize, shape: Shape) 
         if same(path, "NetError.InvalidAddress") { return Result.Ok(3); }
         if same(path, "NetError.Failed") { return Result.Ok(4); }
     }
+    if shape == Shape.Cancel(CancelKind.Cancelled) && same(path, "Cancelled.Requested") { return Result.Ok(0); }
     return Result.Err(at_node(s, tree, pattern, ProblemKind.Pattern));
 }
 
@@ -316,8 +318,8 @@ fn variants_covered(
             for index in 0..IO_ERROR_COUNT { if !covered[index] { return false; } }
             return true;
         }
-        if shape == Shape.TextError || shape == Shape.AllocError {
-            var utf8 = shape == Shape.AllocError;
+        if shape == Shape.TextError || shape == Shape.AllocError || shape == Shape.Cancel(CancelKind.Cancelled) {
+            var utf8 = shape == Shape.AllocError || shape == Shape.Cancel(CancelKind.Cancelled);
             var zero = utf8;
             var memory = false;
             var arm = next_child(s, tree, node, first_child(s, tree, node));
@@ -327,7 +329,7 @@ fn variants_covered(
                     const name = node_text(s, tree, first_child(s, tree, pattern));
                     utf8 = utf8 || same(name, "TextError.InvalidUtf8");
                     zero = zero || same(name, "TextError.EmbeddedZero");
-                    memory = memory || same(name, "TextError.OutOfMemory") || same(name, "AllocError.OutOfMemory");
+                    memory = memory || same(name, "TextError.OutOfMemory") || same(name, "AllocError.OutOfMemory") || same(name, "Cancelled.Requested");
                 }
                 arm = next_child(s, tree, node, arm);
             }
@@ -382,7 +384,7 @@ fn match_arm(
             } else {
                 return Result.Err(at_node(s, tree, pattern, ProblemKind.Unsupported));
             }
-        } else if state.shape(actual) == Shape.IoError || state.shape(actual) == Shape.TextError || state.shape(actual) == Shape.AllocError || state.shape(actual) == Shape.Ordering || state.shape(actual) == Shape.NetError {
+        } else if state.shape(actual) == Shape.IoError || state.shape(actual) == Shape.TextError || state.shape(actual) == Shape.AllocError || state.shape(actual) == Shape.Ordering || state.shape(actual) == Shape.NetError || state.shape(actual) == Shape.Cancel(CancelKind.Cancelled) {
             _ = try error_pattern_tag(s, tree, pattern, state.shape(actual));
         } else if is_builtin_sum(&*state, actual) {
             try builtin_pattern(s, tree, pattern, actual, state);

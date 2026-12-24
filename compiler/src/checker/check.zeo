@@ -433,6 +433,16 @@ fn run_check_body(
         try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
         return Result.Ok(false);
     }
+    match validate_async_program(s, tree, state) {
+        Result.Ok => {
+        },
+        Result.Err(issue) => {
+            (*state).editor_had_error = true;
+            try report_issue(input, tree, heap, format, &*state, issue, &mut message, &mut batch, 0);
+            try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
+            return Result.Ok(false);
+        },
+    }
     (*state).proof_owner = NO_NODE;
     match run_comptime_jobs(s, tree, mode == Mode.Checked, &mut *state) {
         Result.Ok => {
@@ -917,6 +927,8 @@ fn report_expanded_function(
                     Obligation.DeriveOwnership(_) => {
                     },
                     Obligation.Closure(_) => {
+                    },
+                    Obligation.Task(_) => {
                     },
                 }
                 pending = frame.parent;
@@ -1501,6 +1513,11 @@ fn type_contains_result(
         Shape.Array(element, _) => type_contains_result(s, tree, element, depth + 1, state),
         Shape.Tuple(items) => type_contains_result(s, tree, items, depth + 1, state),
         Shape.Closure(_, captures, _, _) => type_contains_result(s, tree, captures, depth + 1, state),
+        Shape.Cancel(_) => Result.Ok(false),
+        Shape.Task(kind, _, _, params, _) => match kind {
+            TaskKind.Value => type_contains_result(s, tree, params, depth + 1, state),
+            _ => Result.Ok(false),
+        },
         Shape.Pair(first, rest) => {
             if try type_contains_result(s, tree, first, depth + 1, state) {
                 Result.Ok(true)
@@ -1580,6 +1597,8 @@ fn static_shared_permitted(
                 static_shared_permitted(s, tree, state, result, depth + 1)
             }
         },
+        Shape.Cancel(kind) => Result.Ok(kind == CancelKind.Cancelled),
+        Shape.Task(_, _, _, _, _) => Result.Ok(false),
         Shape.Pair(first, rest) => {
             if !try static_shared_permitted(s, tree, state, first, depth + 1) {
                 Result.Ok(false)
@@ -1830,6 +1849,9 @@ fn function_with(
             return Result.Err(issue);
         }
         try check_flow(s, tree, node, body, returns, facts, END, state);
+        if is_async_function(s, tree, node) {
+            try record_async_fn(s, tree, node, returns, facts, state);
+        }
         if (*state).lower {
             capture_lowering(s, tree, node, body, facts, rows, returns, state);
         }
@@ -2159,6 +2181,8 @@ fn derive_eq_field(
         Shape.Reference(_, _) => Result.Ok(true),
         Shape.Function(_, _) => Result.Ok(true),
         Shape.Closure(_, _, _, _) => Result.Ok(false),
+        Shape.Cancel(_) => Result.Ok(true),
+        Shape.Task(_, _, _, _, _) => Result.Ok(false),
         Shape.ObligationFrame(_, _) => Result.Ok(true),
         Shape.TemplateLayout(_) => Result.Ok(true),
         Shape.CheckedBounds(_) => Result.Ok(true),
@@ -2205,6 +2229,13 @@ fn derive_payload_owns(
         },
         Shape.Tuple(items) => derive_payload_owns(s, tree, derived, items, state),
         Shape.Closure(_, captures, _, _) => derive_payload_owns(s, tree, derived, captures, state),
+        Shape.Cancel(_) => Result.Ok(false),
+        Shape.Task(kind, _, _, _, _) => match kind {
+            TaskKind.Value => Result.Ok(true),
+            TaskKind.Running => Result.Ok(true),
+            TaskKind.CpuTask => Result.Ok(true),
+            _ => Result.Ok(false),
+        },
         Shape.Array(item, count) => {
             if count == 0 {
                 return Result.Ok(false);
@@ -2795,6 +2826,13 @@ fn render_type(
             try add(buffer, node_text(s, tree, name_node(s, tree, fn_decl)));
             try add(buffer, ", ");
             try number(buffer, cap_count);
+            add(buffer, ">")
+        },
+        Shape.Cancel(kind) => add(buffer, kind.name()),
+        Shape.Task(kind, fn_decl, _, _, _) => {
+            try add(buffer, kind.name());
+            try add(buffer, "<");
+            try add(buffer, node_text(s, tree, name_node(s, tree, fn_decl)));
             add(buffer, ">")
         },
         Shape.Tuple(items) => {
@@ -3462,4 +3500,419 @@ fn initial_span_end(s: Text) -> usize {
         end = end + 1;
     }
     return end;
+}
+
+fn collect_async_type_send(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+    ty: usize,
+    shared: bool,
+    depth: usize,
+    state: &mut State,
+) -> Result<bool, Problem> {
+    if ty == END || ty == VOID || ty == NEVER || depth > MAX_LAYOUT_DEPTH {
+        return Result.Ok(true);
+    }
+    return match state.shape(ty) {
+        Shape.Void => Result.Ok(true),
+        Shape.Never => Result.Ok(true),
+        Shape.Bool => Result.Ok(true),
+        Shape.Integer(_, _) => Result.Ok(true),
+        Shape.Word(_) => Result.Ok(true),
+        Shape.Float(_) => Result.Ok(true),
+        Shape.Text => Result.Ok(true),
+        Shape.IoError => Result.Ok(true),
+        Shape.TextError => Result.Ok(true),
+        Shape.AllocError => Result.Ok(true),
+        Shape.Ordering => Result.Ok(true),
+        Shape.NetError => Result.Ok(true),
+        Shape.Interior(kind) => Result.Ok(!shared || kind.is_atomic()),
+        Shape.SendRawPtr => Result.Ok(true),
+        Shape.Net(_) => Result.Ok(!shared),
+        Shape.Cancel(kind) => Result.Ok(match kind {
+            CancelKind.Source => !shared,
+            CancelKind.Token => false,
+            CancelKind.Cancelled => true,
+        }),
+        Shape.Task(kind, child_fn, _, _, _) => {
+            if kind == TaskKind.Value && !shared {
+                try push::<Row>(&mut (*state).async_checks, Row {
+                    kind: RowKind.Call,
+                    node: owner,
+                    target: child_fn,
+                    ty: owner,
+                    flow: Option.Some(FlowEntry.AsyncEdge(false)),
+                    fold: Option.None(),
+                });
+                Result.Ok(true)
+            } else {
+                Result.Ok(false)
+            }
+        },
+        Shape.Sync(kind) => match kind {
+            SyncKind.Mutex => Result.Ok(true),
+            SyncKind.RwLock => Result.Ok(true),
+            SyncKind.Condvar => Result.Ok(true),
+            SyncKind.Thread => Result.Ok(!shared),
+            SyncKind.MutexValue(inner) => collect_async_type_send(s, tree, owner, inner, false, depth + 1, state),
+            SyncKind.SpinLock(inner) => collect_async_type_send(s, tree, owner, inner, false, depth + 1, state),
+            SyncKind.RwLockValue(inner) => {
+                if !try collect_async_type_send(s, tree, owner, inner, false, depth + 1, state) {
+                    Result.Ok(false)
+                } else if !shared {
+                    Result.Ok(true)
+                } else {
+                    collect_async_type_send(s, tree, owner, inner, true, depth + 1, state)
+                }
+            },
+            SyncKind.Arc(inner) => {
+                if !try collect_async_type_send(s, tree, owner, inner, false, depth + 1, state) {
+                    Result.Ok(false)
+                } else {
+                    collect_async_type_send(s, tree, owner, inner, true, depth + 1, state)
+                }
+            },
+            SyncKind.JoinHandle(res) => if shared { Result.Ok(false) } else { collect_async_type_send(s, tree, owner, res, false, depth + 1, state) },
+            _ => Result.Ok(false),
+        },
+        Shape.Function(_, _) => Result.Ok(true),
+        Shape.Closure(_, captures, _, result) => {
+            if !try collect_async_type_send(s, tree, owner, captures, shared, depth + 1, state) {
+                Result.Ok(false)
+            } else {
+                collect_async_type_send(s, tree, owner, result, false, depth + 1, state)
+            }
+        },
+        Shape.MemoryOwner(kind) => match kind {
+            MemoryOwner.File => Result.Ok(!shared),
+            MemoryOwner.MappedFile => Result.Ok(true),
+            MemoryOwner.DynLib => Result.Ok(true),
+            MemoryOwner.VectorStorage(element) => collect_async_type_send(s, tree, owner, element, shared, depth + 1, state),
+            _ => Result.Ok(false),
+        },
+        Shape.Reference(mutable, inner) => collect_async_type_send(s, tree, owner, inner, shared || !mutable, depth + 1, state),
+        Shape.Array(element, count) => if count == 0 { Result.Ok(true) } else { collect_async_type_send(s, tree, owner, element, shared, depth + 1, state) },
+        Shape.Optional(inner) => collect_async_type_send(s, tree, owner, inner, shared, depth + 1, state),
+        Shape.Result(ok, err) => if !try collect_async_type_send(s, tree, owner, ok, shared, depth + 1, state) { Result.Ok(false) } else { collect_async_type_send(s, tree, owner, err, shared, depth + 1, state) },
+        Shape.Tuple(items) => collect_async_type_send(s, tree, owner, items, shared, depth + 1, state),
+        Shape.Pair(first, rest) => if !try collect_async_type_send(s, tree, owner, first, shared, depth + 1, state) { Result.Ok(false) } else { collect_async_type_send(s, tree, owner, rest, shared, depth + 1, state) },
+        Shape.End => Result.Ok(true),
+        Shape.Nominal(decl, args) => {
+            if has_local_modifier(s, tree, decl) {
+                return Result.Ok(false);
+            }
+            if node_kind(s, tree, decl) == parser.Kind.Struct {
+                const fields = child_kind(s, tree, decl, parser.Kind.Fields);
+                if fields == decl { return Result.Ok(true); }
+                var member = first_child(s, tree, fields);
+                while member != fields {
+                    const field_ty = try field_type_with(s, tree, decl, args, member, Resolution.Shape, state);
+                    if !try collect_async_type_send(s, tree, owner, field_ty, shared, depth + 1, state) {
+                        return Result.Ok(false);
+                    }
+                    member = next_child(s, tree, fields, member);
+                }
+                return Result.Ok(true);
+            }
+            var variant = first_child(s, tree, decl);
+            while variant != decl {
+                if node_kind(s, tree, variant) == parser.Kind.Variant {
+                    const fields = child_kind(s, tree, variant, parser.Kind.Fields);
+                    if fields != variant {
+                        var member = first_child(s, tree, fields);
+                        while member != fields {
+                            const field_ty = try field_type_with(s, tree, decl, args, member, Resolution.Shape, state);
+                            if !try collect_async_type_send(s, tree, owner, field_ty, shared, depth + 1, state) {
+                                return Result.Ok(false);
+                            }
+                            member = next_child(s, tree, fields, member);
+                        }
+                    }
+                }
+                variant = next_child(s, tree, decl, variant);
+            }
+            Result.Ok(true)
+        },
+        _ => Result.Ok(false),
+    };
+}
+
+fn record_async_fn(
+    s: Text,
+    tree: &parser.Tree,
+    fn_decl: usize,
+    returns: usize,
+    facts_floor: usize,
+    state: &mut State,
+) -> Result<void, Problem> {
+    var direct_send = try collect_async_type_send(s, tree, fn_decl, returns, false, 0, state);
+    const params = child_kind(s, tree, fn_decl, parser.Kind.Parameters);
+    if params != fn_decl {
+        var param = first_child(s, tree, params);
+        while param != params {
+            const pname = name_node(s, tree, param);
+            const pty = flow_info(&*state, facts_floor, pname, FlowFactKind.Typed).ty;
+            if !try collect_async_type_send(s, tree, fn_decl, pty, false, 0, state) {
+                direct_send = false;
+            }
+            param = next_child(s, tree, params, param);
+        }
+    }
+    const fact_count = vectors.len::<Row>(&(*state).flow_facts);
+    var i = facts_floor;
+    while i < fact_count {
+        const fact = flow_entry_fact(&(*state).flow_facts, i);
+        if fact.ty != END && fact.ty != VOID && fact.ty != NEVER {
+            if !try collect_async_type_send(s, tree, fn_decl, fact.ty, false, 0, state) {
+                direct_send = false;
+            }
+        }
+        i += 1;
+    }
+    return push::<Row>(&mut (*state).async_checks, Row {
+        kind: RowKind.Local,
+        node: fn_decl,
+        target: (*state).lowering_arguments,
+        ty: returns,
+        flow: Option.Some(FlowEntry.AsyncFn(is_portable_function(s, tree, fn_decl), direct_send)),
+        fold: Option.None(),
+    });
+}
+
+fn async_fn_is_send(state: &State, fn_decl: usize) -> bool {
+    const count = vectors.len::<Row>(&(*state).async_checks);
+    var i: usize = 0;
+    while i < count {
+        const row = *vectors.get::<Row>(&(*state).async_checks, i);
+        match row.flow {
+            Option.Some(entry) => match entry {
+                FlowEntry.AsyncFn(_, send) => {
+                    if row.node == fn_decl {
+                        return send;
+                    }
+                },
+                _ => {},
+            },
+            Option.None => {},
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn type_permitted_final(
+    s: Text,
+    tree: &parser.Tree,
+    state: &mut State,
+    ty: usize,
+    shared: bool,
+    depth: usize,
+) -> Result<bool, Problem> {
+    if depth > MAX_LAYOUT_DEPTH {
+        return Result.Ok(false);
+    }
+    return match state.shape(ty) {
+        Shape.Task(kind, fn_decl, _, _, _) => {
+            if kind == TaskKind.Value && !shared {
+                Result.Ok(async_fn_is_send(&*state, fn_decl))
+            } else {
+                Result.Ok(false)
+            }
+        },
+        Shape.Cancel(kind) => Result.Ok(match kind {
+            CancelKind.Source => !shared,
+            CancelKind.Token => false,
+            CancelKind.Cancelled => true,
+        }),
+        Shape.Reference(mutable, inner) => type_permitted_final(s, tree, state, inner, shared || !mutable, depth + 1),
+        Shape.Array(element, count) => if count == 0 { Result.Ok(true) } else { type_permitted_final(s, tree, state, element, shared, depth + 1) },
+        Shape.Optional(inner) => type_permitted_final(s, tree, state, inner, shared, depth + 1),
+        Shape.Result(ok, err) => if !try type_permitted_final(s, tree, state, ok, shared, depth + 1) { Result.Ok(false) } else { type_permitted_final(s, tree, state, err, shared, depth + 1) },
+        Shape.Tuple(items) => type_permitted_final(s, tree, state, items, shared, depth + 1),
+        Shape.Pair(first, rest) => if !try type_permitted_final(s, tree, state, first, shared, depth + 1) { Result.Ok(false) } else { type_permitted_final(s, tree, state, rest, shared, depth + 1) },
+        Shape.Closure(_, captures, _, result) => if !try type_permitted_final(s, tree, state, captures, shared, depth + 1) { Result.Ok(false) } else { type_permitted_final(s, tree, state, result, false, depth + 1) },
+        Shape.Sync(kind) => match kind {
+            SyncKind.Mutex => Result.Ok(true),
+            SyncKind.RwLock => Result.Ok(true),
+            SyncKind.Condvar => Result.Ok(true),
+            SyncKind.Thread => Result.Ok(!shared),
+            SyncKind.MutexValue(inner) => type_permitted_final(s, tree, state, inner, false, depth + 1),
+            SyncKind.SpinLock(inner) => type_permitted_final(s, tree, state, inner, false, depth + 1),
+            SyncKind.RwLockValue(inner) => if !try type_permitted_final(s, tree, state, inner, false, depth + 1) { Result.Ok(false) } else if !shared { Result.Ok(true) } else { type_permitted_final(s, tree, state, inner, true, depth + 1) },
+            SyncKind.Arc(inner) => if !try type_permitted_final(s, tree, state, inner, false, depth + 1) { Result.Ok(false) } else { type_permitted_final(s, tree, state, inner, true, depth + 1) },
+            SyncKind.JoinHandle(res) => if shared { Result.Ok(false) } else { type_permitted_final(s, tree, state, res, false, depth + 1) },
+            _ => Result.Ok(false),
+        },
+        Shape.Nominal(decl, args) => {
+            if has_local_modifier(s, tree, decl) {
+                return Result.Ok(false);
+            }
+            if node_kind(s, tree, decl) == parser.Kind.Struct {
+                const fields = child_kind(s, tree, decl, parser.Kind.Fields);
+                if fields == decl { return Result.Ok(true); }
+                var member = first_child(s, tree, fields);
+                while member != fields {
+                    const field_ty = try field_type_with(s, tree, decl, args, member, Resolution.Shape, state);
+                    if !try type_permitted_final(s, tree, state, field_ty, shared, depth + 1) {
+                        return Result.Ok(false);
+                    }
+                    member = next_child(s, tree, fields, member);
+                }
+                return Result.Ok(true);
+            }
+            var variant = first_child(s, tree, decl);
+            while variant != decl {
+                if node_kind(s, tree, variant) == parser.Kind.Variant {
+                    const fields = child_kind(s, tree, variant, parser.Kind.Fields);
+                    if fields != variant {
+                        var member = first_child(s, tree, fields);
+                        while member != fields {
+                            const field_ty = try field_type_with(s, tree, decl, args, member, Resolution.Shape, state);
+                            if !try type_permitted_final(s, tree, state, field_ty, shared, depth + 1) {
+                                return Result.Ok(false);
+                            }
+                            member = next_child(s, tree, fields, member);
+                        }
+                    }
+                }
+                variant = next_child(s, tree, decl, variant);
+            }
+            Result.Ok(true)
+        },
+        _ => type_permitted(s, tree, state, ty, shared, depth),
+    };
+}
+
+fn async_await_cycle_from(
+    state: &State,
+    origin: usize,
+    current: usize,
+    depth: usize,
+) -> Option<usize> {
+    if depth > 64 {
+        return Option.Some(current);
+    }
+    const count = vectors.len::<Row>(&(*state).async_checks);
+    var i: usize = 0;
+    while i < count {
+        const row = *vectors.get::<Row>(&(*state).async_checks, i);
+        match row.flow {
+            Option.Some(entry) => match entry {
+                FlowEntry.AsyncEdge(is_await) if is_await && row.node == current => {
+                    if row.target == origin {
+                        return Option.Some(row.ty);
+                    }
+                    match async_await_cycle_from(state, origin, row.target, depth + 1) {
+                        Option.Some(site) => return Option.Some(site),
+                        Option.None => {},
+                    }
+                },
+                _ => {},
+            },
+            Option.None => {},
+        }
+        i += 1;
+    }
+    return Option.None();
+}
+
+fn validate_async_program(
+    s: Text,
+    tree: &parser.Tree,
+    state: &mut State,
+) -> Result<void, Problem> {
+    const count = vectors.len::<Row>(&(*state).async_checks);
+    if count == 0 {
+        return Result.Ok();
+    }
+    // 1. Reject recursive caller-owned await frames.
+    var i: usize = 0;
+    while i < count {
+        const row = *vectors.get::<Row>(&(*state).async_checks, i);
+        match row.flow {
+            Option.Some(entry) => match entry {
+                FlowEntry.AsyncEdge(is_await) if is_await => {
+                    if row.node == row.target {
+                        return Result.Err(at_anchor(s, tree, row.ty, ProblemKind.AsyncRecursiveFrame));
+                    }
+                    match async_await_cycle_from(&*state, row.node, row.target, 1) {
+                        Option.Some(_) => return Result.Err(at_anchor(s, tree, row.ty, ProblemKind.AsyncRecursiveFrame)),
+                        Option.None => {},
+                    }
+                },
+                _ => {},
+            },
+            Option.None => {},
+        }
+        i += 1;
+    }
+    // 2. Fixed-point propagate non-Send across async edges.
+    var changed = true;
+    while changed {
+        changed = false;
+        var ei: usize = 0;
+        while ei < count {
+            const edge = *vectors.get::<Row>(&(*state).async_checks, ei);
+            match edge.flow {
+                Option.Some(entry) => match entry {
+                    FlowEntry.AsyncEdge(_) => {
+                        if !async_fn_is_send(&*state, edge.target) {
+                            var fi: usize = 0;
+                            while fi < count {
+                                const fn_row = vectors.get_mut::<Row>(&mut (*state).async_checks, fi);
+                                match (*fn_row).flow {
+                                    Option.Some(fentry) => match fentry {
+                                        FlowEntry.AsyncFn(portable, send) if (*fn_row).node == edge.node && send => {
+                                            (*fn_row).flow = Option.Some(FlowEntry.AsyncFn(portable, false));
+                                            changed = true;
+                                        },
+                                        _ => {},
+                                    },
+                                    Option.None => {},
+                                }
+                                fi += 1;
+                            }
+                        }
+                    },
+                    _ => {},
+                },
+                Option.None => {},
+            }
+            ei += 1;
+        }
+    }
+    // 3. Enforce portable async fn Send contract.
+    i = 0;
+    while i < count {
+        const row = *vectors.get::<Row>(&(*state).async_checks, i);
+        match row.flow {
+            Option.Some(entry) => match entry {
+                FlowEntry.AsyncFn(portable, send) if portable && !send => {
+                    return Result.Err(at_node(s, tree, name_node(s, tree, row.node), ProblemKind.PortableAsyncAffine));
+                },
+                _ => {},
+            },
+            Option.None => {},
+        }
+        i += 1;
+    }
+    // 4. Validate deferred require_send/require_sync and cpu.start checks.
+    i = 0;
+    while i < count {
+        const row = *vectors.get::<Row>(&(*state).async_checks, i);
+        match row.flow {
+            Option.Some(entry) => match entry {
+                FlowEntry.AsyncSendCheck(shared, kind) => {
+                    if !try type_permitted_final(s, tree, state, row.ty, shared, 0) {
+                        return Result.Err(at_node(s, tree, row.node, kind));
+                    }
+                },
+                _ => {},
+            },
+            Option.None => {},
+        }
+        i += 1;
+    }
+    return Result.Ok();
 }

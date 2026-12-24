@@ -241,6 +241,19 @@ pub derive(Eq) enum ProblemKind {
     SyncSpawnClosure,
     SyncSpawnBorrowed,
     SyncSpawnBorrowReturn,
+    AwaitOutsideAsync,
+    AwaitRequired,
+    AwaitRequiresTask,
+    TaskTypeArgs,
+    TaskFunction,
+    TaskMismatch,
+    ScopedTaskArity,
+    ScopedTaskResult,
+    DeferredTaskComplete,
+    DeferredWorkerComplete,
+    AsyncRecursiveFrame,
+    PortableAsyncAffine,
+    CpuAffineInput,
     HostWasmNet,
     HostWasmPoll,
     NetUnknownOp,
@@ -639,6 +652,19 @@ impl ProblemKind {
             ProblemKind.SyncSpawnClosure => "E0302",
             ProblemKind.SyncSpawnBorrowed => "E0302",
             ProblemKind.SyncSpawnBorrowReturn => "E0302",
+            ProblemKind.AwaitOutsideAsync => "E0302",
+            ProblemKind.AwaitRequired => "E0302",
+            ProblemKind.AwaitRequiresTask => "E0302",
+            ProblemKind.TaskTypeArgs => "E0302",
+            ProblemKind.TaskFunction => "E0302",
+            ProblemKind.TaskMismatch => "E0302",
+            ProblemKind.ScopedTaskArity => "E0302",
+            ProblemKind.ScopedTaskResult => "E0302",
+            ProblemKind.DeferredTaskComplete => "E0302",
+            ProblemKind.DeferredWorkerComplete => "E0302",
+            ProblemKind.AsyncRecursiveFrame => "E0302",
+            ProblemKind.PortableAsyncAffine => "E0302",
+            ProblemKind.CpuAffineInput => "E0302",
             ProblemKind.HostWasmNet => "E0302",
             ProblemKind.HostWasmPoll => "E0302",
             ProblemKind.NetUnknownOp => "E0302",
@@ -781,7 +807,7 @@ impl ProblemKind {
             ProblemKind.FlowDiscardResult => "Result must be handled, propagated, or explicitly discarded with _ = value",
             ProblemKind.FlowLocalContract => "local initializer does not satisfy the declared lifetime relationship",
             ProblemKind.FlowDeferredReturn => "deferred code cannot return from the enclosing function",
-            ProblemKind.FlowDeferredAwait => "cleanup cannot suspend",
+            ProblemKind.FlowDeferredAwait => "deferred cleanup cannot suspend; await shutdown explicitly",
             ProblemKind.FlowDeferredTry => "deferred code must handle errors locally; try cannot propagate",
             ProblemKind.UnknownLoopLabel => "undeclared loop label",
             ProblemKind.DispatchGuard => "dispatch match arms cannot have guards",
@@ -1021,6 +1047,19 @@ impl ProblemKind {
             ProblemKind.SyncSpawnClosure => "intrinsic.sync.spawn requires a zero-argument closure",
             ProblemKind.SyncSpawnBorrowed => "intrinsic.sync.spawn requires a closure without borrowed captures; use intrinsic.sync.spawn_scoped or Arc<T>",
             ProblemKind.SyncSpawnBorrowReturn => "thread return type cannot carry borrowed references",
+            ProblemKind.AwaitOutsideAsync => "await requires an async function",
+            ProblemKind.AwaitRequired => "this async operation must be awaited",
+            ProblemKind.AwaitRequiresTask => "await requires an unstarted Task or awaitable intrinsic",
+            ProblemKind.TaskTypeArgs => "task type requires an async function target",
+            ProblemKind.TaskFunction => "task operation requires a concrete async function",
+            ProblemKind.TaskMismatch => "task storage and task value must refer to the same async function",
+            ProblemKind.ScopedTaskArity => "task.scoped expects 2 to 8 tasks and a &CancelSource",
+            ProblemKind.ScopedTaskResult => "task.scoped requires Result-returning unstarted tasks and a &CancelSource",
+            ProblemKind.DeferredTaskComplete => "task completion must be explicit outside deferred cleanup",
+            ProblemKind.DeferredWorkerComplete => "worker completion must be explicit outside deferred cleanup",
+            ProblemKind.AsyncRecursiveFrame => "recursive caller-owned async frames are not supported",
+            ProblemKind.PortableAsyncAffine => "portable async function contains thread-affine captures, results, or frame values",
+            ProblemKind.CpuAffineInput => "worker input is thread-affine and cannot transfer between threads",
             ProblemKind.HostWasmNet => "intrinsic.net is not supported on WebAssembly targets",
             ProblemKind.HostWasmPoll => "intrinsic.poll is not supported on WebAssembly targets",
             ProblemKind.NetUnknownOp => "unknown net operation",
@@ -1224,6 +1263,7 @@ derive(Eq) enum Obligation {
     DeriveOwnership(usize),
     EqInstance(usize, usize),
     Closure(usize),
+    Task(usize),
 }
 
 derive(Eq) enum MemoryOwner {
@@ -1406,6 +1446,42 @@ impl NetKind {
     }
 }
 
+derive(Eq) enum CancelKind {
+    Source,
+    Token,
+    Cancelled,
+}
+
+impl CancelKind {
+    fn name(self: Self) -> Text<'static> {
+        return match self {
+            CancelKind.Source => "CancelSource",
+            CancelKind.Token => "CancelToken",
+            CancelKind.Cancelled => "Cancelled",
+        };
+    }
+}
+
+derive(Eq) enum TaskKind {
+    Value,
+    Storage,
+    Running,
+    CpuStorage,
+    CpuTask,
+}
+
+impl TaskKind {
+    fn name(self: Self) -> Text<'static> {
+        return match self {
+            TaskKind.Value => "Task",
+            TaskKind.Storage => "TaskStorage",
+            TaskKind.Running => "RunningTask",
+            TaskKind.CpuStorage => "CpuStorage",
+            TaskKind.CpuTask => "CpuTask",
+        };
+    }
+}
+
 derive(Eq) enum Shape {
     End,
     Void,
@@ -1441,6 +1517,8 @@ derive(Eq) enum Shape {
     Tuple(usize),
     Function(usize, usize),
     Closure(usize, usize, usize, usize),
+    Cancel(CancelKind),
+    Task(TaskKind, usize, usize, usize, usize),
     Array(usize, usize),
     ObligationFrame(Obligation, usize),
     TemplateLayout(usize),
@@ -1780,6 +1858,24 @@ derive(Eq) enum BootstrapIntrinsic {
     ClosureCall,
     SyncSpawn,
     SyncSpawnScoped,
+    CancelSource,
+    CancelToken,
+    CancelRequest,
+    CancelRequested,
+    CancelCheck,
+    CancelShield,
+    TaskSuspend,
+    TaskStorage,
+    TaskStart,
+    TaskPoll,
+    TaskRun,
+    TaskDiscard,
+    TaskScoped,
+    CpuStorage,
+    CpuStart,
+    CpuRun,
+    CpuJoin,
+    CpuShutdown,
     NetBind,
     NetAccept,
     NetListenerSetNonblocking,
@@ -2056,6 +2152,10 @@ enum CheckedOperation {
     Closure(CheckedSequence),
     ClosureCall(usize, usize, CheckedSequence),
     SyncSpawnClosure(usize, usize),
+    AwaitSuspend,
+    AwaitTask(usize, usize, usize),
+    AwaitScoped(CheckedSequence, usize),
+    AwaitCpuJoin(usize),
 }
 
 enum RangeEnd {
@@ -2107,6 +2207,7 @@ struct CheckedFunction {
     declaration: usize,
     arguments: usize,
     result: usize,
+    async_task_ty: usize,
     parameters: CheckedSequence,
     body: CheckedBody,
 }
@@ -2176,6 +2277,9 @@ enum FlowEntry {
     CheckedOwnership(OwnershipOperation),
     CheckedLayout(CheckedLayout),
     CheckedTypeLayout(bool, usize),
+    AsyncFn(bool, bool),
+    AsyncEdge(bool),
+    AsyncSendCheck(bool, ProblemKind),
 }
 
 struct Row {
@@ -2265,6 +2369,7 @@ resource struct State<'a> {
     completion_items: vectors.Vec<CompletionItem>,
     editor_refs: vectors.Vec<EditorRef>,
     evidence: vectors.Vec<Row>,
+    async_checks: vectors.Vec<Row>,
     target: Target,
     limits: Limits,
     inputs: ComptimeInputs<'a>,
@@ -2353,6 +2458,8 @@ fn state<'a>(
     errdefer vectors.release::<Row>(move rows);
     var evidence = try vectors.heap::<Row>(heap, 0).map_err(storage);
     errdefer vectors.release::<Row>(move evidence);
+    var async_checks = try vectors.heap::<Row>(heap, 0).map_err(storage);
+    errdefer vectors.release::<Row>(move async_checks);
     var editor_refs = try vectors.heap::<EditorRef>(heap, 0).map_err(storage);
     errdefer vectors.release::<EditorRef>(move editor_refs);
     var completion_items = try vectors.heap::<CompletionItem>(heap, 0).map_err(storage);
@@ -2382,6 +2489,7 @@ fn state<'a>(
         completion_items: move completion_items,
         editor_refs: move editor_refs,
         evidence: move evidence,
+        async_checks: move async_checks,
         target,
         limits,
         inputs: move inputs,
@@ -2416,6 +2524,7 @@ fn release(state: State) -> void {
     vectors.release::<EditorRef>(move state.editor_refs);
     vectors.release::<CompletionItem>(move state.completion_items);
     vectors.release::<Row>(move state.evidence);
+    vectors.release::<Row>(move state.async_checks);
     vectors.release::<LoopFrame>(move state.loops);
     vectors.release::<Row>(move state.flow_facts);
     release_inputs(move state.inputs);

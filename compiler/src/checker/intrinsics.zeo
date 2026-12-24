@@ -102,7 +102,7 @@ fn bootstrap_call(
     if length(path) == 0 {
         return Result.Ok(END);
     }
-    const family: Text = if same(module, "intrinsic.mem") || same(module, "intrinsic.text") || same(module, "intrinsic.cell") || same(module, "intrinsic.atomic") || same(module, "intrinsic.thread") || same(module, "intrinsic.sync") || same(module, "intrinsic.closure") || same(module, "intrinsic.net") || same(module, "intrinsic.poll") { "intrinsic" } else { module };
+    const family: Text = if same(module, "intrinsic.mem") || same(module, "intrinsic.text") || same(module, "intrinsic.cell") || same(module, "intrinsic.atomic") || same(module, "intrinsic.thread") || same(module, "intrinsic.sync") || same(module, "intrinsic.closure") || same(module, "intrinsic.net") || same(module, "intrinsic.poll") || same(module, "intrinsic.cancel") || same(module, "intrinsic.task") || same(module, "intrinsic.cpu") { "intrinsic" } else { module };
     const memory_or_text = tree.file_count() != 0 || same(family, "intrinsic");
     const op = match try resolve_bootstrap_op(s, tree, head, family, path, memory_or_text, &*state) {
         Option.Some(value) => value,
@@ -821,7 +821,7 @@ fn array_allocator(
 }
 
 fn intrinsic_operands(s: Text, tree: &parser.Tree, node: usize, first: usize, op: BootstrapIntrinsic) -> usize {
-    if op == BootstrapIntrinsic.RawToCallback {
+    if op == BootstrapIntrinsic.RawToCallback || op == BootstrapIntrinsic.TaskStorage || op == BootstrapIntrinsic.CpuStorage {
         return next_child(s, tree, node, first);
     }
     return hash_map_operands(s, tree, node, first, op);
@@ -898,6 +898,12 @@ fn type_permitted(
                 type_permitted(s, tree, state, result, false, depth + 1)
             }
         },
+        Shape.Cancel(kind) => Result.Ok(match kind {
+            CancelKind.Source => !shared,
+            CancelKind.Token => false,
+            CancelKind.Cancelled => true,
+        }),
+        Shape.Task(_, _, _, _, _) => Result.Ok(false),
         Shape.RawPointer => Result.Ok(false),
         Shape.RawPtr(_) => Result.Ok(false),
         Shape.Slice => Result.Ok(false),
@@ -989,9 +995,18 @@ fn check_permission_call(
         Shape.Reference(_, target) => target,
         _ => return Result.Err(at_node(s, tree, head, ProblemKind.Call)),
     };
-    if !try type_permitted(s, tree, state, inner, shared, 0) {
+    if try type_contains_task(s, tree, state, inner, 0) {
+        try push::<Row>(&mut (*state).async_checks, Row {
+            kind: RowKind.Call,
+            node: head,
+            target: NO_NODE,
+            ty: inner,
+            flow: Option.Some(FlowEntry.AsyncSendCheck(shared, if shared { ProblemKind.NotSync } else { ProblemKind.NotSend })),
+            fold: Option.None(),
+        });
+    } else if !try type_permitted(s, tree, state, inner, shared, 0) {
         return Result.Err(at_node(s, tree, head, if shared { ProblemKind.NotSync } else { ProblemKind.NotSend }));
-    }
+    } else {}
     const params = try state.intern(Shape.Pair(actual, END));
     const sig = try state.intern(Shape.Function(params, VOID));
     try state.row(RowKind.Signature, node, head, sig);
@@ -2283,6 +2298,30 @@ fn resolve_bootstrap_path<'a>(module: Text, tail: Text<'a>) -> Text<'a> {
     } else if same(module, "intrinsic.closure") {
         if same(tail, "call") { return "closure.call"; }
         else { return ""; }
+    } else if same(module, "intrinsic.cancel") {
+        if same(tail, "source") { return "cancel.source"; }
+        else if same(tail, "token") { return "cancel.token"; }
+        else if same(tail, "request") { return "cancel.request"; }
+        else if same(tail, "requested") { return "cancel.requested"; }
+        else if same(tail, "check") { return "cancel.check"; }
+        else if same(tail, "shield") { return "cancel.shield"; }
+        else { return ""; }
+    } else if same(module, "intrinsic.task") {
+        if same(tail, "suspend") { return "task.suspend"; }
+        else if same(tail, "storage") { return "task.storage"; }
+        else if same(tail, "start") { return "task.start"; }
+        else if same(tail, "poll") { return "task.poll"; }
+        else if same(tail, "run") { return "task.run"; }
+        else if same(tail, "discard") { return "task.discard"; }
+        else if same(tail, "scoped") { return "task.scoped"; }
+        else { return ""; }
+    } else if same(module, "intrinsic.cpu") {
+        if same(tail, "storage") { return "cpu.storage"; }
+        else if same(tail, "start") { return "cpu.start"; }
+        else if same(tail, "run") { return "cpu.run"; }
+        else if same(tail, "join") { return "cpu.join"; }
+        else if same(tail, "shutdown") { return "cpu.shutdown"; }
+        else { return ""; }
     } else if same(module, "intrinsic.net") {
         if same(tail, "bind") { return "net.bind"; }
         else if same(tail, "accept") { return "net.accept"; }
@@ -2331,6 +2370,28 @@ fn resolve_bootstrap_path<'a>(module: Text, tail: Text<'a>) -> Text<'a> {
     }
 }
 
+fn resolve_async_op(path: Text) -> Option<BootstrapIntrinsic> {
+    if same(path, "cancel.source") { return Option.Some(BootstrapIntrinsic.CancelSource); }
+    if same(path, "cancel.token") { return Option.Some(BootstrapIntrinsic.CancelToken); }
+    if same(path, "cancel.request") { return Option.Some(BootstrapIntrinsic.CancelRequest); }
+    if same(path, "cancel.requested") { return Option.Some(BootstrapIntrinsic.CancelRequested); }
+    if same(path, "cancel.check") { return Option.Some(BootstrapIntrinsic.CancelCheck); }
+    if same(path, "cancel.shield") { return Option.Some(BootstrapIntrinsic.CancelShield); }
+    if same(path, "task.suspend") { return Option.Some(BootstrapIntrinsic.TaskSuspend); }
+    if same(path, "task.storage") { return Option.Some(BootstrapIntrinsic.TaskStorage); }
+    if same(path, "task.start") { return Option.Some(BootstrapIntrinsic.TaskStart); }
+    if same(path, "task.poll") { return Option.Some(BootstrapIntrinsic.TaskPoll); }
+    if same(path, "task.run") { return Option.Some(BootstrapIntrinsic.TaskRun); }
+    if same(path, "task.discard") { return Option.Some(BootstrapIntrinsic.TaskDiscard); }
+    if same(path, "task.scoped") { return Option.Some(BootstrapIntrinsic.TaskScoped); }
+    if same(path, "cpu.storage") { return Option.Some(BootstrapIntrinsic.CpuStorage); }
+    if same(path, "cpu.start") { return Option.Some(BootstrapIntrinsic.CpuStart); }
+    if same(path, "cpu.run") { return Option.Some(BootstrapIntrinsic.CpuRun); }
+    if same(path, "cpu.join") { return Option.Some(BootstrapIntrinsic.CpuJoin); }
+    if same(path, "cpu.shutdown") { return Option.Some(BootstrapIntrinsic.CpuShutdown); }
+    return Option.None();
+}
+
 fn resolve_bootstrap_op(
     s: Text,
     tree: &parser.Tree,
@@ -2340,6 +2401,12 @@ fn resolve_bootstrap_op(
     memory_or_text: bool,
     state: &State,
 ) -> Result<Option<BootstrapIntrinsic>, Problem> {
+    if same(family, "intrinsic") {
+        match resolve_async_op(path) {
+            Option.Some(async_op) => return Result.Ok(Option.Some(async_op)),
+            Option.None => {},
+        }
+    }
     const op = if same(family, "intrinsic") && same(path, "test.expect") {
         BootstrapIntrinsic.TestExpect
     } else if same(family, "intrinsic") && same(path, "cell.i32") {
@@ -2845,6 +2912,24 @@ fn bootstrap_arity(op: BootstrapIntrinsic, count: usize) -> usize {
         BootstrapIntrinsic.ClosureCall => count,
         BootstrapIntrinsic.SyncJoinThread => 1,
         BootstrapIntrinsic.SyncJoinClosure => 1,
+        BootstrapIntrinsic.CancelSource => 0,
+        BootstrapIntrinsic.CancelToken => 1,
+        BootstrapIntrinsic.CancelRequest => 1,
+        BootstrapIntrinsic.CancelRequested => 1,
+        BootstrapIntrinsic.CancelCheck => 1,
+        BootstrapIntrinsic.CancelShield => 1,
+        BootstrapIntrinsic.TaskSuspend => 0,
+        BootstrapIntrinsic.TaskStorage => 1,
+        BootstrapIntrinsic.TaskStart => 2,
+        BootstrapIntrinsic.TaskPoll => 1,
+        BootstrapIntrinsic.TaskRun => 1,
+        BootstrapIntrinsic.TaskDiscard => 1,
+        BootstrapIntrinsic.TaskScoped => count,
+        BootstrapIntrinsic.CpuStorage => 1,
+        BootstrapIntrinsic.CpuStart => 2,
+        BootstrapIntrinsic.CpuRun => 1,
+        BootstrapIntrinsic.CpuJoin => 1,
+        BootstrapIntrinsic.CpuShutdown => 1,
         BootstrapIntrinsic.NetBind => 2,
         BootstrapIntrinsic.NetAccept => 1,
         BootstrapIntrinsic.NetListenerSetNonblocking => 2,
@@ -2973,6 +3058,24 @@ fn is_sync_or_interior_op(op: BootstrapIntrinsic) -> bool {
         BootstrapIntrinsic.ClosureCall => true,
         BootstrapIntrinsic.SyncJoinThread => true,
         BootstrapIntrinsic.SyncJoinClosure => true,
+        BootstrapIntrinsic.CancelSource => true,
+        BootstrapIntrinsic.CancelToken => true,
+        BootstrapIntrinsic.CancelRequest => true,
+        BootstrapIntrinsic.CancelRequested => true,
+        BootstrapIntrinsic.CancelCheck => true,
+        BootstrapIntrinsic.CancelShield => true,
+        BootstrapIntrinsic.TaskSuspend => true,
+        BootstrapIntrinsic.TaskStorage => true,
+        BootstrapIntrinsic.TaskStart => true,
+        BootstrapIntrinsic.TaskPoll => true,
+        BootstrapIntrinsic.TaskRun => true,
+        BootstrapIntrinsic.TaskDiscard => true,
+        BootstrapIntrinsic.TaskScoped => true,
+        BootstrapIntrinsic.CpuStorage => true,
+        BootstrapIntrinsic.CpuStart => true,
+        BootstrapIntrinsic.CpuRun => true,
+        BootstrapIntrinsic.CpuJoin => true,
+        BootstrapIntrinsic.CpuShutdown => true,
         _ => false,
     };
 }
@@ -3153,6 +3256,129 @@ fn check_sync_or_interior_op(
         BootstrapIntrinsic.SyncSpawnScoped => check_sync_spawn(s, tree, cx, node, head, first, true, state),
         BootstrapIntrinsic.ClosureCall => check_closure_call(s, tree, cx, node, head, first, state),
         BootstrapIntrinsic.SyncJoinClosure => check_sync_join(s, tree, cx, node, head, first, resolved_op, state),
+        BootstrapIntrinsic.CancelSource => {
+            const src_ty = try state.intern(Shape.Cancel(CancelKind.Source));
+            const sig_ty = try state.intern(Shape.Function(END, src_ty));
+            try state.row(RowKind.Signature, node, head, sig_ty);
+            Result.Ok(src_ty)
+        },
+        BootstrapIntrinsic.CancelToken => {
+            const src_ty = try state.intern(Shape.Cancel(CancelKind.Source));
+            const ref_ty = try state.intern(Shape.Reference(false, src_ty));
+            try expression(s, tree, cx, first, ref_ty, state);
+            const tok_ty = try state.intern(Shape.Cancel(CancelKind.Token));
+            const params = try state.intern(Shape.Pair(ref_ty, END));
+            const sig_ty = try state.intern(Shape.Function(params, tok_ty));
+            try state.row(RowKind.Signature, node, head, sig_ty);
+            Result.Ok(tok_ty)
+        },
+        BootstrapIntrinsic.CancelRequest => {
+            const src_ty = try state.intern(Shape.Cancel(CancelKind.Source));
+            const ref_ty = try state.intern(Shape.Reference(false, src_ty));
+            try expression(s, tree, cx, first, ref_ty, state);
+            const params = try state.intern(Shape.Pair(ref_ty, END));
+            const sig_ty = try state.intern(Shape.Function(params, VOID));
+            try state.row(RowKind.Signature, node, head, sig_ty);
+            Result.Ok(VOID)
+        },
+        BootstrapIntrinsic.CancelRequested => {
+            const tok_ty = try state.intern(Shape.Cancel(CancelKind.Token));
+            try expression(s, tree, cx, first, tok_ty, state);
+            const params = try state.intern(Shape.Pair(tok_ty, END));
+            const sig_ty = try state.intern(Shape.Function(params, BOOL));
+            try state.row(RowKind.Signature, node, head, sig_ty);
+            Result.Ok(BOOL)
+        },
+        BootstrapIntrinsic.CancelShield => {
+            const tok_ty = try state.intern(Shape.Cancel(CancelKind.Token));
+            try expression(s, tree, cx, first, tok_ty, state);
+            const params = try state.intern(Shape.Pair(tok_ty, END));
+            const sig_ty = try state.intern(Shape.Function(params, tok_ty));
+            try state.row(RowKind.Signature, node, head, sig_ty);
+            Result.Ok(tok_ty)
+        },
+        BootstrapIntrinsic.CancelCheck => {
+            const tok_ty = try state.intern(Shape.Cancel(CancelKind.Token));
+            try expression(s, tree, cx, first, tok_ty, state);
+            const err_ty = try state.intern(Shape.Cancel(CancelKind.Cancelled));
+            const res_ty = try state.intern(Shape.Result(VOID, err_ty));
+            const params = try state.intern(Shape.Pair(tok_ty, END));
+            const sig_ty = try state.intern(Shape.Function(params, res_ty));
+            try state.row(RowKind.Signature, node, head, sig_ty);
+            Result.Ok(res_ty)
+        },
+        BootstrapIntrinsic.TaskSuspend => Result.Err(at_node(s, tree, head, ProblemKind.AwaitRequired)),
+        BootstrapIntrinsic.TaskScoped => Result.Err(at_node(s, tree, head, ProblemKind.AwaitRequired)),
+        BootstrapIntrinsic.CpuJoin => Result.Err(at_node(s, tree, head, ProblemKind.AwaitRequired)),
+        BootstrapIntrinsic.TaskStorage => check_async_storage(s, tree, node, head, first, false, state),
+        BootstrapIntrinsic.CpuStorage => check_async_storage(s, tree, node, head, first, true, state),
+        BootstrapIntrinsic.TaskStart => check_task_start(s, tree, cx, node, head, first, second, false, state),
+        BootstrapIntrinsic.CpuStart => check_task_start(s, tree, cx, node, head, first, second, true, state),
+        BootstrapIntrinsic.TaskPoll => {
+            const arg_ty = try expression(s, tree, cx, first, END, state);
+            const info = match state.shape(arg_ty) {
+                Shape.Reference(_, inner) => match state.shape(inner) {
+                    Shape.Task(tk, fn_decl, fn_args, _, _) if tk == TaskKind.Running => (fn_decl, fn_args),
+                    _ => return Result.Err(at_node(s, tree, first, ProblemKind.TaskMismatch)),
+                },
+                _ => return Result.Err(at_node(s, tree, first, ProblemKind.TaskMismatch)),
+            };
+            const params = try state.intern(Shape.Pair(arg_ty, END));
+            const sig_ty = try state.intern(Shape.Function(params, BOOL));
+            try state.row(RowKind.Signature, node, head, sig_ty);
+            try state.row(RowKind.Call, first, info.0, BOOL);
+            Result.Ok(BOOL)
+        },
+        BootstrapIntrinsic.TaskRun => {
+            const arg_ty = try expression(s, tree, cx, first, END, state);
+            const res_ty = match state.shape(arg_ty) {
+                Shape.Task(tk, _, _, _, r) if tk == TaskKind.Running => r,
+                _ => return Result.Err(at_node(s, tree, first, ProblemKind.TaskMismatch)),
+            };
+            const params = try state.intern(Shape.Pair(arg_ty, END));
+            const sig_ty = try state.intern(Shape.Function(params, res_ty));
+            try state.row(RowKind.Signature, node, head, sig_ty);
+            Result.Ok(res_ty)
+        },
+        BootstrapIntrinsic.TaskDiscard => {
+            const arg_ty = try expression(s, tree, cx, first, END, state);
+            if completion_obligation(&*state, arg_ty) {
+                return Result.Err(at_node(s, tree, head, ProblemKind.CompletionDischarge));
+            }
+            match state.shape(arg_ty) {
+                Shape.Task(tk, _, _, _, _) if tk == TaskKind.Value => {},
+                _ => return Result.Err(at_node(s, tree, first, ProblemKind.TaskMismatch)),
+            }
+            const params = try state.intern(Shape.Pair(arg_ty, END));
+            const sig_ty = try state.intern(Shape.Function(params, VOID));
+            try state.row(RowKind.Signature, node, head, sig_ty);
+            Result.Ok(VOID)
+        },
+        BootstrapIntrinsic.CpuRun => {
+            const arg_ty = try expression(s, tree, cx, first, END, state);
+            const res_ty = match state.shape(arg_ty) {
+                Shape.Task(tk, _, _, _, r) if tk == TaskKind.CpuTask => r,
+                _ => return Result.Err(at_node(s, tree, first, ProblemKind.TaskMismatch)),
+            };
+            const params = try state.intern(Shape.Pair(arg_ty, END));
+            const sig_ty = try state.intern(Shape.Function(params, res_ty));
+            try state.row(RowKind.Signature, node, head, sig_ty);
+            Result.Ok(res_ty)
+        },
+        BootstrapIntrinsic.CpuShutdown => {
+            const arg_ty = try expression(s, tree, cx, first, END, state);
+            match state.shape(arg_ty) {
+                Shape.Reference(mutable, inner) if mutable => match state.shape(inner) {
+                    Shape.Task(tk, _, _, _, _) if tk == TaskKind.CpuStorage => {},
+                    _ => return Result.Err(at_node(s, tree, first, ProblemKind.TaskMismatch)),
+                },
+                _ => return Result.Err(at_node(s, tree, first, ProblemKind.TaskMismatch)),
+            }
+            const params = try state.intern(Shape.Pair(arg_ty, END));
+            const sig_ty = try state.intern(Shape.Function(params, VOID));
+            try state.row(RowKind.Signature, node, head, sig_ty);
+            Result.Ok(VOID)
+        },
         _ => Result.Err(checked_invariant()),
     };
 }
@@ -3402,5 +3628,165 @@ fn check_host_os_op(
             Result.Ok(cb_ty)
         },
         _ => Result.Err(checked_invariant()),
+    };
+}
+
+fn lookup_await_intrinsic(
+    s: Text,
+    tree: &parser.Tree,
+    head: usize,
+    state: &State,
+) -> Result<Option<BootstrapIntrinsic>, Problem> {
+    const written = node_text(s, tree, head);
+    const dot = path_dot(written);
+    if dot == length(written) {
+        return Result.Ok(Option.None());
+    }
+    const prefix = fragment(written, 0, dot);
+    const tail = fragment(written, dot + 1, length(written));
+    if local_type(s, tree, place_root(s, tree, head), state) != END {
+        return Result.Ok(Option.None());
+    }
+    const module = match imported_module(s, tree, head, prefix) {
+        Option.Some(value) => value,
+        Option.None => return Result.Ok(Option.None()),
+    };
+    const path = resolve_bootstrap_path(module, tail);
+    if same(path, "task.suspend") { return Result.Ok(Option.Some(BootstrapIntrinsic.TaskSuspend)); }
+    if same(path, "task.scoped") { return Result.Ok(Option.Some(BootstrapIntrinsic.TaskScoped)); }
+    if same(path, "cpu.join") { return Result.Ok(Option.Some(BootstrapIntrinsic.CpuJoin)); }
+    return Result.Ok(Option.None());
+}
+
+fn check_async_storage(
+    s: Text,
+    tree: &parser.Tree,
+    node: usize,
+    head: usize,
+    first: usize,
+    is_cpu: bool,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const fn_decl = resolve_closure_function(s, tree, first);
+    if fn_decl == tree.len() - 1 || !is_async_function(s, tree, fn_decl) || foreign_function(s, tree, fn_decl) || has_type_parameters(s, tree, fn_decl) {
+        return Result.Err(at_node(s, tree, first, ProblemKind.TaskFunction));
+    }
+    const result_ty = try resolve_type(s, tree, fn_decl, annotation(s, tree, fn_decl), state);
+    const params_node = child_kind(s, tree, fn_decl, parser.Kind.Parameters);
+    var params = END;
+    if params_node != fn_decl {
+        var boundary = params_node;
+        while boundary > tree.node(params_node).first {
+            const param = boundary - 1;
+            const p_ty = try resolve_type(s, tree, fn_decl, annotation(s, tree, param), state);
+            params = try state.intern(Shape.Pair(p_ty, params));
+            boundary = tree.node(param).first;
+        }
+    }
+    try state.row(RowKind.Call, first, fn_decl, result_ty);
+    const out_ty = try state.intern(Shape.Task(if is_cpu { TaskKind.CpuStorage } else { TaskKind.Storage }, fn_decl, END, params, result_ty));
+    const sig_ty = try state.intern(Shape.Function(END, out_ty));
+    try state.row(RowKind.Signature, node, head, sig_ty);
+    return Result.Ok(out_ty);
+}
+
+fn check_task_start(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    head: usize,
+    first: usize,
+    second: usize,
+    is_cpu: bool,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const slot_ty = try expression(s, tree, cx, first, END, state);
+    const expected_slot_kind = if is_cpu { TaskKind.CpuStorage } else { TaskKind.Storage };
+    const slot_info = match state.shape(slot_ty) {
+        Shape.Reference(mutable, inner) if mutable => match state.shape(inner) {
+            Shape.Task(tk, fn_decl, fn_args, params, res_ty) if tk == expected_slot_kind => (fn_decl, fn_args, params, res_ty),
+            _ => return Result.Err(at_node(s, tree, first, ProblemKind.TaskMismatch)),
+        },
+        _ => return Result.Err(at_node(s, tree, first, ProblemKind.TaskMismatch)),
+    };
+    const fut_ty = try expression(s, tree, cx, second, END, state);
+    const fut_info = match state.shape(fut_ty) {
+        Shape.Task(tk, fn_decl, fn_args, params, res_ty) if tk == TaskKind.Value => (fn_decl, fn_args, params, res_ty),
+        _ => return Result.Err(at_node(s, tree, second, ProblemKind.TaskMismatch)),
+    };
+    if slot_info.0 != fut_info.0 || slot_info.1 != fut_info.1 {
+        return Result.Err(at_node(s, tree, second, ProblemKind.TaskMismatch));
+    }
+    const run_ty = try state.intern(Shape.Task(if is_cpu { TaskKind.CpuTask } else { TaskKind.Running }, slot_info.0, slot_info.1, slot_info.2, slot_info.3));
+    const out_ty = if is_cpu {
+        try push::<Row>(&mut (*state).async_checks, Row {
+            kind: RowKind.Call,
+            node: head,
+            target: NO_NODE,
+            ty: fut_ty,
+            flow: Option.Some(FlowEntry.AsyncSendCheck(false, ProblemKind.CpuAffineInput)),
+            fold: Option.None(),
+        });
+        try state.intern(Shape.Result(run_ty, fut_ty))
+    } else {
+        run_ty
+    };
+    const p1 = try state.intern(Shape.Pair(fut_ty, END));
+    const p0 = try state.intern(Shape.Pair(slot_ty, p1));
+    const sig_ty = try state.intern(Shape.Function(p0, out_ty));
+    try state.row(RowKind.Signature, node, head, sig_ty);
+    return Result.Ok(out_ty);
+}
+
+fn type_contains_task(
+    s: Text,
+    tree: &parser.Tree,
+    state: &mut State,
+    ty: usize,
+    depth: usize,
+) -> Result<bool, Problem> {
+    if depth > MAX_LAYOUT_DEPTH {
+        return Result.Ok(false);
+    }
+    return match state.shape(ty) {
+        Shape.Task(tk, _, _, _, _) if tk == TaskKind.Value => Result.Ok(true),
+        Shape.Reference(_, inner) => type_contains_task(s, tree, state, inner, depth + 1),
+        Shape.Array(element, count) => if count == 0 { Result.Ok(false) } else { type_contains_task(s, tree, state, element, depth + 1) },
+        Shape.Optional(inner) => type_contains_task(s, tree, state, inner, depth + 1),
+        Shape.Result(ok, err) => if try type_contains_task(s, tree, state, ok, depth + 1) { Result.Ok(true) } else { type_contains_task(s, tree, state, err, depth + 1) },
+        Shape.Tuple(items) => type_contains_task(s, tree, state, items, depth + 1),
+        Shape.Pair(first, rest) => if try type_contains_task(s, tree, state, first, depth + 1) { Result.Ok(true) } else { type_contains_task(s, tree, state, rest, depth + 1) },
+        Shape.Closure(_, captures, _, _) => type_contains_task(s, tree, state, captures, depth + 1),
+        Shape.Nominal(owner, args) => {
+            if node_kind(s, tree, owner) == parser.Kind.Struct {
+                const fields = child_kind(s, tree, owner, parser.Kind.Fields);
+                if fields == owner { return Result.Ok(false); }
+                var member = first_child(s, tree, fields);
+                while member != fields {
+                    const field_ty = try field_type_with(s, tree, owner, args, member, Resolution.Shape, state);
+                    if try type_contains_task(s, tree, state, field_ty, depth + 1) { return Result.Ok(true); }
+                    member = next_child(s, tree, fields, member);
+                }
+                return Result.Ok(false);
+            }
+            var variant = first_child(s, tree, owner);
+            while variant != owner {
+                if node_kind(s, tree, variant) == parser.Kind.Variant {
+                    const fields = child_kind(s, tree, variant, parser.Kind.Fields);
+                    if fields != variant {
+                        var member = first_child(s, tree, fields);
+                        while member != fields {
+                            const field_ty = try field_type_with(s, tree, owner, args, member, Resolution.Shape, state);
+                            if try type_contains_task(s, tree, state, field_ty, depth + 1) { return Result.Ok(true); }
+                            member = next_child(s, tree, fields, member);
+                        }
+                    }
+                }
+                variant = next_child(s, tree, owner, variant);
+            }
+            Result.Ok(false)
+        },
+        _ => Result.Ok(false),
     };
 }

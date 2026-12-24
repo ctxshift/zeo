@@ -1608,6 +1608,146 @@ fn c_sync_or_interior(
             try w.ids(" = zv@.slot->value;\nfree(zv@.ctx);\n", a, a, 0, 0);
             Result.Ok(CExpression.Value(result))
         },
+        BootstrapIntrinsic.CancelSource => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.CancelToken => {
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.ids(" = {(bool *)&zv@->requested, false};\n", a, 0, 0, 0);
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.CancelRequest => {
+            try w.ids("*((bool *)&zv@->requested) = true;\n", a, 0, 0, 0);
+            Result.Ok(CExpression.Void)
+        },
+        BootstrapIntrinsic.CancelRequested => {
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.ids(" = *zv@.requested;\n", a, 0, 0, 0);
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.CancelShield => {
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.ids(" = {zv@.requested, true};\n", a, 0, 0, 0);
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.CancelCheck => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("zv@.tag = (*zv@.requested && !zv@.shielded) ? 1 : 0;\n", result, a, a, 0);
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.TaskStorage => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.CpuStorage => {
+            const result = try c_zero(w, input, tree, state, node.ty);
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.TaskStart => {
+            const fut_node = c_next(input, tree, state, c_optional(args.first));
+            const fut_ty = (try c_node(input, tree, state, fut_node)).ty;
+            const info = match (*state).shape(fut_ty) {
+                Shape.Task(tk, fn_decl, fn_args, _, _) if tk == TaskKind.Value => (fn_decl, fn_args),
+                _ => return Result.Err(checked_invariant()),
+            };
+            const callee = try c_find_function(input, tree, state, info.0, info.1);
+            try w.ids("zv@->live.pc = 0;\n", a, 0, 0, 0);
+            var p = c_optional(callee.parameters.first);
+            var pi: usize = 0;
+            while p != NO_NODE {
+                const pnode = try c_node(input, tree, state, p);
+                const pid = match pnode.operation {
+                    CheckedOperation.Parameter(id) => id,
+                    _ => return Result.Err(checked_invariant()),
+                };
+                try w.ids("zv@->live.zl@ = zv@.f@;\n", a, pid, b, pi);
+                pi += 1;
+                p = c_next(input, tree, state, p);
+            }
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.ids(" = { &zv@->live };\n", a, 0, 0, 0);
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.TaskPoll => {
+            const run_node = c_optional(args.first);
+            const run_ref_ty = (try c_node(input, tree, state, run_node)).ty;
+            const info = match (*state).shape(run_ref_ty) {
+                Shape.Reference(_, inner) => match (*state).shape(inner) {
+                    Shape.Task(tk, fn_decl, fn_args, _, _) if tk == TaskKind.Running => (fn_decl, fn_args),
+                    _ => return Result.Err(checked_invariant()),
+                },
+                _ => return Result.Err(checked_invariant()),
+            };
+            const callee = try c_find_function(input, tree, state, info.0, info.1);
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.put(" = ");
+            try c_symbol(w, input, tree, state, callee);
+            try w.ids("_poll(zv@->frame);\n", a, 0, 0, 0);
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.TaskRun => {
+            const run_node = c_optional(args.first);
+            const run_ty = (try c_node(input, tree, state, run_node)).ty;
+            const info = match (*state).shape(run_ty) {
+                Shape.Task(tk, fn_decl, fn_args, _, _) if tk == TaskKind.Running => (fn_decl, fn_args),
+                _ => return Result.Err(checked_invariant()),
+            };
+            const callee = try c_find_function(input, tree, state, info.0, info.1);
+            try w.put("while (!");
+            try c_symbol(w, input, tree, state, callee);
+            try w.ids("_poll(zv@.frame)) { }\n", a, 0, 0, 0);
+            if node.ty == VOID || node.ty == NEVER {
+                return Result.Ok(CExpression.Void);
+            }
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.ids(" = zv@.frame->result;\n", a, 0, 0, 0);
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.TaskDiscard => Result.Ok(CExpression.Void),
+        BootstrapIntrinsic.CpuStart => {
+            const fut_node = c_next(input, tree, state, c_optional(args.first));
+            const fut_ty = (try c_node(input, tree, state, fut_node)).ty;
+            const info = match (*state).shape(fut_ty) {
+                Shape.Task(tk, fn_decl, fn_args, _, _) if tk == TaskKind.Value => (fn_decl, fn_args),
+                _ => return Result.Err(checked_invariant()),
+            };
+            const callee = try c_find_function(input, tree, state, info.0, info.1);
+            try w.ids("zv@->live.pc = 0;\n", a, 0, 0, 0);
+            var p = c_optional(callee.parameters.first);
+            var pi: usize = 0;
+            while p != NO_NODE {
+                const pnode = try c_node(input, tree, state, p);
+                const pid = match pnode.operation {
+                    CheckedOperation.Parameter(id) => id,
+                    _ => return Result.Err(checked_invariant()),
+                };
+                try w.ids("zv@->live.zl@ = zv@.f@;\n", a, pid, b, pi);
+                pi += 1;
+                p = c_next(input, tree, state, p);
+            }
+            const result = try c_zero(w, input, tree, state, node.ty);
+            try w.ids("if (zeo_worker_start(&zv@->worker, &zv@->live, ", a, a, 0, 0);
+            try c_symbol(w, input, tree, state, callee);
+            try w.put("_worker_poll)) {\n");
+            try w.ids("zv@.payload.v0.f0.frame = &zv@->live; ", result, a, 0, 0);
+            try w.ids("zv@.payload.v0.f0.worker = &zv@->worker;\n", result, a, 0, 0);
+            try w.ids("} else { zv@.tag = 1; zv@.payload.v1.f0 = zv@; }\n", result, result, b, 0);
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.CpuRun => {
+            try w.ids("zeo_worker_join(zv@.worker);\n", a, 0, 0, 0);
+            if node.ty == VOID || node.ty == NEVER {
+                return Result.Ok(CExpression.Void);
+            }
+            const result = try c_temp(w, input, tree, state, node.ty);
+            try w.ids(" = zv@.frame->result;\n", a, 0, 0, 0);
+            Result.Ok(CExpression.Value(result))
+        },
+        BootstrapIntrinsic.CpuShutdown => {
+            try w.ids("zeo_worker_shutdown(&zv@->worker);\n", a, 0, 0, 0);
+            Result.Ok(CExpression.Void)
+        },
         _ => Result.Err(checked_invariant()),
     };
 }

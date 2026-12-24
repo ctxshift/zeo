@@ -268,6 +268,8 @@ fn require_storable_elements(
             Shape.Reference(_, _) => break,
             Shape.Tuple(_) => break,
             Shape.Closure(_, _, _, _) => break,
+            Shape.Cancel(_) => break,
+            Shape.Task(_, _, _, _, _) => break,
             Shape.Function(_, _) => break,
             Shape.Array(_, _) => break,
             Shape.ObligationFrame(_, _) => break,
@@ -454,6 +456,23 @@ fn resolve_type_shape_with(
             if unshadowed && same(name, "Closure") {
                 return closure_type_annotation(s, tree, owner, node, arguments, resolution, state);
             } else {}
+            if unshadowed && same(name, "CancelToken") {
+                return cancel_token_type_annotation(s, tree, owner, node, arguments, resolution, state);
+            } else {}
+            if unshadowed && (same(name, "Task") || same(name, "TaskStorage") || same(name, "RunningTask") || same(name, "CpuStorage") || same(name, "CpuTask")) {
+                const tkind = if same(name, "Task") {
+                    TaskKind.Value
+                } else if same(name, "TaskStorage") {
+                    TaskKind.Storage
+                } else if same(name, "RunningTask") {
+                    TaskKind.Running
+                } else if same(name, "CpuStorage") {
+                    TaskKind.CpuStorage
+                } else {
+                    TaskKind.CpuTask
+                };
+                return task_type_annotation(s, tree, owner, node, arguments, tkind, resolution, state);
+            } else {}
             if unshadowed && (same(name, "Text") || same(name, "Slice") || same(name, "SliceMut") || same(name, "Buffer") || same(name, "OwnedString") || same(name, "CString") || same(name, "FixedAllocator") || same(name, "Arena") || same(name, "Region") || same(name, "Lease") || same(name, "LeaseMut")) {
                 return capability_type(s, tree, owner, node, arguments, name, resolution, state);
             }
@@ -634,6 +653,113 @@ fn closure_type_annotation(
         try array_length(s, tree, owner, count_node, word, state)
     };
     return resolve_closure_shape(s, tree, site, fn_node, count, resolution, state);
+}
+
+fn is_portable_function(s: Text, tree: &parser.Tree, fn_decl: usize) -> bool {
+    const start = tree.node(fn_decl).span.start;
+    const end = tree.node(name_node(s, tree, fn_decl)).span.start;
+    const prefix = fragment(s, start, end);
+    var scanner = lexer.Scanner.new(prefix);
+    while true {
+        match scanner.next() {
+            lexer.Item.Token(token) => {
+                if token.kind == lexer.Kind.Eof {
+                    return false;
+                } else {}
+                if same(fragment(prefix, token.span.start, token.span.end), "portable") {
+                    return true;
+                } else {}
+            },
+            lexer.Item.Error(_) => return false,
+        }
+    }
+    return false;
+}
+
+fn cancel_token_type_annotation(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+    node: usize,
+    arguments: usize,
+    resolution: Resolution,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const first = first_child(s, tree, arguments);
+    if first != arguments && core.bytes.starts_with(core.text.bytes(node_text(s, tree, first)), b"'") && next_child(s, tree, arguments, first) == arguments {
+        return state.intern(Shape.Cancel(CancelKind.Token));
+    }
+    return Result.Err(at_node(s, tree, first_child(s, tree, node), ProblemKind.LifetimeArity));
+}
+
+fn resolve_async_task_shape(
+    s: Text,
+    tree: &parser.Tree,
+    site: usize,
+    fn_node: usize,
+    kind: TaskKind,
+    resolution: Resolution,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const root = tree.len() - 1;
+    const fn_decl = resolve_closure_function(s, tree, fn_node);
+    if fn_decl == root || !is_async_function(s, tree, fn_decl) || foreign_function(s, tree, fn_decl) || has_type_parameters(s, tree, fn_decl) {
+        return Result.Err(at_node(s, tree, site, ProblemKind.TaskFunction));
+    }
+    const key = Obligation.Task(fn_decl);
+    if try obligation_active(&*state, key, s, tree, site) {
+        return Result.Err(at_node(s, tree, site, ProblemKind.AsyncRecursiveFrame));
+    }
+    const parent = (*state).active_obligations;
+    const frame = try state.intern(Shape.ObligationFrame(key, parent));
+    (*state).active_obligations = frame;
+    defer {
+        (*state).active_obligations = parent;
+    }
+    const nested = nested_resolution(resolution);
+    const result_ty = try resolve_type_with(s, tree, fn_decl, annotation(s, tree, fn_decl), nested, state);
+    const params_node = child_kind(s, tree, fn_decl, parser.Kind.Parameters);
+    var params = END;
+    if params_node != fn_decl {
+        var boundary = params_node;
+        while boundary > tree.node(params_node).first {
+            const param = boundary - 1;
+            const p_ty = try resolve_type_with(s, tree, fn_decl, annotation(s, tree, param), nested, state);
+            params = try state.intern(Shape.Pair(p_ty, params));
+            boundary = tree.node(param).first;
+        }
+    }
+    return state.intern(Shape.Task(kind, fn_decl, END, params, result_ty));
+}
+
+fn task_type_annotation(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+    node: usize,
+    arguments: usize,
+    kind: TaskKind,
+    resolution: Resolution,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    const site = first_child(s, tree, node);
+    var first = first_child(s, tree, arguments);
+    if first == arguments {
+        return Result.Err(at_node(s, tree, site, ProblemKind.TaskTypeArgs));
+    }
+    if core.bytes.starts_with(core.text.bytes(node_text(s, tree, first)), b"'") {
+        first = next_child(s, tree, arguments, first);
+    }
+    if first == arguments || next_child(s, tree, arguments, first) != arguments {
+        return Result.Err(at_node(s, tree, site, ProblemKind.TaskTypeArgs));
+    }
+    const fn_kind = node_kind(s, tree, first);
+    const fn_node = if fn_kind == parser.Kind.TypeArgument || fn_kind == parser.Kind.ValueArgument {
+        first_child(s, tree, first)
+    } else {
+        first
+    };
+    return resolve_async_task_shape(s, tree, site, fn_node, kind, resolution, state);
 }
 
 fn is_async_function(s: Text, tree: &parser.Tree, fn_decl: usize) -> bool {
@@ -1095,6 +1221,10 @@ fn builtin_type(
                 },
                 Shape.Closure(_, _, _, _) => {
                 },
+                Shape.Cancel(_) => {
+                },
+                Shape.Task(_, _, _, _, _) => {
+                },
                 Shape.Array(_, _) => {
                 },
                 Shape.ObligationFrame(_, _) => {
@@ -1176,6 +1306,10 @@ fn builtin_type(
         Shape.Function(_, _) => {
         },
         Shape.Closure(_, _, _, _) => {
+        },
+        Shape.Cancel(_) => {
+        },
+        Shape.Task(_, _, _, _, _) => {
         },
         Shape.Array(_, _) => {
         },
@@ -1290,6 +1424,15 @@ fn resolve_named_type(
     }
     if same(name, "Ordering") {
         return state.intern(Shape.Ordering);
+    }
+    if same(name, "CancelSource") {
+        return state.intern(Shape.Cancel(CancelKind.Source));
+    }
+    if same(name, "CancelToken") {
+        return state.intern(Shape.Cancel(CancelKind.Token));
+    }
+    if same(name, "Cancelled") {
+        return state.intern(Shape.Cancel(CancelKind.Cancelled));
     }
     if same(name, "NetError") {
         if (*state).target.architecture == Architecture.Wasm {
@@ -1545,6 +1688,8 @@ fn reverse_type_list(
             Shape.Tuple(_) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.Function(_, _) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.Closure(_, _, _, _) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
+            Shape.Cancel(_) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
+            Shape.Task(_, _, _, _, _) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.Array(_, _) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.ObligationFrame(_, _) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
             Shape.TemplateLayout(_) => return Result.Err(at_node(s, tree, parent, ProblemKind.Unsupported)),
@@ -1769,6 +1914,10 @@ fn bind_arguments(
                 },
                 Shape.Closure(_, _, _, _) => {
                 },
+                Shape.Cancel(_) => {
+                },
+                Shape.Task(_, _, _, _, _) => {
+                },
                 Shape.Array(_, _) => {
                 },
                 Shape.ObligationFrame(_, _) => {
@@ -1867,6 +2016,8 @@ fn integer_limit(state: &State, ty: usize, negative: bool) -> Option<u128> {
         Shape.Tuple(_) => return Option.None(),
         Shape.Function(_, _) => return Option.None(),
         Shape.Closure(_, _, _, _) => return Option.None(),
+        Shape.Cancel(_) => return Option.None(),
+        Shape.Task(_, _, _, _, _) => return Option.None(),
         Shape.Array(_, _) => return Option.None(),
         Shape.ObligationFrame(_, _) => return Option.None(),
         Shape.TemplateLayout(_) => return Option.None(),
@@ -1922,6 +2073,8 @@ fn is_integer(state: &State, ty: usize) -> bool {
         Shape.Tuple(_) => false,
         Shape.Function(_, _) => false,
         Shape.Closure(_, _, _, _) => false,
+        Shape.Cancel(_) => false,
+        Shape.Task(_, _, _, _, _) => false,
         Shape.Array(_, _) => false,
         Shape.ObligationFrame(_, _) => false,
         Shape.TemplateLayout(_) => false,
@@ -2050,6 +2203,8 @@ fn type_count(state: &State, list: usize) -> usize {
             Shape.Reference(_, _) => break,
             Shape.Tuple(_) => break,
             Shape.Closure(_, _, _, _) => break,
+            Shape.Cancel(_) => break,
+            Shape.Task(_, _, _, _, _) => break,
             Shape.Function(_, _) => break,
             Shape.Array(_, _) => break,
             Shape.ObligationFrame(_, _) => break,

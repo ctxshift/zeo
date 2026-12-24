@@ -347,6 +347,7 @@ fn flow_union(flow: &mut Flow, left: usize, right: usize) -> Result<usize, Probl
 fn flow_reference(state: &State, ty: usize) -> bool {
     return match state.shape(ty) {
         Shape.Reference(_, _) => true,
+        Shape.Cancel(ck) if ck == CancelKind.Token => true,
         Shape.Text => true,
         Shape.Slice => true,
         Shape.SliceMut => true,
@@ -405,6 +406,13 @@ fn flow_property(
         Shape.Optional(element) => flow_property(s, tree, element, property, depth + 1, state),
         Shape.Tuple(items) => flow_property(s, tree, items, property, depth + 1, state),
         Shape.Closure(_, captures, _, _) => flow_property(s, tree, captures, property, depth + 1, state),
+        Shape.Cancel(kind) => Result.Ok(property == FlowProperty.Borrow && kind == CancelKind.Token),
+        Shape.Task(kind, _, _, params, _) => match kind {
+            TaskKind.Running => Result.Ok(property == FlowProperty.Borrow),
+            TaskKind.CpuTask => Result.Ok(property == FlowProperty.Borrow),
+            TaskKind.Value => flow_property(s, tree, params, property, depth + 1, state),
+            _ => Result.Ok(false),
+        },
         Shape.Result(first, rest) => if property == FlowProperty.Pending {
             Result.Ok(true)
         } else {
@@ -691,6 +699,7 @@ fn flow_partial_item(
         parser.Kind.Array => flow_prefix_operands(s, tree, node, FlowUse.Value, cx, version, flow, state),
         parser.Kind.Tuple => flow_prefix_operands(s, tree, node, FlowUse.Value, cx, version, flow, state),
         parser.Kind.Closure => flow_prefix_operands(s, tree, node, FlowUse.Value, cx, version, flow, state),
+        parser.Kind.Await => flow_prefix_operands(s, tree, node, FlowUse.Value, cx, version, flow, state),
         parser.Kind.Repeat => flow_prefix_operands(s, tree, node, FlowUse.Value, cx, version, flow, state),
         parser.Kind.Binary => flow_prefix_operands(s, tree, node, FlowUse.Read, cx, version, flow, state),
         parser.Kind.Local => {
@@ -2054,6 +2063,21 @@ fn flow_call(
         Option.Some(operation) => operation == BootstrapIntrinsic.Length,
         _ => false,
     };
+    match intrinsic {
+        Option.Some(op) if op == BootstrapIntrinsic.TaskRun => {
+            if cx.cleanup != NO_NODE {
+                return Result.Err(at_node(s, tree, head, ProblemKind.DeferredTaskComplete));
+            } else {}
+        },
+        Option.Some(op) if op == BootstrapIntrinsic.CpuRun => {
+            if cx.cleanup != NO_NODE {
+                return Result.Err(at_node(s, tree, head, ProblemKind.DeferredWorkerComplete));
+            } else {}
+        },
+        _ => {},
+    }
+    var cpu_exec_loan: usize = 0;
+    var cpu_task_loan: usize = 0;
     const shared_map_lookup = match intrinsic {
         Option.Some(operation) => operation == BootstrapIntrinsic.MapGet,
         _ => false,
@@ -2303,6 +2327,16 @@ fn flow_call(
         } else {}
         if current.loan != 0 {
             try push_flow_number(&mut (*flow).temporary, current.loan);
+            match intrinsic {
+                Option.Some(op) if op == BootstrapIntrinsic.CpuStart => {
+                    if arg == first_argument {
+                        cpu_exec_loan = current.loan;
+                    } else {
+                        cpu_task_loan = current.loan;
+                    }
+                },
+                _ => {},
+            }
             const input = if parameter != params {
                 flow_lifetime(s, tree, annotation(s, tree, parameter))
             } else {
@@ -2394,6 +2428,26 @@ fn flow_call(
     match intrinsic {
         Option.Some(op) if op == BootstrapIntrinsic.SyncGuardGet || op == BootstrapIntrinsic.SyncGuardGetMut || op == BootstrapIntrinsic.SyncArcGet => {
             loan = try flow_opaque_loan(flow, loan);
+        },
+        Option.Some(op) if op == BootstrapIntrinsic.CpuStart => {
+            const err_ty = match state.shape(ty) {
+                Shape.Result(_, e) => e,
+                _ => END,
+            };
+            const merged_ok = try flow_union(flow, cpu_exec_loan, cpu_task_loan);
+            const ok_loan = try flow_payload_loan(flow, merged_ok);
+            const err_loan = if cpu_task_loan != 0 && err_ty != END && try flow_property(s, tree, err_ty, FlowProperty.Borrow, 0, state) {
+                try flow_payload_loan(flow, cpu_task_loan)
+            } else {
+                0
+            };
+            const ok = try flow_variant_loan(flow, FLOW_SUCCESS, ok_loan);
+            const err = try flow_variant_loan(flow, FLOW_FAILURE, err_loan);
+            return Result.Ok(FlowValue {
+                version: current.version,
+                loan: try flow_union(flow, ok, err),
+                stop: FlowStop.None,
+            });
         },
         Option.Some(op) if op == BootstrapIntrinsic.SyncArcDrop => {
             const sig_ty = flow_call_row(node, RowKind.Signature, &*state).ty;
@@ -2592,6 +2646,13 @@ fn flow_retains_exclusivity(
         Shape.Optional(element) => flow_retains_exclusivity(s, tree, element, depth + 1, state),
         Shape.Tuple(items) => flow_retains_exclusivity(s, tree, items, depth + 1, state),
         Shape.Closure(_, captures, _, _) => flow_retains_exclusivity(s, tree, captures, depth + 1, state),
+        Shape.Cancel(_) => Result.Ok(false),
+        Shape.Task(kind, _, _, params, _) => match kind {
+            TaskKind.Running => Result.Ok(true),
+            TaskKind.CpuTask => Result.Ok(true),
+            TaskKind.Value => flow_retains_exclusivity(s, tree, params, depth + 1, state),
+            _ => Result.Ok(false),
+        },
         Shape.Pair(first, rest) => flow_retains_pair_exclusivity(s, tree, first, rest, depth, state),
         Shape.Result(first, rest) => flow_retains_pair_exclusivity(s, tree, first, rest, depth, state),
         Shape.Nominal(owner, arguments) => {
@@ -2869,6 +2930,25 @@ fn flow_expression(
         parser.Kind.Initializer => flow_expression(s, tree, node - 1, use_as, cx, version, flow, state),
         parser.Kind.Tuple => flow_sequence(s, tree, node, first, FlowUse.Value, cx, version, flow, state),
         parser.Kind.Closure => flow_closure(s, tree, node, cx, version, flow, state),
+        parser.Kind.Await => {
+            if cx.cleanup != NO_NODE {
+                return Result.Err(flow_token(s, tree, node, ProblemKind.FlowDeferredAwait));
+            }
+            const value = try flow_expression(s, tree, first, FlowUse.Value, cx, version, flow, state);
+            if value.stop != FlowStop.None {
+                return Result.Ok(value);
+            }
+            const await_ty = flow_info(&*state, (*flow).floor, node, FlowFactKind.Typed).ty;
+            if await_ty == NEVER {
+                return Result.Ok(FlowValue { version: value.version, loan: 0, stop: FlowStop.Trap });
+            }
+            const out_loan = if try flow_property(s, tree, await_ty, FlowProperty.Borrow, 0, state) {
+                value.loan
+            } else {
+                0
+            };
+            Result.Ok(FlowValue { version: value.version, loan: out_loan, stop: FlowStop.None })
+        },
         parser.Kind.Array => flow_sequence(s, tree, node, first, FlowUse.Value, cx, version, flow, state),
         parser.Kind.Repeat => flow_repeat(s, tree, node, first, cx, version, flow, state),
         parser.Kind.Binary => flow_binary(s, tree, node, cx, version, flow, state),

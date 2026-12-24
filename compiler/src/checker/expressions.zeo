@@ -284,8 +284,154 @@ fn infer_value(
         parser.Kind.If => conditional(s, tree, cx, node, expected, mode, state),
         parser.Kind.Match => match_expression(s, tree, cx, node, MatchUse.Value(expected), mode, state),
         parser.Kind.Closure => check_closure_expr(s, tree, cx, node, state),
+        parser.Kind.Await => check_await(s, tree, cx, node, expected, state),
         _ => Result.Err(at_node(s, tree, node, ProblemKind.Unsupported)),
     };
+}
+
+fn check_await(
+    s: Text,
+    tree: &parser.Tree,
+    cx: Context,
+    node: usize,
+    expected: usize,
+    state: &mut State,
+) -> Result<usize, Problem> {
+    if !is_async_function(s, tree, cx.owner) {
+        return Result.Err(at_anchor(s, tree, node, ProblemKind.AwaitOutsideAsync));
+    }
+    const first = first_child(s, tree, node);
+    const operand = ungroup(s, tree, first);
+    if node_kind(s, tree, operand) == parser.Kind.Call {
+        const written = first_child(s, tree, operand);
+        const head = ungroup(s, tree, written);
+        if node_kind(s, tree, head) == parser.Kind.Member {
+            const await_op = try lookup_await_intrinsic(s, tree, head, &*state);
+            match await_op {
+                Option.Some(op) => {
+                    const arg_first = next_child(s, tree, operand, written);
+                    const count = child_count(s, tree, operand, arg_first);
+                    if op == BootstrapIntrinsic.TaskSuspend {
+                        if count != 0 {
+                            return Result.Err(at_node(s, tree, head, ProblemKind.Call));
+                        }
+                        try typed_builtin_call(operand, head, VOID, FlowEntry.CheckedIntrinsic(BootstrapIntrinsic.TaskSuspend), state);
+                        const sig_ty = try state.intern(Shape.Function(END, VOID));
+                        try state.row(RowKind.Signature, operand, head, sig_ty);
+                        if (*state).record_flow {
+                            try flow_fact(state, operand, VOID, NO_NODE);
+                        }
+                        return Result.Ok(VOID);
+                    } else if op == BootstrapIntrinsic.CpuJoin {
+                        if count != 1 {
+                            return Result.Err(at_node(s, tree, head, ProblemKind.Call));
+                        }
+                        const arg_ty = try expression(s, tree, cx, arg_first, END, state);
+                        const res_ty = match state.shape(arg_ty) {
+                            Shape.Task(tk, _, _, _, r) if tk == TaskKind.CpuTask => r,
+                            _ => return Result.Err(at_node(s, tree, arg_first, ProblemKind.AwaitRequiresTask)),
+                        };
+                        const params = try state.intern(Shape.Pair(arg_ty, END));
+                        const sig_ty = try state.intern(Shape.Function(params, res_ty));
+                        try state.row(RowKind.Signature, operand, head, sig_ty);
+                        try typed_builtin_call(operand, head, res_ty, FlowEntry.CheckedIntrinsic(BootstrapIntrinsic.CpuJoin), state);
+                        if (*state).record_flow {
+                            try flow_fact(state, operand, res_ty, NO_NODE);
+                        }
+                        return Result.Ok(res_ty);
+                    } else if op == BootstrapIntrinsic.TaskScoped {
+                        if count < 3 || count > 9 {
+                            return Result.Err(at_node(s, tree, head, ProblemKind.ScopedTaskArity));
+                        }
+                        var arg = arg_first;
+                        var rev_results = END;
+                        var rev_params = END;
+                        var idx: usize = 0;
+                        while arg != operand {
+                            const arg_ty = try expression(s, tree, cx, arg, END, state);
+                            if idx + 1 == count {
+                                const is_src_ref = match state.shape(arg_ty) {
+                                    Shape.Reference(mutable, inner) if !mutable => state.shape(inner) == Shape.Cancel(CancelKind.Source),
+                                    _ => false,
+                                };
+                                if !is_src_ref {
+                                    return Result.Err(at_node(s, tree, arg, ProblemKind.ScopedTaskResult));
+                                }
+                            } else {
+                                const task_info = match state.shape(arg_ty) {
+                                    Shape.Task(tk, child_fn, _, _, child_res) if tk == TaskKind.Value => (child_fn, child_res),
+                                    _ => return Result.Err(at_node(s, tree, arg, ProblemKind.ScopedTaskResult)),
+                                };
+                                match state.shape(task_info.1) {
+                                    Shape.Result(_, _) => {},
+                                    _ => return Result.Err(at_node(s, tree, arg, ProblemKind.ScopedTaskResult)),
+                                }
+                                try push::<Row>(&mut (*state).async_checks, Row {
+                                    kind: RowKind.Call,
+                                    node: cx.owner,
+                                    target: task_info.0,
+                                    ty: node,
+                                    flow: Option.Some(FlowEntry.AsyncEdge(true)),
+                                    fold: Option.None(),
+                                });
+                                rev_results = try state.intern(Shape.Pair(task_info.1, rev_results));
+                            }
+                            rev_params = try state.intern(Shape.Pair(arg_ty, rev_params));
+                            idx += 1;
+                            arg = next_child(s, tree, operand, arg);
+                        }
+                        var results = END;
+                        while rev_results != END {
+                            match state.shape(rev_results) {
+                                Shape.Pair(r, next) => {
+                                    results = try state.intern(Shape.Pair(r, results));
+                                    rev_results = next;
+                                },
+                                _ => break,
+                            }
+                        }
+                        var params = END;
+                        while rev_params != END {
+                            match state.shape(rev_params) {
+                                Shape.Pair(p, next) => {
+                                    params = try state.intern(Shape.Pair(p, params));
+                                    rev_params = next;
+                                },
+                                _ => break,
+                            }
+                        }
+                        const tuple_ty = try state.intern(Shape.Tuple(results));
+                        const sig_ty = try state.intern(Shape.Function(params, tuple_ty));
+                        try state.row(RowKind.Signature, operand, head, sig_ty);
+                        try typed_builtin_call(operand, head, tuple_ty, FlowEntry.CheckedIntrinsic(BootstrapIntrinsic.TaskScoped), state);
+                        if (*state).record_flow {
+                            try flow_fact(state, operand, tuple_ty, NO_NODE);
+                        }
+                        return Result.Ok(tuple_ty);
+                    } else {}
+                },
+                Option.None => {},
+            }
+        }
+    }
+    const task_ty = try expression(s, tree, cx, first, END, state);
+    const info = match state.shape(task_ty) {
+        Shape.Task(tk, child_fn, child_args, _, res_ty) if tk == TaskKind.Value => (child_fn, child_args, res_ty),
+        _ => return Result.Err(at_anchor(s, tree, node, ProblemKind.AwaitRequiresTask)),
+    };
+    try push::<Row>(&mut (*state).async_checks, Row {
+        kind: RowKind.Call,
+        node: cx.owner,
+        target: info.0,
+        ty: node,
+        flow: Option.Some(FlowEntry.AsyncEdge(true)),
+        fold: Option.None(),
+    });
+    try state.row(RowKind.Call, node, info.0, info.2);
+    if (*state).record_evidence && info.1 != END {
+        try state.row(RowKind.Instantiation, node, info.0, info.1);
+    }
+    return Result.Ok(info.2);
 }
 
 fn check_closure_expr(
@@ -2138,6 +2284,8 @@ fn indexed_type_hint(base: usize, state: &mut State) -> usize {
         Shape.Tuple(_) => END,
         Shape.Function(_, _) => END,
         Shape.Closure(_, _, _, _) => END,
+        Shape.Cancel(_) => END,
+        Shape.Task(_, _, _, _, _) => END,
         Shape.ObligationFrame(_, _) => END,
         Shape.TemplateLayout(_) => END,
         Shape.CheckedBounds(_) => END,
@@ -2307,6 +2455,8 @@ fn has_comparison_method(
         Shape.Tuple(_) => Result.Ok(false),
         Shape.Function(_, _) => Result.Ok(false),
         Shape.Closure(_, _, _, _) => Result.Ok(false),
+        Shape.Cancel(_) => Result.Ok(false),
+        Shape.Task(_, _, _, _, _) => Result.Ok(false),
         Shape.Array(_, _) => Result.Ok(false),
         Shape.ObligationFrame(_, _) => Result.Ok(false),
         Shape.TemplateLayout(_) => Result.Ok(false),
@@ -2385,6 +2535,12 @@ fn require_builtin_comparison(
         Shape.Tuple(_) => missing,
         Shape.Function(_, _) => missing,
         Shape.Closure(_, _, _, _) => missing,
+        Shape.Cancel(kind) => if kind == CancelKind.Cancelled && equality {
+            return Result.Ok();
+        } else {
+            missing
+        },
+        Shape.Task(_, _, _, _, _) => missing,
         Shape.Array(_, _) => missing,
         Shape.ObligationFrame(_, _) => missing,
         Shape.TemplateLayout(_) => missing,

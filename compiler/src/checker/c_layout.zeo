@@ -66,6 +66,12 @@ fn c_type(
         Shape.Function(_, _) => return w.ids("zt@", ty, 0, 0, 0),
         Shape.Closure(_, _, _, _) => {
         },
+        Shape.Cancel(kind) => return match kind {
+            CancelKind.Cancelled => w.put("zdev_error"),
+            _ => w.ids("zt@", ty, 0, 0, 0),
+        },
+        Shape.Task(_, _, _, _, _) => {
+        },
         Shape.AllocError => return w.put("zdev_error"),
         Shape.IoError => return w.put("zdev_error"),
         Shape.TextError => return w.put("zdev_error"),
@@ -175,11 +181,28 @@ fn c_layouts(
     const shapes = vectors.len::<Shape>(&(*state).shapes);
     var emitted = try core.mem.allocate_heap(heap, shapes, 0).map_err(storage);
     defer core.mem.release(move emitted);
+    const fn_count = (*state).checked.function_count();
+    var emitted_frames = try core.mem.allocate_heap(heap, if fn_count == 0 { 1 } else { fn_count }, 0).map_err(storage);
+    defer core.mem.release(move emitted_frames);
+    // Forward-declare async frame structs before any task storage or handle type.
+    for fi in 0..fn_count {
+        const item = try c_function(input, tree, state, fi);
+        if item.async_task_ty != END {
+            try w.put("typedef struct ");
+            try c_symbol(w, input, tree, state, item);
+            try w.put("_frame ");
+            try c_symbol(w, input, tree, state, item);
+            try w.put("_frame;\n");
+        }
+    }
     // Only types reachable from the final checked closure are materialized.
     // Forward declarations break cycles through reference fields.
-    for i in 0..(*state).checked.function_count() {
+    for i in 0..fn_count {
         const item = try c_function(input, tree, state, i);
         try c_forward(w, input, tree, state, item.result, &mut emitted);
+        if item.async_task_ty != END {
+            try c_forward(w, input, tree, state, item.async_task_ty, &mut emitted);
+        }
     }
     for i in 0..(*state).checked.node_count() {
         const item = try c_node(input, tree, state, i);
@@ -198,7 +221,13 @@ fn c_layouts(
     }
     for ty in 0..shapes {
         if core.mem.slice(&emitted)[ty] == 1 {
-            try c_define_type(w, input, tree, state, ty, &mut emitted);
+            try c_define_type(w, input, tree, state, ty, &mut emitted, &mut emitted_frames);
+        }
+    }
+    for fi in 0..fn_count {
+        const item = try c_function(input, tree, state, fi);
+        if item.async_task_ty != END && core.mem.slice(&emitted_frames)[fi] == 0 {
+            try c_define_frame(w, input, tree, state, fi, &mut emitted, &mut emitted_frames);
         }
     }
     return Result.Ok();
@@ -232,6 +261,28 @@ fn c_forward(
                     _ => return Result.Err(checked_invariant()),
                 }
             }
+        },
+        Shape.Cancel(kind) => return match kind {
+            CancelKind.Cancelled => Result.Ok(),
+            _ => w.ids("typedef struct zt@ zt@;\n", ty, ty, 0, 0),
+        },
+        Shape.Task(kind, _, _, params, res) => {
+            var list = params;
+            while list != END {
+                match (*state).shape(list) {
+                    Shape.Pair(pty, next) => {
+                        try c_forward(w, input, tree, state, pty, &mut *emitted);
+                        list = next;
+                    },
+                    _ => return Result.Err(checked_invariant()),
+                }
+            }
+            try c_forward(w, input, tree, state, res, &mut *emitted);
+            return if kind == TaskKind.Storage {
+                w.ids("typedef union zt@ zt@;\n", ty, ty, 0, 0)
+            } else {
+                w.ids("typedef struct zt@ zt@;\n", ty, ty, 0, 0)
+            };
         },
         Shape.Pair(first, rest) => {
             try c_forward(w, input, tree, state, first, &mut *emitted);
@@ -303,18 +354,464 @@ fn c_define_dependency(
     state: &State,
     ty: usize,
     emitted: &mut Buffer,
+    emitted_frames: &mut Buffer,
 ) -> Result<void, Problem> {
     match (*state).shape(ty) {
         Shape.Reference(_, inner) => {
             // The typedef for a transparent record needs its underlying
             // declaration even when only a pointer is stored here.
             if c_transparent(input, tree, state, inner) {
-                return c_define_type(w, input, tree, state, inner, emitted);
+                return c_define_type(w, input, tree, state, inner, emitted, emitted_frames);
             }
             return Result.Ok();
         },
-        _ => return c_define_type(w, input, tree, state, ty, emitted),
+        _ => return c_define_type(w, input, tree, state, ty, emitted, emitted_frames),
     }
+}
+
+fn c_find_function_index(
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    declaration: usize,
+    arguments: usize,
+) -> Result<usize, Problem> {
+    const count = (*state).checked.function_count();
+    var i: usize = 0;
+    while i < count {
+        const item = try c_function(input, tree, state, i);
+        if item.declaration == declaration && item.arguments == arguments {
+            return Result.Ok(i);
+        }
+        i += 1;
+    }
+    return Result.Err(at_node(input.text(), tree, declaration, ProblemKind.LoweringInvariant));
+}
+
+fn c_frame_deps(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    index: usize,
+    emitted: &mut Buffer,
+    emitted_frames: &mut Buffer,
+) -> Result<void, Problem> {
+    const node = try c_node(input, tree, state, index);
+    match node.operation {
+        CheckedOperation.Block(items, _) => {
+            var item = c_optional(items.first);
+            while item != NO_NODE {
+                try c_frame_deps(w, input, tree, state, item, emitted, emitted_frames);
+                item = c_next(input, tree, state, item);
+            }
+        },
+        CheckedOperation.Declare(_, init) => {
+            try c_define_dependency(w, input, tree, state, node.ty, emitted, emitted_frames);
+            match init {
+                Option.Some(v) => try c_frame_deps(w, input, tree, state, v, emitted, emitted_frames),
+                Option.None => {},
+            }
+        },
+        CheckedOperation.Return(value, _, _, _) => match value {
+            Option.Some(v) => try c_frame_deps(w, input, tree, state, v, emitted, emitted_frames),
+            Option.None => {},
+        },
+        CheckedOperation.If(cond, yes, no) => {
+            try c_frame_deps(w, input, tree, state, cond, emitted, emitted_frames);
+            try c_frame_deps(w, input, tree, state, yes, emitted, emitted_frames);
+            match no {
+                Option.Some(v) => try c_frame_deps(w, input, tree, state, v, emitted, emitted_frames),
+                Option.None => {},
+            }
+        },
+        CheckedOperation.Match(subj, arms, _) => {
+            try c_frame_deps(w, input, tree, state, subj, emitted, emitted_frames);
+            var arm = c_optional(arms.first);
+            while arm != NO_NODE {
+                const anode = try c_node(input, tree, state, arm);
+                match anode.operation {
+                    CheckedOperation.Arm(pat, guard, body) => {
+                        var bind = c_optional(pat.bindings.first);
+                        while bind != NO_NODE {
+                            const bnode = try c_node(input, tree, state, bind);
+                            try c_define_dependency(w, input, tree, state, bnode.ty, emitted, emitted_frames);
+                            bind = c_next(input, tree, state, bind);
+                        }
+                        match guard {
+                            Option.Some(g) => try c_frame_deps(w, input, tree, state, g, emitted, emitted_frames),
+                            Option.None => {},
+                        }
+                        try c_frame_deps(w, input, tree, state, body, emitted, emitted_frames);
+                    },
+                    _ => {},
+                }
+                arm = c_next(input, tree, state, arm);
+            }
+        },
+        CheckedOperation.While(cond, body) => {
+            try c_frame_deps(w, input, tree, state, cond, emitted, emitted_frames);
+            try c_frame_deps(w, input, tree, state, body, emitted, emitted_frames);
+        },
+        CheckedOperation.ForRange(_, lower, upper, body, _) => {
+            try c_define_dependency(w, input, tree, state, node.ty, emitted, emitted_frames);
+            try c_frame_deps(w, input, tree, state, lower, emitted, emitted_frames);
+            try c_frame_deps(w, input, tree, state, upper, emitted, emitted_frames);
+            try c_frame_deps(w, input, tree, state, body, emitted, emitted_frames);
+        },
+        CheckedOperation.Unsafe(body) => try c_frame_deps(w, input, tree, state, body, emitted, emitted_frames),
+        CheckedOperation.Defer(action) => try c_frame_deps(w, input, tree, state, action, emitted, emitted_frames),
+        CheckedOperation.Evaluate(v) => try c_frame_deps(w, input, tree, state, v, emitted, emitted_frames),
+        CheckedOperation.Tail(v) => try c_frame_deps(w, input, tree, state, v, emitted, emitted_frames),
+        CheckedOperation.Transfer(v) => try c_frame_deps(w, input, tree, state, v, emitted, emitted_frames),
+        CheckedOperation.Reborrow(v) => try c_frame_deps(w, input, tree, state, v, emitted, emitted_frames),
+        CheckedOperation.Discard(v) => try c_frame_deps(w, input, tree, state, v, emitted, emitted_frames),
+        CheckedOperation.Discharge(_, v) => try c_frame_deps(w, input, tree, state, v, emitted, emitted_frames),
+        CheckedOperation.Try(v, _, _) => try c_frame_deps(w, input, tree, state, v, emitted, emitted_frames),
+        CheckedOperation.MapError(v, _) => try c_frame_deps(w, input, tree, state, v, emitted, emitted_frames),
+        CheckedOperation.AwaitTask(child_fn, child_args, task_expr) => {
+            try c_frame_deps(w, input, tree, state, task_expr, emitted, emitted_frames);
+            const child_idx = try c_find_function_index(input, tree, state, child_fn, child_args);
+            try c_define_frame(w, input, tree, state, child_idx, emitted, emitted_frames);
+        },
+        CheckedOperation.AwaitScoped(tasks_seq, src_expr) => {
+            try c_frame_deps(w, input, tree, state, src_expr, emitted, emitted_frames);
+            try c_define_dependency(w, input, tree, state, (try c_node(input, tree, state, src_expr)).ty, emitted, emitted_frames);
+            var cursor = c_optional(tasks_seq.first);
+            while cursor != NO_NODE {
+                try c_frame_deps(w, input, tree, state, cursor, emitted, emitted_frames);
+                const tnode = try c_node(input, tree, state, cursor);
+                match (*state).shape(tnode.ty) {
+                    Shape.Task(tk, child_fn, child_args, _, _) if tk == TaskKind.Value => {
+                        const child_idx = try c_find_function_index(input, tree, state, child_fn, child_args);
+                        try c_define_frame(w, input, tree, state, child_idx, emitted, emitted_frames);
+                    },
+                    _ => return Result.Err(checked_invariant()),
+                }
+                cursor = c_next(input, tree, state, cursor);
+            }
+        },
+        CheckedOperation.AwaitCpuJoin(worker_expr) => {
+            try c_frame_deps(w, input, tree, state, worker_expr, emitted, emitted_frames);
+            try c_define_dependency(w, input, tree, state, (try c_node(input, tree, state, worker_expr)).ty, emitted, emitted_frames);
+        },
+        CheckedOperation.Call(_, _, args) => {
+            var cursor = c_optional(args.first);
+            while cursor != NO_NODE {
+                try c_frame_deps(w, input, tree, state, cursor, emitted, emitted_frames);
+                cursor = c_next(input, tree, state, cursor);
+            }
+        },
+        CheckedOperation.Intrinsic(_, args) => {
+            var cursor = c_optional(args.first);
+            while cursor != NO_NODE {
+                try c_frame_deps(w, input, tree, state, cursor, emitted, emitted_frames);
+                cursor = c_next(input, tree, state, cursor);
+            }
+        },
+        CheckedOperation.Aggregate(fields) => {
+            var cursor = c_optional(fields.first);
+            while cursor != NO_NODE {
+                try c_frame_deps(w, input, tree, state, cursor, emitted, emitted_frames);
+                cursor = c_next(input, tree, state, cursor);
+            }
+        },
+        CheckedOperation.FieldValue(_, v) => try c_frame_deps(w, input, tree, state, v, emitted, emitted_frames),
+        CheckedOperation.Variant(_, payload) => match payload {
+            Option.Some(v) => try c_frame_deps(w, input, tree, state, v, emitted, emitted_frames),
+            Option.None => {},
+        },
+        CheckedOperation.VariantFields(_, fields) => {
+            var cursor = c_optional(fields.first);
+            while cursor != NO_NODE {
+                try c_frame_deps(w, input, tree, state, cursor, emitted, emitted_frames);
+                cursor = c_next(input, tree, state, cursor);
+            }
+        },
+        CheckedOperation.Array(items, _) => {
+            var cursor = c_optional(items.first);
+            while cursor != NO_NODE {
+                try c_frame_deps(w, input, tree, state, cursor, emitted, emitted_frames);
+                cursor = c_next(input, tree, state, cursor);
+            }
+        },
+        CheckedOperation.Repeat(v, _, _) => try c_frame_deps(w, input, tree, state, v, emitted, emitted_frames),
+        CheckedOperation.Unary(_, v) => try c_frame_deps(w, input, tree, state, v, emitted, emitted_frames),
+        CheckedOperation.Binary(_, l, r) => {
+            try c_frame_deps(w, input, tree, state, l, emitted, emitted_frames);
+            try c_frame_deps(w, input, tree, state, r, emitted, emitted_frames);
+        },
+        CheckedOperation.Assign(l, r) => {
+            try c_frame_deps(w, input, tree, state, l, emitted, emitted_frames);
+            try c_frame_deps(w, input, tree, state, r, emitted, emitted_frames);
+        },
+        CheckedOperation.CompoundAssign(_, l, r) => {
+            try c_frame_deps(w, input, tree, state, l, emitted, emitted_frames);
+            try c_frame_deps(w, input, tree, state, r, emitted, emitted_frames);
+        },
+        CheckedOperation.Borrow(v) => try c_frame_deps(w, input, tree, state, v, emitted, emitted_frames),
+        CheckedOperation.BorrowTemporary(v) => try c_frame_deps(w, input, tree, state, v, emitted, emitted_frames),
+        CheckedOperation.Dereference(v) => try c_frame_deps(w, input, tree, state, v, emitted, emitted_frames),
+        CheckedOperation.Convert(_, _, v) => try c_frame_deps(w, input, tree, state, v, emitted, emitted_frames),
+        CheckedOperation.Index(a, b, _) => {
+            try c_frame_deps(w, input, tree, state, a, emitted, emitted_frames);
+            try c_frame_deps(w, input, tree, state, b, emitted, emitted_frames);
+        },
+        CheckedOperation.SliceIndex(a, b) => {
+            try c_frame_deps(w, input, tree, state, a, emitted, emitted_frames);
+            try c_frame_deps(w, input, tree, state, b, emitted, emitted_frames);
+        },
+        CheckedOperation.Field(a, _) => try c_frame_deps(w, input, tree, state, a, emitted, emitted_frames),
+        _ => {},
+    }
+    return Result.Ok();
+}
+
+fn c_frame_fields(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    index: usize,
+) -> Result<void, Problem> {
+    const node = try c_node(input, tree, state, index);
+    match node.operation {
+        CheckedOperation.Block(items, _) => {
+            var item = c_optional(items.first);
+            while item != NO_NODE {
+                try c_frame_fields(w, input, tree, state, item);
+                item = c_next(input, tree, state, item);
+            }
+        },
+        CheckedOperation.Declare(binding, init) => {
+            try c_type(w, input, tree, state, node.ty);
+            try w.ids(" zl@;\n", binding, 0, 0, 0);
+            match init {
+                Option.Some(v) => try c_frame_fields(w, input, tree, state, v),
+                Option.None => {},
+            }
+        },
+        CheckedOperation.Return(value, _, _, _) => match value {
+            Option.Some(v) => try c_frame_fields(w, input, tree, state, v),
+            Option.None => {},
+        },
+        CheckedOperation.If(cond, yes, no) => {
+            try c_frame_fields(w, input, tree, state, cond);
+            try c_frame_fields(w, input, tree, state, yes);
+            match no {
+                Option.Some(v) => try c_frame_fields(w, input, tree, state, v),
+                Option.None => {},
+            }
+        },
+        CheckedOperation.Match(subj, arms, _) => {
+            try c_frame_fields(w, input, tree, state, subj);
+            var arm = c_optional(arms.first);
+            while arm != NO_NODE {
+                const anode = try c_node(input, tree, state, arm);
+                match anode.operation {
+                    CheckedOperation.Arm(pat, guard, body) => {
+                        var bind = c_optional(pat.bindings.first);
+                        while bind != NO_NODE {
+                            const bnode = try c_node(input, tree, state, bind);
+                            match bnode.operation {
+                                CheckedOperation.PatternBinding(_, binding) => {
+                                    try c_type(w, input, tree, state, bnode.ty);
+                                    try w.ids(" zl@;\n", binding, 0, 0, 0);
+                                },
+                                _ => {},
+                            }
+                            bind = c_next(input, tree, state, bind);
+                        }
+                        match guard {
+                            Option.Some(g) => try c_frame_fields(w, input, tree, state, g),
+                            Option.None => {},
+                        }
+                        try c_frame_fields(w, input, tree, state, body);
+                    },
+                    _ => {},
+                }
+                arm = c_next(input, tree, state, arm);
+            }
+        },
+        CheckedOperation.While(cond, body) => {
+            try c_frame_fields(w, input, tree, state, cond);
+            try c_frame_fields(w, input, tree, state, body);
+        },
+        CheckedOperation.ForRange(binding, lower, upper, body, _) => {
+            try c_type(w, input, tree, state, node.ty);
+            try w.ids(" zl@;\n", binding, 0, 0, 0);
+            try c_frame_fields(w, input, tree, state, lower);
+            try c_frame_fields(w, input, tree, state, upper);
+            try c_frame_fields(w, input, tree, state, body);
+        },
+        CheckedOperation.Unsafe(body) => try c_frame_fields(w, input, tree, state, body),
+        CheckedOperation.Defer(action) => try c_frame_fields(w, input, tree, state, action),
+        CheckedOperation.Evaluate(v) => try c_frame_fields(w, input, tree, state, v),
+        CheckedOperation.Tail(v) => try c_frame_fields(w, input, tree, state, v),
+        CheckedOperation.Transfer(v) => try c_frame_fields(w, input, tree, state, v),
+        CheckedOperation.Reborrow(v) => try c_frame_fields(w, input, tree, state, v),
+        CheckedOperation.Discard(v) => try c_frame_fields(w, input, tree, state, v),
+        CheckedOperation.Discharge(_, v) => try c_frame_fields(w, input, tree, state, v),
+        CheckedOperation.Try(v, _, _) => try c_frame_fields(w, input, tree, state, v),
+        CheckedOperation.MapError(v, _) => try c_frame_fields(w, input, tree, state, v),
+        CheckedOperation.AwaitTask(child_fn, child_args, task_expr) => {
+            try c_frame_fields(w, input, tree, state, task_expr);
+            const child = try c_find_function(input, tree, state, child_fn, child_args);
+            try c_symbol(w, input, tree, state, child);
+            try w.ids("_frame child_@;\n", index, 0, 0, 0);
+        },
+        CheckedOperation.AwaitScoped(tasks_seq, src_expr) => {
+            try c_frame_fields(w, input, tree, state, src_expr);
+            const src_ty = (try c_node(input, tree, state, src_expr)).ty;
+            try c_type(w, input, tree, state, src_ty);
+            try w.ids(" scope_src_@;\n", index, 0, 0, 0);
+            var cursor = c_optional(tasks_seq.first);
+            var k: usize = 0;
+            while cursor != NO_NODE {
+                try c_frame_fields(w, input, tree, state, cursor);
+                const tnode = try c_node(input, tree, state, cursor);
+                match (*state).shape(tnode.ty) {
+                    Shape.Task(tk, child_fn, child_args, _, _) if tk == TaskKind.Value => {
+                        const child = try c_find_function(input, tree, state, child_fn, child_args);
+                        try c_symbol(w, input, tree, state, child);
+                        try w.ids("_frame scope_@_@;\n", index, k, 0, 0);
+                    },
+                    _ => return Result.Err(checked_invariant()),
+                }
+                k += 1;
+                cursor = c_next(input, tree, state, cursor);
+            }
+        },
+        CheckedOperation.AwaitCpuJoin(worker_expr) => {
+            try c_frame_fields(w, input, tree, state, worker_expr);
+            const worker_ty = (try c_node(input, tree, state, worker_expr)).ty;
+            try c_type(w, input, tree, state, worker_ty);
+            try w.ids(" worker_@;\n", index, 0, 0, 0);
+        },
+        CheckedOperation.Call(_, _, args) => {
+            var cursor = c_optional(args.first);
+            while cursor != NO_NODE {
+                try c_frame_fields(w, input, tree, state, cursor);
+                cursor = c_next(input, tree, state, cursor);
+            }
+        },
+        CheckedOperation.Intrinsic(_, args) => {
+            var cursor = c_optional(args.first);
+            while cursor != NO_NODE {
+                try c_frame_fields(w, input, tree, state, cursor);
+                cursor = c_next(input, tree, state, cursor);
+            }
+        },
+        CheckedOperation.Aggregate(fields) => {
+            var cursor = c_optional(fields.first);
+            while cursor != NO_NODE {
+                try c_frame_fields(w, input, tree, state, cursor);
+                cursor = c_next(input, tree, state, cursor);
+            }
+        },
+        CheckedOperation.FieldValue(_, v) => try c_frame_fields(w, input, tree, state, v),
+        CheckedOperation.Variant(_, payload) => match payload {
+            Option.Some(v) => try c_frame_fields(w, input, tree, state, v),
+            Option.None => {},
+        },
+        CheckedOperation.VariantFields(_, fields) => {
+            var cursor = c_optional(fields.first);
+            while cursor != NO_NODE {
+                try c_frame_fields(w, input, tree, state, cursor);
+                cursor = c_next(input, tree, state, cursor);
+            }
+        },
+        CheckedOperation.Array(items, _) => {
+            var cursor = c_optional(items.first);
+            while cursor != NO_NODE {
+                try c_frame_fields(w, input, tree, state, cursor);
+                cursor = c_next(input, tree, state, cursor);
+            }
+        },
+        CheckedOperation.Repeat(v, _, _) => try c_frame_fields(w, input, tree, state, v),
+        CheckedOperation.Unary(_, v) => try c_frame_fields(w, input, tree, state, v),
+        CheckedOperation.Binary(_, l, r) => {
+            try c_frame_fields(w, input, tree, state, l);
+            try c_frame_fields(w, input, tree, state, r);
+        },
+        CheckedOperation.Assign(l, r) => {
+            try c_frame_fields(w, input, tree, state, l);
+            try c_frame_fields(w, input, tree, state, r);
+        },
+        CheckedOperation.CompoundAssign(_, l, r) => {
+            try c_frame_fields(w, input, tree, state, l);
+            try c_frame_fields(w, input, tree, state, r);
+        },
+        CheckedOperation.Borrow(v) => try c_frame_fields(w, input, tree, state, v),
+        CheckedOperation.BorrowTemporary(v) => try c_frame_fields(w, input, tree, state, v),
+        CheckedOperation.Dereference(v) => try c_frame_fields(w, input, tree, state, v),
+        CheckedOperation.Convert(_, _, v) => try c_frame_fields(w, input, tree, state, v),
+        CheckedOperation.Index(a, b, _) => {
+            try c_frame_fields(w, input, tree, state, a);
+            try c_frame_fields(w, input, tree, state, b);
+        },
+        CheckedOperation.SliceIndex(a, b) => {
+            try c_frame_fields(w, input, tree, state, a);
+            try c_frame_fields(w, input, tree, state, b);
+        },
+        CheckedOperation.Field(a, _) => try c_frame_fields(w, input, tree, state, a),
+        _ => {},
+    }
+    return Result.Ok();
+}
+
+fn c_define_frame(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    fn_idx: usize,
+    emitted: &mut Buffer,
+    emitted_frames: &mut Buffer,
+) -> Result<void, Problem> {
+    if core.mem.slice(&*emitted_frames)[fn_idx] != 0 {
+        return Result.Ok();
+    }
+    core.mem.slice_mut(&mut *emitted_frames)[fn_idx] = 1;
+    const item = try c_function(input, tree, state, fn_idx);
+    var param = c_optional(item.parameters.first);
+    while param != NO_NODE {
+        const pnode = try c_node(input, tree, state, param);
+        try c_define_dependency(w, input, tree, state, pnode.ty, emitted, emitted_frames);
+        param = c_next(input, tree, state, param);
+    }
+    if item.result != VOID && item.result != NEVER {
+        try c_define_dependency(w, input, tree, state, item.result, emitted, emitted_frames);
+    }
+    const body = match item.body {
+        CheckedBody.Zeo(node) => node,
+        _ => NO_NODE,
+    };
+    if body != NO_NODE {
+        try c_frame_deps(w, input, tree, state, body, emitted, emitted_frames);
+    }
+    try w.put("struct ");
+    try c_symbol(w, input, tree, state, item);
+    try w.put("_frame {\nunsigned pc;\n");
+    param = c_optional(item.parameters.first);
+    while param != NO_NODE {
+        const pnode = try c_node(input, tree, state, param);
+        const id = match pnode.operation {
+            CheckedOperation.Parameter(id) => id,
+            _ => return Result.Err(checked_invariant()),
+        };
+        try c_type(w, input, tree, state, pnode.ty);
+        try w.ids(" zl@;\n", id, 0, 0, 0);
+        param = c_next(input, tree, state, param);
+    }
+    if body != NO_NODE {
+        try c_frame_fields(w, input, tree, state, body);
+    }
+    if item.result != VOID && item.result != NEVER {
+        try c_type(w, input, tree, state, item.result);
+        try w.put(" result;\n");
+    }
+    return w.put("};\n");
 }
 
 fn c_define_type(
@@ -324,6 +821,7 @@ fn c_define_type(
     state: &State,
     ty: usize,
     emitted: &mut Buffer,
+    emitted_frames: &mut Buffer,
 ) -> Result<void, Problem> {
     if core.mem.slice(&*emitted)[ty] != 1 {
         return Result.Ok();
@@ -331,8 +829,8 @@ fn c_define_type(
     core.mem.slice_mut(&mut *emitted)[ty] = 2;
     match (*state).shape(ty) {
         Shape.Function(params, returns) => {
-            try c_define_type(w, input, tree, state, params, &mut *emitted);
-            try c_define_type(w, input, tree, state, returns, emitted);
+            try c_define_type(w, input, tree, state, params, &mut *emitted, emitted_frames);
+            try c_define_type(w, input, tree, state, returns, emitted, emitted_frames);
             return c_callback_type(w, input, tree, state, ty, params, returns);
         },
         Shape.Closure(_, captures, _, _) => {
@@ -343,7 +841,7 @@ fn c_define_type(
             while list != END {
                 match (*state).shape(list) {
                     Shape.Pair(cap_ty, next) => {
-                        try c_define_dependency(w, input, tree, state, cap_ty, &mut *emitted);
+                        try c_define_dependency(w, input, tree, state, cap_ty, &mut *emitted, emitted_frames);
                         list = next;
                     },
                     _ => return Result.Err(checked_invariant()),
@@ -365,34 +863,91 @@ fn c_define_type(
             }
             return w.put("};\n");
         },
+        Shape.Cancel(kind) => return match kind {
+            CancelKind.Source => w.ids("struct zt@ { bool requested; };\n", ty, 0, 0, 0),
+            CancelKind.Token => w.ids("struct zt@ { bool *requested; bool shielded; };\n", ty, 0, 0, 0),
+            CancelKind.Cancelled => Result.Ok(),
+        },
+        Shape.Task(kind, fn_decl, fn_args, params, _) => {
+            if kind == TaskKind.Value {
+                if params == END {
+                    return w.ids("struct zt@ { unsigned char empty; };\n", ty, 0, 0, 0);
+                }
+                var list = params;
+                while list != END {
+                    match (*state).shape(list) {
+                        Shape.Pair(pty, next) => {
+                            try c_define_dependency(w, input, tree, state, pty, &mut *emitted, emitted_frames);
+                            list = next;
+                        },
+                        _ => return Result.Err(checked_invariant()),
+                    }
+                }
+                try w.ids("struct zt@ {\n", ty, 0, 0, 0);
+                list = params;
+                var idx: usize = 0;
+                while list != END {
+                    match (*state).shape(list) {
+                        Shape.Pair(pty, next) => {
+                            try c_type(w, input, tree, state, pty);
+                            try w.ids(" f@;\n", idx, 0, 0, 0);
+                            idx += 1;
+                            list = next;
+                        },
+                        _ => return Result.Err(checked_invariant()),
+                    }
+                }
+                return w.put("};\n");
+            }
+            const fn_idx = try c_find_function_index(input, tree, state, fn_decl, fn_args);
+            try c_define_frame(w, input, tree, state, fn_idx, emitted, emitted_frames);
+            const item = try c_function(input, tree, state, fn_idx);
+            if kind == TaskKind.Storage {
+                try w.ids("union zt@ { unsigned char vacant; ", ty, 0, 0, 0);
+                try c_symbol(w, input, tree, state, item);
+                return w.put("_frame live; };\n");
+            } else if kind == TaskKind.Running {
+                try w.ids("struct zt@ { ", ty, 0, 0, 0);
+                try c_symbol(w, input, tree, state, item);
+                return w.put("_frame *frame; };\n");
+            } else if kind == TaskKind.CpuStorage {
+                try w.ids("struct zt@ { ", ty, 0, 0, 0);
+                try c_symbol(w, input, tree, state, item);
+                return w.put("_frame live; zeo_worker worker; };\n");
+            } else {
+                try w.ids("struct zt@ { ", ty, 0, 0, 0);
+                try c_symbol(w, input, tree, state, item);
+                return w.put("_frame *frame; zeo_worker *worker; };\n");
+            }
+        },
         Shape.Pair(first, rest) => {
-            try c_define_type(w, input, tree, state, first, &mut *emitted);
-            return c_define_type(w, input, tree, state, rest, emitted);
+            try c_define_type(w, input, tree, state, first, &mut *emitted, emitted_frames);
+            return c_define_type(w, input, tree, state, rest, emitted, emitted_frames);
         },
         Shape.Array(element, count) => {
             if count == 0 {
                 return w.ids("struct zt@ { unsigned char empty; };\n", ty, 0, 0, 0);
             }
-            try c_define_dependency(w, input, tree, state, element, emitted);
+            try c_define_dependency(w, input, tree, state, element, emitted, emitted_frames);
             try w.ids("struct zt@ { ", ty, 0, 0, 0);
             try c_type(w, input, tree, state, element);
             return w.ids(" items[@]; };\n", count, 0, 0, 0);
         },
         Shape.Tuple(items) => {
-            try c_tuple_layout(w, input, tree, state, items, emitted, false);
+            try c_tuple_layout(w, input, tree, state, items, emitted, emitted_frames, false);
             try w.ids("struct zt@ {\n", ty, 0, 0, 0);
-            try c_tuple_layout(w, input, tree, state, items, emitted, true);
+            try c_tuple_layout(w, input, tree, state, items, emitted, emitted_frames, true);
             return w.put("};\n");
         },
-        Shape.Optional(inner) => return c_sum_layout(w, input, tree, state, ty, VOID, inner, emitted),
+        Shape.Optional(inner) => return c_sum_layout(w, input, tree, state, ty, VOID, inner, emitted, emitted_frames),
         Shape.Interior(kind) => return match kind {
             InteriorKind.CellI32 => w.ids("struct zt@ { int32_t value; };\n", ty, 0, 0, 0),
             _ => Result.Ok(),
         },
-        Shape.Sync(kind) => return c_sync_layout(w, input, tree, state, ty, kind, emitted),
+        Shape.Sync(kind) => return c_sync_layout(w, input, tree, state, ty, kind, emitted, emitted_frames),
         Shape.RawPtr(inner) => {
             if c_transparent(input, tree, state, inner) {
-                try c_define_type(w, input, tree, state, inner, emitted);
+                try c_define_type(w, input, tree, state, inner, emitted, emitted_frames);
             }
             try w.put("typedef ");
             try c_type(w, input, tree, state, inner);
@@ -400,7 +955,7 @@ fn c_define_type(
         },
         Shape.MemoryOwner(kind) => match kind {
             MemoryOwner.OwnerStorage(inner) => {
-                try c_define_dependency(w, input, tree, state, inner, emitted);
+                try c_define_dependency(w, input, tree, state, inner, emitted, emitted_frames);
                 try w.put("typedef ");
                 try c_type(w, input, tree, state, inner);
                 return w.ids(" zt@;\n", ty, 0, 0, 0);
@@ -410,8 +965,8 @@ fn c_define_type(
             },
             _ => return Result.Ok(),
         },
-        Shape.Result(ok, err) => return c_sum_layout(w, input, tree, state, ty, ok, err, emitted),
-        Shape.Nominal(_, _) => return c_nominal_layout(w, input, tree, state, ty, emitted),
+        Shape.Result(ok, err) => return c_sum_layout(w, input, tree, state, ty, ok, err, emitted, emitted_frames),
+        Shape.Nominal(_, _) => return c_nominal_layout(w, input, tree, state, ty, emitted, emitted_frames),
         _ => return Result.Ok(),
     }
 }
@@ -423,6 +978,7 @@ fn c_tuple_layout(
     state: &State,
     items: usize,
     emitted: &mut Buffer,
+    emitted_frames: &mut Buffer,
     fields: bool,
 ) -> Result<void, Problem> {
     var list = items;
@@ -437,7 +993,7 @@ fn c_tuple_layout(
                     try c_type(w, input, tree, state, field);
                     try w.ids(" f@;\n", index, 0, 0, 0);
                 } else {
-                    try c_define_dependency(w, input, tree, state, field, &mut *emitted);
+                    try c_define_dependency(w, input, tree, state, field, &mut *emitted, emitted_frames);
                 }
                 list = next;
                 index += 1;
@@ -456,6 +1012,7 @@ fn c_sync_layout(
     ty: usize,
     kind: SyncKind,
     emitted: &mut Buffer,
+    emitted_frames: &mut Buffer,
 ) -> Result<void, Problem> {
     return match kind {
         SyncKind.Mutex => Result.Ok(),
@@ -463,28 +1020,28 @@ fn c_sync_layout(
         SyncKind.Condvar => Result.Ok(),
         SyncKind.Thread => Result.Ok(),
         SyncKind.MutexValue(inner) => {
-            try c_define_dependency(w, input, tree, state, inner, emitted);
+            try c_define_dependency(w, input, tree, state, inner, emitted, emitted_frames);
             try w.ids("struct zt@ { zeo_mutex lock; ", ty, 0, 0, 0);
             try c_type(w, input, tree, state, inner);
             w.put(" value; };\n")
         },
         SyncKind.MutexGuard(inner) => {
             if c_transparent(input, tree, state, inner) {
-                try c_define_type(w, input, tree, state, inner, emitted);
+                try c_define_type(w, input, tree, state, inner, emitted, emitted_frames);
             } else {}
             try w.ids("struct zt@ { zeo_mutex *lock; ", ty, 0, 0, 0);
             try c_type(w, input, tree, state, inner);
             w.put(" *value; };\n")
         },
         SyncKind.RwLockValue(inner) => {
-            try c_define_dependency(w, input, tree, state, inner, emitted);
+            try c_define_dependency(w, input, tree, state, inner, emitted, emitted_frames);
             try w.ids("struct zt@ { zeo_rwlock lock; ", ty, 0, 0, 0);
             try c_type(w, input, tree, state, inner);
             w.put(" value; };\n")
         },
         SyncKind.RwReadGuard(inner) => {
             if c_transparent(input, tree, state, inner) {
-                try c_define_type(w, input, tree, state, inner, emitted);
+                try c_define_type(w, input, tree, state, inner, emitted, emitted_frames);
             } else {}
             try w.ids("struct zt@ { zeo_rwlock *lock; const ", ty, 0, 0, 0);
             try c_type(w, input, tree, state, inner);
@@ -492,35 +1049,35 @@ fn c_sync_layout(
         },
         SyncKind.RwWriteGuard(inner) => {
             if c_transparent(input, tree, state, inner) {
-                try c_define_type(w, input, tree, state, inner, emitted);
+                try c_define_type(w, input, tree, state, inner, emitted, emitted_frames);
             } else {}
             try w.ids("struct zt@ { zeo_rwlock *lock; ", ty, 0, 0, 0);
             try c_type(w, input, tree, state, inner);
             w.put(" *value; };\n")
         },
         SyncKind.SpinLock(inner) => {
-            try c_define_dependency(w, input, tree, state, inner, emitted);
+            try c_define_dependency(w, input, tree, state, inner, emitted, emitted_frames);
             try w.ids("struct zt@ { zeo_atomic_u32 state; ", ty, 0, 0, 0);
             try c_type(w, input, tree, state, inner);
             w.put(" value; };\n")
         },
         SyncKind.SpinGuard(inner) => {
             if c_transparent(input, tree, state, inner) {
-                try c_define_type(w, input, tree, state, inner, emitted);
+                try c_define_type(w, input, tree, state, inner, emitted, emitted_frames);
             } else {}
             try w.ids("struct zt@ { zeo_atomic_u32 *lock; ", ty, 0, 0, 0);
             try c_type(w, input, tree, state, inner);
             w.put(" *value; };\n")
         },
         SyncKind.Arc(inner) => {
-            try c_define_dependency(w, input, tree, state, inner, emitted);
+            try c_define_dependency(w, input, tree, state, inner, emitted, emitted_frames);
             try w.put("typedef struct { zeo_atomic_usize count; ");
             try c_type(w, input, tree, state, inner);
             try w.ids(" value; } zt@_block;\nstruct zt@ { zt@_block *block; };\n", ty, ty, ty, 0);
             Result.Ok()
         },
-        SyncKind.JoinHandle(res) => c_thread_slot_layout(w, input, tree, state, ty, res, emitted),
-        SyncKind.ScopedThread(res) => c_thread_slot_layout(w, input, tree, state, ty, res, emitted),
+        SyncKind.JoinHandle(res) => c_thread_slot_layout(w, input, tree, state, ty, res, emitted, emitted_frames),
+        SyncKind.ScopedThread(res) => c_thread_slot_layout(w, input, tree, state, ty, res, emitted, emitted_frames),
     };
 }
 
@@ -532,11 +1089,12 @@ fn c_thread_slot_layout(
     ty: usize,
     res: usize,
     emitted: &mut Buffer,
+    emitted_frames: &mut Buffer,
 ) -> Result<void, Problem> {
     if res == VOID {
         try w.ids("typedef struct { unsigned char empty; } zt@_slot;\n", ty, 0, 0, 0);
     } else {
-        try c_define_dependency(w, input, tree, state, res, emitted);
+        try c_define_dependency(w, input, tree, state, res, emitted, emitted_frames);
         try w.put("typedef struct { ");
         try c_type(w, input, tree, state, res);
         try w.ids(" value; } zt@_slot;\n", ty, 0, 0, 0);
@@ -553,9 +1111,10 @@ fn c_sum_layout(
     first: usize,
     second: usize,
     emitted: &mut Buffer,
+    emitted_frames: &mut Buffer,
 ) -> Result<void, Problem> {
-    try c_define_dependency(w, input, tree, state, first, emitted);
-    try c_define_dependency(w, input, tree, state, second, emitted);
+    try c_define_dependency(w, input, tree, state, first, emitted, emitted_frames);
+    try c_define_dependency(w, input, tree, state, second, emitted, emitted_frames);
     try w.ids("struct zt@ { uint32_t tag; union { unsigned char empty;\n", ty, 0, 0, 0);
     if first != VOID {
         try w.put("struct { ");
@@ -577,6 +1136,7 @@ fn c_nominal_layout(
     state: &State,
     ty: usize,
     emitted: &mut Buffer,
+    emitted_frames: &mut Buffer,
 ) -> Result<void, Problem> {
     const count = vectors.len::<Row>(&(*state).checked.layouts);
     var packed = false;
@@ -604,7 +1164,7 @@ fn c_nominal_layout(
             },
             CheckedLayout.Enum(_, _) => sum = true,
             CheckedLayout.Field(_, _, _, _, field) => {
-                try c_define_dependency(w, input, tree, state, field, &mut *emitted);
+                try c_define_dependency(w, input, tree, state, field, &mut *emitted, emitted_frames);
                 fields += 1;
                 field_type = field;
             },

@@ -172,6 +172,12 @@ fn member(
             }
             return Result.Err(at_node(s, tree, node, ProblemKind.UnknownVariant));
         }
+        if same(node_text(s, tree, receiver), "Cancelled") && find_aggregate(s, tree, receiver, "Cancelled") == root {
+            if same(name, "Requested") {
+                return state.intern(Shape.Cancel(CancelKind.Cancelled));
+            }
+            return Result.Err(at_node(s, tree, node, ProblemKind.UnknownVariant));
+        }
         if same(node_text(s, tree, receiver), "NetError") && find_aggregate(s, tree, receiver, "NetError") == root {
             if (*state).target.architecture == Architecture.Wasm {
                 return Result.Err(at_node(s, tree, node, ProblemKind.HostWasmNet));
@@ -717,6 +723,21 @@ fn validate_layout(
             try layout_with(s, tree, captures, at, path, depth + 1, mode, state);
             if mode != LayoutMode.Bounds {
                 try require_storable_elements(s, tree, at, &*state, captures);
+            }
+        },
+        Shape.Cancel(_) => {
+        },
+        Shape.Task(kind, _, _, params, res) => {
+            if kind == TaskKind.Value {
+                try layout_with(s, tree, params, at, path, depth + 1, mode, state);
+                if mode != LayoutMode.Bounds {
+                    try require_storable_elements(s, tree, at, &*state, params);
+                }
+            } else {
+                try layout_with(s, tree, params, at, path, depth + 1, mode, state);
+                if res != VOID && res != NEVER {
+                    try layout_with(s, tree, res, at, path, depth + 1, mode, state);
+                }
             }
         },
         Shape.Pair(_, _) => {

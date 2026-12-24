@@ -34,14 +34,22 @@ fn c_statement(
                 },
                 Option.None => Option.None(),
             };
-            try c_type(w, input, tree, state, node.ty);
-            try w.ids(" zl@", binding, 0, 0, 0);
-            match value {
-                Option.Some(temporary) => try w.ids(" = zv@", temporary, 0, 0, 0),
-                Option.None => {
-                },
+            if (*w).in_async {
+                match value {
+                    Option.Some(temporary) => try w.ids("zeo_frame->zl@ = zv@;\n", binding, temporary, 0, 0),
+                    Option.None => {
+                    },
+                }
+            } else {
+                try c_type(w, input, tree, state, node.ty);
+                try w.ids(" zl@", binding, 0, 0, 0);
+                match value {
+                    Option.Some(temporary) => try w.ids(" = zv@", temporary, 0, 0, 0),
+                    Option.None => {
+                    },
+                }
+                try w.put(";\n");
             }
-            try w.put(";\n");
             return Result.Ok(true);
         },
         CheckedOperation.Return(value, cleanup, outcome, mode) => {
@@ -60,9 +68,17 @@ fn c_statement(
                 Option.None => Option.None(),
             };
             try c_cleanups(w, input, tree, state, cleanup, outcome, result);
-            match result {
-                Option.Some(item) => try w.ids("return zv@;\n", item.0, 0, 0, 0),
-                Option.None => try w.put("return;\n"),
+            if (*w).in_async {
+                match result {
+                    Option.Some(item) => try w.ids("zeo_frame->result = zv@;\n", item.0, 0, 0, 0),
+                    Option.None => {},
+                }
+                try w.put("zeo_frame->pc = UINT_MAX; return true;\n");
+            } else {
+                match result {
+                    Option.Some(item) => try w.ids("return zv@;\n", item.0, 0, 0, 0),
+                    Option.None => try w.put("return;\n"),
+                }
             }
             return Result.Ok(false);
         },
@@ -89,7 +105,7 @@ fn c_statement(
             c_match(w, input, tree, state, subject, arms, destination)
         },
         CheckedOperation.While(condition, body) => {
-            if try c_try_threaded_dispatch_while(w, input, tree, state, node.span.start, condition, body) {
+            if !(*w).in_async && try c_try_threaded_dispatch_while(w, input, tree, state, node.span.start, condition, body) {
                 return Result.Ok(true);
             } else {}
             try w.put("for (;;) {\n");
@@ -236,6 +252,47 @@ fn c_range(
         RangeEnd.Exclusive => false
     };
     try w.put("{\n");
+    if (*w).in_async {
+        try w.ids("zeo_frame->zl@ = zv@;\nfor (;;) {\n", binding, first, 0, 0);
+        if integer.width > 64 {
+            try w.ids(
+                "if (zeo_wide_compare(zeo_frame->zl@, zv@, @, @) ",
+                binding,
+                last,
+                integer.width,
+                integer.signed,
+            );
+            try w.put(if inclusive { "> 0" } else { ">= 0" });
+        } else {
+            try w.ids("if (zeo_frame->zl@ ", binding, 0, 0, 0);
+            try w.put(if inclusive { "> " } else { ">= " });
+            try w.ids("zv@", last, 0, 0, 0);
+        }
+        try w.put(") break;\n");
+        _ = try c_statement(w, input, tree, state, body, Option.None());
+        const copy = (*w).cleanup_copy;
+        try w.ids("zn@_@: ;\n", label, copy, 0, 0);
+        if inclusive {
+            if integer.width > 64 {
+                try w.ids("if (zeo_wide_unsigned_compare(zeo_frame->zl@, zv@) == 0) break;\n", binding, last, 0, 0);
+            } else {
+                try w.ids("if (zeo_frame->zl@ == zv@) break;\n", binding, last, 0, 0);
+            }
+        }
+        if integer.width > 64 {
+            try w.ids(
+                "zeo_frame->zl@ = zeo_wide_and(zeo_wide_add(zeo_frame->zl@, zeo_wide_make(1, 0)), zeo_wide_mask(@));\n",
+                binding,
+                binding,
+                integer.width,
+                0,
+            );
+        } else {
+            try w.ids("++zeo_frame->zl@;\n", binding, 0, 0, 0);
+        }
+        try w.ids("}\n}\nzb@_@: ;\n", label, copy, 0, 0);
+        return Result.Ok(true);
+    }
     try c_type(w, input, tree, state, ty);
     try w.ids(" zl@ = zv@;\nfor (;;) {\n", binding, first, 0, 0);
     if integer.width > 64 {
@@ -517,8 +574,12 @@ fn c_dispatch_pattern_bindings(
         const node = try c_node(input, tree, state, cursor);
         match node.operation {
             CheckedOperation.PatternBinding(field, binding) => {
-                try c_type(w, input, tree, state, node.ty);
-                try w.ids(" zl@ = ", binding, 0, 0, 0);
+                if (*w).in_async {
+                    try w.ids("zeo_frame->zl@ = ", binding, 0, 0, 0);
+                } else {
+                    try c_type(w, input, tree, state, node.ty);
+                    try w.ids(" zl@ = ", binding, 0, 0, 0);
+                }
                 try w.put(subject_prefix);
                 try w.ids("@.payload.v@.f@;\n", subject_id, tag, field, 0);
             },
@@ -1000,8 +1061,12 @@ fn c_pattern_bindings(
         const node = try c_node(input, tree, state, cursor);
         match node.operation {
             CheckedOperation.PatternBinding(field, binding) => {
-                try c_type(w, input, tree, state, node.ty);
-                try w.ids(" zl@ = zv@.payload.v@.f@;\n", binding, value, tag, field);
+                if (*w).in_async {
+                    try w.ids("zeo_frame->zl@ = zv@.payload.v@.f@;\n", binding, value, tag, field);
+                } else {
+                    try c_type(w, input, tree, state, node.ty);
+                    try w.ids(" zl@ = zv@.payload.v@.f@;\n", binding, value, tag, field);
+                }
             },
             _ => return Result.Err(checked_invariant()),
         }

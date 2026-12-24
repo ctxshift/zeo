@@ -37,6 +37,7 @@ resource struct CWriter {
     checks: bool,
     test_sites: bool,
     uses_heap_text: bool,
+    in_async: bool,
     current_params: CheckedSequence,
 }
 
@@ -159,7 +160,8 @@ fn c_signature(
     state: &State,
     item: CheckedFunction,
 ) -> Result<void, Problem> {
-    try c_type(w, input, tree, state, item.result);
+    const ret_ty = if item.async_task_ty != END { item.async_task_ty } else { item.result };
+    try c_type(w, input, tree, state, ret_ty);
     try w.put(" ");
     try c_symbol(w, input, tree, state, item);
     try w.put("(");
@@ -251,6 +253,7 @@ fn emit_checked_c(
         checks: output.checks,
         test_sites: false,
         uses_heap_text: false,
+        in_async: false,
         current_params: checked_empty(),
     };
     defer strings.release(move w.text);
@@ -262,6 +265,7 @@ fn emit_checked_c(
         checks: false,
         test_sites: false,
         uses_heap_text: false,
+        in_async: false,
         current_params: checked_empty(),
     };
     defer strings.release(move path.text);
@@ -277,6 +281,7 @@ fn emit_checked_c(
     var heap_text = false;
     var uses_atomic = false;
     var uses_sync = false;
+    var uses_cpu = false;
     var uses_bitops = false;
     var uses_float_convert = false;
     var uses_musttail = false;
@@ -293,6 +298,12 @@ fn emit_checked_c(
                 } else {}
                 if kind.is_os_sync() {
                     uses_sync = true;
+                } else {}
+            },
+            Shape.Task(kind, _, _, _, _) => {
+                if kind == TaskKind.CpuStorage || kind == TaskKind.CpuTask {
+                    uses_cpu = true;
+                    uses_atomic = true;
                 } else {}
             },
             _ => {},
@@ -341,8 +352,17 @@ fn emit_checked_c(
                     || op == BootstrapIntrinsic.SyncSpawnThread || op == BootstrapIntrinsic.SyncJoinThread
                     || op == BootstrapIntrinsic.SyncJoinClosure {
                     uses_sync = true;
+                } else if op == BootstrapIntrinsic.CpuStorage || op == BootstrapIntrinsic.CpuStart
+                    || op == BootstrapIntrinsic.CpuRun || op == BootstrapIntrinsic.CpuJoin
+                    || op == BootstrapIntrinsic.CpuShutdown {
+                    uses_cpu = true;
+                    uses_atomic = true;
                 } else {
                 }
+            },
+            CheckedOperation.AwaitCpuJoin(_) => {
+                uses_cpu = true;
+                uses_atomic = true;
             },
             CheckedOperation.Numeric(op, _) => {
                 match op {
@@ -483,7 +503,7 @@ fn emit_checked_c(
         try w.put("#include \"exec.c\"\n");
     }
     const single_threaded = (*state).target.single_threaded || !(*state).target.atomic32;
-    if (uses_atomic || uses_sync) && single_threaded {
+    if (uses_atomic || uses_sync || uses_cpu) && single_threaded {
         try w.put("#define ZEO_SINGLE_THREADED 1\n");
     }
     if uses_atomic {
@@ -495,6 +515,9 @@ fn emit_checked_c(
     }
     if uses_sync {
         try w.put("#include \"sync.c\"\n");
+    }
+    if uses_cpu {
+        try w.put("#include \"cpu.c\"\n");
     }
     if uses_bitops {
         try w.put("#include \"bitops.c\"\n");
@@ -533,9 +556,17 @@ fn emit_checked_c(
         }
         try c_signature(CSignature.Prototype, &mut w, input, tree, state, item);
         try w.put(";\n");
+        if item.async_task_ty != END {
+            try w.put("bool ");
+            try c_symbol(&mut w, input, tree, state, item);
+            try w.put("_poll(");
+            try c_symbol(&mut w, input, tree, state, item);
+            try w.put("_frame *zeo_frame);\n");
+        }
     }
     try c_statics(&mut w, input, tree, state, false);
     try c_spawn_adapters(&mut w, input, tree, state);
+    try c_worker_adapters(&mut w, input, tree, state);
     try w.put("#endif\n");
     const split = output.layout != CLayout.SingleFile || vectors.len::<HeaderImport>(&(*state).headers.imports) != 0;
     try validate_header_outputs(&mut path, output, &(*state).headers, split, count);
@@ -551,7 +582,7 @@ fn emit_checked_c(
         // The parent reads the plan before launching any test process.
         var plan = CWriter {
             text: try strings.heap(heap, 0).map_err(storage),
-            next: 0, dispatch_id: 0, cleanup_copy: 0, fast_float: false, strict_float: false, checks: false, test_sites: false, uses_heap_text: false, current_params: checked_empty(),
+            next: 0, dispatch_id: 0, cleanup_copy: 0, fast_float: false, strict_float: false, checks: false, test_sites: false, uses_heap_text: false, in_async: false, current_params: checked_empty(),
         };
         defer strings.release(move plan.text);
         try c_test_plan(&mut plan, input, tree, heap);
@@ -591,24 +622,65 @@ fn emit_checked_c(
             w.next = 0;
             const named_test = node_kind(input.text(), tree, item.declaration) == parser.Kind.Test;
             w.test_sites = output.tests && named_test;
-            if !split || output.layout == CLayout.PublicUnits {
-                try c_function_location(&mut w, input, tree, item);
+            if item.async_task_ty != END {
+                if !split || output.layout == CLayout.PublicUnits {
+                    try c_function_location(&mut w, input, tree, item);
+                }
+                try c_signature(CSignature.Definition, &mut w, input, tree, state, item);
+                try w.put(" {\nreturn (");
+                try c_type(&mut w, input, tree, state, item.async_task_ty);
+                try w.put("){");
+                var param = c_optional(item.parameters.first);
+                if param == NO_NODE {
+                    try w.put("0");
+                }
+                var pi: usize = 0;
+                while param != NO_NODE {
+                    if pi != 0 { try w.put(", "); }
+                    const pnode = try c_node(input, tree, state, param);
+                    const pid = match pnode.operation {
+                        CheckedOperation.Parameter(id) => id,
+                        _ => return Result.Err(checked_invariant()),
+                    };
+                    try w.ids("zl@", pid, 0, 0, 0);
+                    pi += 1;
+                    param = c_next(input, tree, state, param);
+                }
+                try w.put("};\n}\n#line 1 \"<zeo-generated>\"\nbool ");
+                try c_symbol(&mut w, input, tree, state, item);
+                try w.put("_poll(");
+                try c_symbol(&mut w, input, tree, state, item);
+                try w.put("_frame *zeo_frame) {\nswitch (zeo_frame->pc) { case 0: break; ");
+                try c_async_dispatch_cases(&mut w, input, tree, state, body);
+                try w.put("default: return true; }\n");
+                w.current_params = item.parameters;
+                w.in_async = true;
+                _ = try c_statement(&mut w, input, tree, state, body, Option.None());
+                w.in_async = false;
+                if item.result == VOID {
+                    try w.put("zeo_frame->pc = UINT_MAX; return true;\n");
+                }
+                try w.put("}\n");
+            } else {
+                if !split || output.layout == CLayout.PublicUnits {
+                    try c_function_location(&mut w, input, tree, item);
+                }
+                try c_signature(CSignature.Definition, &mut w, input, tree, state, item);
+                try w.put(" {\n");
+                match item.body {
+                    CheckedBody.CExport(_) => try c_float_environment(&mut w),
+                    _ => {
+                    },
+                }
+                w.current_params = item.parameters;
+                _ = try c_statement(&mut w, input, tree, state, body, Option.None());
+                if named_test {
+                    try w.put("return (");
+                    try c_type(&mut w, input, tree, state, item.result);
+                    try w.put("){0};\n");
+                }
+                try w.put("}\n");
             }
-            try c_signature(CSignature.Definition, &mut w, input, tree, state, item);
-            try w.put(" {\n");
-            match item.body {
-                CheckedBody.CExport(_) => try c_float_environment(&mut w),
-                _ => {
-                },
-            }
-            w.current_params = item.parameters;
-            _ = try c_statement(&mut w, input, tree, state, body, Option.None());
-            if named_test {
-                try w.put("return (");
-                try c_type(&mut w, input, tree, state, item.result);
-                try w.put("){0};\n");
-            }
-            try w.put("}\n");
         }
         if split && (i % 32 == 31 || i + 1 == count) {
             try c_save_unit(&mut w, &mut path, output.directory, "zeo_unit_", Option.Some(i / 32));
@@ -618,6 +690,223 @@ fn emit_checked_c(
         try c_save_unit(&mut w, &mut path, output.directory, "program.c", Option.None());
     }
     try c_header_units(&mut w, &mut path, input, tree, state, output.directory);
+    return Result.Ok();
+}
+
+fn c_async_dispatch_cases(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    index: usize,
+) -> Result<void, Problem> {
+    const node = try c_node(input, tree, state, index);
+    match node.operation {
+        CheckedOperation.AwaitSuspend => {
+            try w.ids("case @: goto zeo_resume_@; ", index + 1, index, 0, 0);
+        },
+        CheckedOperation.AwaitTask(_, _, task_expr) => {
+            try c_async_dispatch_cases(w, input, tree, state, task_expr);
+            try w.ids("case @: goto zeo_resume_@; ", index + 1, index, 0, 0);
+        },
+        CheckedOperation.AwaitScoped(tasks_seq, src_expr) => {
+            var cursor = c_optional(tasks_seq.first);
+            while cursor != NO_NODE {
+                try c_async_dispatch_cases(w, input, tree, state, cursor);
+                cursor = c_next(input, tree, state, cursor);
+            }
+            try c_async_dispatch_cases(w, input, tree, state, src_expr);
+            try w.ids("case @: goto zeo_resume_@; ", index + 1, index, 0, 0);
+        },
+        CheckedOperation.AwaitCpuJoin(worker_expr) => {
+            try c_async_dispatch_cases(w, input, tree, state, worker_expr);
+            try w.ids("case @: goto zeo_resume_@; ", index + 1, index, 0, 0);
+        },
+        CheckedOperation.Block(items, _) => {
+            var item = c_optional(items.first);
+            while item != NO_NODE {
+                try c_async_dispatch_cases(w, input, tree, state, item);
+                item = c_next(input, tree, state, item);
+            }
+        },
+        CheckedOperation.Declare(_, init) => match init {
+            Option.Some(v) => try c_async_dispatch_cases(w, input, tree, state, v),
+            Option.None => {},
+        },
+        CheckedOperation.Return(value, _, _, _) => match value {
+            Option.Some(v) => try c_async_dispatch_cases(w, input, tree, state, v),
+            Option.None => {},
+        },
+        CheckedOperation.If(cond, yes, no) => {
+            try c_async_dispatch_cases(w, input, tree, state, cond);
+            try c_async_dispatch_cases(w, input, tree, state, yes);
+            match no {
+                Option.Some(v) => try c_async_dispatch_cases(w, input, tree, state, v),
+                Option.None => {},
+            }
+        },
+        CheckedOperation.Match(subj, arms, _) => {
+            try c_async_dispatch_cases(w, input, tree, state, subj);
+            var arm = c_optional(arms.first);
+            while arm != NO_NODE {
+                const anode = try c_node(input, tree, state, arm);
+                match anode.operation {
+                    CheckedOperation.Arm(_, guard, body) => {
+                        match guard {
+                            Option.Some(g) => try c_async_dispatch_cases(w, input, tree, state, g),
+                            Option.None => {},
+                        }
+                        try c_async_dispatch_cases(w, input, tree, state, body);
+                    },
+                    _ => {},
+                }
+                arm = c_next(input, tree, state, arm);
+            }
+        },
+        CheckedOperation.While(cond, body) => {
+            try c_async_dispatch_cases(w, input, tree, state, cond);
+            try c_async_dispatch_cases(w, input, tree, state, body);
+        },
+        CheckedOperation.ForRange(_, lower, upper, body, _) => {
+            try c_async_dispatch_cases(w, input, tree, state, lower);
+            try c_async_dispatch_cases(w, input, tree, state, upper);
+            try c_async_dispatch_cases(w, input, tree, state, body);
+        },
+        CheckedOperation.Unsafe(body) => try c_async_dispatch_cases(w, input, tree, state, body),
+        CheckedOperation.Evaluate(v) => try c_async_dispatch_cases(w, input, tree, state, v),
+        CheckedOperation.Tail(v) => try c_async_dispatch_cases(w, input, tree, state, v),
+        CheckedOperation.Transfer(v) => try c_async_dispatch_cases(w, input, tree, state, v),
+        CheckedOperation.Reborrow(v) => try c_async_dispatch_cases(w, input, tree, state, v),
+        CheckedOperation.Discard(v) => try c_async_dispatch_cases(w, input, tree, state, v),
+        CheckedOperation.Discharge(_, v) => try c_async_dispatch_cases(w, input, tree, state, v),
+        CheckedOperation.Try(v, _, _) => try c_async_dispatch_cases(w, input, tree, state, v),
+        CheckedOperation.MapError(v, _) => try c_async_dispatch_cases(w, input, tree, state, v),
+        CheckedOperation.Assign(l, r) => {
+            try c_async_dispatch_cases(w, input, tree, state, l);
+            try c_async_dispatch_cases(w, input, tree, state, r);
+        },
+        CheckedOperation.CompoundAssign(_, l, r) => {
+            try c_async_dispatch_cases(w, input, tree, state, l);
+            try c_async_dispatch_cases(w, input, tree, state, r);
+        },
+        CheckedOperation.Unary(_, v) => try c_async_dispatch_cases(w, input, tree, state, v),
+        CheckedOperation.Binary(_, l, r) => {
+            try c_async_dispatch_cases(w, input, tree, state, l);
+            try c_async_dispatch_cases(w, input, tree, state, r);
+        },
+        CheckedOperation.Call(_, _, args) => {
+            var cursor = c_optional(args.first);
+            while cursor != NO_NODE {
+                try c_async_dispatch_cases(w, input, tree, state, cursor);
+                cursor = c_next(input, tree, state, cursor);
+            }
+        },
+        CheckedOperation.Intrinsic(_, args) => {
+            var cursor = c_optional(args.first);
+            while cursor != NO_NODE {
+                try c_async_dispatch_cases(w, input, tree, state, cursor);
+                cursor = c_next(input, tree, state, cursor);
+            }
+        },
+        CheckedOperation.Aggregate(fields) => {
+            var cursor = c_optional(fields.first);
+            while cursor != NO_NODE {
+                try c_async_dispatch_cases(w, input, tree, state, cursor);
+                cursor = c_next(input, tree, state, cursor);
+            }
+        },
+        CheckedOperation.FieldValue(_, v) => try c_async_dispatch_cases(w, input, tree, state, v),
+        CheckedOperation.Variant(_, payload) => match payload {
+            Option.Some(v) => try c_async_dispatch_cases(w, input, tree, state, v),
+            Option.None => {},
+        },
+        CheckedOperation.VariantFields(_, fields) => {
+            var cursor = c_optional(fields.first);
+            while cursor != NO_NODE {
+                try c_async_dispatch_cases(w, input, tree, state, cursor);
+                cursor = c_next(input, tree, state, cursor);
+            }
+        },
+        CheckedOperation.Array(items, _) => {
+            var cursor = c_optional(items.first);
+            while cursor != NO_NODE {
+                try c_async_dispatch_cases(w, input, tree, state, cursor);
+                cursor = c_next(input, tree, state, cursor);
+            }
+        },
+        CheckedOperation.Repeat(v, _, _) => try c_async_dispatch_cases(w, input, tree, state, v),
+        CheckedOperation.Borrow(v) => try c_async_dispatch_cases(w, input, tree, state, v),
+        CheckedOperation.BorrowTemporary(v) => try c_async_dispatch_cases(w, input, tree, state, v),
+        CheckedOperation.Dereference(v) => try c_async_dispatch_cases(w, input, tree, state, v),
+        CheckedOperation.Convert(_, _, v) => try c_async_dispatch_cases(w, input, tree, state, v),
+        CheckedOperation.Index(a, b, _) => {
+            try c_async_dispatch_cases(w, input, tree, state, a);
+            try c_async_dispatch_cases(w, input, tree, state, b);
+        },
+        CheckedOperation.SliceIndex(a, b) => {
+            try c_async_dispatch_cases(w, input, tree, state, a);
+            try c_async_dispatch_cases(w, input, tree, state, b);
+        },
+        CheckedOperation.Field(a, _) => try c_async_dispatch_cases(w, input, tree, state, a),
+        _ => {},
+    }
+    return Result.Ok();
+}
+
+fn c_worker_adapters(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+) -> Result<void, Problem> {
+    const count = (*state).checked.node_count();
+    for idx in 0..count {
+        const item = try c_node(input, tree, state, idx);
+        match item.operation {
+            CheckedOperation.Intrinsic(op, args) if op == BootstrapIntrinsic.CpuStart => {
+                const fut_node = c_next(input, tree, state, c_optional(args.first));
+                const fut_ty = (try c_node(input, tree, state, fut_node)).ty;
+                const info = match (*state).shape(fut_ty) {
+                    Shape.Task(tk, fn_decl, fn_args, _, _) if tk == TaskKind.Value => (fn_decl, fn_args),
+                    _ => return Result.Err(checked_invariant()),
+                };
+                var duplicate = false;
+                var prev: usize = 0;
+                while prev < idx {
+                    const earlier = try c_node(input, tree, state, prev);
+                    match earlier.operation {
+                        CheckedOperation.Intrinsic(eop, eargs) if eop == BootstrapIntrinsic.CpuStart => {
+                            const efut = c_next(input, tree, state, c_optional(eargs.first));
+                            const efut_ty = (try c_node(input, tree, state, efut)).ty;
+                            match (*state).shape(efut_ty) {
+                                Shape.Task(tk, efn, eargs_ty, _, _) if tk == TaskKind.Value => {
+                                    if efn == info.0 && eargs_ty == info.1 {
+                                        duplicate = true;
+                                        break;
+                                    }
+                                },
+                                _ => {},
+                            }
+                        },
+                        _ => {},
+                    }
+                    prev += 1;
+                }
+                if duplicate {
+                    continue;
+                }
+                const callee = try c_find_function(input, tree, state, info.0, info.1);
+                try w.put("static bool ");
+                try c_symbol(w, input, tree, state, callee);
+                try w.put("_worker_poll(void *zeo_raw) { return ");
+                try c_symbol(w, input, tree, state, callee);
+                try w.put("_poll((");
+                try c_symbol(w, input, tree, state, callee);
+                try w.put("_frame *)zeo_raw); }\n");
+            },
+            _ => {},
+        }
+    }
     return Result.Ok();
 }
 
@@ -700,6 +989,47 @@ fn c_loose_entry(input: CheckInput, tree: &parser.Tree, state: &State, item: Che
         node_text(input.text(), tree, name_node(input.text(), tree, item.declaration)),
         "main",
     );
+}
+
+fn c_line_directive(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    node: CheckedNode,
+) -> Result<void, Problem> {
+    const offset = match node.check {
+        Option.Some(value) => value,
+        Option.None => node.span.start,
+    };
+    const span = match input_span(input, tree, lexer.Span { start: offset, end: offset }) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return Result.Err(checked_invariant()),
+    };
+    const location = source.location(span);
+    try w.ids("#line @ \"", location.start.line, 0, 0, 0);
+    const path = match input.output {
+        Option.Some(output) => match output.loose_site_path {
+            Option.Some(p) => p,
+            Option.None => location.id.path(),
+        },
+        Option.None => location.id.path(),
+    };
+    const data = core.text.bytes(path);
+    var start: usize = 0;
+    for i in 0..core.mem.len(data) {
+        if data[i] == b'\\' || data[i] == b'"' || data[i] < 32 {
+            try w.put(fragment(path, start, i));
+            if data[i] < 32 {
+                try c_byte(w, core.num.assert_exact(usize, data[i]));
+            } else {
+                try w.put("\\");
+                try w.put(fragment(path, i, i + 1));
+            }
+            start = i + 1;
+        }
+    }
+    try w.put(fragment(path, start, core.mem.len(data)));
+    return w.put("\"\n");
 }
 
 fn c_function_location(w: &mut CWriter, input: CheckInput, tree: &parser.Tree, item: CheckedFunction) -> Result<void, Problem> {

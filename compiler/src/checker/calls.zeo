@@ -716,9 +716,10 @@ fn function_call(
         }
         try bind_arguments(s, tree, function, arguments, state);
     }
+    const async_fn = is_async_function(s, tree, function);
     const returns = annotation(s, tree, function);
     const template = try resolve_type(s, tree, function, returns, state);
-    if expected != END {
+    if expected != END && !async_fn {
         try bind_inferred(s, tree, head, function, template, expected, state);
     }
     const params = child_kind(s, tree, function, parser.Kind.Parameters);
@@ -760,14 +761,6 @@ fn function_call(
     }
     const specialization = try verify_specialization(s, tree, function, head, mark, state);
     const result = try resolve_type(s, tree, function, returns, state);
-    try state.row(RowKind.Call, node, function, result);
-    if (*state).record_evidence && arguments != END {
-        try state.row(RowKind.Instantiation, node, function, arguments);
-    }
-    if (*state).proof && (*state).proof_owner != NO_NODE && specialization != END {
-        try push_flow_entry(&mut (*state).evidence, FlowEntry.Evidence(
-            PackageEvidence.Call((*state).proof_owner, END, RowKind.Instantiation, node, function, specialization)));
-    }
     var parameter_types = END;
     var boundary = params;
     while boundary > tree.node(params).first {
@@ -775,9 +768,22 @@ fn function_call(
         parameter_types = try state.intern(Shape.Pair(arg_type, parameter_types));
         boundary = tree.node(boundary - 1).first;
     }
-    const signature = try state.intern(Shape.Function(parameter_types, result));
+    const call_result = if async_fn {
+        try state.intern(Shape.Task(TaskKind.Value, function, specialization, parameter_types, result))
+    } else {
+        result
+    };
+    try state.row(RowKind.Call, node, function, call_result);
+    if (*state).record_evidence && arguments != END {
+        try state.row(RowKind.Instantiation, node, function, arguments);
+    }
+    if (*state).proof && (*state).proof_owner != NO_NODE && specialization != END {
+        try push_flow_entry(&mut (*state).evidence, FlowEntry.Evidence(
+            PackageEvidence.Call((*state).proof_owner, END, RowKind.Instantiation, node, function, specialization)));
+    }
+    const signature = try state.intern(Shape.Function(parameter_types, call_result));
     try state.row(RowKind.Signature, node, function, signature);
-    return Result.Ok(result);
+    return Result.Ok(call_result);
 }
 
 fn function_generic_arity(s: Text, tree: &parser.Tree, callee: usize, issue: Problem) -> Problem {
@@ -928,6 +934,8 @@ fn contains_variable(state: &State, ty: usize, params: usize) -> bool {
         Shape.Result(ok, err) => contains_variable(state, ok, params) || contains_variable(state, err, params),
         Shape.Tuple(items) => contains_variable(state, items, params),
         Shape.Closure(_, captures, rem_params, result) => contains_variable(state, captures, params) || contains_variable(state, rem_params, params) || contains_variable(state, result, params),
+        Shape.Cancel(_) => false,
+        Shape.Task(_, _, _, task_params, result) => contains_variable(state, task_params, params) || contains_variable(state, result, params),
         Shape.Array(element, _) => contains_variable(state, element, params),
         Shape.MemoryOwner(kind) => match kind {
             MemoryOwner.VectorStorage(element) => contains_variable(state, element, params),
@@ -1105,6 +1113,12 @@ fn completion_obligation(state: &State, ty: usize) -> bool {
     return match state.shape(ty) {
         Shape.Sync(kind) => kind.is_guard_or_scoped(),
         Shape.Closure(_, captures, _, _) => completion_obligation(state, captures),
+        Shape.Task(kind, _, _, params, _) => match kind {
+            TaskKind.Running => true,
+            TaskKind.CpuTask => true,
+            TaskKind.Value => completion_obligation(state, params),
+            _ => false,
+        },
         Shape.Pair(first, rest) => completion_obligation(state, first) || completion_obligation(state, rest),
         _ => false,
     };

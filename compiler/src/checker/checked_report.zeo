@@ -698,6 +698,24 @@ fn write_checked_operation(
             try checked_column(buffer, fn_decl);
             try checked_column(buffer, closure_node);
         },
+        CheckedOperation.AwaitSuspend => {
+            try add(buffer, "\tawait-suspend");
+        },
+        CheckedOperation.AwaitTask(child_fn, child_args, task_expr) => {
+            try add(buffer, "\tawait-task");
+            try checked_column(buffer, child_fn);
+            try checked_column(buffer, child_args);
+            try checked_column(buffer, task_expr);
+        },
+        CheckedOperation.AwaitScoped(tasks_seq, src_expr) => {
+            try add(buffer, "\tawait-scoped");
+            try checked_optional(buffer, tasks_seq.first);
+            try checked_column(buffer, src_expr);
+        },
+        CheckedOperation.AwaitCpuJoin(worker_expr) => {
+            try add(buffer, "\tawait-cpu-join");
+            try checked_column(buffer, worker_expr);
+        },
         CheckedOperation.Intrinsic(operation, operands) => {
             try add(buffer, "\tintrinsic\t");
             try add(buffer, checked_intrinsic_name(operation));
@@ -1147,6 +1165,24 @@ fn checked_intrinsic_name(operation: BootstrapIntrinsic) -> Text<'static> {
         BootstrapIntrinsic.ClosureCall => "closure-call",
         BootstrapIntrinsic.SyncSpawn => "sync-spawn",
         BootstrapIntrinsic.SyncSpawnScoped => "sync-spawn-scoped",
+        BootstrapIntrinsic.CancelSource => "cancel-source",
+        BootstrapIntrinsic.CancelToken => "cancel-token",
+        BootstrapIntrinsic.CancelRequest => "cancel-request",
+        BootstrapIntrinsic.CancelRequested => "cancel-requested",
+        BootstrapIntrinsic.CancelCheck => "cancel-check",
+        BootstrapIntrinsic.CancelShield => "cancel-shield",
+        BootstrapIntrinsic.TaskSuspend => "task-suspend",
+        BootstrapIntrinsic.TaskStorage => "task-storage",
+        BootstrapIntrinsic.TaskStart => "task-start",
+        BootstrapIntrinsic.TaskPoll => "task-poll",
+        BootstrapIntrinsic.TaskRun => "task-run",
+        BootstrapIntrinsic.TaskDiscard => "task-discard",
+        BootstrapIntrinsic.TaskScoped => "task-scoped",
+        BootstrapIntrinsic.CpuStorage => "cpu-storage",
+        BootstrapIntrinsic.CpuStart => "cpu-start",
+        BootstrapIntrinsic.CpuRun => "cpu-run",
+        BootstrapIntrinsic.CpuJoin => "cpu-join",
+        BootstrapIntrinsic.CpuShutdown => "cpu-shutdown",
         BootstrapIntrinsic.NetBind => "net-bind",
         BootstrapIntrinsic.NetAccept => "net-accept",
         BootstrapIntrinsic.NetListenerSetNonblocking => "net-listener-set-nonblocking",
