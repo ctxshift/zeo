@@ -66,7 +66,8 @@ fn generate_modules(
             const field = *vectors.get::<Field>(fields, field_index);
             if field.key.len != 0 && same(at(input, field.section), section) {
                 const key = at(input, field.key);
-                if !same(key, "tool") && !same(key, "inputs") && !same(key, "environment") && !same(key, "outputs") {
+                if !same(key, "tool") && !same(key, "inputs") && !same(key, "environment") && !same(key, "outputs") &&
+                    !core.bytes.starts_with(core.text.bytes(key), b"outputs.") {
                     return Result.Err(Error.BuildStep);
                 }
             }
@@ -86,45 +87,89 @@ fn generate_template(
     defer vectors.release::<TemplateEntry>(move entries);
     const inputs = field_value(input, fields, section, 0, "inputs");
     const environment = field_value(input, fields, section, 0, "environment");
-    try snapshot_template_inputs(inputs, false, directory, heap, &mut entries, &mut data);
-    try snapshot_template_inputs(environment, true, directory, heap, &mut entries, &mut data);
+    try snapshot_template_inputs(inputs, false, directory, heap, &mut entries, &mut data, graph, pool);
+    try snapshot_template_inputs(environment, true, directory, heap, &mut entries, &mut data, graph, pool);
     var generated = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move generated);
     var location = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move location);
     const outputs = field_value(input, fields, section, 0, "outputs");
-    var cursor = Toml { input: outputs, offset: 0 };
-    try cursor.require(b'{');
-    var count: usize = 0;
-    var budget = TemplateBudget { remaining: TEMPLATE_DIRECTIVE_LIMIT };
-    cursor.spaces();
-    while !cursor.eat(b'}') {
-        const assignment = try cursor.assignment(0);
-        const name = at(outputs, assignment.key);
-        if !module_path(name) || generated_present(&*graph, &*pool, owner, name) {
-            return Result.Err(Error.BuildStep);
-        }
-        const path = try module_directory(&*graph, &*pool, owner, name, &mut location);
-        if is_directory(path) {
-            return Result.Err(Error.BuildStep);
-        }
-        const template_name = try string_value(at(outputs, assignment.value));
-        const template = try template_entry(&entries, &data, template_name, false);
-        strings.clear(&mut generated);
-        var active = try vectors.heap::<TextId>(heap, 0).map_err(storage);
-        defer vectors.release::<TextId>(move active);
-        try append::<TextId>(&mut active, template.name);
-        try render_template(get(&data, template.value), &entries, &data, 0, &mut active, &mut budget, &mut generated);
-        const module = try put(pool, name);
-        const content = try put(pool, try strings.view(&generated).map_err(text_error));
-        try append::<GeneratedModule>(&mut (*graph).generated, GeneratedModule { owner, module, content });
-        count += 1;
-        cursor.spaces();
-        if !cursor.eat(b',') {
-            try cursor.require(b'}');
+    var has_dotted = false;
+    for field_index in 0..vectors.len::<Field>(fields) {
+        const field = *vectors.get::<Field>(fields, field_index);
+        if field.key.len != 0 && same(at(input, field.section), section) &&
+            core.bytes.starts_with(core.text.bytes(at(input, field.key)), b"outputs.") {
+            has_dotted = true;
             break;
         }
+    }
+    if length(outputs) != 0 && has_dotted {
+        return Result.Err(Error.BuildStep);
+    }
+    var count: usize = 0;
+    var budget = TemplateBudget { remaining: TEMPLATE_DIRECTIVE_LIMIT };
+    if has_dotted {
+        for field_index in 0..vectors.len::<Field>(fields) {
+            const field = *vectors.get::<Field>(fields, field_index);
+            if field.key.len == 0 || !same(at(input, field.section), section) {
+                continue;
+            }
+            const key = at(input, field.key);
+            if !core.bytes.starts_with(core.text.bytes(key), b"outputs.") {
+                continue;
+            }
+            const name = fragment(key, length("outputs."), length(key) - length("outputs."));
+            if !module_path(name) || generated_present(&*graph, &*pool, owner, name) {
+                return Result.Err(Error.BuildStep);
+            }
+            const path = try module_directory(&*graph, &*pool, owner, name, &mut location);
+            if is_directory(path) {
+                return Result.Err(Error.BuildStep);
+            }
+            const template_name = try string_value(at(input, field.value));
+            const template = try template_entry(&entries, &data, template_name, false);
+            strings.clear(&mut generated);
+            var active = try vectors.heap::<TextId>(heap, 0).map_err(storage);
+            defer vectors.release::<TextId>(move active);
+            try append::<TextId>(&mut active, template.name);
+            try render_template(get(&data, template.value), &entries, &data, 0, &mut active, &mut budget, &mut generated);
+            const module = try put(pool, name);
+            const content = try put(pool, try strings.view(&generated).map_err(text_error));
+            try append::<GeneratedModule>(&mut (*graph).generated, GeneratedModule { owner, module, content });
+            count += 1;
+        }
+    } else {
+        var cursor = Toml { input: outputs, offset: 0 };
+        try cursor.require(b'{');
         cursor.spaces();
+        while !cursor.eat(b'}') {
+            const assignment = try cursor.assignment(0);
+            const name = at(outputs, assignment.key);
+            if !module_path(name) || generated_present(&*graph, &*pool, owner, name) {
+                return Result.Err(Error.BuildStep);
+            }
+            const path = try module_directory(&*graph, &*pool, owner, name, &mut location);
+            if is_directory(path) {
+                return Result.Err(Error.BuildStep);
+            }
+            const template_name = try string_value(at(outputs, assignment.value));
+            const template = try template_entry(&entries, &data, template_name, false);
+            strings.clear(&mut generated);
+            var active = try vectors.heap::<TextId>(heap, 0).map_err(storage);
+            defer vectors.release::<TextId>(move active);
+            try append::<TextId>(&mut active, template.name);
+            try render_template(get(&data, template.value), &entries, &data, 0, &mut active, &mut budget, &mut generated);
+            const module = try put(pool, name);
+            const content = try put(pool, try strings.view(&generated).map_err(text_error));
+            try append::<GeneratedModule>(&mut (*graph).generated, GeneratedModule { owner, module, content });
+            count += 1;
+            cursor.spaces();
+            if !cursor.eat(b',') {
+                try cursor.require(b'}');
+                break;
+            }
+            cursor.spaces();
+        }
     }
     if count == 0 {
         return Result.Err(Error.BuildStep);
@@ -135,6 +180,7 @@ fn generate_template(
 fn snapshot_template_inputs(
     array: Text, environment: bool, directory: Text, heap: &HeapAllocator,
     entries: &mut vectors.Vec<TemplateEntry>, data: &mut TextPool,
+    graph: &mut Packages, pool: &mut TextPool,
 ) -> Result<void, Error> {
     if length(array) == 0 {
         return Result.Ok();
@@ -153,7 +199,7 @@ fn snapshot_template_inputs(
         const value = if environment {
             try snapshot_template_environment(name, &mut buffer, &mut *data)
         } else {
-            try snapshot_template_file(heap, directory, name, &mut scratch, &mut *data)
+            try snapshot_template_file(heap, directory, name, &mut scratch, &mut *data, graph, pool)
         };
         try append::<TemplateEntry>(entries, TemplateEntry { name: key, value, environment });
         cursor.lines();
@@ -177,7 +223,10 @@ fn snapshot_template_environment(name: Text, buffer: &mut Buffer, data: &mut Tex
     return Result.Err(Error.BuildStep);
 }
 
-fn snapshot_template_file(heap: &HeapAllocator, directory: Text, name: Text, scratch: &mut strings.StringBuilder, data: &mut TextPool) -> Result<TextId, Error> {
+fn snapshot_template_file(
+    heap: &HeapAllocator, directory: Text, name: Text, scratch: &mut strings.StringBuilder, data: &mut TextPool,
+    graph: &mut Packages, pool: &mut TextPool,
+) -> Result<TextId, Error> {
     if !relative_source_root(name) || separator(name, b'\\') != length(name) {
         return Result.Err(Error.BuildStep);
     }
@@ -198,6 +247,7 @@ fn snapshot_template_file(heap: &HeapAllocator, directory: Text, name: Text, scr
     if length(view.text()) > TEMPLATE_LIMIT {
         return Result.Err(Error.BuildStep);
     }
+    try append::<TextId>(&mut (*graph).build_step_inputs, try put(pool, path));
     return put(data, view.text());
 }
 

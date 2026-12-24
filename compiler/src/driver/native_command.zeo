@@ -20,6 +20,15 @@ struct NativeTimings {
     link_ns: u64,
     has_link: bool,
     source_files: usize,
+    source_manifest_hits: usize,
+    source_manifest_misses: usize,
+    parser_invocations: usize,
+    parsed_source_files: usize,
+    parsed_ast_hits: usize,
+    checker_invocations: usize,
+    c_units_reused: usize,
+    c_units_emitted: usize,
+    generated_c_probes: usize,
     objects_compiled: usize,
     objects_reused: usize,
     link_reused: bool,
@@ -36,6 +45,15 @@ fn new_native_timings() -> NativeTimings {
         link_ns: 0,
         has_link: false,
         source_files: 0,
+        source_manifest_hits: 0,
+        source_manifest_misses: 0,
+        parser_invocations: 0,
+        parsed_source_files: 0,
+        parsed_ast_hits: 0,
+        checker_invocations: 0,
+        c_units_reused: 0,
+        c_units_emitted: 0,
+        generated_c_probes: 0,
         objects_compiled: 0,
         objects_reused: 0,
         link_reused: false,
@@ -90,10 +108,50 @@ fn native_emit_timings(heap: &HeapAllocator, t: &NativeTimings, success: bool) -
     } else {}
     _ = strings.append(&mut out, "},\"counts\":{\"source_files\":");
     _ = strings.append_usize(&mut out, (*t).source_files);
+    if (*t).source_manifest_hits > 0 {
+        _ = strings.append(&mut out, ",\"source_manifest_hits\":");
+        _ = strings.append_usize(&mut out, (*t).source_manifest_hits);
+    }
+    if (*t).source_manifest_misses > 0 {
+        _ = strings.append(&mut out, ",\"source_manifest_misses\":");
+        _ = strings.append_usize(&mut out, (*t).source_manifest_misses);
+    }
+    if (*t).parser_invocations > 0 {
+        _ = strings.append(&mut out, ",\"parser_invocations\":");
+        _ = strings.append_usize(&mut out, (*t).parser_invocations);
+    }
+    if (*t).parsed_source_files > 0 {
+        _ = strings.append(&mut out, ",\"parsed_source_files\":");
+        _ = strings.append_usize(&mut out, (*t).parsed_source_files);
+    }
+    if (*t).parsed_ast_hits > 0 {
+        _ = strings.append(&mut out, ",\"parsed_ast_hits\":");
+        _ = strings.append_usize(&mut out, (*t).parsed_ast_hits);
+    }
+    if (*t).checker_invocations > 0 {
+        _ = strings.append(&mut out, ",\"checker_invocations\":");
+        _ = strings.append_usize(&mut out, (*t).checker_invocations);
+    }
+    if (*t).c_units_reused > 0 {
+        _ = strings.append(&mut out, ",\"c_units_reused\":");
+        _ = strings.append_usize(&mut out, (*t).c_units_reused);
+    }
+    if (*t).c_units_emitted > 0 {
+        _ = strings.append(&mut out, ",\"c_units_emitted\":");
+        _ = strings.append_usize(&mut out, (*t).c_units_emitted);
+    }
+    if (*t).generated_c_probes > 0 {
+        _ = strings.append(&mut out, ",\"generated_c_probes\":");
+        _ = strings.append_usize(&mut out, (*t).generated_c_probes);
+    }
     if (*t).has_link_counts {
         _ = strings.append(&mut out, ",\"objects_compiled\":");
         _ = strings.append_usize(&mut out, (*t).objects_compiled);
         _ = strings.append(&mut out, ",\"objects_reused\":");
+        _ = strings.append_usize(&mut out, (*t).objects_reused);
+        _ = strings.append(&mut out, ",\"compiled_objects\":");
+        _ = strings.append_usize(&mut out, (*t).objects_compiled);
+        _ = strings.append(&mut out, ",\"reused_objects\":");
         _ = strings.append_usize(&mut out, (*t).objects_reused);
         _ = strings.append(&mut out, ",\"link_reused\":");
         _ = strings.append_usize(&mut out, if (*t).link_reused { 1 } else { 0 });
@@ -804,7 +862,11 @@ fn native_output(
     const parent = native_part(output, 0, native_length(output) - native_length(native_basename(output)));
     var cache_path = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move cache_path);
-    const cache = if request.mode == BuildMode.EmitC && manifest_path(request.path) && request.cache {
+    const cache = if request.mode == BuildMode.EmitC && !equals(request.cache_directory, "") && request.cache {
+        const directory = try native_cache_directory(heap, request.cache_directory, cwd, parent, &mut cache_path);
+        try native_validate_cache(directory, output);
+        directory
+    } else if request.mode == BuildMode.EmitC && manifest_path(request.path) && request.cache {
         try cross_cache_directory(heap, request, cwd, parent, output, &mut cache_path)
     } else if request.selection.is_wasm() {
         ""
@@ -840,32 +902,129 @@ fn native_output(
         Option.Some(pkg) => pkg.source_count(),
         Option.None => 1,
     };
-    const check_start = time.now().ticks_ns;
-    const emitted = try native_emit(heap, request, report, stage, output, program, emission);
-    const check_end = time.now().ticks_ns;
-    (*timings).check_ns = check_end - check_start;
-    (*timings).has_check = true;
-    if emitted.status() != 0 {
-        match report {
-            diagnostic.Format.Test => {
-                _ = console.print("FAIL ");
-                _ = console.print(name);
-                _ = console.println(": compilation failed");
-            },
-            _ => {},
+    var units = try new_native_unit_list(heap);
+    defer release_native_unit_list(move units);
+    const use_manifest_cache = request.cache && !equals(cache, "") && !request.list_tests &&
+        request.cross == CrossTarget.Host && !request.selection.is_wasm() &&
+        request.mode != BuildMode.Test && !request.has_comptime_inputs && prefix.driver() == NativeDriver.Host;
+    var canon_input_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move canon_input_buf);
+    var manifest_key_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move manifest_key_buf);
+    var codegen_key_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move codegen_key_buf);
+    var exe_digest_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move exe_digest_buf);
+    var mstatus = ManifestStatus { lookup: ManifestLookup.Miss, had_prior: false, codegen_repair: false, ast_hits: 0, ast_misses: 0 };
+    var manifest_key = "";
+    var codegen_key = "";
+    var exe_digest = "";
+    if use_manifest_cache {
+        var exe_buf = try native_buffer(heap);
+        defer core.mem.release(move exe_buf);
+        var io_buf = try native_buffer(heap);
+        defer core.mem.release(move io_buf);
+        const exe_path = try process.current_exe(&mut exe_buf).map_err(native_process_error);
+        const exe_sum = try native_digest(exe_path, &mut io_buf);
+        try strings.append(&mut exe_digest_buf, try native_digest_text(&exe_sum)).map_err(native_alloc);
+        exe_digest = try strings.view(&exe_digest_buf).map_err(native_text);
+        try manifest_compute_key(heap, request, cwd, &mut canon_input_buf, &mut manifest_key_buf);
+        manifest_key = try strings.view(&manifest_key_buf).map_err(native_text);
+        const layout_tag = if request.mode == BuildMode.EmitC && !manifest_path(request.path) && !native_is_directory(request.path) {
+            "single"
+        } else {
+            match program {
+                Option.None if request.mode == BuildMode.EmitC => "single",
+                Option.Some(_) if request.mode == BuildMode.EmitC && (request.kind == NativeKind.Static || request.kind == NativeKind.Shared) => "single",
+                Option.Some(_) if equals(request.test_name, "") => "public",
+                _ => "units",
+            }
+        };
+        try manifest_codegen_key(heap, manifest_key, layout_tag, request.profile == BuildProfile.Debug, &mut codegen_key_buf);
+        codegen_key = try strings.view(&codegen_key_buf).map_err(native_text);
+        try manifest_check_cached(heap, cache, manifest_key, codegen_key, exe_digest, stage, &mut units, &mut mstatus);
+    }
+    const check_reused = use_manifest_cache && mstatus.lookup == ManifestLookup.Hit;
+    if check_reused {
+        (*timings).source_manifest_hits = 1;
+        (*timings).c_units_reused = unit_list_count(&units);
+        (*timings).c_units_emitted = 0;
+        (*timings).has_check = true;
+        if request.explain {
+            native_explain_println(format, "load: reused checked source manifest;");
+            native_explain_println(format, "check: reused;");
         }
-        if request.mode == BuildMode.Run {
-            match format {
-                diagnostic.Format.Human => { _ = console.eprintln("compilation failed; program was not run"); },
-                diagnostic.Format.Json => {},
-                diagnostic.Format.Captured(_) => {},
-                diagnostic.Format.Test => {},
+    } else {
+        if use_manifest_cache {
+            if mstatus.lookup == ManifestLookup.ErrHit {
+                (*timings).source_manifest_hits = 1;
+                if request.explain {
+                    native_explain_println(format, "load: reused checked source manifest;");
+                }
+            } else {
+                (*timings).source_manifest_misses = 1;
+                (*timings).parser_invocations = 1;
+                (*timings).checker_invocations = 1;
+                if mstatus.lookup == ManifestLookup.CompilerChanged {
+                    (*timings).parsed_source_files = (*timings).source_files;
+                    if request.explain {
+                        native_explain_println(format, "check: compiler changed");
+                    }
+                } else {
+                    const ast_hits = if mstatus.ast_hits < (*timings).source_files {
+                        mstatus.ast_hits
+                    } else {
+                        (*timings).source_files
+                    };
+                    (*timings).parsed_ast_hits = ast_hits;
+                    (*timings).parsed_source_files = (*timings).source_files - ast_hits;
+                    if request.explain {
+                        if mstatus.had_prior || manifest_path(request.path) {
+                            native_explain_println(format, "load: source manifest missing, invalid, or source graph changed");
+                        }
+                    }
+                }
             }
         }
-        return Result.Ok(emitted);
+        const check_start = time.now().ticks_ns;
+        const emitted = try native_emit(heap, request, report, stage, output, program, emission);
+        const check_end = time.now().ticks_ns;
+        (*timings).check_ns = check_end - check_start;
+        (*timings).has_check = true;
+        if emitted.status() != 0 {
+            if use_manifest_cache && request.mode != BuildMode.EmitC {
+                _ = manifest_save_failure(heap, cwd, cache, manifest_key, exe_digest, request, program, stage);
+            }
+            match report {
+                diagnostic.Format.Test => {
+                    _ = console.print("FAIL ");
+                    _ = console.print(name);
+                    _ = console.println(": compilation failed");
+                },
+                _ => {},
+            }
+            if request.mode == BuildMode.Run {
+                match format {
+                    diagnostic.Format.Human => { _ = console.eprintln("compilation failed; program was not run"); },
+                    diagnostic.Format.Json => {},
+                    diagnostic.Format.Captured(_) => {},
+                    diagnostic.Format.Test => {},
+                }
+            }
+            return Result.Ok(emitted);
+        }
+        if use_manifest_cache && request.explain && mstatus.lookup != ManifestLookup.ErrHit {
+            native_explain_println(format, "check: checked;");
+        }
+        try manifest_populate_units(heap, program, request.path, stage, &mut units);
+        if use_manifest_cache {
+            _ = manifest_save_success(heap, cwd, cache, manifest_key, codegen_key, exe_digest, request, program, stage, &units, timings);
+        }
     }
     if request.mode == BuildMode.EmitC {
-        try cross_generated(heap, stage, cache);
+        if !use_manifest_cache {
+            try cross_generated(heap, stage, cache);
+        }
         match program {
             Option.Some(_) => {
                 if (manifest_path(request.path) || native_is_directory(request.path)) && !try native_has_header_units(heap, stage) {
@@ -957,7 +1116,7 @@ fn native_output(
             }
         }
     } else { comptime if core.comptime.is_windows() {
-        try native_link(heap, request, stage, runtime, inputs, output, cache, image, import_path, timings);
+        try native_link(heap, request, format, stage, runtime, inputs, &units, output, cache, image, import_path, check_reused, timings);
     } else {
         try native_link_posix(heap, request, stage, runtime, inputs);
         try posix_publish(heap, image, stage, output, request.mode);
@@ -1082,6 +1241,7 @@ fn native_emit(
             Option.None if request.mode == BuildMode.EmitC => checker.CLayout.SingleFile,
             Option.Some(_) if request.mode == BuildMode.EmitC && (request.kind == NativeKind.Static || request.kind == NativeKind.Shared) => checker.CLayout.SingleFile,
             Option.Some(_) if request.mode == BuildMode.EmitC => checker.CLayout.PublicUnits,
+            Option.Some(_) if (request.mode == BuildMode.Build || request.mode == BuildMode.Run) && request.cross == CrossTarget.Host && !request.selection.is_wasm() && equals(request.test_name, "") => checker.CLayout.PublicUnits,
             _ => checker.CLayout.Units,
         }
     };

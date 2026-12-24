@@ -4330,10 +4330,10 @@ fn validate_async_program(
             Option.Some(entry) => match entry {
                 FlowEntry.AsyncEdge(is_await) if is_await => {
                     if row.node == row.target {
-                        return Result.Err(at_anchor(s, tree, row.ty, ProblemKind.AsyncRecursiveFrame));
+                        return Result.Err(at_node(s, tree, name_node(s, tree, row.node), ProblemKind.AsyncRecursiveFrame));
                     }
                     match async_await_cycle_from(&*state, row.node, row.target, 1) {
-                        Option.Some(_) => return Result.Err(at_anchor(s, tree, row.ty, ProblemKind.AsyncRecursiveFrame)),
+                        Option.Some(_) => return Result.Err(at_node(s, tree, name_node(s, tree, row.node), ProblemKind.AsyncRecursiveFrame)),
                         Option.None => {},
                     }
                 },

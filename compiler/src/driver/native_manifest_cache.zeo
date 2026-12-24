@@ -1,0 +1,939 @@
+use checker;
+use core;
+use core.buffer as buffers;
+use core.bytes;
+use core.string_builder as strings;
+use core.vector as vectors;
+use diagnostic;
+use resolver;
+use std.file;
+
+struct CachedUnitSpan {
+    name_off: usize,
+    name_len: usize,
+    label_off: usize,
+    label_len: usize,
+}
+
+resource struct NativeUnitList {
+    pool: buffers.ByteBuffer,
+    items: vectors.Vec<CachedUnitSpan>,
+}
+
+fn new_native_unit_list(heap: &HeapAllocator) -> Result<NativeUnitList, NativeError> {
+    var pool = try buffers.heap(heap, 0).map_err(native_alloc);
+    errdefer buffers.release(move pool);
+    const items = try vectors.heap::<CachedUnitSpan>(heap, 0).map_err(native_alloc);
+    return Result.Ok(NativeUnitList { pool: move pool, items: move items });
+}
+
+fn release_native_unit_list(list: NativeUnitList) -> void {
+    buffers.release(move list.pool);
+    vectors.release::<CachedUnitSpan>(move list.items);
+}
+
+fn unit_list_clear(list: &mut NativeUnitList) -> void {
+    buffers.clear(&mut (*list).pool);
+    vectors.clear::<CachedUnitSpan>(&mut (*list).items);
+}
+
+fn unit_list_push(list: &mut NativeUnitList, filename: Text, label: Text) -> Result<void, NativeError> {
+    const name_off = buffers.len(&(*list).pool);
+    const name_bytes = core.text.bytes(filename);
+    try buffers.append(&mut (*list).pool, name_bytes).map_err(native_alloc);
+    const label_off = buffers.len(&(*list).pool);
+    const label_bytes = core.text.bytes(label);
+    try buffers.append(&mut (*list).pool, label_bytes).map_err(native_alloc);
+    try vectors.reserve::<CachedUnitSpan>(&mut (*list).items, 1).map_err(native_alloc);
+    return match vectors.push::<CachedUnitSpan>(&mut (*list).items, CachedUnitSpan {
+        name_off, name_len: core.mem.len(name_bytes), label_off, label_len: core.mem.len(label_bytes),
+    }) {
+        Result.Ok => Result.Ok(),
+        Result.Err(_) => Result.Err(NativeError.Storage),
+    };
+}
+
+fn unit_list_count(list: &NativeUnitList) -> usize {
+    return vectors.len::<CachedUnitSpan>(&(*list).items);
+}
+
+fn unit_list_filename<'a>(list: &'a NativeUnitList, index: usize) -> Text<'a> {
+    const sp = *vectors.get::<CachedUnitSpan>(&(*list).items, index);
+    return match core.text.validate(core.mem.subslice(buffers.view(&(*list).pool), sp.name_off, sp.name_len)) {
+        Result.Ok(v) => v,
+        Result.Err(_) => "",
+    };
+}
+
+fn unit_list_label<'a>(list: &'a NativeUnitList, index: usize) -> Text<'a> {
+    const sp = *vectors.get::<CachedUnitSpan>(&(*list).items, index);
+    return match core.text.validate(core.mem.subslice(buffers.view(&(*list).pool), sp.label_off, sp.label_len)) {
+        Result.Ok(v) => v,
+        Result.Err(_) => "",
+    };
+}
+
+struct NameSpan {
+    off: usize,
+    len: usize,
+}
+
+fn manifest_span_text<'a>(buf: &'a buffers.ByteBuffer, sp: NameSpan) -> Text<'a> {
+    return match core.text.validate(core.mem.subslice(buffers.view(buf), sp.off, sp.len)) {
+        Result.Ok(v) => v,
+        Result.Err(_) => "",
+    };
+}
+
+fn manifest_push_span(buf: &mut buffers.ByteBuffer, spans: &mut vectors.Vec<NameSpan>, text: Text) -> Result<void, NativeError> {
+    const off = buffers.len(&*buf);
+    const data = core.text.bytes(text);
+    try buffers.append(buf, data).map_err(native_alloc);
+    try vectors.reserve::<NameSpan>(spans, 1).map_err(native_alloc);
+    return match vectors.push::<NameSpan>(spans, NameSpan { off, len: core.mem.len(data) }) {
+        Result.Ok => Result.Ok(),
+        Result.Err(_) => Result.Err(NativeError.Storage),
+    };
+}
+
+fn manifest_is_prod_zeo(name: Text) -> bool {
+    const b = core.text.bytes(name);
+    if !bytes.ends_with(b, b".zeo") {
+        return false;
+    }
+    if bytes.ends_with(b, b"_test.zeo") || bytes.ends_with(b, b"_law.zeo") {
+        return false;
+    }
+    return true;
+}
+
+fn manifest_dir_has_prod_zeo(heap: &HeapAllocator, dir: Text) -> bool {
+    var directory = match file.open_directory(dir) {
+        Result.Ok(d) => move d,
+        Result.Err(_) => return false,
+    };
+    defer file.close_directory(move directory);
+    var buf = match native_buffer(heap) {
+        Result.Ok(b) => move b,
+        Result.Err(_) => return false,
+    };
+    defer core.mem.release(move buf);
+    while true {
+        const name = match file.next_entry(&mut directory, &mut buf) {
+            Result.Ok(maybe) => match maybe {
+                Option.Some(v) => v,
+                Option.None => return false,
+            },
+            Result.Err(_) => return false,
+        };
+        if manifest_is_prod_zeo(name) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn manifest_dir_prod_digest(heap: &HeapAllocator, dir: Text, out: &mut strings.StringBuilder) -> Result<void, NativeError> {
+    var directory = try file.open_directory(dir).map_err(native_file_error);
+    defer file.close_directory(move directory);
+    var entry_buf = try native_buffer(heap);
+    defer core.mem.release(move entry_buf);
+    var pool = try buffers.heap(heap, 0).map_err(native_alloc);
+    defer buffers.release(move pool);
+    var spans = try vectors.heap::<NameSpan>(heap, 0).map_err(native_alloc);
+    defer vectors.release::<NameSpan>(move spans);
+    var sub_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move sub_buf);
+    var tagged = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move tagged);
+    while true {
+        const name = match try file.next_entry(&mut directory, &mut entry_buf).map_err(native_file_error) {
+            Option.Some(v) => v,
+            Option.None => break,
+        };
+        if equals(name, ".") || equals(name, "..") {
+            continue;
+        }
+        if manifest_is_prod_zeo(name) {
+            strings.clear(&mut tagged);
+            try strings.append(&mut tagged, "f:").map_err(native_alloc);
+            try strings.append(&mut tagged, name).map_err(native_alloc);
+            try manifest_push_span(&mut pool, &mut spans, try strings.view(&tagged).map_err(native_text));
+        } else {
+            const sub_path = try native_join::<comptime 3>(&mut sub_buf, [dir, "/", name]);
+            if native_is_dir(sub_path) && manifest_dir_has_prod_zeo(heap, sub_path) {
+                strings.clear(&mut tagged);
+                try strings.append(&mut tagged, "d:").map_err(native_alloc);
+                try strings.append(&mut tagged, name).map_err(native_alloc);
+                try manifest_push_span(&mut pool, &mut spans, try strings.view(&tagged).map_err(native_text));
+            }
+        }
+    }
+    const n = vectors.len::<NameSpan>(&spans);
+    var i: usize = 1;
+    while i < n {
+        const key = *vectors.get::<NameSpan>(&spans, i);
+        const key_text = manifest_span_text(&pool, key);
+        var j = i;
+        while j > 0 {
+            const prev = *vectors.get::<NameSpan>(&spans, j - 1);
+            if core.text.compare(manifest_span_text(&pool, prev), key_text) <= 0 {
+                break;
+            }
+            *vectors.get_mut::<NameSpan>(&mut spans, j) = prev;
+            j -= 1;
+        }
+        *vectors.get_mut::<NameSpan>(&mut spans, j) = key;
+        i += 1;
+    }
+    var joined = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move joined);
+    for k in 0..n {
+        const sp = *vectors.get::<NameSpan>(&spans, k);
+        try strings.append(&mut joined, manifest_span_text(&pool, sp)).map_err(native_alloc);
+        try strings.append(&mut joined, "\n").map_err(native_alloc);
+    }
+    const sum = resolver.native_text_digest(try strings.view(&joined).map_err(native_text));
+    strings.clear(out);
+    return strings.append(out, try native_digest_text(&sum)).map_err(native_alloc);
+}
+
+fn manifest_canon_path(heap: &HeapAllocator, cwd: Text, raw: Text, out: &mut strings.StringBuilder) -> Result<void, NativeError> {
+    var abs_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move abs_buf);
+    const abs = try native_absolute(&mut abs_buf, cwd, raw);
+    var spell = try native_buffer(heap);
+    defer core.mem.release(move spell);
+    if native_is_dir(abs) {
+        const canon = match resolver.directory_identity(abs, &mut spell) {
+            Result.Ok(v) if native_length(v) != 0 => v,
+            _ => abs,
+        };
+        strings.clear(out);
+        return strings.append(out, canon).map_err(native_alloc);
+    }
+    const parent = native_parent_dir(abs);
+    const base = native_basename(abs);
+    const canon_parent = match resolver.directory_identity(parent, &mut spell) {
+        Result.Ok(v) if native_length(v) != 0 => v,
+        _ => parent,
+    };
+    strings.clear(out);
+    try strings.append(out, canon_parent).map_err(native_alloc);
+    if !bytes.ends_with(core.text.bytes(canon_parent), b"/") && !bytes.ends_with(core.text.bytes(canon_parent), b"\\") {
+        try strings.append(out, "/").map_err(native_alloc);
+    }
+    return strings.append(out, base).map_err(native_alloc);
+}
+
+fn manifest_compute_key(
+    heap: &HeapAllocator, request: BuildRequest, cwd: Text,
+    canon_input_out: &mut strings.StringBuilder, key_out: &mut strings.StringBuilder,
+) -> Result<void, NativeError> {
+    try manifest_canon_path(heap, cwd, request.path, canon_input_out);
+    var pkg_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move pkg_buf);
+    if native_length(request.packages) != 0 {
+        try manifest_canon_path(heap, cwd, request.packages, &mut pkg_buf);
+    }
+    var payload = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move payload);
+    try strings.append(&mut payload, "zeo-manifest-key-v1\n").map_err(native_alloc);
+    try strings.append(&mut payload, try strings.view(&*canon_input_out).map_err(native_text)).map_err(native_alloc);
+    try strings.append(&mut payload, "\ntarget=").map_err(native_alloc);
+    try strings.append(&mut payload, request.target).map_err(native_alloc);
+    try strings.append(&mut payload, "\nkind=").map_err(native_alloc);
+    try strings.append(&mut payload, native_kind_tag(request.kind)).map_err(native_alloc);
+    try strings.append(&mut payload, "\nchecks=").map_err(native_alloc);
+    try strings.append(&mut payload, if request.checks { "on" } else { "off" }).map_err(native_alloc);
+    try strings.append(&mut payload, "\nfloat=").map_err(native_alloc);
+    try strings.append(&mut payload, if request.fast_float { "fast" } else { "strict" }).map_err(native_alloc);
+    try strings.append(&mut payload, "\nlock=").map_err(native_alloc);
+    try strings.append(&mut payload, match request.lock {
+        resolver.LockPolicy.Required => "locked",
+        resolver.LockPolicy.IfPresent => "if",
+    }).map_err(native_alloc);
+    try strings.append(&mut payload, "\npkgs=").map_err(native_alloc);
+    try strings.append(&mut payload, try strings.view(&pkg_buf).map_err(native_text)).map_err(native_alloc);
+    try strings.append(&mut payload, "\ntest_name=").map_err(native_alloc);
+    try strings.append(&mut payload, request.test_name).map_err(native_alloc);
+    try strings.append(&mut payload, "\nplatform=").map_err(native_alloc);
+    try strings.append(&mut payload, match request.selection.platform {
+        Option.Some(target) => match target.platform {
+            checker.Platform.Windows => "windows",
+            checker.Platform.Linux => "linux",
+            checker.Platform.Macos => "macos",
+            checker.Platform.Wasi => "wasi",
+            checker.Platform.Freestanding => "freestanding",
+        },
+        Option.None => "host",
+    }).map_err(native_alloc);
+    const sum = resolver.native_text_digest(try strings.view(&payload).map_err(native_text));
+    strings.clear(key_out);
+    return strings.append(key_out, try native_digest_text(&sum)).map_err(native_alloc);
+}
+
+fn manifest_codegen_key(
+    heap: &HeapAllocator, manifest_key: Text, layout_tag: Text, locations: bool, out: &mut strings.StringBuilder,
+) -> Result<void, NativeError> {
+    var payload = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move payload);
+    try strings.append(&mut payload, manifest_key).map_err(native_alloc);
+    try strings.append(&mut payload, "\n").map_err(native_alloc);
+    try strings.append(&mut payload, layout_tag).map_err(native_alloc);
+    try strings.append(&mut payload, if locations { "\n1" } else { "\n0" }).map_err(native_alloc);
+    const sum = resolver.native_text_digest(try strings.view(&payload).map_err(native_text));
+    strings.clear(out);
+    return strings.append(out, try native_digest_text(&sum)).map_err(native_alloc);
+}
+
+fn manifest_unit_filename(
+    heap: &HeapAllocator, src: resolver.SourceFile, out: &mut strings.StringBuilder,
+) -> Result<void, NativeError> {
+    var payload = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move payload);
+    try strings.append(&mut payload, src.package_id).map_err(native_alloc);
+    try strings.append(&mut payload, ":").map_err(native_alloc);
+    try strings.append(&mut payload, src.module_name).map_err(native_alloc);
+    try strings.append(&mut payload, "/").map_err(native_alloc);
+    try strings.append(&mut payload, src.name).map_err(native_alloc);
+    const sum = resolver.native_text_digest(try strings.view(&payload).map_err(native_text));
+    strings.clear(out);
+    try strings.append(out, "zeo_").map_err(native_alloc);
+    try strings.append(out, try native_digest_text(&sum)).map_err(native_alloc);
+    return strings.append(out, ".c").map_err(native_alloc);
+}
+
+fn manifest_build_unit_label(file: resolver.SourceFile, out: &mut strings.StringBuilder) -> Result<void, NativeError> {
+    strings.clear(out);
+    const mod_name = file.module_name;
+    const mbytes = core.text.bytes(mod_name);
+    if native_length(file.package_id) != 0 {
+        try strings.append(out, file.package_id).map_err(native_alloc);
+        try strings.append(out, ":").map_err(native_alloc);
+    }
+    if native_length(mod_name) == 0 {
+        try strings.append(out, "/").map_err(native_alloc);
+    } else {
+        if native_length(file.package_id) == 0 {
+            try strings.append(out, "/").map_err(native_alloc);
+        }
+        var start: usize = 0;
+        for i in 0..core.mem.len(mbytes) {
+            if mbytes[i] == b'.' {
+                try strings.append(out, native_part(mod_name, start, i)).map_err(native_alloc);
+                try strings.append(out, "/").map_err(native_alloc);
+                start = i + 1;
+            }
+        }
+        if start < core.mem.len(mbytes) {
+            try strings.append(out, native_part(mod_name, start, core.mem.len(mbytes))).map_err(native_alloc);
+            try strings.append(out, "/").map_err(native_alloc);
+        }
+    }
+    return strings.append(out, file.name).map_err(native_alloc);
+}
+
+fn manifest_populate_units(
+    heap: &HeapAllocator, program: Option<&resolver.Program>, request_path: Text, stage: Text, units: &mut NativeUnitList,
+) -> Result<void, NativeError> {
+    unit_list_clear(units);
+    var fname = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move fname);
+    var label = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move label);
+    var probe = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move probe);
+    const entry_path = try native_join::<comptime 2>(&mut probe, [stage, "/zeo_entry.c"]);
+    if native_exists(entry_path) {
+        try unit_list_push(units, "zeo_entry.c", "/zeo_entry.c");
+        var u: usize = 0;
+        while true {
+            const unit_name = try native_index(&mut fname, "zeo_unit_", u, ".c");
+            const upath = try native_join::<comptime 3>(&mut probe, [stage, "/", unit_name]);
+            if !native_exists(upath) {
+                break;
+            }
+            strings.clear(&mut label);
+            if u == 0 && !manifest_path(request_path) && !native_is_dir(request_path) {
+                try strings.append(&mut label, "/").map_err(native_alloc);
+                try strings.append(&mut label, native_basename(request_path)).map_err(native_alloc);
+            } else {
+                try strings.append(&mut label, "/").map_err(native_alloc);
+                try strings.append(&mut label, unit_name).map_err(native_alloc);
+            }
+            try unit_list_push(units, unit_name, try strings.view(&label).map_err(native_text));
+            u += 1;
+        }
+        return Result.Ok();
+    }
+    const single_path = try native_join::<comptime 2>(&mut probe, [stage, "/program.c"]);
+    if native_exists(single_path) {
+        strings.clear(&mut label);
+        try strings.append(&mut label, "/").map_err(native_alloc);
+        try strings.append(&mut label, native_basename(request_path)).map_err(native_alloc);
+        return unit_list_push(units, "program.c", try strings.view(&label).map_err(native_text));
+    }
+    match program {
+        Option.Some(pkg) => return manifest_populate_program_units(heap, pkg, stage, units, &mut fname, &mut label, &mut probe),
+        Option.None => {},
+    }
+    return Result.Ok();
+}
+
+fn manifest_populate_program_units(
+    heap: &HeapAllocator, pkg: &resolver.Program, stage: Text, units: &mut NativeUnitList,
+    fname: &mut strings.StringBuilder, label: &mut strings.StringBuilder, probe: &mut strings.StringBuilder,
+) -> Result<void, NativeError> {
+    for i in 0..pkg.source_count() {
+        const src = pkg.source_file(i);
+        try manifest_unit_filename(heap, src, fname);
+        const uname = try strings.view(&*fname).map_err(native_text);
+        const upath = try native_join::<comptime 3>(probe, [stage, "/", uname]);
+        if native_exists(upath) {
+            try manifest_build_unit_label(src, label);
+            try unit_list_push(units, uname, try strings.view(&*label).map_err(native_text));
+        }
+    }
+    return Result.Ok();
+}
+
+fn manifest_hex_encode(data: Slice, out: &mut strings.StringBuilder) -> Result<void, NativeError> {
+    const hex = "0123456789abcdef";
+    for i in 0..core.mem.len(data) {
+        const v = core.num.assert_exact(usize, data[i]);
+        try strings.append(out, native_part(hex, v / 16, v / 16 + 1)).map_err(native_alloc);
+        try strings.append(out, native_part(hex, v % 16, v % 16 + 1)).map_err(native_alloc);
+    }
+    return Result.Ok();
+}
+
+fn manifest_hex_nibble(b: u8) -> i32 {
+    if b >= b'0' && b <= b'9' { return core.num.assert_exact(i32, b - b'0'); }
+    if b >= b'a' && b <= b'f' { return core.num.assert_exact(i32, b - b'a' + 10); }
+    if b >= b'A' && b <= b'F' { return core.num.assert_exact(i32, b - b'A' + 10); }
+    return -1;
+}
+
+fn manifest_hex_decode(hex: Text, out: &mut buffers.ByteBuffer) -> bool {
+    const b = core.text.bytes(hex);
+    const n = core.mem.len(b);
+    if n % 2 != 0 { return false; }
+    var i: usize = 0;
+    while i < n {
+        const hi = manifest_hex_nibble(b[i]);
+        const lo = manifest_hex_nibble(b[i + 1]);
+        if hi < 0 || lo < 0 { return false; }
+        const val = core.num.assert_exact(u8, hi * 16 + lo);
+        const arr: [u8; 1] = [val];
+        match buffers.append(out, core.mem.slice_from_array(&arr)) {
+            Result.Ok => {},
+            Result.Err(_) => return false,
+        }
+        i += 2;
+    }
+    return true;
+}
+
+fn manifest_write_atomic(heap: &HeapAllocator, path: Text, stage_base: Text, content: Text) -> Result<void, NativeError> {
+    var tmp_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move tmp_buf);
+    const tmp = try native_join::<comptime 4>(&mut tmp_buf, [path, ".", stage_base, ".tmp"]);
+    defer { _ = file.remove_file(tmp); }
+    {
+        var out = try file.open(tmp, file.Mode.Write).map_err(native_file_error);
+        defer { _ = file.close(move out); }
+        try file.write_all(&mut out, core.text.bytes(content)).map_err(native_file_error);
+        try file.flush(&mut out).map_err(native_file_error);
+    }
+    return file.rename(tmp, path).map_err(native_file_error);
+}
+
+fn manifest_col<'a>(line: Text<'a>, col: usize) -> Text<'a> {
+    const b = core.text.bytes(line);
+    const n = core.mem.len(b);
+    var start: usize = 0;
+    for _ in 0..col {
+        var end = start;
+        while end < n && b[end] != b'\t' { end += 1; }
+        if end == n { return ""; }
+        start = end + 1;
+    }
+    var end = start;
+    while end < n && b[end] != b'\t' { end += 1; }
+    return native_part(line, start, end);
+}
+
+fn manifest_verify_envelope<'a>(text: Text<'a>, magic: Text) -> Option<Text<'a>> {
+    const b = core.text.bytes(text);
+    const n = core.mem.len(b);
+    var nl: usize = 0;
+    while nl < n && b[nl] != b'\n' { nl += 1; }
+    if nl == n { return Option.None(); }
+    const header = native_trim_ascii(native_part(text, 0, nl));
+    if !equals(manifest_col(header, 0), magic) {
+        return Option.None();
+    }
+    const stored = manifest_col(header, 1);
+    if native_length(stored) != 64 {
+        return Option.None();
+    }
+    const body = native_part(text, nl + 1, n);
+    const actual = resolver.native_text_digest(body);
+    const actual_text = match core.text.validate(core.mem.slice_from_array(&actual)) {
+        Result.Ok(v) => v,
+        Result.Err(_) => return Option.None(),
+    };
+    if !equals(stored, actual_text) {
+        return Option.None();
+    }
+    return Option.Some(body);
+}
+
+derive(Eq) enum ManifestLookup {
+    Miss,
+    CompilerChanged,
+    Hit,
+    ErrHit,
+}
+
+struct ManifestStatus {
+    lookup: ManifestLookup,
+    had_prior: bool,
+    codegen_repair: bool,
+    ast_hits: usize,
+    ast_misses: usize,
+}
+
+fn manifest_check_cached(
+    heap: &HeapAllocator, cache: Text, manifest_key: Text, codegen_key: Text, exe_digest: Text,
+    stage: Text, units: &mut NativeUnitList, status: &mut ManifestStatus,
+) -> Result<void, NativeError> {
+    (*status) = ManifestStatus { lookup: ManifestLookup.Miss, had_prior: false, codegen_repair: false, ast_hits: 0, ast_misses: 0 };
+    var path_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move path_buf);
+    const manifest_path_s = try native_join::<comptime 4>(&mut path_buf, [cache, "/checked/manifest-", manifest_key, ".txt"]);
+    if !native_exists(manifest_path_s) {
+        return Result.Ok();
+    }
+    (*status).had_prior = true;
+    var raw = try buffers.heap(heap, 0).map_err(native_alloc);
+    defer buffers.release(move raw);
+    match native_read_text_file(heap, manifest_path_s, &mut raw) {
+        Result.Ok => {},
+        Result.Err(_) => return Result.Ok(),
+    }
+    const text = match core.text.validate(buffers.view(&raw)) {
+        Result.Ok(v) => v,
+        Result.Err(_) => return Result.Ok(),
+    };
+    const body = match manifest_verify_envelope(text, "zeo-manifest-v1") {
+        Option.Some(v) => v,
+        Option.None => return Result.Ok(),
+    };
+    var io_buf = try native_buffer(heap);
+    defer core.mem.release(move io_buf);
+    var dir_sum = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move dir_sum);
+    var compiler_ok = false;
+    var all_inputs_ok = true;
+    var is_ok_status = false;
+    var total_files: usize = 0;
+    var hit_files: usize = 0;
+    const b = core.text.bytes(body);
+    const n = core.mem.len(b);
+    var start: usize = 0;
+    while start < n {
+        var end = start;
+        while end < n && b[end] != b'\n' { end += 1; }
+        const line = native_trim_ascii(native_part(body, start, end));
+        start = end + 1;
+        if native_length(line) == 0 { continue; }
+        const tag = manifest_col(line, 0);
+        if equals(tag, "compiler") {
+            compiler_ok = equals(manifest_col(line, 1), exe_digest);
+        } else if equals(tag, "status") {
+            is_ok_status = equals(manifest_col(line, 1), "ok");
+        } else if equals(tag, "file") {
+            const expected = manifest_col(line, 1);
+            const fpath = manifest_col(line, 2);
+            const is_zeo = bytes.ends_with(core.text.bytes(fpath), b".zeo");
+            if is_zeo {
+                total_files += 1;
+            }
+            if native_exists(fpath) {
+                match native_digest(fpath, &mut io_buf) {
+                    Result.Ok(sum) => {
+                        if equals(try native_digest_text(&sum), expected) {
+                            if is_zeo {
+                                hit_files += 1;
+                            }
+                        } else {
+                            all_inputs_ok = false;
+                        }
+                    },
+                    Result.Err(_) => { all_inputs_ok = false; },
+                }
+            } else {
+                all_inputs_ok = false;
+            }
+        } else if equals(tag, "absent") {
+            const apath = manifest_col(line, 1);
+            if native_exists(apath) {
+                all_inputs_ok = false;
+            }
+        } else if equals(tag, "dir") {
+            const expected = manifest_col(line, 1);
+            const dpath = manifest_col(line, 2);
+            if native_is_dir(dpath) {
+                match manifest_dir_prod_digest(heap, dpath, &mut dir_sum) {
+                    Result.Ok => {
+                        if !equals(try strings.view(&dir_sum).map_err(native_text), expected) {
+                            all_inputs_ok = false;
+                        }
+                    },
+                    Result.Err(_) => { all_inputs_ok = false; },
+                }
+            } else {
+                all_inputs_ok = false;
+            }
+        }
+    }
+    (*status).ast_hits = hit_files;
+    if total_files >= hit_files {
+        (*status).ast_misses = total_files - hit_files;
+    }
+    if !all_inputs_ok {
+        return Result.Ok();
+    }
+    if !compiler_ok {
+        (*status).lookup = ManifestLookup.CompilerChanged;
+        return Result.Ok();
+    }
+    if !is_ok_status {
+        (*status).lookup = ManifestLookup.ErrHit;
+        return Result.Ok();
+    }
+    if try manifest_restore_codegen(heap, cache, codegen_key, stage, units, &mut io_buf) {
+        (*status).lookup = ManifestLookup.Hit;
+        return Result.Ok();
+    }
+    (*status).codegen_repair = true;
+    return Result.Ok();
+}
+
+fn manifest_restore_codegen(
+    heap: &HeapAllocator, cache: Text, codegen_key: Text, stage: Text, units: &mut NativeUnitList, io_buf: &mut Buffer,
+) -> Result<bool, NativeError> {
+    var cg_path_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move cg_path_buf);
+    const cg_path = try native_join::<comptime 4>(&mut cg_path_buf, [cache, "/codegen/cg-", codegen_key, ".txt"]);
+    if !native_exists(cg_path) {
+        return Result.Ok(false);
+    }
+    var raw = try buffers.heap(heap, 0).map_err(native_alloc);
+    defer buffers.release(move raw);
+    match native_read_text_file(heap, cg_path, &mut raw) {
+        Result.Ok => {},
+        Result.Err(_) => return Result.Ok(false),
+    }
+    const text = match core.text.validate(buffers.view(&raw)) {
+        Result.Ok(v) => v,
+        Result.Err(_) => return Result.Ok(false),
+    };
+    const body = match manifest_verify_envelope(text, "zeo-codegen-v1") {
+        Option.Some(v) => v,
+        Option.None => return Result.Ok(false),
+    };
+    unit_list_clear(units);
+    var gen_path_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move gen_path_buf);
+    var dst_path_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move dst_path_buf);
+    const b = core.text.bytes(body);
+    const n = core.mem.len(b);
+    var start: usize = 0;
+    while start < n {
+        var end = start;
+        while end < n && b[end] != b'\n' { end += 1; }
+        const line = native_trim_ascii(native_part(body, start, end));
+        start = end + 1;
+        if native_length(line) == 0 { continue; }
+        const row_tag = manifest_col(line, 0);
+        if equals(row_tag, "hdr") {
+            const hname = manifest_col(line, 1);
+            const h_sha = manifest_col(line, 2);
+            const h_gen = try native_join::<comptime 4>(&mut gen_path_buf, [cache, "/generated/", h_sha, ".h"]);
+            if !native_exists(h_gen) {
+                unit_list_clear(units);
+                return Result.Ok(false);
+            }
+            const h_actual = match native_digest(h_gen, io_buf) {
+                Result.Ok(sum) => sum,
+                Result.Err(_) => {
+                    unit_list_clear(units);
+                    return Result.Ok(false);
+                },
+            };
+            if !equals(try native_digest_text(&h_actual), h_sha) {
+                unit_list_clear(units);
+                return Result.Ok(false);
+            }
+            const h_dst = try native_join::<comptime 3>(&mut dst_path_buf, [stage, "/", hname]);
+            try native_copy_file(heap, h_gen, h_dst);
+            continue;
+        }
+        if !equals(row_tag, "unit") {
+            unit_list_clear(units);
+            return Result.Ok(false);
+        }
+        const uname = manifest_col(line, 1);
+        const ulabel = manifest_col(line, 2);
+        const c_sha = manifest_col(line, 3);
+        const gen_path = try native_join::<comptime 4>(&mut gen_path_buf, [cache, "/generated/", c_sha, ".c"]);
+        if !native_exists(gen_path) {
+            unit_list_clear(units);
+            return Result.Ok(false);
+        }
+        const actual = match native_digest(gen_path, io_buf) {
+            Result.Ok(sum) => sum,
+            Result.Err(_) => {
+                unit_list_clear(units);
+                return Result.Ok(false);
+            },
+        };
+        if !equals(try native_digest_text(&actual), c_sha) {
+            unit_list_clear(units);
+            return Result.Ok(false);
+        }
+        const dst_path = try native_join::<comptime 3>(&mut dst_path_buf, [stage, "/", uname]);
+        try native_copy_file(heap, gen_path, dst_path);
+        try unit_list_push(units, uname, ulabel);
+    }
+    return Result.Ok(unit_list_count(&*units) != 0);
+}
+
+fn manifest_append_file_entry(
+    heap: &HeapAllocator, cwd: Text, body: &mut strings.StringBuilder, path: Text, io_buf: &mut Buffer,
+) -> Result<void, NativeError> {
+    var canon_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move canon_buf);
+    try manifest_canon_path(heap, cwd, path, &mut canon_buf);
+    const canon = try strings.view(&canon_buf).map_err(native_text);
+    if !native_exists(canon) {
+        return Result.Ok();
+    }
+    const sum = try native_digest(canon, io_buf);
+    try strings.append(body, "file\t").map_err(native_alloc);
+    try strings.append(body, try native_digest_text(&sum)).map_err(native_alloc);
+    try strings.append(body, "\t").map_err(native_alloc);
+    try strings.append(body, canon).map_err(native_alloc);
+    return strings.append(body, "\n").map_err(native_alloc);
+}
+
+fn manifest_append_program_entries(
+    heap: &HeapAllocator, cwd: Text, pkg: &resolver.Program, request_path: Text,
+    body: &mut strings.StringBuilder, scratch: &mut strings.StringBuilder,
+    dir_sum: &mut strings.StringBuilder, io_buf: &mut Buffer,
+) -> Result<void, NativeError> {
+    var canon_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move canon_buf);
+    if manifest_path(request_path) {
+        for p in 0..pkg.package_count() {
+            const pdir = pkg.package_directory(p);
+            if native_length(pdir) == 0 { continue; }
+            const toml_path = try native_join::<comptime 2>(scratch, [pdir, "/package.toml"]);
+            try manifest_append_file_entry(heap, cwd, body, toml_path, io_buf);
+            if p == 0 {
+                const lock_path = try native_join::<comptime 2>(scratch, [pdir, "/package.lock"]);
+                try manifest_canon_path(heap, cwd, lock_path, &mut canon_buf);
+                const lock_canon = try strings.view(&canon_buf).map_err(native_text);
+                if native_exists(lock_canon) {
+                    try manifest_append_file_entry(heap, cwd, body, lock_canon, io_buf);
+                } else {
+                    try strings.append(body, "absent\t").map_err(native_alloc);
+                    try strings.append(body, lock_canon).map_err(native_alloc);
+                    try strings.append(body, "\n").map_err(native_alloc);
+                }
+            }
+        }
+    }
+    for s in 0..pkg.source_count() {
+        match pkg.source_file(s).physical_path {
+            Option.Some(spath) => try manifest_append_file_entry(heap, cwd, body, spath, io_buf),
+            Option.None => {},
+        }
+    }
+    for b in 0..pkg.build_step_input_count() {
+        const bpath = pkg.build_step_input(b);
+        try manifest_append_file_entry(heap, cwd, body, bpath, io_buf);
+    }
+    for m in 0..pkg.module_count() {
+        const mdir = pkg.module_directory_path(m);
+        if native_length(mdir) != 0 && native_is_dir(mdir) {
+            try manifest_canon_path(heap, cwd, mdir, &mut canon_buf);
+            const mdir_canon = try strings.view(&canon_buf).map_err(native_text);
+            try manifest_dir_prod_digest(heap, mdir_canon, dir_sum);
+            try strings.append(body, "dir\t").map_err(native_alloc);
+            try strings.append(body, try strings.view(&*dir_sum).map_err(native_text)).map_err(native_alloc);
+            try strings.append(body, "\t").map_err(native_alloc);
+            try strings.append(body, mdir_canon).map_err(native_alloc);
+            try strings.append(body, "\n").map_err(native_alloc);
+        }
+    }
+    return Result.Ok();
+}
+
+fn manifest_save_failure(
+    heap: &HeapAllocator, cwd: Text, cache: Text, manifest_key: Text, exe_digest: Text,
+    request: BuildRequest, program: Option<&resolver.Program>, stage: Text,
+) -> Result<void, NativeError> {
+    try native_create_cache_dirs(heap, cache);
+    const stage_base = native_basename(stage);
+    var io_buf = try native_buffer(heap);
+    defer core.mem.release(move io_buf);
+    var body = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move body);
+    var scratch = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move scratch);
+    var dir_sum = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move dir_sum);
+    try strings.append(&mut body, "compiler\t").map_err(native_alloc);
+    try strings.append(&mut body, exe_digest).map_err(native_alloc);
+    try strings.append(&mut body, "\nstatus\terr\n").map_err(native_alloc);
+    match program {
+        Option.Some(pkg) => try manifest_append_program_entries(heap, cwd, pkg, request.path, &mut body, &mut scratch, &mut dir_sum, &mut io_buf),
+        Option.None => try manifest_append_file_entry(heap, cwd, &mut body, request.path, &mut io_buf),
+    }
+    const mbody_text = try strings.view(&body).map_err(native_text);
+    const mbody_sum = resolver.native_text_digest(mbody_text);
+    var mdoc = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move mdoc);
+    try strings.append(&mut mdoc, "zeo-manifest-v1\t").map_err(native_alloc);
+    try strings.append(&mut mdoc, try native_digest_text(&mbody_sum)).map_err(native_alloc);
+    try strings.append(&mut mdoc, "\n").map_err(native_alloc);
+    try strings.append(&mut mdoc, mbody_text).map_err(native_alloc);
+    const mpath = try native_join::<comptime 4>(&mut scratch, [cache, "/checked/manifest-", manifest_key, ".txt"]);
+    return manifest_write_atomic(heap, mpath, stage_base, try strings.view(&mdoc).map_err(native_text));
+}
+
+fn manifest_save_success(
+    heap: &HeapAllocator, cwd: Text, cache: Text, manifest_key: Text, codegen_key: Text, exe_digest: Text,
+    request: BuildRequest, program: Option<&resolver.Program>, stage: Text, units: &NativeUnitList,
+    timings: &mut NativeTimings,
+) -> Result<void, NativeError> {
+    try native_create_cache_dirs(heap, cache);
+    const stage_base = native_basename(stage);
+    var io_buf = try native_buffer(heap);
+    defer core.mem.release(move io_buf);
+    var body = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move body);
+    var scratch = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move scratch);
+    var dir_sum = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move dir_sum);
+    try strings.append(&mut body, "compiler\t").map_err(native_alloc);
+    try strings.append(&mut body, exe_digest).map_err(native_alloc);
+    try strings.append(&mut body, "\nstatus\tok\n").map_err(native_alloc);
+    match program {
+        Option.Some(pkg) => try manifest_append_program_entries(heap, cwd, pkg, request.path, &mut body, &mut scratch, &mut dir_sum, &mut io_buf),
+        Option.None => try manifest_append_file_entry(heap, cwd, &mut body, request.path, &mut io_buf),
+    }
+    const mbody_text = try strings.view(&body).map_err(native_text);
+    const mbody_sum = resolver.native_text_digest(mbody_text);
+    var mdoc = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move mdoc);
+    try strings.append(&mut mdoc, "zeo-manifest-v1\t").map_err(native_alloc);
+    try strings.append(&mut mdoc, try native_digest_text(&mbody_sum)).map_err(native_alloc);
+    try strings.append(&mut mdoc, "\n").map_err(native_alloc);
+    try strings.append(&mut mdoc, mbody_text).map_err(native_alloc);
+    const mpath = try native_join::<comptime 4>(&mut scratch, [cache, "/checked/manifest-", manifest_key, ".txt"]);
+    try manifest_write_atomic(heap, mpath, stage_base, try strings.view(&mdoc).map_err(native_text));
+
+    if try native_has_header_units(heap, stage) {
+        return Result.Ok();
+    }
+
+    var cg_body = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move cg_body);
+    var src_path_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move src_path_buf);
+    var gen_path_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move gen_path_buf);
+    var tmp_path_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move tmp_path_buf);
+    var hdr_src_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move hdr_src_buf);
+    const hdr_src = try native_join::<comptime 2>(&mut hdr_src_buf, [stage, "/zeo_program.h"]);
+    if native_exists(hdr_src) {
+        const h_sum = try native_digest(hdr_src, &mut io_buf);
+        const h_sha = try native_digest_text(&h_sum);
+        const h_gen = try native_join::<comptime 4>(&mut gen_path_buf, [cache, "/generated/", h_sha, ".h"]);
+        var reused_hdr = false;
+        if native_exists(h_gen) {
+            match native_digest(h_gen, &mut io_buf) {
+                Result.Ok(existing) => {
+                    if equals(try native_digest_text(&existing), h_sha) {
+                        reused_hdr = true;
+                    }
+                },
+                Result.Err(_) => {},
+            }
+        }
+        if !reused_hdr {
+            const h_tmp = try native_join::<comptime 4>(&mut tmp_path_buf, [h_gen, ".", stage_base, ".tmp"]);
+            defer { _ = file.remove_file(h_tmp); }
+            try native_copy_file(heap, hdr_src, h_tmp);
+            try file.rename(h_tmp, h_gen).map_err(native_file_error);
+        }
+        try strings.append(&mut cg_body, "hdr\tzeo_program.h\t").map_err(native_alloc);
+        try strings.append(&mut cg_body, h_sha).map_err(native_alloc);
+        try strings.append(&mut cg_body, "\n").map_err(native_alloc);
+    }
+    const ucount = unit_list_count(units);
+    for i in 0..ucount {
+        const uname = unit_list_filename(units, i);
+        const ulabel = unit_list_label(units, i);
+        const src_path = try native_join::<comptime 3>(&mut src_path_buf, [stage, "/", uname]);
+        const c_sum = try native_digest(src_path, &mut io_buf);
+        const c_sha = try native_digest_text(&c_sum);
+        const gen_path = try native_join::<comptime 4>(&mut gen_path_buf, [cache, "/generated/", c_sha, ".c"]);
+        var reused_unit = false;
+        if native_exists(gen_path) {
+            match native_digest(gen_path, &mut io_buf) {
+                Result.Ok(existing) => {
+                    if equals(try native_digest_text(&existing), c_sha) {
+                        reused_unit = true;
+                    }
+                },
+                Result.Err(_) => {},
+            }
+        }
+        if reused_unit {
+            (*timings).c_units_reused += 1;
+        } else {
+            const tmp = try native_join::<comptime 4>(&mut tmp_path_buf, [gen_path, ".", stage_base, ".tmp"]);
+            defer { _ = file.remove_file(tmp); }
+            try native_copy_file(heap, src_path, tmp);
+            try file.rename(tmp, gen_path).map_err(native_file_error);
+            (*timings).c_units_emitted += 1;
+        }
+        try strings.append(&mut cg_body, "unit\t").map_err(native_alloc);
+        try strings.append(&mut cg_body, uname).map_err(native_alloc);
+        try strings.append(&mut cg_body, "\t").map_err(native_alloc);
+        try strings.append(&mut cg_body, ulabel).map_err(native_alloc);
+        try strings.append(&mut cg_body, "\t").map_err(native_alloc);
+        try strings.append(&mut cg_body, c_sha).map_err(native_alloc);
+        try strings.append(&mut cg_body, "\n").map_err(native_alloc);
+    }
+    const cg_text = try strings.view(&cg_body).map_err(native_text);
+    const cg_sum = resolver.native_text_digest(cg_text);
+    var cg_doc = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move cg_doc);
+    try strings.append(&mut cg_doc, "zeo-codegen-v1\t").map_err(native_alloc);
+    try strings.append(&mut cg_doc, try native_digest_text(&cg_sum)).map_err(native_alloc);
+    try strings.append(&mut cg_doc, "\n").map_err(native_alloc);
+    try strings.append(&mut cg_doc, cg_text).map_err(native_alloc);
+    const cg_path = try native_join::<comptime 4>(&mut scratch, [cache, "/codegen/cg-", codegen_key, ".txt"]);
+    return manifest_write_atomic(heap, cg_path, stage_base, try strings.view(&cg_doc).map_err(native_text));
+}

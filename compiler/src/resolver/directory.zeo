@@ -37,7 +37,7 @@ extern C fn zdev_canonical_directory(
     capacity: usize,
 ) -> usize;
 
-fn directory_identity<'a>(path: Text, scratch: &'a mut Buffer) -> Result<Text<'a>, Error> {
+pub fn directory_identity<'a>(path: Text, scratch: &'a mut Buffer) -> Result<Text<'a>, Error> {
     const bytes = core.text.bytes(path);
     var count: usize = 0;
     {

@@ -3,6 +3,7 @@ use core.string_builder as strings;
 use core.vector as vectors;
 use lexer;
 use parser;
+use resolver;
 use source;
 use std.file;
 
@@ -31,10 +32,12 @@ pub struct COutput<'a> {
 resource struct CWriter {
     text: strings.StringBuilder,
     line_prefix: strings.StringBuilder,
+    sym_scratch: strings.StringBuilder,
     at_line_start: bool,
     public_units: bool,
     current_file: usize,
     inlined_callees: vectors.Vec<usize>,
+    inlined_helper_protos: vectors.Vec<usize>,
     current_inlined_fn: usize,
     next: usize,
     dispatch_id: usize,
@@ -211,6 +214,7 @@ fn c_unique_public_symbol(
     state: &State,
     file_idx: usize,
     fname: Text,
+    arguments: usize,
 ) -> Result<bool, Problem> {
     var matches: usize = 0;
     for i in 0..(*state).checked.function_count() {
@@ -219,7 +223,7 @@ fn c_unique_public_symbol(
             Option.Some(idx) => idx,
             Option.None => 0,
         };
-        if other_file == file_idx && other.arguments == END && node_kind(input.text(), tree, other.declaration) == parser.Kind.Function {
+        if other_file == file_idx && other.arguments == arguments && node_kind(input.text(), tree, other.declaration) == parser.Kind.Function {
             if same(node_text(input.text(), tree, name_node(input.text(), tree, other.declaration)), fname) {
                 matches += 1;
             }
@@ -245,15 +249,28 @@ fn c_symbol(
     if !is_zeo {
         return w.put(node_text(input.text(), tree, name_node(input.text(), tree, item.declaration)));
     }
-    if (*w).public_units && item.arguments == END && node_kind(input.text(), tree, item.declaration) == parser.Kind.Function {
+    if (*w).public_units && node_kind(input.text(), tree, item.declaration) == parser.Kind.Function {
         const file_idx = match tree.file_of_node(item.declaration) {
             Option.Some(idx) => idx,
             Option.None => 0,
         };
         const fname = node_text(input.text(), tree, name_node(input.text(), tree, item.declaration));
-        if try c_unique_public_symbol(input, tree, state, file_idx, fname) {
+        if try c_unique_public_symbol(input, tree, state, file_idx, fname, item.arguments) {
             try w.ids("zeo_fn_f@_", file_idx, 0, 0, 0);
-            return w.put(fname);
+            try w.put(fname);
+            if item.arguments != END {
+                strings.clear(&mut (*w).sym_scratch);
+                try render_list(input.text(), tree, state, item.arguments, TypeText.Identity, &mut (*w).sym_scratch);
+                const args_text = try strings.view(&(*w).sym_scratch).map_err(package_text_storage);
+                const digest = resolver.native_text_digest(args_text);
+                const short_hex = match core.text.validate(core.mem.subslice(core.mem.slice_from_array(&digest), 0, 16)) {
+                    Result.Ok(v) => v,
+                    Result.Err(_) => return Result.Err(checked_invariant()),
+                };
+                try w.put("_g");
+                try w.put(short_hex);
+            }
+            return Result.Ok();
         }
     }
     return w.ids("zeo_fn_@_@", item.declaration, item.arguments, 0, 0);
@@ -351,6 +368,32 @@ fn c_unit_path(path: &mut CWriter, directory: Text, name: Text, extension: Text,
     return Result.Ok();
 }
 
+fn c_public_unit_filename(
+    heap: &HeapAllocator,
+    pkg_id: Text,
+    mod_name: Text,
+    src_name: Text,
+    out: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    var payload = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move payload);
+    try add(&mut payload, pkg_id);
+    try add(&mut payload, ":");
+    try add(&mut payload, mod_name);
+    try add(&mut payload, "/");
+    try add(&mut payload, src_name);
+    const payload_text = try strings.view(&payload).map_err(package_text_storage);
+    const digest = resolver.native_text_digest(payload_text);
+    const hex = match core.text.validate(core.mem.slice_from_array(&digest)) {
+        Result.Ok(v) => v,
+        Result.Err(_) => return Result.Err(checked_invariant()),
+    };
+    strings.clear(out);
+    try add(out, "zeo_");
+    try add(out, hex);
+    return add(out, ".c");
+}
+
 fn new_c_writer(
     heap: &HeapAllocator,
     public_units: bool,
@@ -362,14 +405,20 @@ fn new_c_writer(
     errdefer strings.release(move text);
     var line_prefix = try strings.heap(heap, 0).map_err(storage);
     errdefer strings.release(move line_prefix);
+    var sym_scratch = try strings.heap(heap, 0).map_err(storage);
+    errdefer strings.release(move sym_scratch);
     var inlined_callees = try vectors.heap::<usize>(heap, 0).map_err(storage);
+    errdefer vectors.release::<usize>(move inlined_callees);
+    var inlined_helper_protos = try vectors.heap::<usize>(heap, 0).map_err(storage);
     return Result.Ok(CWriter {
         text: move text,
         line_prefix: move line_prefix,
+        sym_scratch: move sym_scratch,
         at_line_start: true,
         public_units,
         current_file: 0,
         inlined_callees: move inlined_callees,
+        inlined_helper_protos: move inlined_helper_protos,
         current_inlined_fn: NO_NODE,
         next: 0, dispatch_id: 0, cleanup_copy: 0,
         fast_float,
@@ -395,11 +444,15 @@ fn emit_checked_c(
     var w = try new_c_writer(heap, is_public_units, output.fast_float, floating && !output.fast_float, output.checks);
     defer strings.release(move w.text);
     defer strings.release(move w.line_prefix);
+    defer strings.release(move w.sym_scratch);
     defer vectors.release::<usize>(move w.inlined_callees);
+    defer vectors.release::<usize>(move w.inlined_helper_protos);
     var path = try new_c_writer(heap, false, false, false, false);
     defer strings.release(move path.text);
     defer strings.release(move path.line_prefix);
+    defer strings.release(move path.sym_scratch);
     defer vectors.release::<usize>(move path.inlined_callees);
+    defer vectors.release::<usize>(move path.inlined_helper_protos);
     try w.put("#ifndef ZEO_PROGRAM_H\n#define ZEO_PROGRAM_H\n");
     if wasm {
         try c_wasm_header(&mut w);
@@ -786,6 +839,21 @@ fn emit_checked_c(
                     _ => {},
                 }
             }
+            vectors.clear::<usize>(&mut w.inlined_helper_protos);
+            for k in 0..vectors.len::<usize>(&w.inlined_callees) {
+                const callee_idx = *vectors.get::<usize>(&w.inlined_callees, k);
+                const callee = try c_function(input, tree, state, callee_idx);
+                match callee.body {
+                    CheckedBody.Zeo(callee_body) => try c_collect_inlined_helpers(&mut w.inlined_helper_protos, input, tree, state, file_idx, callee_body),
+                    _ => {},
+                }
+            }
+            for k in 0..vectors.len::<usize>(&w.inlined_helper_protos) {
+                const helper_idx = *vectors.get::<usize>(&w.inlined_helper_protos, k);
+                const helper = try c_function(input, tree, state, helper_idx);
+                try c_signature(CSignature.Prototype, &mut w, input, tree, state, helper);
+                try w.put(";\n");
+            }
             for k in 0..vectors.len::<usize>(&w.inlined_callees) {
                 const callee_idx = *vectors.get::<usize>(&w.inlined_callees, k);
                 const callee = try c_function(input, tree, state, callee_idx);
@@ -918,7 +986,17 @@ fn emit_checked_c(
                     w.at_line_start = true;
                 }
             }
-            try c_save_unit(&mut w, &mut path, output.directory, "zeo_file_", Option.Some(file_idx));
+            var unit_name_buf = try strings.heap(heap, 0).map_err(storage);
+            defer strings.release(move unit_name_buf);
+            match input.program {
+                Option.Some(pkg) => {
+                    const src = pkg.source_file(file_idx);
+                    try c_public_unit_filename(heap, src.package_id, src.module_name, src.name, &mut unit_name_buf);
+                },
+                Option.None => try c_public_unit_filename(heap, "", "", "unit", &mut unit_name_buf),
+            }
+            const unit_name = try strings.view(&unit_name_buf).map_err(package_text_storage);
+            try c_save_unit(&mut w, &mut path, output.directory, unit_name, Option.None());
         }
         return Result.Ok();
     } else {}
@@ -937,7 +1015,9 @@ fn emit_checked_c(
         var plan = try new_c_writer(heap, false, false, false, false);
         defer strings.release(move plan.text);
         defer strings.release(move plan.line_prefix);
+        defer strings.release(move plan.sym_scratch);
         defer vectors.release::<usize>(move plan.inlined_callees);
+        defer vectors.release::<usize>(move plan.inlined_helper_protos);
         try c_test_plan(&mut plan, input, tree, heap);
         try c_save_unit(&mut plan, &mut path, output.directory, ".test-plan", Option.None());
         try c_test_entry(&mut w, input, tree, state);
@@ -1600,7 +1680,7 @@ fn c_line_directive(
     return w.put("\"\n");
 }
 
-fn c_push_inlined_callee(
+fn c_push_inlined_callee_mode(
     callees: &mut vectors.Vec<usize>,
     input: CheckInput,
     tree: &parser.Tree,
@@ -1608,10 +1688,16 @@ fn c_push_inlined_callee(
     file_idx: usize,
     declaration: usize,
     types: usize,
+    private_helpers: bool,
 ) -> Result<void, Problem> {
     const callee_idx = try c_find_function_index(input, tree, state, declaration, types);
     const callee = try c_function(input, tree, state, callee_idx);
-    if !callee.inline_fn || callee.async_task_ty != END {
+    const want = if private_helpers {
+        callee.private_fn && !callee.inline_fn
+    } else {
+        callee.inline_fn
+    };
+    if !want || callee.async_task_ty != END {
         return Result.Ok();
     }
     const is_zeo = match callee.body {
@@ -1636,6 +1722,17 @@ fn c_push_inlined_callee(
     return push::<usize>(callees, callee_idx);
 }
 
+fn c_collect_inlined_helpers(
+    callees: &mut vectors.Vec<usize>,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    file_idx: usize,
+    index: usize,
+) -> Result<void, Problem> {
+    return c_collect_inlined_mode(callees, input, tree, state, file_idx, index, true);
+}
+
 fn c_collect_inlined_callees(
     callees: &mut vectors.Vec<usize>,
     input: CheckInput,
@@ -1644,14 +1741,26 @@ fn c_collect_inlined_callees(
     file_idx: usize,
     index: usize,
 ) -> Result<void, Problem> {
+    return c_collect_inlined_mode(callees, input, tree, state, file_idx, index, false);
+}
+
+fn c_collect_inlined_mode(
+    callees: &mut vectors.Vec<usize>,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    file_idx: usize,
+    index: usize,
+    private_helpers: bool,
+) -> Result<void, Problem> {
     if index == NO_NODE {
         return Result.Ok();
     }
     const node = try c_node(input, tree, state, index);
     match node.operation {
         CheckedOperation.Call(declaration, types, args) => {
-            try c_push_inlined_callee(callees, input, tree, state, file_idx, declaration, types);
-            try c_collect_inlined_seq(callees, input, tree, state, file_idx, args);
+            try c_push_inlined_callee_mode(callees, input, tree, state, file_idx, declaration, types, private_helpers);
+            try c_collect_inlined_seq_mode(callees, input, tree, state, file_idx, args, private_helpers);
         },
         CheckedOperation.Return(value, _, _, mode) => {
             if mode == ReturnMode.Tail {
@@ -1659,137 +1768,143 @@ fn c_collect_inlined_callees(
                     Option.Some(item) => {
                         const inner = try c_node(input, tree, state, item);
                         match inner.operation {
-                            CheckedOperation.Call(_, _, args) => try c_collect_inlined_seq(callees, input, tree, state, file_idx, args),
-                            _ => try c_collect_inlined_callees(callees, input, tree, state, file_idx, item),
+                            CheckedOperation.Call(declaration, types, args) => {
+                                if private_helpers {
+                                    try c_push_inlined_callee_mode(callees, input, tree, state, file_idx, declaration, types, true);
+                                }
+                                try c_collect_inlined_seq_mode(callees, input, tree, state, file_idx, args, private_helpers);
+                            },
+                            _ => try c_collect_inlined_mode(callees, input, tree, state, file_idx, item, private_helpers),
                         }
                     },
                     Option.None => {},
                 }
             } else {
                 match value {
-                    Option.Some(item) => try c_collect_inlined_callees(callees, input, tree, state, file_idx, item),
+                    Option.Some(item) => try c_collect_inlined_mode(callees, input, tree, state, file_idx, item, private_helpers),
                     Option.None => {},
                 }
             }
         },
-        CheckedOperation.Block(items, _) => try c_collect_inlined_seq(callees, input, tree, state, file_idx, items),
+        CheckedOperation.Block(items, _) => try c_collect_inlined_seq_mode(callees, input, tree, state, file_idx, items, private_helpers),
         CheckedOperation.Declare(_, init) => match init {
-            Option.Some(item) => try c_collect_inlined_callees(callees, input, tree, state, file_idx, item),
+            Option.Some(item) => try c_collect_inlined_mode(callees, input, tree, state, file_idx, item, private_helpers),
             Option.None => {},
         },
         CheckedOperation.If(cond, yes, no) => {
-            try c_collect_inlined_callees(callees, input, tree, state, file_idx, cond);
-            try c_collect_inlined_callees(callees, input, tree, state, file_idx, yes);
+            try c_collect_inlined_mode(callees, input, tree, state, file_idx, cond, private_helpers);
+            try c_collect_inlined_mode(callees, input, tree, state, file_idx, yes, private_helpers);
             match no {
-                Option.Some(other) => try c_collect_inlined_callees(callees, input, tree, state, file_idx, other),
+                Option.Some(other) => try c_collect_inlined_mode(callees, input, tree, state, file_idx, other, private_helpers),
                 Option.None => {},
             }
         },
         CheckedOperation.Match(subject, arms, _) => {
-            try c_collect_inlined_callees(callees, input, tree, state, file_idx, subject);
-            try c_collect_inlined_seq(callees, input, tree, state, file_idx, arms);
+            try c_collect_inlined_mode(callees, input, tree, state, file_idx, subject, private_helpers);
+            try c_collect_inlined_seq_mode(callees, input, tree, state, file_idx, arms, private_helpers);
         },
         CheckedOperation.Arm(_, guard, body) => {
             match guard {
-                Option.Some(item) => try c_collect_inlined_callees(callees, input, tree, state, file_idx, item),
+                Option.Some(item) => try c_collect_inlined_mode(callees, input, tree, state, file_idx, item, private_helpers),
                 Option.None => {},
             }
-            try c_collect_inlined_callees(callees, input, tree, state, file_idx, body);
+            try c_collect_inlined_mode(callees, input, tree, state, file_idx, body, private_helpers);
         },
         CheckedOperation.While(cond, body) => {
-            try c_collect_inlined_callees(callees, input, tree, state, file_idx, cond);
-            try c_collect_inlined_callees(callees, input, tree, state, file_idx, body);
+            try c_collect_inlined_mode(callees, input, tree, state, file_idx, cond, private_helpers);
+            try c_collect_inlined_mode(callees, input, tree, state, file_idx, body, private_helpers);
         },
         CheckedOperation.ForRange(_, lower, upper, body, _) => {
-            try c_collect_inlined_callees(callees, input, tree, state, file_idx, lower);
-            try c_collect_inlined_callees(callees, input, tree, state, file_idx, upper);
-            try c_collect_inlined_callees(callees, input, tree, state, file_idx, body);
+            try c_collect_inlined_mode(callees, input, tree, state, file_idx, lower, private_helpers);
+            try c_collect_inlined_mode(callees, input, tree, state, file_idx, upper, private_helpers);
+            try c_collect_inlined_mode(callees, input, tree, state, file_idx, body, private_helpers);
         },
-        CheckedOperation.Unsafe(body) => try c_collect_inlined_callees(callees, input, tree, state, file_idx, body),
-        CheckedOperation.Evaluate(value) => try c_collect_inlined_callees(callees, input, tree, state, file_idx, value),
-        CheckedOperation.Tail(value) => try c_collect_inlined_callees(callees, input, tree, state, file_idx, value),
-        CheckedOperation.Discard(value) => try c_collect_inlined_callees(callees, input, tree, state, file_idx, value),
-        CheckedOperation.Unary(_, value) => try c_collect_inlined_callees(callees, input, tree, state, file_idx, value),
+        CheckedOperation.Unsafe(body) => try c_collect_inlined_mode(callees, input, tree, state, file_idx, body, private_helpers),
+        CheckedOperation.Evaluate(value) => try c_collect_inlined_mode(callees, input, tree, state, file_idx, value, private_helpers),
+        CheckedOperation.Tail(value) => try c_collect_inlined_mode(callees, input, tree, state, file_idx, value, private_helpers),
+        CheckedOperation.Discard(value) => try c_collect_inlined_mode(callees, input, tree, state, file_idx, value, private_helpers),
+        CheckedOperation.Unary(_, value) => try c_collect_inlined_mode(callees, input, tree, state, file_idx, value, private_helpers),
         CheckedOperation.Binary(_, left, right) => {
-            try c_collect_inlined_callees(callees, input, tree, state, file_idx, left);
-            try c_collect_inlined_callees(callees, input, tree, state, file_idx, right);
+            try c_collect_inlined_mode(callees, input, tree, state, file_idx, left, private_helpers);
+            try c_collect_inlined_mode(callees, input, tree, state, file_idx, right, private_helpers);
         },
         CheckedOperation.Assign(target, value) => {
-            try c_collect_inlined_callees(callees, input, tree, state, file_idx, target);
-            try c_collect_inlined_callees(callees, input, tree, state, file_idx, value);
+            try c_collect_inlined_mode(callees, input, tree, state, file_idx, target, private_helpers);
+            try c_collect_inlined_mode(callees, input, tree, state, file_idx, value, private_helpers);
         },
         CheckedOperation.CompoundAssign(_, target, value) => {
-            try c_collect_inlined_callees(callees, input, tree, state, file_idx, target);
-            try c_collect_inlined_callees(callees, input, tree, state, file_idx, value);
+            try c_collect_inlined_mode(callees, input, tree, state, file_idx, target, private_helpers);
+            try c_collect_inlined_mode(callees, input, tree, state, file_idx, value, private_helpers);
         },
         CheckedOperation.IndirectCall(callee, args) => {
-            try c_collect_inlined_callees(callees, input, tree, state, file_idx, callee);
-            try c_collect_inlined_seq(callees, input, tree, state, file_idx, args);
+            try c_collect_inlined_mode(callees, input, tree, state, file_idx, callee, private_helpers);
+            try c_collect_inlined_seq_mode(callees, input, tree, state, file_idx, args, private_helpers);
         },
-        CheckedOperation.Intrinsic(_, args) => try c_collect_inlined_seq(callees, input, tree, state, file_idx, args),
-        CheckedOperation.Vector(_, _, args) => try c_collect_inlined_seq(callees, input, tree, state, file_idx, args),
-        CheckedOperation.Raw(_, args) => try c_collect_inlined_seq(callees, input, tree, state, file_idx, args),
-        CheckedOperation.Numeric(_, args) => try c_collect_inlined_seq(callees, input, tree, state, file_idx, args),
-        CheckedOperation.Aggregate(fields) => try c_collect_inlined_seq(callees, input, tree, state, file_idx, fields),
-        CheckedOperation.VariantFields(_, fields) => try c_collect_inlined_seq(callees, input, tree, state, file_idx, fields),
-        CheckedOperation.FieldValue(_, value) => try c_collect_inlined_callees(callees, input, tree, state, file_idx, value),
-        CheckedOperation.Field(base, _) => try c_collect_inlined_callees(callees, input, tree, state, file_idx, base),
-        CheckedOperation.Array(items, _) => try c_collect_inlined_seq(callees, input, tree, state, file_idx, items),
-        CheckedOperation.Repeat(value, _, _) => try c_collect_inlined_callees(callees, input, tree, state, file_idx, value),
+        CheckedOperation.Intrinsic(_, args) => try c_collect_inlined_seq_mode(callees, input, tree, state, file_idx, args, private_helpers),
+        CheckedOperation.Vector(_, _, args) => try c_collect_inlined_seq_mode(callees, input, tree, state, file_idx, args, private_helpers),
+        CheckedOperation.Raw(_, args) => try c_collect_inlined_seq_mode(callees, input, tree, state, file_idx, args, private_helpers),
+        CheckedOperation.Numeric(_, args) => try c_collect_inlined_seq_mode(callees, input, tree, state, file_idx, args, private_helpers),
+        CheckedOperation.Aggregate(fields) => try c_collect_inlined_seq_mode(callees, input, tree, state, file_idx, fields, private_helpers),
+        CheckedOperation.VariantFields(_, fields) => try c_collect_inlined_seq_mode(callees, input, tree, state, file_idx, fields, private_helpers),
+        CheckedOperation.FieldValue(_, value) => try c_collect_inlined_mode(callees, input, tree, state, file_idx, value, private_helpers),
+        CheckedOperation.Field(base, _) => try c_collect_inlined_mode(callees, input, tree, state, file_idx, base, private_helpers),
+        CheckedOperation.Array(items, _) => try c_collect_inlined_seq_mode(callees, input, tree, state, file_idx, items, private_helpers),
+        CheckedOperation.Repeat(value, _, _) => try c_collect_inlined_mode(callees, input, tree, state, file_idx, value, private_helpers),
         CheckedOperation.Index(base, idx, _) => {
-            try c_collect_inlined_callees(callees, input, tree, state, file_idx, base);
-            try c_collect_inlined_callees(callees, input, tree, state, file_idx, idx);
+            try c_collect_inlined_mode(callees, input, tree, state, file_idx, base, private_helpers);
+            try c_collect_inlined_mode(callees, input, tree, state, file_idx, idx, private_helpers);
         },
         CheckedOperation.SliceIndex(base, idx) => {
-            try c_collect_inlined_callees(callees, input, tree, state, file_idx, base);
-            try c_collect_inlined_callees(callees, input, tree, state, file_idx, idx);
+            try c_collect_inlined_mode(callees, input, tree, state, file_idx, base, private_helpers);
+            try c_collect_inlined_mode(callees, input, tree, state, file_idx, idx, private_helpers);
         },
-        CheckedOperation.Convert(_, _, value) => try c_collect_inlined_callees(callees, input, tree, state, file_idx, value),
-        CheckedOperation.Transfer(value) => try c_collect_inlined_callees(callees, input, tree, state, file_idx, value),
-        CheckedOperation.Borrow(value) => try c_collect_inlined_callees(callees, input, tree, state, file_idx, value),
-        CheckedOperation.BorrowTemporary(value) => try c_collect_inlined_callees(callees, input, tree, state, file_idx, value),
-        CheckedOperation.Reborrow(value) => try c_collect_inlined_callees(callees, input, tree, state, file_idx, value),
-        CheckedOperation.Dereference(value) => try c_collect_inlined_callees(callees, input, tree, state, file_idx, value),
-        CheckedOperation.Try(value, _, _) => try c_collect_inlined_callees(callees, input, tree, state, file_idx, value),
-        CheckedOperation.MapError(value, _) => try c_collect_inlined_callees(callees, input, tree, state, file_idx, value),
+        CheckedOperation.Convert(_, _, value) => try c_collect_inlined_mode(callees, input, tree, state, file_idx, value, private_helpers),
+        CheckedOperation.Transfer(value) => try c_collect_inlined_mode(callees, input, tree, state, file_idx, value, private_helpers),
+        CheckedOperation.Borrow(value) => try c_collect_inlined_mode(callees, input, tree, state, file_idx, value, private_helpers),
+        CheckedOperation.BorrowTemporary(value) => try c_collect_inlined_mode(callees, input, tree, state, file_idx, value, private_helpers),
+        CheckedOperation.Reborrow(value) => try c_collect_inlined_mode(callees, input, tree, state, file_idx, value, private_helpers),
+        CheckedOperation.Dereference(value) => try c_collect_inlined_mode(callees, input, tree, state, file_idx, value, private_helpers),
+        CheckedOperation.Try(value, _, _) => try c_collect_inlined_mode(callees, input, tree, state, file_idx, value, private_helpers),
+        CheckedOperation.MapError(value, _) => try c_collect_inlined_mode(callees, input, tree, state, file_idx, value, private_helpers),
         CheckedOperation.Variant(_, value) => match value {
-            Option.Some(item) => try c_collect_inlined_callees(callees, input, tree, state, file_idx, item),
+            Option.Some(item) => try c_collect_inlined_mode(callees, input, tree, state, file_idx, item, private_helpers),
             Option.None => {},
         },
         CheckedOperation.VariantEqual(left, right) => {
-            try c_collect_inlined_callees(callees, input, tree, state, file_idx, left);
-            try c_collect_inlined_callees(callees, input, tree, state, file_idx, right);
+            try c_collect_inlined_mode(callees, input, tree, state, file_idx, left, private_helpers);
+            try c_collect_inlined_mode(callees, input, tree, state, file_idx, right, private_helpers);
         },
         CheckedOperation.RecordEqual(left, right) => {
-            try c_collect_inlined_callees(callees, input, tree, state, file_idx, left);
-            try c_collect_inlined_callees(callees, input, tree, state, file_idx, right);
+            try c_collect_inlined_mode(callees, input, tree, state, file_idx, left, private_helpers);
+            try c_collect_inlined_mode(callees, input, tree, state, file_idx, right, private_helpers);
         },
         CheckedOperation.StructuralOrder(_, left, right) => {
-            try c_collect_inlined_callees(callees, input, tree, state, file_idx, left);
-            try c_collect_inlined_callees(callees, input, tree, state, file_idx, right);
+            try c_collect_inlined_mode(callees, input, tree, state, file_idx, left, private_helpers);
+            try c_collect_inlined_mode(callees, input, tree, state, file_idx, right, private_helpers);
         },
-        CheckedOperation.OrderCompare(_, value) => try c_collect_inlined_callees(callees, input, tree, state, file_idx, value),
-        CheckedOperation.MakeView(_, data) => try c_collect_inlined_callees(callees, input, tree, state, file_idx, data),
+        CheckedOperation.OrderCompare(_, value) => try c_collect_inlined_mode(callees, input, tree, state, file_idx, value, private_helpers),
+        CheckedOperation.MakeView(_, data) => try c_collect_inlined_mode(callees, input, tree, state, file_idx, data, private_helpers),
         CheckedOperation.DynamicCall(callee, _, args) => {
-            try c_collect_inlined_callees(callees, input, tree, state, file_idx, callee);
-            try c_collect_inlined_seq(callees, input, tree, state, file_idx, args);
+            try c_collect_inlined_mode(callees, input, tree, state, file_idx, callee, private_helpers);
+            try c_collect_inlined_seq_mode(callees, input, tree, state, file_idx, args, private_helpers);
         },
         _ => {},
     }
     return Result.Ok();
 }
 
-fn c_collect_inlined_seq(
+fn c_collect_inlined_seq_mode(
     callees: &mut vectors.Vec<usize>,
     input: CheckInput,
     tree: &parser.Tree,
     state: &State,
     file_idx: usize,
     seq: CheckedSequence,
+    private_helpers: bool,
 ) -> Result<void, Problem> {
     var cursor = c_optional(seq.first);
     while cursor != NO_NODE {
-        try c_collect_inlined_callees(callees, input, tree, state, file_idx, cursor);
+        try c_collect_inlined_mode(callees, input, tree, state, file_idx, cursor, private_helpers);
         cursor = c_next(input, tree, state, cursor);
     }
     return Result.Ok();

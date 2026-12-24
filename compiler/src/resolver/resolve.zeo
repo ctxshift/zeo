@@ -95,6 +95,30 @@ impl Program {
         return package.editable;
     }
 
+    pub fn package_count(self: &Self) -> usize {
+        return vectors.len::<Package>(&(*self).graph.entries);
+    }
+
+    pub fn package_directory<'a>(self: &'a Self, index: usize) -> Text<'a> {
+        return get(&(*self).pool, (*vectors.get::<Package>(&(*self).graph.entries, index)).directory);
+    }
+
+    pub fn module_count(self: &Self) -> usize {
+        return vectors.len::<Module>(&(*self).modules.modules);
+    }
+
+    pub fn module_directory_path<'a>(self: &'a Self, index: usize) -> Text<'a> {
+        return get(&(*self).pool, (*vectors.get::<Module>(&(*self).modules.modules, index)).physical);
+    }
+
+    pub fn build_step_input_count(self: &Self) -> usize {
+        return vectors.len::<TextId>(&(*self).graph.build_step_inputs);
+    }
+
+    pub fn build_step_input<'a>(self: &'a Self, index: usize) -> Text<'a> {
+        return get(&(*self).pool, *vectors.get::<TextId>(&(*self).graph.build_step_inputs, index));
+    }
+
     pub fn line_mapping_path(self: &Self, file_index: usize, out: &mut strings.StringBuilder) -> Result<bool, Error> {
         const file = *vectors.get::<Source>(&(*self).modules.files, file_index);
         const physical = match file.physical_path {

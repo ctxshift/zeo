@@ -50,6 +50,7 @@ resource struct Packages {
     edges: vectors.Vec<Edge>,
     targets: vectors.Vec<Target>,
     generated: vectors.Vec<GeneratedModule>,
+    build_step_inputs: vectors.Vec<TextId>,
 }
 
 fn packages(heap: &HeapAllocator) -> Result<Packages, Error> {
@@ -59,8 +60,10 @@ fn packages(heap: &HeapAllocator) -> Result<Packages, Error> {
     errdefer vectors.release::<Edge>(move edges);
     var targets = try vectors.heap::<Target>(heap, 0).map_err(storage);
     errdefer vectors.release::<Target>(move targets);
-    const generated = try vectors.heap::<GeneratedModule>(heap, 0).map_err(storage);
-    return Result.Ok(Packages { entries: move entries, edges: move edges, targets: move targets, generated: move generated });
+    var generated = try vectors.heap::<GeneratedModule>(heap, 0).map_err(storage);
+    errdefer vectors.release::<GeneratedModule>(move generated);
+    const build_step_inputs = try vectors.heap::<TextId>(heap, 0).map_err(storage);
+    return Result.Ok(Packages { entries: move entries, edges: move edges, targets: move targets, generated: move generated, build_step_inputs: move build_step_inputs });
 }
 
 fn release_packages(graph: Packages) -> void {
@@ -68,6 +71,7 @@ fn release_packages(graph: Packages) -> void {
     vectors.release::<Edge>(move graph.edges);
     vectors.release::<Target>(move graph.targets);
     vectors.release::<GeneratedModule>(move graph.generated);
+    vectors.release::<TextId>(move graph.build_step_inputs);
 }
 
 fn lock_read<'a>(
@@ -527,7 +531,7 @@ fn resolve_package_entry(
     };
     var buffer = match source.load(manifest, heap) {
         Result.Ok(data) => move data,
-        Result.Err(_) => return Result.Err(Error.Read),
+        Result.Err(_) => return Result.Err(if entry != 0 { Error.MissingLockedPackage } else { Error.Read }),
     };
     defer source.release(move buffer);
     const input = match source.view(&buffer, source.SourceId.new(manifest)) {

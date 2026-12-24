@@ -2,6 +2,7 @@ use core;
 use core.buffer as buffers;
 use core.fmt as formatting;
 use core.string_builder as strings;
+use diagnostic;
 use resolver;
 use std.console;
 use std.console_native;
@@ -146,14 +147,10 @@ extern C fn zdev_output_contains_cache(output: RawPointer, output_len: usize, ca
 fn native_cache_directory<'a>(
     heap: &HeapAllocator, requested: Text, cwd: Text, parent: Text, path: &'a mut strings.StringBuilder,
 ) -> Result<Text<'a>, NativeError> {
-    var root_path = try strings.heap(heap, 0).map_err(native_alloc);
-    defer strings.release(move root_path);
-    const root = if equals(requested, "") {
-        try native_join::<comptime 2>(&mut root_path, [parent, ".zeo-cache"])
-    } else {
-        try native_absolute(&mut root_path, cwd, requested)
-    };
-    return native_join::<comptime 2>(path, [root, "/zeo-native-v2"]);
+    if equals(requested, "") {
+        return native_join::<comptime 2>(path, [parent, ".zeo-cache"]);
+    }
+    return native_absolute(path, cwd, requested);
 }
 
 fn native_validate_cache(cache: Text, output: Text) -> Result<void, NativeError> {
@@ -344,6 +341,7 @@ fn native_format_error(_: formatting.FormatError) -> NativeError {
 
 struct NativeBuild<'a> {
     request: BuildRequest<'a>,
+    format: diagnostic.Format,
     stage: Text<'a>,
     runtime: Text<'a>,
     inputs: Option<&'a resolver.NativeInputs>,
@@ -1227,10 +1225,196 @@ fn native_ensure_msvc(
     return Result.Ok();
 }
 
+fn native_line<'a>(text: Text<'a>, index: usize) -> Option<Text<'a>> {
+    const b = core.text.bytes(text);
+    const n = core.mem.len(b);
+    var start: usize = 0;
+    for _ in 0..index {
+        if start >= n { return Option.None(); }
+        var end = start;
+        while end < n && b[end] != b'\n' { end += 1; }
+        start = end + 1;
+    }
+    if start >= n { return Option.None(); }
+    var end = start;
+    while end < n && b[end] != b'\n' { end += 1; }
+    return Option.Some(native_trim_ascii(native_part(text, start, end)));
+}
+
+fn native_read_link_meta(
+    heap: &HeapAllocator, cache: Text, link_key: Text, image: Text, stage_pdb: Text,
+    stage_implib: Text, archive: bool, shared: bool, format: diagnostic.Format, explain: bool,
+    bytes: &mut Buffer,
+) -> Result<bool, NativeError> {
+    var meta_path_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move meta_path_buf);
+    var img_path_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move img_path_buf);
+    var pdb_path_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move pdb_path_buf);
+    var libs_path_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move libs_path_buf);
+    var imp_path_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move imp_path_buf);
+    const meta_path = try native_join::<comptime 4>(&mut meta_path_buf, [cache, "/links/", link_key, ".meta"]);
+    if !native_exists(meta_path) {
+        return Result.Ok(false);
+    }
+    var raw = try buffers.heap(heap, 0).map_err(native_alloc);
+    defer buffers.release(move raw);
+    match native_read_text_file(heap, meta_path, &mut raw) {
+        Result.Ok => {},
+        Result.Err(_) => return Result.Ok(false),
+    }
+    const text = match core.text.validate(buffers.view(&raw)) {
+        Result.Ok(v) => v,
+        Result.Err(_) => return Result.Ok(false),
+    };
+    const saved_key = match native_line(text, 0) {
+        Option.Some(v) => v,
+        Option.None => return Result.Ok(false),
+    };
+    const saved_img_sha = match native_line(text, 1) {
+        Option.Some(v) => v,
+        Option.None => return Result.Ok(false),
+    };
+    const saved_cache = match native_line(text, 2) {
+        Option.Some(v) => v,
+        Option.None => return Result.Ok(false),
+    };
+    const saved_pdb_flag = match native_line(text, 3) {
+        Option.Some(v) => v,
+        Option.None => return Result.Ok(false),
+    };
+    const saved_has_pdb = equals(saved_pdb_flag, "1");
+    const saved_pdb_sha = match native_line(text, 4) {
+        Option.Some(v) => v,
+        Option.None => return Result.Ok(false),
+    };
+    if !equals(saved_key, link_key) || native_length(saved_img_sha) != 64 {
+        return Result.Ok(false);
+    }
+    if !equals(saved_cache, cache) {
+        if explain {
+            native_explain_println(format, "link: debug directory changed");
+        }
+        return Result.Ok(false);
+    }
+    if saved_has_pdb {
+        const pdb_path = try native_join::<comptime 4>(&mut pdb_path_buf, [cache, "/links/", link_key, ".pdb"]);
+        var pdb_ok = false;
+        if native_exists(pdb_path) && native_length(saved_pdb_sha) == 64 {
+            match native_digest(pdb_path, bytes) {
+                Result.Ok(sum) => {
+                    pdb_ok = equals(try native_digest_text(&sum), saved_pdb_sha);
+                },
+                Result.Err(_) => {},
+            }
+        }
+        if !pdb_ok {
+            if explain {
+                native_explain_println(format, "link: PDB missing or failed integrity");
+            }
+            return Result.Ok(false);
+        }
+    }
+    if !archive {
+        const libs_path = try native_join::<comptime 4>(&mut libs_path_buf, [cache, "/links/", link_key, ".libs"]);
+        if !(try native_verify_implicit_libs(heap, libs_path, bytes)) {
+            return Result.Ok(false);
+        }
+    }
+    const img_path = try native_join::<comptime 4>(&mut img_path_buf, [cache, "/links/", link_key, ".img"]);
+    if !native_exists(img_path) {
+        return Result.Ok(false);
+    }
+    const actual_img = match native_digest(img_path, bytes) {
+        Result.Ok(sum) => sum,
+        Result.Err(_) => return Result.Ok(false),
+    };
+    if !equals(try native_digest_text(&actual_img), saved_img_sha) {
+        return Result.Ok(false);
+    }
+    if shared {
+        const imp_path = try native_join::<comptime 4>(&mut imp_path_buf, [cache, "/links/", link_key, ".implib"]);
+        if !native_exists(imp_path) {
+            return Result.Ok(false);
+        }
+        try native_copy_file(heap, imp_path, stage_implib);
+    }
+    try native_copy_file(heap, img_path, image);
+    if saved_has_pdb {
+        const pdb_path = try native_join::<comptime 4>(&mut pdb_path_buf, [cache, "/links/", link_key, ".pdb"]);
+        try native_copy_file(heap, pdb_path, stage_pdb);
+    }
+    return Result.Ok(true);
+}
+
+fn native_write_link_meta(
+    heap: &HeapAllocator, cache: Text, stage_base: Text, link_key: Text, image: Text,
+    stage_pdb: Text, stage_implib: Text, want_pdb: bool, archive: bool, shared: bool,
+    verbose_raw: &buffers.ByteBuffer, bytes: &mut Buffer,
+) -> Result<void, NativeError> {
+    var path_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move path_buf);
+    var tmp_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move tmp_buf);
+    const img_sum = try native_digest(image, bytes);
+    const img_sha = try native_digest_text(&img_sum);
+    const img_path = try native_join::<comptime 4>(&mut path_buf, [cache, "/links/", link_key, ".img"]);
+    const img_tmp = try native_join::<comptime 4>(&mut tmp_buf, [img_path, ".", stage_base, ".tmp"]);
+    {
+        defer { _ = file.remove_file(img_tmp); }
+        try native_copy_file(heap, image, img_tmp);
+        try file.rename(img_tmp, img_path).map_err(native_file_error);
+    }
+    var has_pdb = false;
+    var pdb_sha_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move pdb_sha_buf);
+    if want_pdb && native_exists(stage_pdb) {
+        const pdb_sum = try native_digest(stage_pdb, bytes);
+        try strings.append(&mut pdb_sha_buf, try native_digest_text(&pdb_sum)).map_err(native_alloc);
+        const pdb_path = try native_join::<comptime 4>(&mut path_buf, [cache, "/links/", link_key, ".pdb"]);
+        const pdb_tmp = try native_join::<comptime 4>(&mut tmp_buf, [pdb_path, ".", stage_base, ".tmp"]);
+        defer { _ = file.remove_file(pdb_tmp); }
+        try native_copy_file(heap, stage_pdb, pdb_tmp);
+        try file.rename(pdb_tmp, pdb_path).map_err(native_file_error);
+        has_pdb = true;
+    }
+    if shared && native_exists(stage_implib) {
+        const imp_path = try native_join::<comptime 4>(&mut path_buf, [cache, "/links/", link_key, ".implib"]);
+        const imp_tmp = try native_join::<comptime 4>(&mut tmp_buf, [imp_path, ".", stage_base, ".tmp"]);
+        defer { _ = file.remove_file(imp_tmp); }
+        try native_copy_file(heap, stage_implib, imp_tmp);
+        try file.rename(imp_tmp, imp_path).map_err(native_file_error);
+    }
+    if !archive {
+        const libs_path = try native_join::<comptime 4>(&mut path_buf, [cache, "/links/", link_key, ".libs"]);
+        const libs_tmp = try native_join::<comptime 4>(&mut tmp_buf, [libs_path, ".", stage_base, ".tmp"]);
+        const verbose_text = match core.text.validate(buffers.view(verbose_raw)) {
+            Result.Ok(value) => value,
+            Result.Err(_) => "",
+        };
+        _ = native_record_implicit_libs(heap, verbose_text, libs_path, libs_tmp, bytes);
+    }
+    var meta = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move meta);
+    try strings.append(&mut meta, link_key).map_err(native_alloc);
+    try strings.append(&mut meta, "\n").map_err(native_alloc);
+    try strings.append(&mut meta, img_sha).map_err(native_alloc);
+    try strings.append(&mut meta, "\n").map_err(native_alloc);
+    try strings.append(&mut meta, cache).map_err(native_alloc);
+    try strings.append(&mut meta, if has_pdb { "\n1\n" } else { "\n0\n" }).map_err(native_alloc);
+    try strings.append(&mut meta, if has_pdb { try strings.view(&pdb_sha_buf).map_err(native_text) } else { "-" }).map_err(native_alloc);
+    try strings.append(&mut meta, "\n").map_err(native_alloc);
+    const meta_path = try native_join::<comptime 4>(&mut path_buf, [cache, "/links/", link_key, ".meta"]);
+    return manifest_write_atomic(heap, meta_path, stage_base, try strings.view(&meta).map_err(native_text));
+}
+
 fn native_link(
-    heap: &HeapAllocator, request: BuildRequest, stage: Text, runtime: Text,
-    inputs: Option<&resolver.NativeInputs>, output: Text, cache: Text, image: Text, import_path: Text,
-    timings: &mut NativeTimings,
+    heap: &HeapAllocator, request: BuildRequest, format: diagnostic.Format, stage: Text, runtime: Text,
+    inputs: Option<&resolver.NativeInputs>, units: &NativeUnitList, output: Text, cache: Text, image: Text, import_path: Text,
+    check_reused: bool, timings: &mut NativeTimings,
 ) -> Result<void, NativeError> {
     // A Windows environment value can occupy up to 32,767 UTF-16 units.
     // Reserve enough space for its UTF-8 representation.
@@ -1352,14 +1536,14 @@ fn native_link(
     defer strings.release(move identity);
     var explain_state = ExplainState { cold: true, kind_changed: false, profile_changed: false };
     if request.cache {
-        try file.create_directory_all(cache).map_err(native_file_error);
+        try native_create_cache_dirs(heap, cache);
         try native_cache_identity(heap, bin, request, &mut scratch, &mut identity);
         explain_state = native_read_explain_state(heap, cache, request.kind, request.profile, request.checks, request.fast_float);
     } else {}
     var compiler_path = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move compiler_path);
     const build = NativeBuild {
-        request, stage, runtime, inputs,
+        request, format, stage, runtime, inputs,
         compiler: if has_cc {
             try strings.view(&cc_resolved_buf).map_err(native_text)
         } else {
@@ -1385,26 +1569,26 @@ fn native_link(
         const lto = if request.profile == BuildProfile.Shipping { "auto" } else { "off" };
         const checks_s = if request.checks { "on" } else { "off" };
         const float_s = if request.fast_float { "fast" } else { "strict" };
-        _ = console.eprint("profile: ");
-        _ = console.eprint(profile_name);
-        _ = console.eprint("; optimization=");
-        _ = console.eprint(opt);
-        _ = console.eprint(", debug-info=");
-        _ = console.eprint(dbg);
-        _ = console.eprint(", cross-unit=");
-        _ = console.eprint(xunit);
-        _ = console.eprint(", lto=");
-        _ = console.eprint(lto);
-        _ = console.eprint(", linker=system, incremental-link=false, runtime-checks=");
-        _ = console.eprint(checks_s);
-        _ = console.eprint(", float-mode=");
-        _ = console.eprintln(float_s);
+        native_explain_print(format, "profile: ");
+        native_explain_print(format, profile_name);
+        native_explain_print(format, "; optimization=");
+        native_explain_print(format, opt);
+        native_explain_print(format, ", debug-info=");
+        native_explain_print(format, dbg);
+        native_explain_print(format, ", cross-unit=");
+        native_explain_print(format, xunit);
+        native_explain_print(format, ", lto=");
+        native_explain_print(format, lto);
+        native_explain_print(format, ", linker=system, incremental-link=false, runtime-checks=");
+        native_explain_print(format, checks_s);
+        native_explain_print(format, ", float-mode=");
+        native_explain_println(format, float_s);
     } else {}
     var manifest_buf = try strings.heap(heap, 0).map_err(native_alloc);
     var link_state = NativeLinkState { manifest: move manifest_buf, reused: 0, compiled: 0 };
     defer strings.release(move link_state.manifest);
     const compile_start = time.now().ticks_ns;
-    try native_units(heap, build, &mut link, NativePass.Compile, &mut link_state);
+    try native_units(heap, build, units, &mut link, NativePass.Compile, &mut link_state);
     try native_libraries(heap, build, &mut link, NativePass.Compile, &mut link_state);
     const compile_end = time.now().ticks_ns;
     (*timings).compile_ns = compile_end - compile_start;
@@ -1415,19 +1599,18 @@ fn native_link(
     defer core.mem.release(move bytes);
     var link_key_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move link_key_buf);
-    var link_rec_buf = try strings.heap(heap, 0).map_err(native_alloc);
-    defer strings.release(move link_rec_buf);
-    var implib_rec_buf = try strings.heap(heap, 0).map_err(native_alloc);
-    defer strings.release(move implib_rec_buf);
-    var libs_rec_buf = try strings.heap(heap, 0).map_err(native_alloc);
-    defer strings.release(move libs_rec_buf);
     var stage_implib_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move stage_implib_buf);
+    var stage_pdb_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move stage_pdb_buf);
     var link_key_bytes: [u8; 64] = [0; 64];
-    var link_rec = "";
-    var implib_rec = "";
-    var libs_rec = "";
-    var stage_implib = "";
+    const want_pdb = !archive && request.profile != BuildProfile.Shipping;
+    const stage_pdb = if want_pdb {
+        try native_join::<comptime 2>(&mut stage_pdb_buf, [stage, "/image.pdb"])
+    } else { "" };
+    const stage_implib = if request.kind == NativeKind.Shared {
+        try native_join::<comptime 2>(&mut stage_implib_buf, [stage, "/image.lib"])
+    } else { "" };
     var link_reused = false;
     if request.cache {
         const linker_sum = try native_digest(linker, &mut bytes);
@@ -1437,39 +1620,19 @@ fn native_link(
         try strings.append(&mut link_key_buf, try strings.view(&link_state.manifest).map_err(native_text)).map_err(native_alloc);
         link_key_bytes = resolver.native_text_digest(try strings.view(&link_key_buf).map_err(native_text));
         const link_key = try native_digest_text(&link_key_bytes);
-        link_rec = try native_join::<comptime 4>(&mut link_rec_buf, [cache, "/link-", link_key, ".rec"]);
-        if request.kind == NativeKind.Shared {
-            implib_rec = try native_join::<comptime 4>(&mut implib_rec_buf, [cache, "/link-", link_key, ".implib.rec"]);
-            stage_implib = try native_join::<comptime 2>(&mut stage_implib_buf, [stage, "/image.lib"]);
-        } else {}
-        if !archive {
-            libs_rec = try native_join::<comptime 4>(&mut libs_rec_buf, [cache, "/link-", link_key, ".libs"]);
-        } else {}
-        const rec_ok = native_exists(link_rec)
-            && (request.kind != NativeKind.Shared || native_exists(implib_rec))
-            && (archive || try native_verify_implicit_libs(heap, libs_rec, &mut bytes));
-        if rec_ok {
-            const img_ok = match native_read_record(link_rec, link_key, image, &mut bytes) {
-                Result.Ok(hit) => hit,
-                Result.Err(_) => false,
-            };
-            const imp_ok = if !img_ok {
-                false
-            } else if request.kind == NativeKind.Shared {
-                match native_read_record(implib_rec, link_key, stage_implib, &mut bytes) {
-                    Result.Ok(hit) => hit,
-                    Result.Err(_) => false,
-                }
-            } else {
-                true
-            };
-            link_reused = img_ok && imp_ok;
-        } else {}
+        link_reused = try native_read_link_meta(
+            heap, cache, link_key, image, stage_pdb, stage_implib, archive,
+            request.kind == NativeKind.Shared, format, request.explain, &mut bytes,
+        );
     } else {}
     var verbose_raw = try buffers.heap(heap, 0).map_err(native_alloc);
     defer buffers.release(move verbose_raw);
     const link_start = time.now().ticks_ns;
     if !link_reused {
+        if want_pdb {
+            try link.arg("/DEBUG").map_err(native_process_error);
+            try link.arg("/PDB:image.pdb").map_err(native_process_error);
+        }
         if !archive {
             try link.arg("ws2_32.lib").map_err(native_process_error);
             try link.arg("delayimp.lib").map_err(native_process_error);
@@ -1491,42 +1654,25 @@ fn native_link(
     (*timings).has_link = true;
     (*timings).link_reused = link_reused;
     (*timings).has_link_counts = true;
-    try native_units(heap, build, &mut link, NativePass.Verify, &mut link_state);
+    try native_units(heap, build, units, &mut link, NativePass.Verify, &mut link_state);
     if request.kind == NativeKind.Shared {
         try native_libraries(heap, build, &mut link, NativePass.Verify, &mut link_state);
     } else {}
     if !link_reused && request.cache {
         const link_key = try native_digest_text(&link_key_bytes);
-        const stage_base = native_basename(stage);
-        const link_tmp = try native_join::<comptime 4>(&mut scratch, [cache, "/", stage_base, ".link.tmp"]);
-        {
-            defer { _ = file.remove_file(link_tmp); }
-            _ = native_write_record(link_rec, link_key, image, link_tmp, &mut bytes);
-        }
-        if request.kind == NativeKind.Shared {
-            const imp_tmp = try native_join::<comptime 4>(&mut scratch, [cache, "/", stage_base, ".implib.tmp"]);
-            {
-                defer { _ = file.remove_file(imp_tmp); }
-                _ = native_write_record(implib_rec, link_key, stage_implib, imp_tmp, &mut bytes);
-            }
-        } else {}
-        if !archive {
-            const libs_tmp = try native_join::<comptime 4>(&mut scratch, [cache, "/", stage_base, ".libs.tmp"]);
-            const verbose_text = match core.text.validate(buffers.view(&verbose_raw)) {
-                Result.Ok(value) => value,
-                Result.Err(_) => "",
-            };
-            _ = native_record_implicit_libs(heap, verbose_text, libs_rec, libs_tmp, &mut bytes);
-        } else {}
+        _ = native_write_link_meta(
+            heap, cache, native_basename(stage), link_key, image, stage_pdb, stage_implib,
+            want_pdb, archive, request.kind == NativeKind.Shared, &verbose_raw, &mut bytes,
+        );
     } else {}
     if request.explain {
         if link_reused {
-            _ = console.eprintln("link: reused; object/toolchain inputs and executable integrity match");
+            native_explain_println(format, "link: reused; object/toolchain inputs and executable integrity match");
         } else {
             if explain_state.kind_changed {
-                _ = console.eprintln("link: artifact kind changed");
+                native_explain_println(format, "link: artifact kind changed");
             } else {}
-            _ = console.eprintln("link: linked; link inputs changed or cached image missing/invalid");
+            native_explain_println(format, "link: linked; link inputs changed or cached image missing/invalid");
         }
     } else {}
     if request.kind == NativeKind.Shared {
@@ -1547,7 +1693,6 @@ fn native_link(
         _ = native_write_explain_state(heap, cache, native_basename(stage), request.kind, request.profile, request.checks, request.fast_float);
     } else {}
     if request.explain {
-        const total_units = link_state.reused + link_state.compiled;
         const link_desc = if link_reused {
             "reused"
         } else if explain_state.cold {
@@ -1563,20 +1708,22 @@ fn native_link(
         };
         var summary = try strings.heap(heap, 0).map_err(native_alloc);
         defer strings.release(move summary);
-        try strings.append(&mut summary, "summary: check checked; C 0 reused, ").map_err(native_alloc);
-        try strings.append_usize(&mut summary, total_units).map_err(native_format_error);
+        try strings.append(&mut summary, if check_reused { "summary: check reused; C " } else { "summary: check checked; C " }).map_err(native_alloc);
+        try strings.append_usize(&mut summary, (*timings).c_units_reused).map_err(native_format_error);
+        try strings.append(&mut summary, " reused, ").map_err(native_alloc);
+        try strings.append_usize(&mut summary, (*timings).c_units_emitted).map_err(native_format_error);
         try strings.append(&mut summary, " generated; objects ").map_err(native_alloc);
         try strings.append_usize(&mut summary, link_state.reused).map_err(native_format_error);
         try strings.append(&mut summary, " reused, ").map_err(native_alloc);
         try strings.append_usize(&mut summary, link_state.compiled).map_err(native_format_error);
         try strings.append(&mut summary, " compiled; link ").map_err(native_alloc);
         try strings.append(&mut summary, link_desc).map_err(native_alloc);
-        _ = console.eprintln(try strings.view(&summary).map_err(native_text));
+        native_explain_println(format, try strings.view(&summary).map_err(native_text));
         const shown_output = if native_length(request.output) != 0 { request.output } else { output };
-        _ = console.eprint("artifacts: output ");
-        _ = console.eprint(shown_output);
-        _ = console.eprint("; cache ");
-        _ = console.eprintln(cache);
+        native_explain_print(format, "artifacts: output ");
+        native_explain_print(format, shown_output);
+        native_explain_print(format, "; cache ");
+        native_explain_println(format, cache);
     } else {}
     return Result.Ok();
 }
@@ -1632,23 +1779,12 @@ fn native_msvc(search: Text, scratch: &mut strings.StringBuilder, bin: &mut stri
     return Result.Err(NativeError.Toolchain);
 }
 
-fn native_units(heap: &HeapAllocator, build: NativeBuild, link: &mut process.Command, pass: NativePass, link_state: &mut NativeLinkState) -> Result<void, NativeError> {
-    var name = try strings.heap(heap, 0).map_err(native_alloc);
-    defer strings.release(move name);
-    var scratch = try strings.heap(heap, 0).map_err(native_alloc);
-    defer strings.release(move scratch);
-    try native_unit(heap, build, "zeo_entry.c", 0, Option.None(), &mut *link, pass, link_state);
-    var unit: usize = 0;
-    while true {
-        const source = try native_index(&mut name, "zeo_unit_", unit, ".c");
-        const path = try native_join::<comptime 3>(&mut scratch, [build.stage, "/", source]);
-        if !native_exists(path) {
-            break;
-        }
-        try native_unit(heap, build, source, unit + 1, Option.None(), &mut *link, pass, link_state);
-        unit += 1;
+fn native_units(heap: &HeapAllocator, build: NativeBuild, units: &NativeUnitList, link: &mut process.Command, pass: NativePass, link_state: &mut NativeLinkState) -> Result<void, NativeError> {
+    const unit_count = unit_list_count(units);
+    for i in 0..unit_count {
+        try native_unit_labeled(heap, build, unit_list_filename(units, i), unit_list_label(units, i), i, Option.None(), &mut *link, pass, link_state);
     }
-    const next = try native_header_units(heap, build, link, unit + 1, pass, link_state);
+    const next = try native_header_units(heap, build, link, unit_count, pass, link_state);
     match build.inputs {
         Option.Some(assets) => try native_link_inputs(heap, build, assets, link, next, pass, link_state),
         Option.None => {},
@@ -1759,6 +1895,16 @@ fn native_unit(
     heap: &HeapAllocator, build: NativeBuild, source: Text, index: usize,
     owner: Option<usize>, link: &mut process.Command, pass: NativePass, link_state: &mut NativeLinkState,
 ) -> Result<void, NativeError> {
+    var label_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move label_buf);
+    const label = try native_join::<comptime 2>(&mut label_buf, ["/", source]);
+    return native_unit_labeled(heap, build, source, label, index, owner, link, pass, link_state);
+}
+
+fn native_unit_labeled(
+    heap: &HeapAllocator, build: NativeBuild, source: Text, label: Text, index: usize,
+    owner: Option<usize>, link: &mut process.Command, pass: NativePass, link_state: &mut NativeLinkState,
+) -> Result<void, NativeError> {
     var name = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move name);
     var scratch = try strings.heap(heap, 0).map_err(native_alloc);
@@ -1785,11 +1931,11 @@ fn native_unit(
     try link.arg(object).map_err(native_process_error);
     const snapshot = try native_join::<comptime 3>(&mut scratch, [build.stage, "/", preprocessed]);
     const digest = try native_digest(snapshot, &mut bytes);
-    return native_object(heap, build, source, preprocessed, object, try native_digest_text(&digest), &mut bytes, standard, link_state);
+    return native_object(heap, build, source, label, preprocessed, object, try native_digest_text(&digest), &mut bytes, standard, link_state);
 }
 
 fn native_object(
-    heap: &HeapAllocator, build: NativeBuild, source: Text, preprocessed: Text, object: Text,
+    heap: &HeapAllocator, build: NativeBuild, source: Text, label: Text, preprocessed: Text, object: Text,
     digest: Text, bytes: &mut Buffer, standard: resolver.NativeCppStandard, link_state: &mut NativeLinkState,
 ) -> Result<void, NativeError> {
     var scratch = try strings.heap(heap, 0).map_err(native_alloc);
@@ -1797,21 +1943,16 @@ fn native_object(
     var object_path = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move object_path);
     const absolute = try native_join::<comptime 3>(&mut object_path, [build.stage, "/", object]);
-    var cache_path = try strings.heap(heap, 0).map_err(native_alloc);
-    defer strings.release(move cache_path);
     const key_data = if build.request.cache {
-        const inputs = try native_join::<comptime 4>(&mut scratch, [build.cache.identity, if native_cpp_unit(source) { standard.msvc_flag() } else { "" }, digest, preprocessed]);
+        const inputs = try native_join::<comptime 4>(&mut scratch, [build.cache.identity, if native_cpp_unit(source) { standard.msvc_flag() } else { "" }, digest, label]);
         resolver.native_text_digest(inputs)
     } else { [0; 64] };
     const key = try native_digest_text(&key_data);
-    const record = if build.request.cache {
-        try native_join::<comptime 3>(&mut cache_path, [build.cache.directory, "/", key])
-    } else { "" };
-    if build.request.cache && native_exists(record) {
-        match native_read_record(record, key, absolute, &mut *bytes) {
+    if build.request.cache {
+        match native_read_object_record(heap, build.cache.directory, key, absolute, &mut *bytes) {
             Result.Ok(hit) => {
                 if hit {
-                    native_cache_report(build.cache, true, source, build.request.path, !manifest_path(build.request.path));
+                    native_cache_report(build.format, build.cache, true, label);
                     (*link_state).reused += 1;
                     const obj_sum = try native_digest(absolute, bytes);
                     try strings.append(&mut (*link_state).manifest, object).map_err(native_alloc);
@@ -1819,12 +1960,12 @@ fn native_object(
                     try strings.append(&mut (*link_state).manifest, try native_digest_text(&obj_sum)).map_err(native_alloc);
                     try strings.append(&mut (*link_state).manifest, "\n").map_err(native_alloc);
                     return Result.Ok();
-                }
+                } else {}
             },
             Result.Err(_) => {},
         }
     }
-    native_cache_report(build.cache, false, source, build.request.path, !manifest_path(build.request.path));
+    native_cache_report(build.format, build.cache, false, label);
     (*link_state).compiled += 1;
     var compile = try process.Command.new(build.compiler).map_err(native_process_error);
     defer process.Command.close(move compile);
@@ -1838,12 +1979,7 @@ fn native_object(
         return Result.Err(NativeError.Compile);
     }
     if build.request.cache {
-        // Stage on the cache volume so publishing the record remains one rename.
-        const staging = try native_join::<comptime 4>(&mut scratch, [
-            build.cache.directory, "/", native_basename(build.stage), ".tmp",
-        ]);
-        defer { _ = file.remove_file(staging); }
-        _ = native_write_record(record, key, absolute, staging, bytes);
+        _ = native_write_object_record(heap, build.cache.directory, native_basename(build.stage), key, absolute, bytes);
     }
     const obj_sum = try native_digest(absolute, bytes);
     try strings.append(&mut (*link_state).manifest, object).map_err(native_alloc);

@@ -1,9 +1,39 @@
 use core;
 use core.buffer as buffers;
 use core.string_builder as strings;
+use diagnostic;
 use resolver;
 use std.console;
 use std.file;
+
+fn native_explain_print(format: diagnostic.Format, text: Text) -> void {
+    match format {
+        diagnostic.Format.Json => { _ = console.print(text); },
+        _ => { _ = console.eprint(text); },
+    }
+}
+
+fn native_explain_println(format: diagnostic.Format, text: Text) -> void {
+    match format {
+        diagnostic.Format.Json => { _ = console.println(text); },
+        _ => { _ = console.eprintln(text); },
+    }
+}
+
+fn native_create_cache_dirs(heap: &HeapAllocator, cache: Text) -> Result<void, NativeError> {
+    if equals(cache, "") {
+        return Result.Ok();
+    }
+    try file.create_directory_all(cache).map_err(native_file_error);
+    var scratch = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move scratch);
+    const subs = ["/checked", "/codegen", "/generated", "/objects", "/observed", "/links"];
+    for i in 0..6 {
+        const sub = try native_join::<comptime 2>(&mut scratch, [cache, subs[i]]);
+        try file.create_directory_all(sub).map_err(native_file_error);
+    }
+    return Result.Ok();
+}
 
 struct NativeCache<'a> {
     directory: Text<'a>,
@@ -346,32 +376,125 @@ fn native_record_contents(input: &mut file.File, output: &mut file.File, hash: &
     return native_copy(input, output, bytes);
 }
 
-fn native_cache_report(cache: NativeCache, hit: bool, source: Text, request_path: Text, is_loose: bool) -> void {
+fn native_read_object_record(
+    heap: &HeapAllocator, cache_dir: Text, key: Text, object: Text, bytes: &mut Buffer,
+) -> Result<bool, NativeError> {
+    var obj_path_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move obj_path_buf);
+    var sha_path_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move sha_path_buf);
+    const obj_path = try native_join::<comptime 4>(&mut obj_path_buf, [cache_dir, "/objects/", key, ".obj"]);
+    const sha_path = try native_join::<comptime 4>(&mut sha_path_buf, [cache_dir, "/objects/", key, ".sha256"]);
+    if !native_exists(obj_path) || !native_exists(sha_path) {
+        return Result.Ok(false);
+    }
+    var raw = try buffers.heap(heap, 0).map_err(native_alloc);
+    defer buffers.release(move raw);
+    match native_read_text_file(heap, sha_path, &mut raw) {
+        Result.Ok => {},
+        Result.Err(_) => return Result.Ok(false),
+    }
+    const text = match core.text.validate(buffers.view(&raw)) {
+        Result.Ok(v) => native_trim_ascii(v),
+        Result.Err(_) => return Result.Ok(false),
+    };
+    const tb = core.text.bytes(text);
+    const tlen = core.mem.len(tb);
+    var nl: usize = 0;
+    while nl < tlen && tb[nl] != b'\n' { nl += 1; }
+    if nl == tlen { return Result.Ok(false); }
+    const stored_key = native_trim_ascii(native_part(text, 0, nl));
+    const expected_hash = native_trim_ascii(native_part(text, nl + 1, tlen));
+    if !equals(stored_key, key) || native_length(expected_hash) != 64 {
+        return Result.Ok(false);
+    }
+    const actual = match native_digest(obj_path, bytes) {
+        Result.Ok(sum) => sum,
+        Result.Err(_) => return Result.Ok(false),
+    };
+    if !equals(try native_digest_text(&actual), expected_hash) {
+        return Result.Ok(false);
+    }
+    try native_copy_file(heap, obj_path, object);
+    return Result.Ok(true);
+}
+
+fn native_write_object_record(
+    heap: &HeapAllocator, cache_dir: Text, stage_base: Text, key: Text, object: Text, bytes: &mut Buffer,
+) -> Result<void, NativeError> {
+    const hash = try native_digest(object, bytes);
+    const hash_text = try native_digest_text(&hash);
+    var obj_path_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move obj_path_buf);
+    var sha_path_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move sha_path_buf);
+    var tmp_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move tmp_buf);
+    const obj_path = try native_join::<comptime 4>(&mut obj_path_buf, [cache_dir, "/objects/", key, ".obj"]);
+    const obj_tmp = try native_join::<comptime 4>(&mut tmp_buf, [obj_path, ".", stage_base, ".tmp"]);
+    {
+        defer { _ = file.remove_file(obj_tmp); }
+        try native_copy_file(heap, object, obj_tmp);
+        try file.rename(obj_tmp, obj_path).map_err(native_file_error);
+    }
+    var meta = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move meta);
+    try strings.append(&mut meta, key).map_err(native_alloc);
+    try strings.append(&mut meta, "\n").map_err(native_alloc);
+    try strings.append(&mut meta, hash_text).map_err(native_alloc);
+    try strings.append(&mut meta, "\n").map_err(native_alloc);
+    const sha_path = try native_join::<comptime 4>(&mut sha_path_buf, [cache_dir, "/objects/", key, ".sha256"]);
+    const sha_tmp = try native_join::<comptime 4>(&mut tmp_buf, [sha_path, ".", stage_base, ".tmp"]);
+    {
+        defer { _ = file.remove_file(sha_tmp); }
+        {
+            var out = try file.open(sha_tmp, file.Mode.Write).map_err(native_file_error);
+            defer { _ = file.close(move out); }
+            const data = try strings.view(&meta).map_err(native_text);
+            try file.write_all(&mut out, core.text.bytes(data)).map_err(native_file_error);
+            try file.flush(&mut out).map_err(native_file_error);
+        }
+        try file.rename(sha_tmp, sha_path).map_err(native_file_error);
+    }
+    const obs_path = try native_join::<comptime 4>(&mut tmp_buf, [cache_dir, "/observed/", key, ".obs"]);
+    if !native_exists(obs_path) {
+        var obs_tmp_buf = try strings.heap(heap, 0).map_err(native_alloc);
+        defer strings.release(move obs_tmp_buf);
+        const obs_tmp = try native_join::<comptime 4>(&mut obs_tmp_buf, [obs_path, ".", stage_base, ".tmp"]);
+        defer { _ = file.remove_file(obs_tmp); }
+        {
+            var out = try file.open(obs_tmp, file.Mode.Write).map_err(native_file_error);
+            defer { _ = file.close(move out); }
+            try file.write_all(&mut out, core.text.bytes(key)).map_err(native_file_error);
+            try file.write_all(&mut out, b"\n").map_err(native_file_error);
+            try file.flush(&mut out).map_err(native_file_error);
+        }
+        _ = file.rename(obs_tmp, obs_path);
+    }
+    return Result.Ok();
+}
+
+fn native_cache_report(format: diagnostic.Format, cache: NativeCache, hit: bool, label: Text) -> void {
     if cache.explain {
-        const label = if is_loose && equals(source, "zeo_unit_0.c") {
-            native_basename(request_path)
-        } else {
-            source
-        };
         if hit {
-            _ = console.eprint("object /");
-            _ = console.eprint(label);
-            _ = console.eprintln(": reused;");
+            native_explain_print(format, "object ");
+            native_explain_print(format, label);
+            native_explain_println(format, ": reused;");
         } else if cache.kind_changed {
-            _ = console.eprint("object /");
-            _ = console.eprint(label);
-            _ = console.eprintln(": artifact kind changed");
-            _ = console.eprint("object /");
-            _ = console.eprint(label);
-            _ = console.eprintln(": compiled; artifact kind changed");
+            native_explain_print(format, "object ");
+            native_explain_print(format, label);
+            native_explain_println(format, ": artifact kind changed");
+            native_explain_print(format, "object ");
+            native_explain_print(format, label);
+            native_explain_println(format, ": compiled; artifact kind changed");
         } else if cache.profile_changed {
-            _ = console.eprint("object /");
-            _ = console.eprint(label);
-            _ = console.eprintln(": compiled; profile changed");
+            native_explain_print(format, "object ");
+            native_explain_print(format, label);
+            native_explain_println(format, ": compiled; profile changed");
         } else {
-            _ = console.eprint("object /");
-            _ = console.eprint(label);
-            _ = console.eprintln(": compiled; input changed");
+            native_explain_print(format, "object ");
+            native_explain_print(format, label);
+            native_explain_println(format, ": compiled; input changed");
         }
     } else {}
 }
