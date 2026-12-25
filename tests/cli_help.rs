@@ -66,6 +66,7 @@ fn gives_command_options_and_identifies_unknown_commands() {
         ("run", "PROGRAM_ARGS"),
         ("serve", "--shutdown-addr"),
         ("guide", "zeo guide [TOPIC] [--format=human|json]"),
+        ("explain", "zeo explain CODE|--list [--format=human|json]"),
         ("env", "Invoke-Expression"),
         ("setup", "--sdk-dir"),
         ("doctor", "receipt"),
@@ -85,6 +86,26 @@ fn gives_command_options_and_identifies_unknown_commands() {
     let error = String::from_utf8(unknown.stderr).unwrap();
     assert!(error.contains("unknown command 'frobnicate'"), "{error}");
     assert!(error.contains("zeo --help"), "{error}");
+}
+
+#[test]
+fn explain_help_accepts_both_spellings_and_rejects_diagnostic_format() {
+    let help = run(&["explain", "--help"]);
+    assert!(help.status.success());
+    assert!(help.stderr.is_empty());
+    let short = run(&["explain", "-h"]);
+    assert_eq!(short.status, help.status);
+    assert_eq!(short.stdout, help.stdout);
+    assert!(short.stderr.is_empty());
+    for args in [
+        &["explain", "--help", "--diagnostic-format=json"][..],
+        &["explain", "--diagnostic-format=compact", "-h"],
+        &["explain", "-h", "--diagnostic-format", "human"],
+    ] {
+        let output = run(args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}");
+    }
 }
 
 #[test]

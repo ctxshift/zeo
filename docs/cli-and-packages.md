@@ -763,13 +763,21 @@ function highlights `true` and points back to the declared `i32` return type.
 Argument mismatches point to the parameter declaration, including across files.
 Duplicate and visibility errors retain their earlier declarations.
 
-Use `--diagnostic-format=json` for one JSON object on stderr containing a
-`diagnostics` array. Human-readable output is the default; both formats use the
-same diagnostic records. With JSON diagnostics, `--explain` writes build reasons
-to stdout so stderr remains valid JSON. Successful commands produce no diagnostic
-object. Source syntax, resolution, and type errors use `E0001`, `E0201`â€“`E0203`,
-and `E0301`â€“`E0302`; setup, filesystem, configuration, and foreign compiler errors
-use `E9000` and retain their original details.
+Diagnostics default to human-readable output. Use
+`--diagnostic-format=compact` for one line per diagnostic, in the form
+`path:line:column: severity[code]: message`. Diagnostics without a source
+span omit the coordinates. `--diagnostic-format=json` writes a JSON object
+with a `diagnostics` array to stderr. With JSON diagnostics, the build
+`--explain` option writes build reasons to stdout so stderr remains valid JSON.
+
+Set `ZEO_OUTPUT` to `human`, `compact`, or `json` to choose the default
+for a process. Values are case-insensitive. The last explicit
+`--diagnostic-format` option takes precedence where the command accepts it.
+
+Run `zeo explain E0302` for common causes, safe fixes, and examples, or
+`zeo explain --list` to browse the catalog. Diagnostic codes are
+case-insensitive on lookup. Add `--format=json` to either form for structured
+catalog output.
 
 Each source range has a path, zero-based UTF-8 `byte_start`/`byte_end` (end
 exclusive), one-based Unicode-scalar line/column positions, and rendered snippet

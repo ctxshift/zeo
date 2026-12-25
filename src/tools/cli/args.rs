@@ -3,6 +3,33 @@ use crate::diagnostics;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+pub(super) fn build_option_takes_value(option: &str) -> bool {
+    matches!(
+        option,
+        "--target"
+            | "--profile"
+            | "--kind"
+            | "--link-input"
+            | "--package-cache"
+            | "--cache-dir"
+            | "--runtime-checks"
+            | "--float-mode"
+            | "--linker"
+            | "--lto"
+            | "--test-name"
+            | "--test-module"
+            | "--target-pointer-bits"
+            | "--target-atomics"
+            | "--native-target"
+            | "--backend"
+            | "--platform"
+            | "--comptime-steps"
+            | "--comptime-memory"
+            | "--comptime-ms"
+            | "--comptime-input"
+    )
+}
+
 pub(super) fn build_args(args: &[OsString]) -> Result<Vec<OsString>, diagnostics::Failure> {
     let mut source = None;
     let mut output = None;
@@ -20,33 +47,7 @@ pub(super) fn build_args(args: &[OsString]) -> Result<Vec<OsString>, diagnostics
             output = Some(PathBuf::from(
                 args.get(index).ok_or("-o requires an output path")?,
             ));
-        } else if matches!(
-            option,
-            Some(
-                "--target"
-                    | "--profile"
-                    | "--kind"
-                    | "--link-input"
-                    | "--package-cache"
-                    | "--cache-dir"
-                    | "--runtime-checks"
-                    | "--float-mode"
-                    | "--linker"
-                    | "--lto"
-                    | "--test-name"
-                    | "--test-module"
-                    | "--target-pointer-bits"
-                    | "--target-atomics"
-                    | "--native-target"
-                    | "--backend"
-                    | "--platform"
-                    | "--comptime-steps"
-                    | "--comptime-memory"
-                    | "--comptime-ms"
-                    | "--comptime-input"
-            )
-        ) {
-            let flag = option.unwrap();
+        } else if let Some(flag) = option.filter(|flag| build_option_takes_value(flag)) {
             index += 1;
             let value = args
                 .get(index)

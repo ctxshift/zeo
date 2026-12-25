@@ -3,6 +3,7 @@ use checker;
 use core;
 use core.bytes;
 use core.decimal;
+use core.vector as vectors;
 use diagnostic;
 use lsp;
 use resolver;
@@ -12,6 +13,9 @@ use std.process;
 
 // Bound UTF-8 arguments read through the pinned Std process adapter.
 const ARGUMENT_CAPACITY: usize = 4096;
+
+// Win32 leaves ERROR_SUCCESS as the last error when reading an empty variable.
+const WINDOWS_ERROR_SUCCESS: i32 = 0;
 
 derive(Eq) enum Stage {
     Source,
@@ -97,22 +101,37 @@ fn equals(left: Text, right: Text) -> bool {
     return core.text.compare(left, right) == 0;
 }
 
-struct Arguments {
+struct DiagnosticOption {
+    index: usize,
+    width: usize,
+}
+
+struct Arguments<'a> {
     count: usize,
     graph_index: Option<usize>,
-    diagnostic_index: usize,
-    diagnostic_width: usize,
+    diagnostics: Option<&'a vectors.Vec<DiagnosticOption>>,
     missing_value: bool,
     format: diagnostic.Format,
 }
 
 impl Arguments {
     fn original(self: Self, index: usize) -> usize {
-        const visible = match self.graph_index {
+        var visible = match self.graph_index {
             Option.Some(graph) if index >= graph => index + 1,
             _ => index,
         };
-        return if visible >= self.diagnostic_index { visible + self.diagnostic_width } else { visible };
+        const options = match self.diagnostics {
+            Option.Some(values) => values,
+            Option.None => return visible,
+        };
+        for index in 0..vectors.len::<DiagnosticOption>(options) {
+            const option = *vectors.get::<DiagnosticOption>(options, index);
+            if visible < option.index {
+                break;
+            }
+            visible += option.width;
+        }
+        return visible;
     }
 
     fn read<'a>(self: Self, index: usize, scratch: &'a mut Buffer) -> Result<Text<'a>, ArgumentError> {
@@ -120,18 +139,17 @@ impl Arguments {
     }
 }
 
-fn raw_arguments(count: usize, format: diagnostic.Format) -> Arguments {
+fn raw_arguments(count: usize, format: diagnostic.Format) -> Arguments<'static> {
     return Arguments {
         count,
         graph_index: Option.None(),
-        diagnostic_index: count,
-        diagnostic_width: 0,
+        diagnostics: Option.None(),
         missing_value: false,
         format,
     };
 }
 
-fn no_options(format: diagnostic.Format) -> Arguments {
+fn no_options(format: diagnostic.Format) -> Arguments<'static> {
     return raw_arguments(2, format);
 }
 
@@ -156,13 +174,20 @@ fn argument_takes_value(option: Text) -> bool {
         equals(option, "--output") || equals(option, "--c-input") || equals(option, "--backend-input");
 }
 
-fn command_arguments(heap: &HeapAllocator, count: usize, command: Text, scratch: &mut Buffer) -> Result<Arguments, Text<'static>> {
+fn command_arguments(
+    heap: &HeapAllocator,
+    count: usize,
+    command: Text,
+    scratch: &mut Buffer,
+    options: &mut vectors.Vec<DiagnosticOption>,
+) -> Result<Arguments<'static>, Text<'static>> {
     var values = match core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0) {
         Result.Ok(storage) => move storage,
         Result.Err(_) => return Result.Err("could not allocate option buffer"),
     };
     defer core.mem.release(move values);
     var result = raw_arguments(count, diagnostic.Format.Human);
+    var explicit = false;
     var index: usize = 2;
     while index < count {
         const option = try argument(index, &mut *scratch).map_err(argument_message);
@@ -187,9 +212,6 @@ fn command_arguments(heap: &HeapAllocator, count: usize, command: Text, scratch:
         }
         const separated = equals(option, "--diagnostic-format");
         if separated || bytes.starts_with(core.text.bytes(option), b"--diagnostic-format=") {
-            if result.diagnostic_width != 0 {
-                return Result.Err("diagnostic format can only be selected once");
-            }
             const width: usize = if separated { 2 } else { 1 };
             if separated {
                 const value = try argument(index + 1, &mut values).map_err(argument_message);
@@ -203,21 +225,67 @@ fn command_arguments(heap: &HeapAllocator, count: usize, command: Text, scratch:
                 };
                 result.format = try parse_diagnostic_format(value);
             }
-            result.diagnostic_index = index;
-            result.diagnostic_width = width;
+            match vectors.push::<DiagnosticOption>(&mut *options, DiagnosticOption { index, width }) {
+                Result.Ok => {
+                },
+                Result.Err(_) => return Result.Err("could not record diagnostic format option"),
+            }
+            explicit = true;
             result.count -= width;
             index += width;
             continue;
         }
         index += 1;
     }
+    if !explicit {
+        result.format = try environment_diagnostic_format(&mut values);
+    }
     return Result.Ok(result);
 }
 
 fn parse_diagnostic_format(value: Text) -> Result<diagnostic.Format, Text<'static>> {
-    if equals(value, "json") { return Result.Ok(diagnostic.Format.Json); }
-    if equals(value, "human") { return Result.Ok(diagnostic.Format.Human); }
-    return Result.Err("expected diagnostic format human or json");
+    if equals(value, "json") {
+        return Result.Ok(diagnostic.Format.Json);
+    }
+    if equals(value, "human") {
+        return Result.Ok(diagnostic.Format.Human);
+    }
+    if equals(value, "compact") {
+        return Result.Ok(diagnostic.Format.Compact);
+    }
+    return Result.Err("expected diagnostic format human, compact, or json");
+}
+
+fn empty_environment_value(problem: process.ProcessError) -> bool {
+    comptime if core.comptime.is_windows() {
+        // The pinned process reader reports the empty Win32 read as a native error.
+        return match problem.kind {
+            process.ErrorKind.Native => problem.native_code == WINDOWS_ERROR_SUCCESS,
+            _ => false,
+        };
+    }
+    return false;
+}
+
+fn environment_diagnostic_format(scratch: &mut Buffer) -> Result<diagnostic.Format, Text<'static>> {
+    const value = match process.environment("ZEO_OUTPUT", scratch) {
+        Result.Ok(entry) => match entry {
+            Option.Some(text) => text,
+            Option.None => "",
+        },
+        Result.Err(problem) if empty_environment_value(problem) => "",
+        Result.Err(_) => return Result.Err("expected ZEO_OUTPUT to be human, compact, or json"),
+    };
+    if equals(value, "") || diagnostic.equal_ascii_case(value, "human") {
+        return Result.Ok(diagnostic.Format.Human);
+    }
+    if diagnostic.equal_ascii_case(value, "compact") {
+        return Result.Ok(diagnostic.Format.Compact);
+    }
+    if diagnostic.equal_ascii_case(value, "json") {
+        return Result.Ok(diagnostic.Format.Json);
+    }
+    return Result.Err("expected ZEO_OUTPUT to be human, compact, or json");
 }
 
 fn run(heap: &HeapAllocator, count: usize) -> Exit {
@@ -231,13 +299,53 @@ fn run(heap: &HeapAllocator, count: usize) -> Exit {
         Result.Err(_) => return error(heap, "could not allocate command buffer", diagnostic.Format.Human),
     };
     defer core.mem.release(move command_data);
-    if count < 2 {
-        return error(heap, "missing command; run 'zeo --help'", diagnostic.Format.Human);
-    }
-    const command = match argument(1, &mut command_data) {
-        Result.Ok(value) => value,
-        Result.Err(problem) => return error(heap, argument_message(problem), diagnostic.Format.Human),
+    const command = if count < 2 {
+        ""
+    } else {
+        match argument(1, &mut command_data) {
+            Result.Ok(value) => value,
+            Result.Err(problem) => return error(heap, argument_message(problem), diagnostic.Format.Human),
+        }
     };
+    if equals(command, "lsp") {
+        return Exit.Child(lsp.run(heap, count, 2));
+    }
+    if equals(command, "guide") || equals(command, "explain") {
+        const format = match environment_diagnostic_format(&mut scratch) {
+            Result.Ok(value) => value,
+            Result.Err(message) => return error(heap, message, diagnostic.Format.Human),
+        };
+        const arguments = raw_arguments(count, format);
+        return if equals(command, "guide") {
+            guide_command(heap, arguments, format, &mut scratch)
+        } else {
+            explain_command(heap, arguments, format, &mut scratch)
+        };
+    }
+    var options = match vectors.heap::<DiagnosticOption>(heap, count) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return error(heap, "could not allocate diagnostic options", diagnostic.Format.Human),
+    };
+    defer vectors.release::<DiagnosticOption>(move options);
+    const parsed = match command_arguments(heap, count, command, &mut scratch, &mut options) {
+        Result.Ok(value) => value,
+        Result.Err(message) => return error(heap, message, diagnostic.Format.Human),
+    };
+    const arguments = Arguments {
+        count: parsed.count,
+        graph_index: parsed.graph_index,
+        diagnostics: if vectors.len::<DiagnosticOption>(&options) == 0 {
+            Option.None()
+        } else {
+            Option.Some(&options)
+        },
+        missing_value: parsed.missing_value,
+        format: parsed.format,
+    };
+    const format = arguments.format;
+    if count < 2 {
+        return error(heap, "missing command; run 'zeo --help'", format);
+    }
     if count == 2 {
         if equals(command, "--build-info") {
             return Exit.Child(build_identity.print_info(heap, "zeo"));
@@ -249,11 +357,6 @@ fn run(heap: &HeapAllocator, count: usize) -> Exit {
             return print_top_help(heap);
         }
     }
-    if equals(command, "guide") {
-        // Guide parses --format itself and rejects options owned by other commands.
-        const format = diagnostic.Format.Human;
-        return guide_command(heap, raw_arguments(count, format), format, &mut scratch);
-    }
     if count == 3 {
         match argument(2, &mut scratch) {
             Result.Ok(flag) if help_flag(flag) => match command_help(command) {
@@ -263,14 +366,6 @@ fn run(heap: &HeapAllocator, count: usize) -> Exit {
             _ => {},
         }
     }
-    if equals(command, "lsp") {
-        return Exit.Child(lsp.run(heap, count, 2));
-    }
-    const arguments = match command_arguments(heap, count, command, &mut scratch) {
-        Result.Ok(value) => value,
-        Result.Err(message) => return error(heap, message, diagnostic.Format.Human),
-    };
-    const format = arguments.format;
     const argc = arguments.count;
     if arguments.missing_value {
         return error(heap, "missing option value", format);

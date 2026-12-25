@@ -182,11 +182,19 @@ fn proof_json_member_text<'a>(value: &'a json.Value, parent: usize, key: Text) -
     return if field == PROOF_NONE { Result.Ok("") } else { proof_json_text(value, field, false) };
 }
 
-fn proof_human_diagnostics(heap: &HeapAllocator, message: Text) -> Result<void, ProofError> {
+derive(Eq) enum ProofTextFormat { Human, Compact }
+
+fn proof_text_diagnostics(
+    heap: &HeapAllocator,
+    message: Text,
+    format: ProofTextFormat,
+) -> Result<void, ProofError> {
     const value = try proof_json(heap, message);
     defer json.release(move value);
     const list = try proof_diagnostic_list(&value);
-    if list == PROOF_NONE { return Result.Err(ProofError.Frontend); }
+    if list == PROOF_NONE {
+        return Result.Err(ProofError.Frontend);
+    }
     var out = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move out);
     var child = proof_json_index(json.first(&value, list));
@@ -198,13 +206,23 @@ fn proof_human_diagnostics(heap: &HeapAllocator, message: Text) -> Result<void, 
             if !equals(path, "") {
                 const line = try proof_json_member_text(&value, primary, "line");
                 const column = try proof_json_member_text(&value, primary, "column");
-                try proof_write::<comptime 6>(&mut out, [path, ":", line, ":", column, ": "]);
+                if format == ProofTextFormat.Compact {
+                    try diagnostic.append_compact_text(&mut out, path).map_err(proof_failure_render);
+                } else {
+                    try proof_write::<comptime 1>(&mut out, [path]);
+                }
+                try proof_write::<comptime 5>(&mut out, [":", line, ":", column, ": "]);
             }
         }
         const severity = try proof_json_member_text(&value, child, "severity");
         const text = try proof_json_member_text(&value, child, "message");
         const code = try proof_json_member_text(&value, child, "code");
-        try proof_write::<comptime 6>(&mut out, [severity, ": ", text, " [", code, "]"]);
+        if format == ProofTextFormat.Compact {
+            try diagnostic.append_compact_header(&mut out, severity, code).map_err(proof_failure_render);
+            try diagnostic.append_compact_text(&mut out, text).map_err(proof_failure_render);
+        } else {
+            try proof_write::<comptime 6>(&mut out, [severity, ": ", text, " [", code, "]"]);
+        }
         _ = console.eprintln(try proof_view(&out));
         child = proof_json_index(json.next(&value, child));
     }

@@ -10,7 +10,7 @@ use source;
 use std.console;
 use std.file;
 
-const CHECK_HELP: Text = "zeo check [SOURCE_OR_MANIFEST] [--target NAME] [--native-target ARCH-OS] [--platform PLATFORM] [--package-cache DIR] [--locked] [--emit-graph=json] [--diagnostic-format=json]\n";
+const CHECK_HELP: Text = "zeo check [SOURCE_OR_MANIFEST] [--target NAME] [--native-target ARCH-OS] [--platform PLATFORM] [--package-cache DIR] [--locked] [--emit-graph=json] [--diagnostic-format=human|compact|json]\n";
 
 fn check_command(heap: &HeapAllocator, original: Arguments, scratch: &mut Buffer) -> Exit {
     const format = original.format;

@@ -83,6 +83,13 @@ impl Args {
                 continue;
             }
             let flag = token.to_str().ok_or("option must be UTF-8")?;
+            let diagnostic_width = diagnostic_option_width(token);
+            if diagnostic_width != 0 {
+                if diagnostic_width == 2 {
+                    tokens.next();
+                }
+                continue;
+            }
             if flag != "--comptime-input" && !seen.insert(flag) {
                 return Err(format!("duplicate option {flag}"));
             }
@@ -410,17 +417,69 @@ pub(super) struct Verification {
     _lock: File,
 }
 
-pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
+pub(super) fn option_takes_value(flag: &str) -> bool {
+    matches!(
+        flag,
+        "-o" | "--laws"
+            | "--c-input"
+            | "--backend-input"
+            | "--proofs"
+            | "--package-cache"
+            | "--target"
+            | "--profile"
+            | "--runtime-checks"
+            | "--native-target"
+            | "--platform"
+            | "--comptime-input"
+            | "--comptime-steps"
+            | "--comptime-memory"
+            | "--comptime-ms"
+    )
+}
+
+fn diagnostic_option_width(token: &OsString) -> usize {
+    match token.to_str() {
+        Some("--diagnostic-format") => 2,
+        Some(flag) if flag.starts_with("--diagnostic-format=") => 1,
+        _ => 0,
+    }
+}
+
+pub(super) fn has_formatted_help(args: &[OsString]) -> bool {
+    args.iter().any(|flag| flag == "--help" || flag == "-h")
+        && args.iter().any(|token| diagnostic_option_width(token) != 0)
+}
+
+pub(super) fn usage_error(error: &str, format: crate::diagnostics::Format) -> ! {
+    /// Exit status used for invalid verification command arguments.
+    const USAGE_ERROR: i32 = 2;
+    match format {
+        crate::diagnostics::Format::Human => {
+            eprintln!("error: {error}\n\n{}", super::spec::command_help("verify"));
+        }
+        _ => format.write_stderr(&Failure::from(error)),
+    }
+    std::process::exit(USAGE_ERROR);
+}
+
+pub(super) fn run(
+    mut args: &[OsString],
+    format: crate::diagnostics::Format,
+) -> Result<(), Failure> {
     if matches!(args, [flag] if flag == "--help" || flag == "-h")
         || matches!(args, [action, flag] if (action == "export" || action == "check" || action == "suggest") && (flag == "--help" || flag == "-h"))
     {
         println!("{}", super::spec::command_help("verify"));
         return Ok(());
     }
-    let args = Args::parse(args).unwrap_or_else(|error| {
-        eprintln!("error: {error}\n\n{}", super::spec::command_help("verify"));
-        std::process::exit(2);
-    });
+    while let Some(first) = args.first() {
+        let width = diagnostic_option_width(first);
+        if width == 0 {
+            break;
+        }
+        args = &args[width..];
+    }
+    let args = Args::parse(args).unwrap_or_else(|error| usage_error(&error, format));
     let report_path = args.output.join("report.json");
     let mut verification = Verification::open(&args)?;
     // Replace the previous report before loading inputs or running the checker.

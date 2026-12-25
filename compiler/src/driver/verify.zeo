@@ -26,7 +26,7 @@ struct ProofComptimeInput {
 
 struct VerifyOptions {
     action: ProofAction,
-    json_diagnostics: bool,
+    diagnostic_format: diagnostic.Format,
     input: ProofText,
     output: ProofText,
     laws: ProofText,
@@ -78,15 +78,13 @@ fn verify_command(
     };
 }
 
-fn proof_json_diagnostics(format: diagnostic.Format) -> bool {
-    return match format { diagnostic.Format.Json => true, _ => false };
-}
-
 fn proof_argument(_: ArgumentError) -> ProofError { return ProofError.VerifyUsage; }
 
 fn verify_help_requested(args: Arguments, scratch: &mut Buffer) -> bool {
-    if args.diagnostic_width != 0 {
-        return false;
+    match args.diagnostics {
+        Option.Some(_) => return false,
+        Option.None => {
+        },
     }
     if args.count == 4 {
         const action = match args.read(2, &mut *scratch) {
@@ -151,10 +149,26 @@ fn parse_verify_options(heap: &HeapAllocator, args: Arguments, pool: &mut ProofP
     const action = try parse_proof_action(mode);
     const empty = empty_proof_text();
     var options = VerifyOptions {
-        action, json_diagnostics: proof_json_diagnostics(args.format), input: empty, output: empty, laws: empty, proofs: empty, target: empty, packages: empty,
-        lean: empty, native_target: empty, c_input: empty, backend_input: empty,
-        profile: resolver.VerificationProfileKind.Iteration, checks_on: false, checks_off: false, contracts: false, total: false, locked: false,
-        validate_c: false, prove_backend: false,
+        action,
+        diagnostic_format: args.format,
+        input: empty,
+        output: empty,
+        laws: empty,
+        proofs: empty,
+        target: empty,
+        packages: empty,
+        lean: empty,
+        native_target: empty,
+        c_input: empty,
+        backend_input: empty,
+        profile: resolver.VerificationProfileKind.Iteration,
+        checks_on: false,
+        checks_off: false,
+        contracts: false,
+        total: false,
+        locked: false,
+        validate_c: false,
+        prove_backend: false,
     };
     var profile_seen = false;
     var index: usize = 3;
@@ -295,7 +309,9 @@ fn verify_paths(heap: &HeapAllocator, options_pool: &ProofPool, options: VerifyO
             const document = try proof_view(&diagnostics);
             try proof_write::<comptime 2>(&mut failure, [document, "}\n"]);
             try proof_publish(heap, stage, output, "report.json", try proof_view(&failure));
-            if proof_forward_diagnostic(heap, document, options.json_diagnostics) { return Result.Err(ProofError.Reported); }
+            if proof_forward_diagnostic(heap, document, options.diagnostic_format) {
+                return Result.Err(ProofError.Reported);
+            }
             return Result.Err(problem);
         },
     }
@@ -364,12 +380,18 @@ fn proof_diagnostic_list(value: &json.Value) -> Result<usize, ProofError> {
     };
 }
 
-fn proof_forward_diagnostic(heap: &HeapAllocator, message: Text, structured: bool) -> bool {
-    if structured {
-        _ = console.eprintln(message);
-        return true;
-    }
-    return match proof_human_diagnostics(heap, message) {
+fn proof_forward_diagnostic(heap: &HeapAllocator, message: Text, format: diagnostic.Format) -> bool {
+    const rendering = match format {
+        diagnostic.Format.Json => {
+            _ = console.eprintln(message);
+            return true;
+        },
+        diagnostic.Format.Compact => ProofTextFormat.Compact,
+        diagnostic.Format.Human => ProofTextFormat.Human,
+        diagnostic.Format.Test => ProofTextFormat.Human,
+        diagnostic.Format.Captured(_) => ProofTextFormat.Human,
+    };
+    return match proof_text_diagnostics(heap, message, rendering) {
         Result.Ok => true,
         Result.Err(_) => false,
     };

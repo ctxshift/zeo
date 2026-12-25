@@ -15,7 +15,16 @@ const JSON_FIXED_CAPACITY: usize = 512;
 // Escaping one control byte as \u00xx takes six bytes.
 const JSON_ESCAPE_EXPANSION: usize = 6;
 
-pub enum Format { Human, Test, Json, Captured(RawPointer) }
+// Starts an ANSI escape sequence, which compact output must not emit.
+const ASCII_ESC: u8 = 0x1b;
+
+pub enum Format {
+    Human,
+    Compact,
+    Test,
+    Json,
+    Captured(RawPointer),
+}
 
 extern C fn zdev_diagnostic_capture_open() -> RawPointer;
 extern C fn zdev_diagnostic_capture_size(capture: RawPointer) -> usize;
@@ -110,6 +119,7 @@ pub fn report(heap: &HeapAllocator, error: Error, format: Format) -> void {
     const result = match format {
         Format.Test => human(heap, error, format),
         Format.Human => human(heap, error, format),
+        Format.Compact => compact(heap, error),
         _ => structured(heap, error, format),
     };
     match result {
@@ -165,6 +175,74 @@ fn append_message(output: &mut builder.StringBuilder, error: Error) -> Result<vo
     return builder.append(output, error.message).map_err(allocation_error);
 }
 
+fn compact(heap: &HeapAllocator, error: Error) -> Result<void, RenderError> {
+    var output = try builder.heap(heap, INITIAL_TEXT_CAPACITY).map_err(allocation_error);
+    defer builder.release(move output);
+    match error.origin {
+        Origin.Span(location) => {
+            try append_compact_text(&mut output, location.id.path());
+            try builder.append(&mut output, ":").map_err(allocation_error);
+            try builder.append_usize(&mut output, location.start.line).map_err(format_error);
+            try builder.append(&mut output, ":").map_err(allocation_error);
+            try builder.append_usize(&mut output, location.start.column).map_err(format_error);
+            try builder.append(&mut output, ": ").map_err(allocation_error);
+        },
+        _ => {
+        },
+    }
+    try append_compact_header(&mut output, error.severity.label(), error.code);
+    match error.origin {
+        Origin.Path(path) => {
+            try append_compact_text(&mut output, path);
+            try builder.append(&mut output, ": ").map_err(allocation_error);
+        },
+        _ => {
+        },
+    }
+    try append_compact_text(&mut output, error.message);
+    return console.eprintln(try builder.view(&output).map_err(text_error)).map_err(output_error);
+}
+
+// Share the compact spelling with the verifier's captured diagnostic output.
+pub fn append_compact_header(
+    output: &mut builder.StringBuilder,
+    severity: Text,
+    code: Text,
+) -> Result<void, RenderError> {
+    try builder.append(&mut *output, severity).map_err(allocation_error);
+    try builder.append(&mut *output, "[").map_err(allocation_error);
+    try builder.append(&mut *output, code).map_err(allocation_error);
+    return builder.append(output, "]: ").map_err(allocation_error);
+}
+
+pub fn append_compact_text(
+    output: &mut builder.StringBuilder,
+    text: Text,
+) -> Result<void, RenderError> {
+    const bytes = core.text.bytes(text);
+    const length = core.mem.len(bytes);
+    var start: usize = 0;
+    var index: usize = 0;
+    while index < length {
+        const byte = bytes[index];
+        if byte == b'\r' || byte == b'\n' || byte == ASCII_ESC {
+            const prefix = try core.text.validate(core.mem.subslice(bytes, start, index - start)).map_err(text_error);
+            try builder.append(&mut *output, prefix).map_err(allocation_error);
+            try builder.append(&mut *output, " ").map_err(allocation_error);
+            if byte == b'\r' && index + 1 < length && bytes[index + 1] == b'\n' {
+                index += 1;
+            }
+            start = index + 1;
+        }
+        index += 1;
+    }
+    if start == 0 {
+        return builder.append(output, text).map_err(allocation_error);
+    }
+    const tail = try core.text.validate(core.mem.subslice(bytes, start, length - start)).map_err(text_error);
+    return builder.append(output, tail).map_err(allocation_error);
+}
+
 fn structured(heap: &HeapAllocator, error: Error, format: Format) -> Result<void, RenderError> {
     var message = try builder.heap(heap, INITIAL_TEXT_CAPACITY).map_err(allocation_error);
     defer builder.release(move message);
@@ -207,6 +285,7 @@ pub fn append_report(
     match format {
         Format.Test => return human(heap, error, format),
         Format.Human => return human(heap, error, format),
+        Format.Compact => return compact(heap, error),
         _ => {},
     }
     var message = try builder.heap(heap, INITIAL_TEXT_CAPACITY).map_err(allocation_error);
@@ -369,6 +448,12 @@ pub fn check_report(
     match format {
         Format.Human => return human_check(heap, input, error, format),
         Format.Test => return human_check(heap, input, error, format),
+        Format.Compact => return compact(heap, Error {
+            severity: Severity.Error,
+            code: error.code,
+            message: error.message,
+            origin: Origin.Span(error.location),
+        }),
         _ => {},
     }
     const text = input.text();
@@ -401,6 +486,7 @@ pub fn finish_check_report(
     match format {
         Format.Test => return Result.Ok(),
         Format.Human => return Result.Ok(),
+        Format.Compact => return Result.Ok(),
         _ => {
         },
     }

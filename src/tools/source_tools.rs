@@ -8,7 +8,7 @@ mod graph;
 pub(crate) fn run(
     command: &str,
     args: &[OsString],
-    json: bool,
+    format: diagnostics::Format,
 ) -> Result<(), diagnostics::Failure> {
     let mut source = None;
     let mut target = None;
@@ -53,6 +53,7 @@ pub(crate) fn run(
             emit_graph = true;
         } else if args[index] == "--diagnostic-format=json"
             || args[index] == "--diagnostic-format=human"
+            || args[index] == "--diagnostic-format=compact"
         {
         } else if source.is_none() && !args[index].to_string_lossy().starts_with('-') {
             source = Some(PathBuf::from(&args[index]));
@@ -184,11 +185,7 @@ pub(crate) fn run(
         if deny_warnings {
             return Err(warnings);
         }
-        if json {
-            eprintln!("{}", serde_json::to_string(&warnings).expect("lint JSON"));
-        } else {
-            eprintln!("{}", warnings.render());
-        }
+        format.write_stderr(&warnings);
     }
     if let Some(inspection) = inspection {
         inspection.write(std::io::stdout().lock())?;

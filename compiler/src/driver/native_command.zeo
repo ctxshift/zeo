@@ -1645,10 +1645,17 @@ fn native_output_inner(
             }
             if request.mode == BuildMode.Run {
                 match format {
-                    diagnostic.Format.Human => { _ = console.eprintln("compilation failed; program was not run"); },
-                    diagnostic.Format.Json => {},
-                    diagnostic.Format.Captured(_) => {},
-                    diagnostic.Format.Test => {},
+                    diagnostic.Format.Human => {
+                        _ = console.eprintln("compilation failed; program was not run");
+                    },
+                    diagnostic.Format.Compact => {
+                    },
+                    diagnostic.Format.Json => {
+                    },
+                    diagnostic.Format.Test => {
+                    },
+                    diagnostic.Format.Captured(_) => {
+                    },
                 }
             }
             return Result.Ok(emitted);

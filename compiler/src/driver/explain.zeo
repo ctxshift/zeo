@@ -1,0 +1,326 @@
+use core;
+use core.bytes;
+use core.json_writer as json;
+use core.string_builder as strings;
+use diagnostic;
+use std.console;
+
+// Identify the layout of the catalog and explanation JSON reports.
+const EXPLAIN_SCHEMA_VERSION: u64 = 1;
+
+// Allow space for property names, punctuation, and the envelope per row.
+const EXPLAIN_JSON_METADATA_CAPACITY: usize = 256;
+
+// A control byte can expand to six bytes in a JSON escape.
+const EXPLAIN_JSON_ESCAPE_EXPANSION: usize = 6;
+
+// Exit status for a help request combined with an unsupported option.
+const EXPLAIN_USAGE_ERROR: i32 = 2;
+
+enum ExplainFormat { Human, Json }
+
+enum ExplainError { Allocation, Output, Text, Json }
+
+impl ExplainError {
+    fn message(self: Self) -> Text<'static> {
+        return match self {
+            ExplainError.Allocation => "could not allocate explain output",
+            ExplainError.Output => "could not write explain output",
+            ExplainError.Text => "could not render explain output",
+            ExplainError.Json => "could not encode explain output",
+        };
+    }
+}
+
+fn explain_command(
+    heap: &HeapAllocator,
+    args: Arguments,
+    format: diagnostic.Format,
+    scratch: &mut Buffer,
+) -> Exit {
+    var help = false;
+    var diagnostic_option = false;
+    for index in 2..args.count {
+        const arg = match args.read(index, &mut *scratch) {
+            Result.Ok(value) => value,
+            Result.Err(problem) => return error(heap, argument_message(problem), format),
+        };
+        help = help || help_flag(arg);
+        diagnostic_option = diagnostic_option || equals(arg, "--diagnostic-format") || bytes.starts_with(core.text.bytes(arg), b"--diagnostic-format=");
+    }
+    if help && diagnostic_option {
+        _ = console.eprintln("error: --diagnostic-format is not supported by explain");
+        return Exit.Child(EXPLAIN_USAGE_ERROR);
+    }
+
+    var code: Option<usize> = Option.None();
+    var list = false;
+    var selected: Option<ExplainFormat> = Option.None();
+    var index: usize = 2;
+    while index < args.count {
+        const arg = match args.read(index, &mut *scratch) {
+            Result.Ok(value) => value,
+            Result.Err(problem) => return error(heap, argument_message(problem), format),
+        };
+        if equals(arg, "--format") || bytes.starts_with(core.text.bytes(arg), b"--format=") {
+            const value = if equals(arg, "--format") {
+                index += 1;
+                if index == args.count {
+                    return error(heap, "--format requires a value", format);
+                }
+                const following = match args.read(index, &mut *scratch) {
+                    Result.Ok(text) => text,
+                    Result.Err(problem) => return error(heap, argument_message(problem), format),
+                };
+                if bytes.starts_with(core.text.bytes(following), b"-") {
+                    return error(heap, "--format requires a value", format);
+                }
+                following
+            } else {
+                const prefix = core.mem.len(b"--format=");
+                native_part(arg, prefix, core.mem.len(core.text.bytes(arg)))
+            };
+            match selected {
+                Option.Some(_) => return error(heap, "--format may only be specified once", format),
+                Option.None => {
+                },
+            }
+            if equals(value, "human") {
+                selected = Option.Some(ExplainFormat.Human);
+            } else if equals(value, "json") {
+                selected = Option.Some(ExplainFormat.Json);
+            } else {
+                return error(heap, "expected explain format human or json", format);
+            }
+        } else if equals(arg, "--list") {
+            if list {
+                return error(heap, "--list may only be specified once", format);
+            }
+            list = true;
+        } else if !help_flag(arg) {
+            if bytes.starts_with(core.text.bytes(arg), b"-") {
+                return explain_error(heap, format, ["unknown explain option '", arg, "'"]);
+            }
+            match code {
+                Option.Some(_) => return error(heap, "expected at most one diagnostic code", format),
+                Option.None => { code = Option.Some(index); },
+            }
+        }
+        index += 1;
+    }
+    match code {
+        Option.Some(_) if list => return error(heap, "expected a diagnostic code or --list", format),
+        _ => {
+        },
+    }
+    if help {
+        return print_cli_help(heap, explain_spec());
+    }
+    const entry = match code {
+        Option.Some(position) => {
+            const input = match args.read(position, &mut *scratch) {
+                Result.Ok(value) => value,
+                Result.Err(problem) => return error(heap, argument_message(problem), format),
+            };
+            match diagnostic.lookup(input) {
+                Option.Some(doc) => Option.Some(doc),
+                Option.None => return explain_error(heap, format, ["unknown diagnostic code '", input, "'; run 'zeo explain --list'"]),
+            }
+        },
+        Option.None if list => Option.None(),
+        Option.None => return error(heap, "expected a diagnostic code or --list", format),
+    };
+    const rendering = match selected {
+        Option.Some(value) => value,
+        Option.None => ExplainFormat.Human,
+    };
+    const written = match rendering {
+        ExplainFormat.Json => explain_print_json(heap, entry),
+        ExplainFormat.Human => explain_print_human(heap, entry),
+    };
+    return match written {
+        Result.Ok => Exit.Success,
+        Result.Err(problem) => error(heap, problem.message(), format),
+    };
+}
+
+fn explain_error(heap: &HeapAllocator, format: diagnostic.Format, parts: [Text; 3]) -> Exit {
+    var message = match strings.heap(heap, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return error(heap, "could not allocate explain diagnostic", format),
+    };
+    defer strings.release(move message);
+    const text = match native_join::<comptime 3>(&mut message, parts) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return error(heap, "could not write explain diagnostic", format),
+    };
+    return error(heap, text, format);
+}
+
+fn explain_allocation(_: AllocError) -> ExplainError {
+    return ExplainError.Allocation;
+}
+
+fn explain_output_error(_: console.WriteError) -> ExplainError {
+    return ExplainError.Output;
+}
+
+fn explain_text_error(_: NativeError) -> ExplainError {
+    return ExplainError.Text;
+}
+
+fn explain_print_human(
+    heap: &HeapAllocator,
+    entry: Option<diagnostic.DiagnosticDoc>,
+) -> Result<void, ExplainError> {
+    var line = try strings.heap(heap, 0).map_err(explain_allocation);
+    defer strings.release(move line);
+    match entry {
+        Option.Some(doc) => return explain_print_doc(&mut line, doc),
+        Option.None => {
+        },
+    }
+    const entries = diagnostic.all();
+    for index in 0..diagnostic.COUNT {
+        const doc = entries[index];
+        const row = try native_join::<comptime 5>(&mut line, [doc.code, " - ", doc.title, ". ", doc.summary]).map_err(explain_text_error);
+        try console.println(row).map_err(explain_output_error);
+    }
+    return Result.Ok();
+}
+
+fn explain_print_doc(
+    line: &mut strings.StringBuilder,
+    doc: diagnostic.DiagnosticDoc,
+) -> Result<void, ExplainError> {
+    const head = try native_join::<comptime 9>(&mut *line, [
+        doc.code,
+        " - ",
+        doc.title,
+        " (",
+        doc.severity,
+        ", ",
+        doc.category,
+        ")\n\n",
+        doc.summary,
+    ]).map_err(explain_text_error);
+    try console.println(head).map_err(explain_output_error);
+    try explain_print_advice(&mut *line, "\nCommon causes:", doc.common_causes);
+    try explain_print_advice(&mut *line, "\nSafe fixes:", doc.safe_fixes);
+    const examples = try native_join::<comptime 4>(line, ["\nBefore:\n", doc.example_bad, "\n\nAfter:\n", doc.example_good]).map_err(explain_text_error);
+    return console.println(examples).map_err(explain_output_error);
+}
+
+fn explain_print_advice(
+    line: &mut strings.StringBuilder,
+    heading: Text,
+    items: [Text<'static>; diagnostic.ADVICE_COUNT],
+) -> Result<void, ExplainError> {
+    try console.println(heading).map_err(explain_output_error);
+    for index in 0..diagnostic.ADVICE_COUNT {
+        const row = try native_join::<comptime 2>(&mut *line, ["  - ", items[index]]).map_err(explain_text_error);
+        try console.println(row).map_err(explain_output_error);
+    }
+    return Result.Ok();
+}
+
+fn explain_json_error(_: json.Error) -> ExplainError {
+    return ExplainError.Json;
+}
+
+fn explain_text_len(value: Text) -> usize {
+    return core.mem.len(core.text.bytes(value));
+}
+
+fn explain_row_len(doc: diagnostic.DiagnosticDoc) -> usize {
+    return explain_text_len(doc.code) + explain_text_len(doc.severity) + explain_text_len(doc.category) + explain_text_len(doc.title) + explain_text_len(doc.summary);
+}
+
+fn explain_json_capacity(entry: Option<diagnostic.DiagnosticDoc>) -> usize {
+    const doc = match entry {
+        Option.Some(value) => value,
+        Option.None => return explain_index_capacity(),
+    };
+    var bytes = explain_row_len(doc) + explain_text_len(doc.example_bad) + explain_text_len(doc.example_good);
+    for index in 0..diagnostic.ADVICE_COUNT {
+        bytes += explain_text_len(doc.common_causes[index]) + explain_text_len(doc.safe_fixes[index]);
+    }
+    return EXPLAIN_JSON_METADATA_CAPACITY + bytes * EXPLAIN_JSON_ESCAPE_EXPANSION;
+}
+
+fn explain_index_capacity() -> usize {
+    const entries = diagnostic.all();
+    var bytes: usize = 0;
+    for index in 0..diagnostic.COUNT {
+        bytes += explain_row_len(entries[index]);
+    }
+    return EXPLAIN_JSON_METADATA_CAPACITY *(1 + diagnostic.COUNT) + bytes * EXPLAIN_JSON_ESCAPE_EXPANSION;
+}
+
+fn explain_print_json(
+    heap: &HeapAllocator,
+    entry: Option<diagnostic.DiagnosticDoc>,
+) -> Result<void, ExplainError> {
+    var buffer = try core.mem.allocate_heap(heap, explain_json_capacity(entry), 0).map_err(explain_allocation);
+    defer core.mem.release(move buffer);
+    var writer = json.buffer(core.mem.slice_mut(&mut buffer));
+    try explain_write_json(&mut writer, entry).map_err(explain_json_error);
+    const text = try writer.finish().map_err(explain_json_error);
+    return console.println(text).map_err(explain_output_error);
+}
+
+fn explain_write_json(
+    writer: &mut json.Writer,
+    entry: Option<diagnostic.DiagnosticDoc>,
+) -> Result<void, json.Error> {
+    try writer.begin_object();
+    try writer.write_key("schema_version");
+    try writer.write_u64(EXPLAIN_SCHEMA_VERSION);
+    match entry {
+        Option.Some(doc) => {
+            try explain_write_row(&mut *writer, doc);
+            try explain_write_advice(&mut *writer, "common_causes", doc.common_causes);
+            try explain_write_advice(&mut *writer, "safe_fixes", doc.safe_fixes);
+            try guide_text_field(&mut *writer, "example_bad", doc.example_bad);
+            try guide_text_field(&mut *writer, "example_good", doc.example_good);
+        },
+        Option.None => try explain_write_index(&mut *writer),
+    }
+    return writer.end();
+}
+
+fn explain_write_index(writer: &mut json.Writer) -> Result<void, json.Error> {
+    try writer.write_key("codes");
+    try writer.begin_array();
+    const entries = diagnostic.all();
+    for index in 0..diagnostic.COUNT {
+        try writer.begin_object();
+        try explain_write_row(&mut *writer, entries[index]);
+        try writer.end();
+    }
+    return writer.end();
+}
+
+fn explain_write_row(
+    writer: &mut json.Writer,
+    doc: diagnostic.DiagnosticDoc,
+) -> Result<void, json.Error> {
+    try guide_text_field(&mut *writer, "code", doc.code);
+    try guide_text_field(&mut *writer, "severity", doc.severity);
+    try guide_text_field(&mut *writer, "category", doc.category);
+    try guide_text_field(&mut *writer, "title", doc.title);
+    return guide_text_field(writer, "summary", doc.summary);
+}
+
+fn explain_write_advice(
+    writer: &mut json.Writer,
+    key: Text,
+    items: [Text<'static>; diagnostic.ADVICE_COUNT],
+) -> Result<void, json.Error> {
+    try writer.write_key(key);
+    try writer.begin_array();
+    for index in 0..diagnostic.ADVICE_COUNT {
+        try writer.write_string(items[index]);
+    }
+    return writer.end();
+}

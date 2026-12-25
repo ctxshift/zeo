@@ -3,6 +3,29 @@ use std::fmt::Write as _;
 use std::path::Path;
 use unicode_width::UnicodeWidthChar;
 
+pub mod catalog;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Format {
+    #[default]
+    Human,
+    Compact,
+    Json,
+}
+
+impl Format {
+    pub(crate) fn write_stderr(self, failure: &Failure) {
+        match self {
+            Self::Human => eprintln!("{}", failure.render()),
+            Self::Compact => eprintln!("{}", failure.render_compact()),
+            Self::Json => eprintln!(
+                "{}",
+                serde_json::to_string(failure).expect("diagnostic serialization")
+            ),
+        }
+    }
+}
+
 pub const LIMIT: usize = 20;
 
 #[derive(Debug)]
@@ -226,6 +249,18 @@ impl Label {
 }
 
 impl Report {
+    /// Render a single line with the primary location, code, and message.
+    pub fn render_compact(&self) -> String {
+        let mut text = String::new();
+        if let Some(primary) = &self.primary {
+            let path = compact_text(&primary.path);
+            let _ = write!(text, "{path}:{}:{}: ", primary.line, primary.column);
+        }
+        let message = compact_text(&self.message);
+        let _ = write!(text, "{}[{}]: {message}", self.severity, self.code);
+        text
+    }
+
     pub fn warning(
         path: &Path,
         source: &str,
@@ -310,6 +345,25 @@ impl Failure {
             .collect::<Vec<_>>()
             .join("\n\n")
     }
+
+    /// Render one line per diagnostic, without related locations or snippets.
+    pub fn render_compact(&self) -> String {
+        self.diagnostics
+            .iter()
+            .map(Report::render_compact)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
+fn compact_text(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.contains(['\r', '\n', '\x1b']) {
+        return text
+            .replace("\r\n", " ")
+            .replace(['\r', '\n', '\x1b'], " ")
+            .into();
+    }
+    text.into()
 }
 
 impl From<String> for Failure {

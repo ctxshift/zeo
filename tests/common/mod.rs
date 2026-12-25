@@ -15,7 +15,8 @@ use std::time::{Duration, Instant};
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
-pub const CLI_COMMAND_NAMES: [&str; 17] = [
+/// Canonical order shared by the top-level help and the offline guide.
+pub const CLI_COMMAND_NAMES: [&str; 18] = [
     "init",
     "check",
     "lint",
@@ -24,6 +25,7 @@ pub const CLI_COMMAND_NAMES: [&str; 17] = [
     "run",
     "serve",
     "guide",
+    "explain",
     "env",
     "setup",
     "doctor",

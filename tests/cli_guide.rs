@@ -195,6 +195,12 @@ fn cli_guide_matches_the_commands_and_help_dispatch() {
         .map(|entry| entry["name"].as_str().unwrap())
         .collect();
     assert_eq!(names, common::CLI_COMMAND_NAMES);
+    let explain = commands
+        .iter()
+        .find(|entry| entry["name"] == "explain")
+        .unwrap();
+    assert_eq!(explain["summary_usage"], "explain CODE|--list");
+    assert_eq!(explain["category"], "reference");
     let mut expected_rows = Vec::new();
     for entry in commands {
         let name = entry["name"].as_str().unwrap();

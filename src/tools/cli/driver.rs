@@ -1,5 +1,4 @@
 use super::args::build_args;
-use super::json_diagnostics;
 use super::spec::{COMMAND_SPECS, command_help, render_top_help};
 use super::verify::{SourceRequest, Verification};
 use crate::toolchain::{CrossTarget, DARWIN_UNDEFINED_SYMBOLS, darwin_undefined_symbol};
@@ -31,7 +30,10 @@ impl NativeBuildFeatures {
     }
 }
 
-pub(super) fn run(args: Vec<std::ffi::OsString>) -> Result<(), diagnostics::Failure> {
+pub(super) fn run(
+    args: Vec<std::ffi::OsString>,
+    format: diagnostics::Format,
+) -> Result<(), diagnostics::Failure> {
     match args.first().and_then(|arg| arg.to_str()) {
         Some("--help" | "-h" | "help") if args.len() == 1 => {
             println!("{}", render_top_help());
@@ -56,7 +58,6 @@ pub(super) fn run(args: Vec<std::ffi::OsString>) -> Result<(), diagnostics::Fail
             );
             return Ok(());
         }
-        Some("guide") => return super::guide::run(&args[1..]),
         Some(command) if COMMAND_SPECS.iter().any(|spec| spec.name == command) => {
             if (args.len() == 2
                 || (matches!(command, "setup" | "doctor") && args.len() == 3 && args[1] == "wasm"))
@@ -106,7 +107,7 @@ pub(super) fn run(args: Vec<std::ffi::OsString>) -> Result<(), diagnostics::Fail
         .and_then(|arg| arg.to_str())
         .filter(|arg| matches!(*arg, "check" | "lint"))
     {
-        return source_tools::run(command, &args[1..], json_diagnostics());
+        return source_tools::run(command, &args[1..], format);
     }
     if args.first().is_some_and(|arg| arg == "lock") {
         if args.len() != 2 && !(args.len() == 4 && args[2] == "--package-cache") {
@@ -172,14 +173,20 @@ pub(super) fn run(args: Vec<std::ffi::OsString>) -> Result<(), diagnostics::Fail
     } else {
         args
     };
-    compile(&args, None, None, None)
+    compile(&args, None, None, None, format)
 }
 
 pub(super) fn verify(
     args: &[std::ffi::OsString],
     verification: &mut Verification,
 ) -> Result<(), diagnostics::Failure> {
-    compile(args, None, None, Some(verification))
+    compile(
+        args,
+        None,
+        None,
+        Some(verification),
+        diagnostics::Format::Human,
+    )
 }
 
 pub(crate) fn build_test(
@@ -188,7 +195,13 @@ pub(crate) fn build_test(
     selection: Option<&[&str]>,
 ) -> Result<(), diagnostics::Failure> {
     cache.start_build();
-    compile(&build_args(args)?, Some(cache), selection, None)
+    compile(
+        &build_args(args)?,
+        Some(cache),
+        selection,
+        None,
+        diagnostics::Format::Human,
+    )
 }
 
 fn compile(
@@ -196,6 +209,7 @@ fn compile(
     test_cache: Option<&cache::Cache>,
     selection: Option<&[&str]>,
     verification: Option<&mut Verification>,
+    diagnostic_format: diagnostics::Format,
 ) -> Result<(), diagnostics::Failure> {
     let mode = if selection.is_some() {
         cache::BuildMode::CachedOnly
@@ -303,6 +317,7 @@ fn compile(
         } else if args[index] == "--timings"
             || args[index] == "--diagnostic-format=json"
             || args[index] == "--diagnostic-format=human"
+            || args[index] == "--diagnostic-format=compact"
         {
         } else if args[index] == "--locked" {
             locked = true;
@@ -533,7 +548,7 @@ fn compile(
         if test_cache.is_none() && !no_cache && (args[0] == "build" || manifest.is_some()) {
             let explain_mode = if !explain {
                 cache::ExplainMode::Off
-            } else if json_diagnostics() {
+            } else if diagnostic_format == diagnostics::Format::Json {
                 cache::ExplainMode::Stdout
             } else {
                 cache::ExplainMode::Stderr
