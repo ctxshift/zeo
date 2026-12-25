@@ -1,5 +1,7 @@
 mod args;
 mod driver;
+mod guide;
+mod spec;
 mod verify;
 
 use crate::metrics;
@@ -7,10 +9,11 @@ use crate::metrics;
 pub(crate) use driver::build_test;
 
 pub(crate) fn main() {
-    if std::env::args_os().any(|arg| arg == "--timings") {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let is_guide = args.first().is_some_and(|arg| arg == "guide");
+    if !is_guide && args.iter().any(|arg| arg == "--timings") {
         metrics::enable();
     }
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
     let result = if args.first().is_some_and(|arg| arg == "verify") {
         verify::run(&args[1..])
     } else {
@@ -22,7 +25,7 @@ pub(crate) fn main() {
         metrics::Outcome::Failure
     });
     if let Err(failure) = result {
-        if json_diagnostics() {
+        if !is_guide && json_diagnostics() {
             eprintln!(
                 "{}",
                 serde_json::to_string(&failure).expect("diagnostic serialization")

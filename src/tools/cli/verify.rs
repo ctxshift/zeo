@@ -17,23 +17,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const HELP: &str = "zeo verify export INPUT -o OUT [OPTIONS]
-zeo verify check INPUT --proofs DIR -o OUT [OPTIONS]
-zeo verify export INPUT --laws LAWS.toml -o OUT [OPTIONS]
-zeo verify check INPUT --laws LAWS.toml --proofs DIR -o OUT [OPTIONS]
-zeo verify suggest INPUT --laws LAWS.toml -o OUT [OPTIONS]
-zeo verify export INPUT --contracts [--total] -o OUT [OPTIONS]
-zeo verify check INPUT --contracts [--total] --proofs DIR -o OUT [OPTIONS]
-
-Export the checked model and law statements without Lean, check proofs with
-pinned Lean, or search for candidate proof terms. OUT is a dedicated directory.
-Export and check discover inline and paired Zeo laws and declared package law targets.
-Use --target NAME to select one build or law target.
-Options: --target NAME, --profile NAME, --runtime-checks on|off,
---native-target ARCH-OS, --platform PLATFORM, --locked, --package-cache DIR,
---comptime-input NAME=FILE, --comptime-steps N, --comptime-memory N, --comptime-ms N,
---validate-c [--c-input FILE] (export and check),
---prove-backend [--backend-input FILE] (check, restricted x86-64 leaf).";
 const REPORT_SCHEMA: &str = "zeo-verify-report-v2";
 const LOCK_NAME: &str = ".zeo-verify.lock";
 const STAGE_NAME: &str = ".zeo-verify";
@@ -431,11 +414,11 @@ pub(super) fn run(args: &[OsString]) -> Result<(), Failure> {
     if matches!(args, [flag] if flag == "--help" || flag == "-h")
         || matches!(args, [action, flag] if (action == "export" || action == "check" || action == "suggest") && (flag == "--help" || flag == "-h"))
     {
-        println!("{HELP}");
+        println!("{}", super::spec::command_help("verify"));
         return Ok(());
     }
     let args = Args::parse(args).unwrap_or_else(|error| {
-        eprintln!("error: {error}\n\n{HELP}");
+        eprintln!("error: {error}\n\n{}", super::spec::command_help("verify"));
         std::process::exit(2);
     });
     let report_path = args.output.join("report.json");

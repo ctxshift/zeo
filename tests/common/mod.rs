@@ -15,6 +15,34 @@ use std::time::{Duration, Instant};
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
+pub const CLI_COMMAND_NAMES: [&str; 17] = [
+    "init",
+    "check",
+    "lint",
+    "fmt",
+    "test",
+    "run",
+    "serve",
+    "guide",
+    "env",
+    "setup",
+    "doctor",
+    "component",
+    "build",
+    "emit-c",
+    "verify",
+    "lock",
+    "fetch",
+];
+
+pub fn command_summary_rows(text: &str) -> impl Iterator<Item = &str> {
+    text.split_once("Commands:\n")
+        .expect("command summary heading")
+        .1
+        .lines()
+        .take_while(|line| line.starts_with("  "))
+}
+
 pub fn next_temp_dir(prefix: &str) -> PathBuf {
     let path = std::env::temp_dir().join(format!(
         "{prefix}-{}-{}",

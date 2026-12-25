@@ -120,8 +120,19 @@ impl Arguments {
     }
 }
 
+fn raw_arguments(count: usize, format: diagnostic.Format) -> Arguments {
+    return Arguments {
+        count,
+        graph_index: Option.None(),
+        diagnostic_index: count,
+        diagnostic_width: 0,
+        missing_value: false,
+        format,
+    };
+}
+
 fn no_options(format: diagnostic.Format) -> Arguments {
-    return Arguments { count: 2, graph_index: Option.None(), diagnostic_index: 2, diagnostic_width: 0, missing_value: false, format };
+    return raw_arguments(2, format);
 }
 
 fn package_value_option(option: Text) -> bool {
@@ -151,7 +162,7 @@ fn command_arguments(heap: &HeapAllocator, count: usize, command: Text, scratch:
         Result.Err(_) => return Result.Err("could not allocate option buffer"),
     };
     defer core.mem.release(move values);
-    var result = Arguments { count, graph_index: Option.None(), diagnostic_index: count, diagnostic_width: 0, missing_value: false, format: diagnostic.Format.Human };
+    var result = raw_arguments(count, diagnostic.Format.Human);
     var index: usize = 2;
     while index < count {
         const option = try argument(index, &mut *scratch).map_err(argument_message);
@@ -235,13 +246,18 @@ fn run(heap: &HeapAllocator, count: usize) -> Exit {
             return Exit.Child(build_identity.print_version("zeo"));
         }
         if help_flag(command) || equals(command, "help") {
-            return print_cli_help(heap, CLI_HELP);
+            return print_top_help(heap);
         }
+    }
+    if equals(command, "guide") {
+        // Guide parses --format itself and rejects options owned by other commands.
+        const format = diagnostic.Format.Human;
+        return guide_command(heap, raw_arguments(count, format), format, &mut scratch);
     }
     if count == 3 {
         match argument(2, &mut scratch) {
             Result.Ok(flag) if help_flag(flag) => match command_help(command) {
-                Option.Some(text) => return print_cli_help(heap, text),
+                Option.Some(spec) => return print_cli_help(heap, spec),
                 Option.None => {},
             },
             _ => {},
@@ -284,7 +300,7 @@ fn run(heap: &HeapAllocator, count: usize) -> Exit {
         return wasi_setup_command(heap, arguments, format);
     }
     if equals(command, "verify") {
-        return verify_command(heap, arguments, format);
+        return verify_command(heap, arguments, format, &mut scratch);
     }
     if equals(command, "fmt") {
         return format_command(heap, arguments, format);

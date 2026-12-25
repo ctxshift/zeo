@@ -27,8 +27,6 @@ struct WasiFreestandingTools<'a> {
 const WASI_RECEIPT_MAX_BYTES: usize = 65536;
 const WASI_RECEIPT_MAX_DEPTH: usize = 8;
 const WASI_RECEIPT_MAX_NODES: usize = 128;
-const WASI_DOCTOR_HELP: Text = "zeo doctor wasm\n\nVerify the installed WASI toolchain receipt, tool versions, hashes, and wasm32-wasip3 sysroot without network access.\n";
-
 enum WasiError {
     Usage, SetupUsage, InspectUsage, Storage, MissingReceipt, Receipt, Host, Hash, Version, Sdk, Output, Process, Build, World, Reported, Resolution(resolver.Error), NoMatchingTests, Grant, NetworkGrant, HttpGrant, PrebuiltOptions,
 }
@@ -539,7 +537,7 @@ fn wasi_doctor_arg<'a>(arguments: Arguments, index: usize, buffer: &'a mut Buffe
 }
 
 fn wasi_doctor_help() -> Result<void, WasiError> {
-    return match console.print(WASI_DOCTOR_HELP) {
+    return match write_command_help(doctor_spec()) {
         Result.Ok => Result.Ok(),
         Result.Err(_) => Result.Err(WasiError.Output),
     };

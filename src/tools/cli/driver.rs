@@ -1,5 +1,6 @@
-use super::args::{TOP_HELP, build_args, command_help};
+use super::args::build_args;
 use super::json_diagnostics;
+use super::spec::{COMMAND_SPECS, command_help, render_top_help};
 use super::verify::{SourceRequest, Verification};
 use crate::toolchain::{CrossTarget, DARWIN_UNDEFINED_SYMBOLS, darwin_undefined_symbol};
 use crate::{
@@ -33,7 +34,7 @@ impl NativeBuildFeatures {
 pub(super) fn run(args: Vec<std::ffi::OsString>) -> Result<(), diagnostics::Failure> {
     match args.first().and_then(|arg| arg.to_str()) {
         Some("--help" | "-h" | "help") if args.len() == 1 => {
-            println!("{TOP_HELP}");
+            println!("{}", render_top_help());
             return Ok(());
         }
         Some("--version" | "-V" | "version") if args.len() == 1 => {
@@ -55,22 +56,18 @@ pub(super) fn run(args: Vec<std::ffi::OsString>) -> Result<(), diagnostics::Fail
             );
             return Ok(());
         }
-        Some(
-            command @ ("init" | "lock" | "fetch" | "build" | "emit-c" | "check" | "lint" | "fmt"
-            | "test" | "run" | "serve" | "env" | "setup" | "doctor" | "component"),
-        ) if (args.len() == 2
-            || (matches!(command, "setup" | "doctor") && args.len() == 3 && args[1] == "wasm"))
-            && args
-                .last()
-                .is_some_and(|arg| arg == "--help" || arg == "-h") =>
-        {
-            println!("{}", command_help(command));
-            return Ok(());
+        Some("guide") => return super::guide::run(&args[1..]),
+        Some(command) if COMMAND_SPECS.iter().any(|spec| spec.name == command) => {
+            if (args.len() == 2
+                || (matches!(command, "setup" | "doctor") && args.len() == 3 && args[1] == "wasm"))
+                && args
+                    .last()
+                    .is_some_and(|arg| arg == "--help" || arg == "-h")
+            {
+                println!("{}", command_help(command));
+                return Ok(());
+            }
         }
-        Some(
-            "init" | "lock" | "fetch" | "build" | "emit-c" | "check" | "lint" | "fmt" | "test"
-            | "run" | "serve" | "env" | "setup" | "doctor" | "component",
-        ) => {}
         Some(command) => {
             return Err(format!("unknown command '{command}'; run 'zeo --help'").into());
         }

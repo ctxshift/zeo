@@ -6,8 +6,12 @@ pub const VERSION: Text = "0.3.5";
 
 // Fingerprints of the Zeo manifest parser and language surface source revisions.
 // Update them when releasing a change to either surface.
-const MANIFEST_PARSER: Text = "5b8174a90fe0";
-const LANGUAGE_SURFACE: Text = "332866041495";
+const MANIFEST_PARSER: Text = "7ba32e38177a";
+const LANGUAGE_SURFACE: Text = "5e9bbe28b3ef";
+
+pub fn language_surface() -> Text<'static> {
+    return LANGUAGE_SURFACE;
+}
 
 pub fn print_version(program: Text) -> i32 {
     match console.print(program) {
@@ -40,7 +44,17 @@ pub fn print_info(heap: &HeapAllocator, program: Text) -> i32 {
     if print_version(program) != 0 {
         return 1;
     }
-    const lines = ["manifest parser: ", MANIFEST_PARSER, "\n", "language surface: ", LANGUAGE_SURFACE, "\n", "executable: ", path, "\n"];
+    const lines = [
+        "manifest parser: ",
+        MANIFEST_PARSER,
+        "\n",
+        "language surface: ",
+        language_surface(),
+        "\n",
+        "executable: ",
+        path,
+        "\n",
+    ];
     for index in 0..9 {
         match console.print(lines[index]) {
             Result.Ok => {},

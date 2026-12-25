@@ -6,14 +6,12 @@ use diagnostic;
 use std.console;
 use std.file;
 
-const WASI_SETUP_HELP: Text = "zeo setup wasm [--sdk-dir DIR --runtime FILE --validator FILE --bindgen FILE]\n\nInstall the pinned WASI SDK and component tools, or record paths to an existing installation.\n";
-
 fn wasi_setup_option(flag: Text) -> bool {
     return equals(flag, "--sdk-dir") || equals(flag, "--runtime") || equals(flag, "--validator") || equals(flag, "--bindgen");
 }
 
 fn wasi_setup_help() -> Result<void, WasiError> {
-    return match console.print(WASI_SETUP_HELP) {
+    return match write_command_help(setup_spec()) {
         Result.Ok => Result.Ok(),
         Result.Err(_) => Result.Err(WasiError.Output),
     };

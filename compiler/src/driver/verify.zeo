@@ -58,7 +58,15 @@ struct VerifyLocation<'a> {
     semantics: Text<'a>,
 }
 
-fn verify_command(heap: &HeapAllocator, args: Arguments, format: diagnostic.Format) -> Exit {
+fn verify_command(
+    heap: &HeapAllocator,
+    args: Arguments,
+    format: diagnostic.Format,
+    scratch: &mut Buffer,
+) -> Exit {
+    if verify_help_requested(args, scratch) {
+        return print_cli_help(heap, verify_spec());
+    }
     return match verify_options(heap, args) {
         Result.Ok => Exit.Success,
         Result.Err(problem) if problem == ProofError.Reported || problem == ProofError.SuggestIncomplete => Exit.Failure,
@@ -76,16 +84,46 @@ fn proof_json_diagnostics(format: diagnostic.Format) -> bool {
 
 fn proof_argument(_: ArgumentError) -> ProofError { return ProofError.VerifyUsage; }
 
-fn verify_options(heap: &HeapAllocator, args: Arguments) -> Result<void, ProofError> {
-    if args.count == 3 {
-        var help = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(proof_alloc);
-        defer core.mem.release(move help);
-        if equals(try args.read(2, &mut help).map_err(proof_argument), "--help") {
-            _ = console.println("zeo verify export|check|suggest INPUT -o OUT\n  --laws FILE | --contracts [--total]\n  --proofs DIR (check only) --lean FILE (check or suggest)\n  --target NAME --profile NAME --locked --package-cache DIR --runtime-checks on");
-            return Result.Ok();
-        }
+fn verify_help_requested(args: Arguments, scratch: &mut Buffer) -> bool {
+    if args.diagnostic_width != 0 {
+        return false;
     }
-    if args.count < 6 { return Result.Err(ProofError.VerifyUsage); }
+    if args.count == 4 {
+        const action = match args.read(2, &mut *scratch) {
+            Result.Ok(value) => value,
+            Result.Err(_) => return false,
+        };
+        match parse_proof_action(action) {
+            Result.Ok(_) => {
+            },
+            Result.Err(_) => return false,
+        }
+    } else if args.count != 3 {
+        return false;
+    }
+    return match args.read(args.count - 1, &mut *scratch) {
+        Result.Ok(flag) => help_flag(flag),
+        Result.Err(_) => false,
+    };
+}
+
+fn parse_proof_action(action: Text) -> Result<ProofAction, ProofError> {
+    if equals(action, "export") {
+        return Result.Ok(ProofAction.Export);
+    }
+    if equals(action, "check") {
+        return Result.Ok(ProofAction.Check);
+    }
+    if equals(action, "suggest") {
+        return Result.Ok(ProofAction.Suggest);
+    }
+    return Result.Err(ProofError.VerifyUsage);
+}
+
+fn verify_options(heap: &HeapAllocator, args: Arguments) -> Result<void, ProofError> {
+    if args.count < 6 {
+        return Result.Err(ProofError.VerifyUsage);
+    }
     var pool = try ProofPool.new(heap);
     defer ProofPool.close(move pool);
     var comptime_inputs = try vectors.heap::<ProofComptimeInput>(heap, 0).map_err(proof_alloc);
@@ -110,8 +148,7 @@ fn parse_verify_options(heap: &HeapAllocator, args: Arguments, pool: &mut ProofP
     var value = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(proof_alloc);
     defer core.mem.release(move value);
     const mode = try args.read(2, &mut text).map_err(proof_argument);
-    const action = if equals(mode, "export") { ProofAction.Export } else if equals(mode, "check") { ProofAction.Check }
-        else if equals(mode, "suggest") { ProofAction.Suggest } else { return Result.Err(ProofError.VerifyUsage); };
+    const action = try parse_proof_action(mode);
     const empty = empty_proof_text();
     var options = VerifyOptions {
         action, json_diagnostics: proof_json_diagnostics(args.format), input: empty, output: empty, laws: empty, proofs: empty, target: empty, packages: empty,

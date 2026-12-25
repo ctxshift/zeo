@@ -1,0 +1,382 @@
+use build_identity;
+use core;
+use core.bytes;
+use core.json_writer as json;
+use core.string_builder as strings;
+use diagnostic;
+use std.console;
+
+// Keep overview and focused cards short. The index and library references can grow.
+const GUIDE_CARD_MAX_BYTES: usize = 4096;
+
+// Reserve 4 KiB for command summaries, 3 KiB for the topic index, and 1 KiB for the report envelope.
+const GUIDE_JSON_METADATA_CAPACITY: usize = 8192;
+
+// One control byte can expand to six JSON bytes in a \u00xx escape.
+const GUIDE_JSON_ESCAPE_EXPANSION: usize = 6;
+
+// Version the JSON fields so consumers can detect a schema change.
+const GUIDE_SCHEMA_VERSION: u64 = 1;
+
+enum GuideFormat { Human, Json }
+
+struct GuideTopic<'a> {
+    name: Text<'a>,
+    title: Text<'a>,
+    summary: Text<'a>,
+    intro: Text<'a>,
+}
+
+fn guide_command(
+    heap: &HeapAllocator,
+    arguments: Arguments,
+    format: diagnostic.Format,
+    scratch: &mut Buffer,
+) -> Exit {
+    var topic_index: Option<usize> = Option.None();
+    var output_format: Option<GuideFormat> = Option.None();
+    var help = false;
+    var index: usize = 2;
+    while index < arguments.count {
+        const arg = match arguments.read(index, &mut *scratch) {
+            Result.Ok(value) => value,
+            Result.Err(problem) => return error(heap, argument_message(problem), format),
+        };
+        if help_flag(arg) {
+            help = true;
+        } else if equals(arg, "--format") || bytes.starts_with(core.text.bytes(arg), b"--format=") {
+            const value = if equals(arg, "--format") {
+                index += 1;
+                if index == arguments.count {
+                    return error(heap, "--format requires a value", format);
+                }
+                const following = match arguments.read(index, &mut *scratch) {
+                    Result.Ok(text) => text,
+                    Result.Err(problem) => return error(heap, argument_message(problem), format),
+                };
+                if bytes.starts_with(core.text.bytes(following), b"-") {
+                    return error(heap, "--format requires a value", format);
+                }
+                following
+            } else {
+                const prefix = core.mem.len(b"--format=");
+                const content = core.text.bytes(arg);
+                match core.text.validate(core.mem.subslice(content, prefix, core.mem.len(content) - prefix)) {
+                    Result.Ok(text) => text,
+                    Result.Err(_) => return error(heap, "expected guide format human or json", format),
+                }
+            };
+            match output_format {
+                Option.Some(_) => return error(heap, "--format may only be specified once", format),
+                Option.None => {
+                },
+            }
+            if equals(value, "json") {
+                output_format = Option.Some(GuideFormat.Json);
+            } else if equals(value, "human") {
+                output_format = Option.Some(GuideFormat.Human);
+            } else {
+                return error(heap, "expected guide format human or json", format);
+            }
+        } else if bytes.starts_with(core.text.bytes(arg), b"-") {
+            return guide_argument_error(heap, format,["unknown guide option '", arg, "'"]);
+        } else {
+            match topic_index {
+                Option.Some(_) => return error(heap, "expected at most one guide topic", format),
+                Option.None => { topic_index = Option.Some(index); },
+            }
+        }
+        index += 1;
+    }
+    if help {
+        return print_cli_help(heap, guide_spec());
+    }
+    const name = match topic_index {
+        Option.None => "overview",
+        Option.Some(position) => match arguments.read(position, &mut *scratch) {
+            Result.Ok(value) => value,
+            Result.Err(problem) => return error(heap, argument_message(problem), format),
+        },
+    };
+    const topic = match guide_topic(name) {
+        Option.Some(found) => found,
+        Option.None => return guide_argument_error(heap, format,["unknown guide topic '", name, "'; run 'zeo guide list'"]),
+    };
+    const rendering = match output_format {
+        Option.Some(selected) => selected,
+        Option.None => GuideFormat.Human,
+    };
+    return guide_print(heap, topic, rendering, format);
+}
+
+fn guide_argument_error(heap: &HeapAllocator, format: diagnostic.Format, parts: [Text; 3]) -> Exit {
+    var message = match strings.heap(heap, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return error(heap, "could not allocate guide diagnostic", format),
+    };
+    defer strings.release(move message);
+    const text = match native_join::<comptime 3>(&mut message, parts) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return error(heap, "could not write guide diagnostic", format),
+    };
+    return error(heap, text, format);
+}
+
+fn guide_topic(name: Text) -> Option<GuideTopic<'static>> {
+    const topics = guide_topics();
+    for index in 0..GUIDE_TOPIC_COUNT {
+        const topic = topics[index];
+        if equals(name, topic.name) {
+            return Option.Some(topic);
+        }
+    }
+    return Option.None();
+}
+
+fn guide_has_commands(topic: GuideTopic) -> bool {
+    return equals(topic.name, "overview") || equals(topic.name, "cli");
+}
+
+fn guide_render_body(
+    output: &mut strings.StringBuilder,
+    topic: GuideTopic,
+) -> Result<void, AllocError> {
+    try strings.append(output, topic.title);
+    try strings.append(output, "\n\n");
+    try strings.append(output, topic.intro);
+    if guide_has_commands(topic) {
+        return append_command_summaries(output);
+    }
+    if equals(topic.name, "list") {
+        const topics = guide_topics();
+        for index in 0..GUIDE_TOPIC_COUNT {
+            const item = topics[index];
+            try strings.append(output, "  ");
+            try strings.append(output, item.name);
+            try strings.append(output, " - ");
+            try strings.append(output, item.title);
+            try strings.append(output, ". ");
+            try strings.append(output, item.summary);
+            try strings.append(output, "\n");
+        }
+    } else if equals(topic.name, "core") {
+        const sections = guide_core_sections();
+        for index in 0..GUIDE_CORE_SECTION_COUNT {
+            try strings.append(output, sections[index]);
+        }
+    }
+    return Result.Ok;
+}
+
+fn guide_print(
+    heap: &HeapAllocator,
+    topic: GuideTopic,
+    output_format: GuideFormat,
+    format: diagnostic.Format,
+) -> Exit {
+    var output = match strings.heap(heap, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return error(heap, "could not allocate guide output", format),
+    };
+    defer strings.release(move output);
+    match guide_render_body(&mut output, topic) {
+        Result.Ok => {
+        },
+        Result.Err(_) => return error(heap, "could not write guide output", format),
+    }
+    const body = match strings.view(&output) {
+        Result.Ok(text) => text,
+        Result.Err(_) => return error(heap, "could not read guide output", format),
+    };
+    const length = core.mem.len(core.text.bytes(body));
+    if !equals(topic.name, "list") && !equals(topic.name, "core") && !equals(topic.name, "std") && length > GUIDE_CARD_MAX_BYTES {
+        return error(heap, "guide topic exceeds its byte limit", format);
+    }
+    return match output_format {
+        GuideFormat.Human => match console.print(body) {
+            Result.Ok => Exit.Success,
+            Result.Err(_) => error(heap, "could not write guide output", format),
+        },
+        GuideFormat.Json => guide_print_json(heap, topic, body, length, format),
+    };
+}
+
+fn guide_print_json(
+    heap: &HeapAllocator,
+    topic: GuideTopic,
+    body: Text,
+    length: usize,
+    format: diagnostic.Format,
+) -> Exit {
+    var buffer = match core.mem.allocate_heap(heap, GUIDE_JSON_METADATA_CAPACITY + GUIDE_JSON_ESCAPE_EXPANSION * length, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return error(heap, "could not allocate guide JSON output", format),
+    };
+    defer core.mem.release(move buffer);
+    var writer = json.buffer(core.mem.slice_mut(&mut buffer));
+    match guide_write_json(&mut writer, topic, body, length) {
+        Result.Ok => {
+        },
+        Result.Err(_) => return error(heap, "could not encode guide JSON output", format),
+    }
+    const text = match writer.finish() {
+        Result.Ok(value) => value,
+        Result.Err(_) => return error(heap, "could not encode guide JSON output", format),
+    };
+    return match console.println(text) {
+        Result.Ok => Exit.Success,
+        Result.Err(_) => error(heap, "could not write guide output", format),
+    };
+}
+
+fn guide_write_json(
+    writer: &mut json.Writer,
+    topic: GuideTopic,
+    body: Text,
+    length: usize,
+) -> Result<void, json.Error> {
+    try writer.begin_object();
+    try writer.write_key("schema_version");
+    try writer.write_u64(GUIDE_SCHEMA_VERSION);
+    try guide_text_field(writer, "version", build_identity.VERSION);
+    try guide_text_field(writer, "language_surface", build_identity.language_surface());
+    try guide_text_field(writer, "topic", topic.name);
+    try guide_text_field(writer, "title", topic.title);
+    try guide_text_field(writer, "summary", topic.summary);
+    try writer.write_key("bytes");
+    try writer.write_u64(core.num.assert_exact(u64, length));
+    try guide_text_field(writer, "body", body);
+    try writer.write_key("topics");
+    try writer.begin_array();
+    if equals(topic.name, "list") {
+        const topics = guide_topics();
+        for index in 0..GUIDE_TOPIC_COUNT {
+            const item = topics[index];
+            try writer.begin_object();
+            try guide_text_field(writer, "name", item.name);
+            try guide_text_field(writer, "title", item.title);
+            try guide_text_field(writer, "summary", item.summary);
+            try writer.end();
+        }
+    }
+    try writer.end();
+    try writer.write_key("commands");
+    try writer.begin_array();
+    if guide_has_commands(topic) {
+        const specs = command_specs();
+        for index in 0..COMMAND_COUNT {
+            const item = specs[index];
+            try writer.begin_object();
+            try guide_text_field(writer, "name", item.name);
+            try guide_text_field(writer, "summary_usage", item.summary_usage);
+            try guide_text_field(writer, "summary", item.summary);
+            try guide_text_field(writer, "category", item.category);
+            try writer.end();
+        }
+    }
+    try writer.end();
+    return writer.end();
+}
+
+fn guide_text_field(writer: &mut json.Writer, key: Text, value: Text) -> Result<void, json.Error> {
+    try writer.write_key(key);
+    return writer.write_string(value);
+}
+
+const GUIDE_TOPIC_COUNT: usize = 13;
+
+fn guide_topics() ->[GuideTopic<'static>; GUIDE_TOPIC_COUNT] {
+    return [
+        GuideTopic {
+            name: "overview",
+            title: "Zeo overview",
+            summary: "Core language rules, a minimal package, and command summaries.",
+            intro: "Zeo is a systems programming language with linear ownership, checked arithmetic,\nand explicit control over memory and errors. There is no garbage collector or\nexception mechanism.\n\nTransfer an owned resource with `move`. Schedule cleanup with `defer` and\nfailure-only cleanup with `errdefer`. Borrow with `&` or `&mut`. Use `Result`\nfor fallible operations, `Option` for absence, and `try` to propagate errors.\nUse explicit numeric conversions and test the conversion outcome where needed.\n\npackage.toml\n\n```toml\nmanifest-version = 1\n\n[package]\nname = \"guide-example\"\nversion = \"0.1.0\"\nsource-root = \"src\"\n\n[targets.app]\nkind = \"executable\"\nroot-module = \"app\"\n```\n\nsrc/app/main.zeo\n\n```zeo\nfn twice(value: i32) -> i32 {\n    return value * 2;\n}\n\nfn main() -> i32 {\n    return 0;\n}\n\ntest \"twice doubles an integer\" {\n    if twice(21) != 42 {\n        return Result.Err(1);\n    }\n    return Result.Ok;\n}\n```\n\nRun `zeo check` to typecheck and `zeo test` to build and run the named test.\nThis package has no dependencies. Running the test requires a native C compiler.\nUse `zeo guide list` for the topic index, `zeo guide core` for language and Core\nreferences, and `zeo guide std` for hosted Standard Library modules.\n\nCommands:\n",
+        },
+        GuideTopic {
+            name: "list",
+            title: "Guide topics",
+            summary: "The ordered index of offline guide topics.",
+            intro: "Open a topic with `zeo guide TOPIC`.\n\n",
+        },
+        GuideTopic {
+            name: "core",
+            title: "Language and Core",
+            summary: "Compiler vocabulary, intrinsics, and zeo-core modules.",
+            intro: "Add zeo-core as a package dependency and import the modules you use.\n\nModules: core.mem, core.text, core.bytes, core.vector, core.string_builder,\ncore.fmt, core.decimal, core.json_writer.\n\nUse core.mem for slice operations such as subslice.\n\n",
+        },
+        GuideTopic {
+            name: "std",
+            title: "Standard Library",
+            summary: "Hosted zeo-std modules and the offline dependency workflow.",
+            intro: "zeo-std provides platform services. Import the modules you use:\nstd.console, std.file, std.fs, std.io, std.env, std.os, std.net, std.sync,\nstd.time, and std.process. Check each module's target support.\n\nDeclare a pinned published dependency in package.toml, for example:\n\n```toml\n[dependencies]\nstd = { registry = \"zeo\", package = \"zeo-std\", version = \"0.2.11\" }\n```\n\n`zeo fetch` installs missing published packages with the Rust compiler and\nrefreshes package.lock. For an offline build, prepare a cache with the required\nsources ahead of time and use `--package-cache DIR` to select it. The self-hosted\n`zeo fetch` uses installed sources. `zeo lock package.toml` resolves installed\npackages offline. Commit package.lock and use `zeo check --locked` or\n`zeo build --locked` to require the recorded dependency graph.\n",
+        },
+        GuideTopic {
+            name: "ownership",
+            title: "Ownership and borrowing",
+            summary: "Transfer resources, borrow them, and schedule cleanup.",
+            intro: "A resource has one owner. Use `move value` to transfer ownership and make\nthe source binding unavailable. Borrow with `&value` for shared access or\n`&mut value` for exclusive access. Keep borrows within the owner's lifetime.\n\nUse `defer` to release a resource at scope exit. Use `errdefer` when the\nresource must be released on failure and transferred to the caller on\nsuccess. Cleanups run in reverse registration order.\n",
+        },
+        GuideTopic {
+            name: "errors",
+            title: "Errors and optional values",
+            summary: "Represent failure and absence with Result and Option.",
+            intro: "Return `Result<T, E>` when an operation can fail. Match `Result.Ok` and\n`Result.Err` to handle both outcomes, or use `try` to propagate a compatible\nerror to the caller. Use `Option<T>` with `Option.Some` and `Option.None` when\nabsence is an expected outcome.\n\nArithmetic is checked by default. Use explicit conversions and choose how\nto handle out-of-range values. Use typed errors at API boundaries.\n",
+        },
+        GuideTopic {
+            name: "memory",
+            title: "Memory and text",
+            summary: "Choose allocators and manage buffers, slices, and UTF-8.",
+            intro: "Use core.mem to allocate storage and release it when its owner goes out of\nscope. Fixed allocators use supplied storage. Heap allocators support owned\nallocations whose size can be determined at runtime. Handle allocation errors.\n\nSlices borrow storage and carry a length. Use core.bytes for byte operations,\ncore.text to validate UTF-8, and core.string_builder to assemble text.\nSee `zeo guide core` for intrinsic reference signatures.\n",
+        },
+        GuideTopic {
+            name: "packages",
+            title: "Packages and targets",
+            summary: "Define package manifests, entry modules, and dependencies.",
+            intro: "A package.toml declares its package metadata, source-root, dependencies, and\ntargets. Each target sets a kind and root-module. For example, module app\ncan live in src/app/main.zeo when source-root is src.\n\nRun `zeo check` for all targets, or pass `--target NAME` for one. Use\n`zeo guide overview` for a complete small package and `zeo guide std` for\ndependency pinning and cache setup.\n",
+        },
+        GuideTopic {
+            name: "testing",
+            title: "Named tests",
+            summary: "Discover, filter, and run tests declared in Zeo source.",
+            intro: "Declare a named `test \"name\" { ... }` in a target's source. A test can return\n`Result.Err(code)` on failure and use `try` for fallible assertions. A test\nthat completes successfully passes. See `zeo guide overview` for a runnable\nexample.\n\nRun `zeo test --list` to see available tests and `zeo test --filter TEXT` to\nselect matching names. Mark executable integration targets with\n`integration-test = true` in package.toml.\n",
+        },
+        GuideTopic {
+            name: "ffi",
+            title: "Foreign interfaces",
+            summary: "Work with C ABI functions, layouts, and callbacks.",
+            intro: "Declare C ABI functions with `extern C fn` and publish entry points with\n`export C fn`. Use `repr(C)` for records shared across the ABI boundary.\nVerify ownership, pointer validity, alignment, and lifetimes at this boundary\nand keep unsafe operations in a small wrapper.\n\nUse intrinsic.ffi for C callbacks. See `zeo guide core` for callback signatures.\nUse `zeo emit-c` to inspect generated C.\n",
+        },
+        GuideTopic {
+            name: "wasm",
+            title: "WebAssembly and WASI",
+            summary: "Choose a Wasm target and prepare the component toolchain.",
+            intro: "Choose a named package target for a WASI component or a freestanding Wasm\nlibrary. Use comptime target queries when code depends on target capabilities.\n\nRun `zeo setup wasm` to prepare the WASI tools and `zeo doctor wasm` to verify\nthe installation offline. Use `zeo component inspect` to see a component's\nworld, imports, and exports. Grant host access explicitly for `zeo run`\nand `zeo serve`.\n",
+        },
+        GuideTopic {
+            name: "verification",
+            title: "Contracts and proofs",
+            summary: "Export verification obligations and check Lean proofs.",
+            intro: "Use `zeo verify export` to emit a checked model and proof obligations for\nsupported contracts or laws. Export works without Lean. Use `zeo verify check`\nwith the pinned Lean toolchain and a proof directory to check the obligations.\n\n`zeo verify suggest` searches for candidate law proof terms.\nSee `zeo verify --help` for the accepted inputs and options.\n",
+        },
+        GuideTopic {
+            name: "cli",
+            title: "Command reference",
+            summary: "Command names, usage summaries, and per-command help.",
+            intro: "Use `zeo COMMAND --help` for detailed usage and options.\n\nCommands:\n",
+        },
+    ];
+}
+
+const GUIDE_CORE_SECTION_COUNT: usize = 6;
+// Keep the embedded reference in sync with editor_surface and assets/std-*.zeo.
+fn guide_core_sections() ->[Text<'static>; GUIDE_CORE_SECTION_COUNT] {
+    return [
+        "Reserved keywords: fn, const, var, return, if, else, while, break, continue, true, false, pub, private, use, cpp, import, from, as, type, static, mut, resource, struct, enum, interface, impl, for, in, comptime, unsafe, async, where, extern, yield, match, defer, errdefer, move, try, await, ref, dyn, closure\n\n",
+        "Built-in types: Option, Result, SmallCString, AllocError, TextError, IoError, NetError, Order, Ordering, Cancelled, Callback, RawPtr, HashMap, Closure, View, ViewMut, OwnedView, Copy, Eq, Ord, AsyncTask, Text, OwnedString, CString, FixedAllocator, HeapAllocator, Buffer, UninitBuffer, Slice, SliceMut, Lease, LeaseMut, RawPointer, SendRawPtr, Arena, Region, ExecBuffer, OwnerStorage, OwnerArena, OwnerRegion, VacantSlot, RegionOwner, VectorStorage, AtomicBool, AtomicI32, AtomicU32, AtomicUsize, AtomicI64, AtomicU64, CellI32, Mutex, RwLock, Condvar, Thread, File, MappedFile, DynLib, TcpListener, TcpStream, UdpSocket, Task, TaskStorage, RunningTask, CpuStorage, CpuTask, CancelSource, CancelToken, MutexGuard, RwReadGuard, RwWriteGuard, SpinLock, SpinGuard, Arc, JoinHandle, ScopedThread\n\n",
+        "comptime properties and evaluation:\n  comptime fn pointer_bits() -> usize\n  comptime fn is_host() -> bool\n  comptime fn is_wasm() -> bool\n  comptime fn is_wasi() -> bool\n  comptime fn is_freestanding() -> bool\n  comptime fn is_windows() -> bool\n  comptime fn is_unix() -> bool\n  comptime fn is_linux() -> bool\n  comptime fn is_macos() -> bool\n  comptime fn is_x86_64() -> bool\n  comptime fn is_aarch64() -> bool\n  comptime fn single_threaded() -> bool\n  comptime fn has_atomics() -> bool\n  comptime fn eval(value: T) -> T\n",
+        "\nstd-mem.zeo\n// Editor reference for compiler-provided intrinsic.mem operations.\n// These are API declarations, not executable Zeo definitions.\n// The compiler enforces ownership, bounds, and unsafe requirements.\n\nfn heap() -> HeapAllocator;\nfn fixed(storage: &mut [u8; N]) -> FixedAllocator;\nfn allocate(allocator: &mut FixedAllocator, length: usize, fill: u8) -> Result<Buffer, AllocError>;\nfn allocate_or_panic(allocator: &mut FixedAllocator, length: usize, fill: u8) -> Buffer;\nfn allocate_uninit(allocator: &mut FixedAllocator, length: usize) -> Result<UninitBuffer, AllocError>;\nfn allocate_uninit_or_panic(allocator: &mut FixedAllocator, length: usize) -> UninitBuffer;\nfn allocate_heap(allocator: &HeapAllocator, length: usize, fill: u8) -> Result<Buffer, AllocError>;\nfn allocate_heap_or_panic(allocator: &HeapAllocator, length: usize, fill: u8) -> Buffer;\nfn resize(buffer: &mut Buffer, length: usize, fill: u8) -> Result<void, AllocError>;\nfn end(allocator: FixedAllocator | HeapAllocator) -> void;\nfn release(buffer: Buffer | UninitBuffer) -> void;\nunsafe fn assume_init(buffer: UninitBuffer) -> Buffer;\nfn lease(owner: &'a T) -> Lease<'a>;\nfn lease_mut(owner: &'a mut T) -> LeaseMut<'a>;\nfn slice(buffer: &Buffer) -> Slice;\nfn slice_mut(buffer: &mut Buffer) -> SliceMut;\nfn slice_from_array(array: &[T; N]) -> Slice<T>;\nfn slice_mut_from_array(array: &mut [T; N]) -> SliceMut<T>;\nfn slice_as_const(source: &SliceMut<T>) -> Slice<T>;\nfn slice_as_mut(source: &mut SliceMut<T>) -> SliceMut<T>;\nfn subslice(source: Slice<T>, offset: usize, length: usize) -> Slice<T>;\nfn subslice_mut(source: SliceMut<T>, offset: usize, length: usize) -> SliceMut<T>;\nfn split_at(source: Slice<T>, mid: usize) -> (Slice<T>, Slice<T>);\nfn split_at_mut(source: SliceMut<T>, mid: usize) -> (SliceMut<T>, SliceMut<T>);\nfn len(source: Slice<T> | SliceMut<T>) -> usize;\nfn copy(destination: SliceMut<T>, source: Slice<T>) -> void;\nfn ascii_prefix_len(source: Slice) -> usize;\nfn find_byte(source: Slice, byte: u8) -> Option<usize>;\nfn find_any_byte2(source: Slice, a: u8, b: u8) -> Option<usize>;\nfn find_any_byte3(source: Slice, a: u8, b: u8, c: u8) -> Option<usize>;\nfn find_any_byte4(source: Slice, a: u8, b: u8, c: u8, d: u8) -> Option<usize>;\nfn index_of(source: Slice, needle: Slice) -> Option<usize>;\nfn cmp(a: Slice, b: Slice) -> i32;\nfn fill(destination: SliceMut<T>, value: T) -> void;\nfn slices_equal(a: Slice, b: Slice) -> bool;\nfn raw(buffer: &mut Buffer | &mut UninitBuffer) -> RawPointer;\nunsafe fn raw_slice(source: Slice<T>) -> RawPointer;\nunsafe fn slice_from_raw(lease: Lease<'a>, data: RawPointer, len: usize) -> Slice<'a> | (lease: Lease<'a>, data: RawPtr<T>, len: usize) -> Slice<'a, T>;\nunsafe fn slice_mut_from_raw(lease: LeaseMut<'a>, data: RawPointer, len: usize) -> SliceMut<'a> | (lease: LeaseMut<'a>, data: RawPtr<T>, len: usize) -> SliceMut<'a, T>;\nunsafe fn borrow_slice_raw(data: RawPointer, len: usize) -> Slice | (data: RawPtr<T>, len: usize) -> Slice<T>;\nunsafe fn borrow_slice_raw_mut(data: RawPointer, len: usize) -> SliceMut | (data: RawPtr<T>, len: usize) -> SliceMut<T>;\nunsafe fn raw_slice_mut(source: &SliceMut<T>) -> RawPointer;\nunsafe fn raw_ref(value: &T) -> RawPointer;\nunsafe fn raw_ref_mut(value: &mut T) -> RawPointer;\nfn raw_null() -> RawPointer;\nfn raw_is_null(pointer: RawPointer) -> bool;\nunsafe fn raw_copy(destination: RawPointer, source: RawPointer, length: usize) -> void;\nunsafe fn raw_read(pointer: RawPointer, offset: usize) -> u8;\nunsafe fn raw_write(pointer: RawPointer, offset: usize, value: u8) -> void;\nunsafe fn raw_from_addr(addr: usize) -> RawPointer;\nunsafe fn raw_addr(pointer: RawPointer) -> usize;\nunsafe fn raw_read_usize(pointer: RawPointer, offset: usize) -> usize;\nunsafe fn raw_write_usize(pointer: RawPointer, offset: usize, value: usize) -> void;\nunsafe fn raw_read_u64(pointer: RawPointer, offset: usize) -> u64;\nunsafe fn raw_write_u64(pointer: RawPointer, offset: usize, value: u64) -> void;\nunsafe fn raw_read_u32(pointer: RawPointer, offset: usize) -> u32;\nunsafe fn raw_write_u32(pointer: RawPointer, offset: usize, value: u32) -> void;\nfn alloc_exec(size: usize) -> Result<ExecBuffer, AllocError>;\nfn exec_ptr(buffer: &ExecBuffer) -> RawPointer;\nfn exec_slice_mut(buffer: &mut ExecBuffer) -> SliceMut;\nfn protect_exec(buffer: &mut ExecBuffer) -> Result<void, AllocError>;\nfn free_exec(buffer: ExecBuffer) -> void;\n// The Callback arguments can contain any sequence of parameter types followed by the result type.\nunsafe fn raw_to_callback(ty: Callback<A, R>, ptr: RawPointer) -> Callback<A, R>;\nunsafe fn slice_as_raw_ptr(ty: T, source: Slice<U>) -> RawPtr<T>;\nunsafe fn slice_mut_as_raw_ptr(ty: T, source: &mut SliceMut<U>) -> RawPtr<T>;\nunsafe fn raw_ptr_from_addr(ty: T, addr: usize) -> RawPtr<T>;\nunsafe fn raw_ptr_addr(pointer: RawPtr<T>) -> usize;\nunsafe fn raw_ptr_null(ty: T) -> RawPtr<T>;\nunsafe fn raw_ptr_is_null(pointer: RawPtr<T>) -> bool;\nunsafe fn raw_ptr_read(pointer: RawPtr<T>) -> T;\nunsafe fn raw_ptr_write(pointer: RawPtr<T>, value: T) -> void;\nunsafe fn raw_ptr_offset(pointer: RawPtr<T>, count: isize) -> RawPtr<T>;\nunsafe fn raw_ptr_cast(ty: U, pointer: RawPtr<T>) -> RawPtr<U>;\nunsafe fn raw_ptr_to_raw(pointer: RawPtr<T>) -> RawPointer;\nunsafe fn raw_ptr_from_raw(ty: T, pointer: RawPointer) -> RawPtr<T>;\nunsafe fn borrow_raw(pointer: RawPtr<T>) -> &T;\nunsafe fn borrow_raw_mut(pointer: RawPtr<T>) -> &mut T;\nunsafe fn ref_from_raw(lease: Lease<'a>, pointer: RawPtr<T>) -> &'a T;\nunsafe fn mut_from_raw(lease: LeaseMut<'a>, pointer: RawPtr<T>) -> &'a mut T;\nfn size_of(ty: T) -> usize;\nfn align_of(ty: T) -> usize;\n",
+        "\nstd-text.zeo\n// Editor reference for compiler-provided intrinsic.text operations.\n// The capacity of c_string_small may also be inferred from the expected result.\n\nfn validate(source: Slice | &[u8; N]) -> Result<Text, TextError>;\nfn bytes(source: Text) -> Slice;\nfn len(source: Text) -> usize;\nfn copy(allocator: &mut FixedAllocator, source: Text) -> Result<OwnedString, TextError>;\nfn c_string(allocator: &mut FixedAllocator, source: Text) -> Result<CString, TextError>;\nfn copy_heap(allocator: &HeapAllocator, source: Text) -> Result<OwnedString, TextError>;\nfn c_string_heap(allocator: &HeapAllocator, source: Text) -> Result<CString, TextError>;\nfn c_string_into(destination: &mut [u8; N] | &mut SliceMut, source: Text) -> Result<Slice, TextError>;\nfn c_string_small(capacity: usize, allocator: &'a HeapAllocator, source: Text) -> Result<SmallCString<'a, N>, TextError>;\nfn view(source: &OwnedString) -> Text;\nfn c_bytes(source: &CString | &SmallCString<'a, N>) -> Slice;\nfn c_ptr(source: &CString | &SmallCString<'a, N>) -> RawPointer;\nfn release(source: OwnedString | CString | SmallCString<'a, N>) -> void;\nfn equals(a: Text, b: Text) -> bool;\nfn is_ascii(source: Text) -> bool;\nfn starts_with(source: Text, prefix: Text) -> bool;\nfn ends_with(source: Text, suffix: Text) -> bool;\nfn find(source: Text, needle: Text) -> Option<usize>;\nfn find_byte(source: Text, byte: u8) -> Option<usize>;\nfn parse_i64(source: Text) -> Option<i64>;\nfn parse_u64(source: Text) -> Option<u64>;\n",
+        "\nstd-ffi.zeo\n// Editor reference for compiler-provided intrinsic.ffi operations.\n// CallbackType is the exact Callback<ParameterTypes..., ResultType> supplied.\n\nfn callback(function: ExportedCFunction) -> CallbackType;\nfn callback_null(callback_type: CallbackType) -> CallbackType;\n",
+    ];
+}
