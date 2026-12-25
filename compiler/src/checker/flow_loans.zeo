@@ -118,21 +118,27 @@ fn flow_active(
         if fact.binding != cell.binding || fact.ty == END {
             continue;
         }
-        if flow_in_dead_call_operand(s, tree, fact.node, (*flow).owner) {
-            continue;
-        } else {}
         const at = tree.node(fact.node).span.start;
         const later = at >= start && at < cx.live_end && !flow_alternative_arm(s, tree, site, fact.node, (*flow).owner);
         const next_iteration = reuse != NO_NODE && flow_within(tree, fact.node, reuse);
         if next_iteration || (cx.cleanup == NO_NODE && later) {
-            return true;
+            if !flow_in_dead_call_operand(s, tree, fact.node, (*flow).owner) {
+                return true;
+            }
+            continue;
         }
         if cx.cleanup != NO_NODE {
             if flow_within(tree, fact.node, cx.cleanup) && later {
-                return true;
+                if !flow_in_dead_call_operand(s, tree, fact.node, (*flow).owner) {
+                    return true;
+                }
+                continue;
             }
             if cx.cleanup_scope != NO_NODE && at >= tree.node(cx.cleanup_scope).span.end && at < cx.live_end && !flow_alternative_arm(s, tree, site, fact.node, (*flow).owner) {
-                return true;
+                if !flow_in_dead_call_operand(s, tree, fact.node, (*flow).owner) {
+                    return true;
+                }
+                continue;
             }
         }
         for item in 0..vectors.len::<Row>(&(*flow).deferred) {
@@ -282,7 +288,15 @@ fn flow_reusing_loop(
             continue;
         }
         const kind = node_kind(s, tree, parent);
-        if kind == parser.Kind.Block && tail.falls_through {
+        if kind == parser.Kind.Return || kind == parser.Kind.TailReturn {
+            tail.falls_through = false;
+        } else if kind == parser.Kind.Break {
+            tail.breaks = true;
+            tail.falls_through = false;
+        } else if kind == parser.Kind.Continue {
+            tail.continues = true;
+            tail.falls_through = false;
+        } else if kind == parser.Kind.Block && tail.falls_through {
             tail = loop_sequence(tail, loop_block_suffix(s, tree, parent, next_child(s, tree, parent, child)));
         } else if kind == parser.Kind.For || kind == parser.Kind.While {
             // A cleanup scheduled by this loop is checked with its loop's
@@ -604,7 +618,7 @@ fn flow_access(
         const binding = flow_entry_number(&(*flow).bindings, index);
         match flow_cell(flow, version, binding) {
             Option.Some(cell) => {
-                if !cell.moved && cell.loan != 0 && (cell.owner || flow_active(s, tree, cell, node, cx, flow, state)) && flow_conflicts(s, tree, path, through, write, cell.loan, flow) {
+                if !cell.moved && cell.loan != 0 && flow_conflicts(s, tree, path, through, write, cell.loan, flow) && (cell.owner || flow_active(s, tree, cell, node, cx, flow, state)) {
                     if cell.owner && cx.cleanup != NO_NODE && cx.cleanup_scope != NO_NODE &&
                         flow_within(tree, cell.scope, cx.cleanup_scope) {
                         const owner = FlowPath { root: FlowRoot.Local(binding), field: NO_NODE, projection: NO_NODE, region_slot: NO_NODE, split_slot: NO_NODE, opaque: false };
@@ -1643,7 +1657,7 @@ fn flow_reservation(s: Text, tree: &parser.Tree, path: FlowPath, error_path: boo
                 const place = ungroup(s, tree, first_child(s, tree, node));
                 const root = place_root(s, tree, place);
                 const other = FlowPath {
-                    root: FlowRoot.Local(flow_info(state, (*flow).floor, root, FlowFactKind.Typed).binding),
+                    root: FlowRoot.Local(flow_info_indexed(&*flow, state, root, FlowFactKind.Typed).binding),
                     projection: flow_member_chain(s, tree, place, root),
                     region_slot: NO_NODE,
                     split_slot: NO_NODE,
@@ -1677,7 +1691,7 @@ fn flow_place(
     const place = ungroup(s, tree, node);
     const root = place_root(s, tree, place);
     const kind = node_kind(s, tree, root);
-    const info = flow_info(&*state, (*flow).floor, root, FlowFactKind.Typed);
+    const info = flow_info_indexed(&*flow, &*state, root, FlowFactKind.Typed);
     const slice = state.shape(info.ty);
     const temp_slice_base = if kind != parser.Kind.Name && kind != parser.Kind.Dereference {
         flow_find_slice_base(s, tree, place, root, &*state, (*flow).floor)
@@ -1705,7 +1719,7 @@ fn flow_place(
             }
             walk = parent;
         }
-        const slice_ty = base_type(&*state, flow_info(&*state, (*flow).floor, temp_slice_base, FlowFactKind.Typed).ty);
+        const slice_ty = base_type(&*state, flow_info_indexed(&*flow, &*state, temp_slice_base, FlowFactKind.Typed).ty);
         if is_const_slice_shape(state.shape(slice_ty)) {
             if use_as == FlowUse.Exclusive {
                 return Result.Err(flow_token(s, tree, site, ProblemKind.FlowExclusive));
@@ -1765,7 +1779,7 @@ fn flow_place(
         );
         return Result.Ok(FlowValue { version: index.version, loan, stop: FlowStop.None });
     }
-    const type_info = flow_info(&*state, (*flow).floor, place, FlowFactKind.Typed);
+    const type_info = flow_info_indexed(&*flow, &*state, place, FlowFactKind.Typed);
     const ty = type_info.ty;
     const owns = try derive_payload_owns(s, tree, tree.len() - 1, ty, state);
     const noncopy = owns || ((use_as == FlowUse.Move || use_as == FlowUse.Value) && try flow_property(s, tree, ty, FlowProperty.Transfer, 0, state));
@@ -1783,7 +1797,7 @@ fn flow_place(
     while cursor != root {
         const base = ungroup(s, tree, first_child(s, tree, cursor));
         if node_kind(s, tree, cursor) == parser.Kind.Index {
-            const indexed_ty = base_type(&*state, flow_info(&*state, (*flow).floor, base, FlowFactKind.Typed).ty);
+            const indexed_ty = base_type(&*state, flow_info_indexed(&*flow, &*state, base, FlowFactKind.Typed).ty);
             match state.shape(indexed_ty) {
                 Shape.RawPtr(_) => {
                     if !cx.unsafe_block {
@@ -1819,7 +1833,7 @@ fn flow_place(
     }
     if kind == parser.Kind.Dereference {
         const holder = ungroup(s, tree, first_child(s, tree, root));
-        const holder_ty = flow_info(&*state, (*flow).floor, holder, FlowFactKind.Typed).ty;
+        const holder_ty = flow_info_indexed(&*flow, &*state, holder, FlowFactKind.Typed).ty;
         const raw_deref = match state.shape(holder_ty) {
             Shape.RawPtr(_) => true,
             _ => false,
@@ -1849,7 +1863,7 @@ fn flow_place(
                 return Result.Err(flow_token(s, tree, site, ProblemKind.FlowBorrowMove));
             }
             if use_as == FlowUse.Value {
-                const binding = flow_info(&*state, (*flow).floor, holder, FlowFactKind.Typed).binding;
+                const binding = flow_info_indexed(&*flow, &*state, holder, FlowFactKind.Typed).binding;
                 const issue = flow_token(s, tree, site, ProblemKind.NonCopy);
                 if binding != NO_NODE {
                     return Result.Err(related(issue, tree, binding, RelatedLabel.Binding));
@@ -1944,7 +1958,7 @@ fn flow_place(
     const cell = match flow_cell(&*flow, current, info.binding) {
         Option.Some(value) => value,
         Option.None => {
-            const anchor = static_place_anchor(s, tree, place, root);
+            const anchor = static_place_anchor(s, tree, place, root, &*state);
             const static_decl = anchor.0;
             const global = tree.len() - 1;
             if static_decl != global {
@@ -2063,7 +2077,7 @@ fn flow_place(
     }
     const field_slice_base = flow_find_slice_base(s, tree, place, root, &*state, (*flow).floor);
     if field_slice_base != NO_NODE && field_slice_base != root {
-        const field_slice_ty = base_type(&*state, flow_info(&*state, (*flow).floor, field_slice_base, FlowFactKind.Typed).ty);
+        const field_slice_ty = base_type(&*state, flow_info_indexed(&*flow, &*state, field_slice_base, FlowFactKind.Typed).ty);
         if noncopy && use_as == FlowUse.Move {
             return Result.Err(flow_token(s, tree, site, ProblemKind.FlowBorrowMove));
         }
@@ -2528,7 +2542,7 @@ fn flow_project_place(
     if node_kind(s, tree, place) != parser.Kind.Member {
         return Result.Ok(parent);
     }
-    const ty = flow_info(state, (*flow).floor, base, FlowFactKind.Typed).ty;
+    const ty = flow_info_indexed(&*flow, state, base, FlowFactKind.Typed).ty;
     return flow_project_member(s, tree, place, ty, parent, flow, state);
 }
 

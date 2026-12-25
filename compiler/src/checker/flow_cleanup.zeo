@@ -81,7 +81,7 @@ fn flow_run_defer(
     if value.stop != FlowStop.None {
         return Result.Err(flow_token(s, tree, deferred.node, ProblemKind.Unsupported));
     }
-    const ty = flow_info(&*state, (*flow).floor, first, FlowFactKind.Typed).ty;
+    const ty = flow_info_indexed(&*flow, &*state, first, FlowFactKind.Typed).ty;
     if flow_result(&*state, ty) {
         var issue = flow_token(s, tree, first, ProblemKind.FlowDiscardResult);
         if node_kind(s, tree, first) == parser.Kind.Call {
@@ -157,7 +157,7 @@ fn flow_function_scope(s: Text, tree: &parser.Tree, flow: &Flow) -> usize {
     return child_kind(s, tree, (*flow).owner, parser.Kind.Block);
 }
 
-fn flow_outcome(s: Text, tree: &parser.Tree, node: usize, ty: usize, state: &State) -> FlowOutcome {
+fn flow_outcome(s: Text, tree: &parser.Tree, node: usize, ty: usize, flow: &Flow, state: &State) -> FlowOutcome {
     const optional = match state.shape(ty) {
         Shape.Optional(_) => true,
         _ => false,
@@ -173,10 +173,10 @@ fn flow_outcome(s: Text, tree: &parser.Tree, node: usize, ty: usize, state: &Sta
         value
     };
     const head = ungroup(s, tree, written);
-    if flow_call_row(value, RowKind.Call, state).target != written || node_kind(s, tree, head) != parser.Kind.Member {
+    if flow_call_row(value, RowKind.Call, flow, state).target != written || node_kind(s, tree, head) != parser.Kind.Member {
         return FlowOutcome.Either;
     }
-    return match builtin_constructor(s, tree, first_child(s, tree, head), head - 1) {
+    return match builtin_constructor(s, tree, state, first_child(s, tree, head), head - 1) {
         BuiltinVariant.Err => FlowOutcome.Error,
         BuiltinVariant.None => FlowOutcome.Error,
         BuiltinVariant.Ok => FlowOutcome.Normal,
@@ -223,7 +223,7 @@ fn flow_return(
         return Result.Err(flow_token(s, tree, site, ProblemKind.FlowEscape));
     }
     const scope = flow_function_scope(s, tree, &*flow);
-    const outcome = flow_outcome(s, tree, value_node, (*flow).returns, &*state);
+    const outcome = flow_outcome(s, tree, value_node, (*flow).returns, &*flow, &*state);
     const temporary = vectors.len::<Row>(&(*flow).temporary);
     defer restore::<Row>(&mut (*flow).temporary, temporary);
     var returning = cx;

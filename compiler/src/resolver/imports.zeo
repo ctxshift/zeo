@@ -232,6 +232,54 @@ fn module_present(heap: &HeapAllocator, path: Text, mode: Discovery) -> Result<b
     return Result.Ok(false);
 }
 
+fn decl_hash(module: usize, name: Text) -> u64 {
+    var h: u64 = core.num.wrapping_add(
+        core.num.wrapping_mul(0xcbf29ce484222325 ^ core.num.assert_exact(u64, module), 0x100000001b3),
+        0x9e3779b97f4a7c15,
+    );
+    const b = core.text.bytes(name);
+    const n = core.mem.len(b);
+    for i in 0..n {
+        h = core.num.wrapping_mul(h ^ core.num.assert_exact(u64, b[i]), 0x100000001b3);
+    }
+    return h;
+}
+
+fn index_declarations(state: &mut Modules, pool: &TextPool) -> Result<void, Error> {
+    vectors.clear::<usize>(&mut (*state).decl_buckets);
+    vectors.clear::<usize>(&mut (*state).decl_next);
+    vectors.clear::<usize>(&mut (*state).static_decls);
+    const dlen = vectors.len::<Declaration>(&(*state).declarations);
+    if dlen == 0 {
+        return Result.Ok();
+    }
+    var cap: usize = 64;
+    while cap < dlen * 2 {
+        cap = cap * 2;
+    }
+    for _ in 0..cap {
+        try append::<usize>(&mut (*state).decl_buckets, 0);
+    }
+    for _ in 0..dlen {
+        try append::<usize>(&mut (*state).decl_next, 0);
+    }
+    const mask = core.num.assert_exact(u64, cap - 1);
+    var ri = dlen;
+    while ri > 0 {
+        ri -= 1;
+        const decl = *vectors.get::<Declaration>(&(*state).declarations, ri);
+        if decl.kind == parser.Kind.Static {
+            try append::<usize>(&mut (*state).static_decls, ri);
+        }
+        const source = *vectors.get::<Source>(&(*state).files, decl.file);
+        const slot = core.num.assert_exact(usize, decl_hash(source.module, get(pool, decl.name)) & mask);
+        const prev = *vectors.get::<usize>(&(*state).decl_buckets, slot);
+        *vectors.get_mut::<usize>(&mut (*state).decl_next, ri) = prev;
+        *vectors.get_mut::<usize>(&mut (*state).decl_buckets, slot) = ri + 1;
+    }
+    return Result.Ok();
+}
+
 fn has_visible_static(
     state: &Modules,
     pool: &TextPool,
@@ -239,6 +287,31 @@ fn has_visible_static(
     module: usize,
     name: Text,
 ) -> bool {
+    const cap = vectors.len::<usize>(&(*state).decl_buckets);
+    if cap != 0 {
+        const mask = core.num.assert_exact(u64, cap - 1);
+        const slot = core.num.assert_exact(usize, decl_hash(module, name) & mask);
+        var cur = *vectors.get::<usize>(&(*state).decl_buckets, slot);
+        while cur != 0 {
+            const di = cur - 1;
+            cur = *vectors.get::<usize>(&(*state).decl_next, di);
+            const decl = *vectors.get::<Declaration>(&(*state).declarations, di);
+            if decl.kind != parser.Kind.Static {
+                continue;
+            }
+            const dfile = *vectors.get::<Source>(&(*state).files, decl.file);
+            if dfile.module != module {
+                continue;
+            }
+            if decl.visibility == Visibility.File && decl.file != caller_file {
+                continue;
+            }
+            if same(get(pool, decl.name), name) {
+                return true;
+            }
+        }
+        return false;
+    }
     var di: usize = 0;
     const dlen = vectors.len::<Declaration>(&(*state).declarations);
     while di < dlen {
@@ -697,6 +770,7 @@ fn bind_references(
     allow_missing: bool,
     heap: &HeapAllocator,
 ) -> Result<void, Error> {
+    try index_declarations(state, pool);
     var scratch = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move scratch);
     var deferred_array_len = false;
@@ -1394,7 +1468,28 @@ fn find_declaration(
     var shared: Option<Declaration> = Option.None();
     var paired_helper: Option<Declaration> = Option.None();
     const caller = *vectors.get::<Source>(&(*state).files, caller_file);
-    for index in 0..vectors.len::<Declaration>(&(*state).declarations) {
+    const cap = vectors.len::<usize>(&(*state).decl_buckets);
+    const indexed = cap != 0;
+    const mask = if indexed { core.num.assert_exact(u64, cap - 1) } else { 0 };
+    var cur: usize = if indexed {
+        *vectors.get::<usize>(&(*state).decl_buckets, core.num.assert_exact(usize, decl_hash(module, name) & mask))
+    } else {
+        0
+    };
+    const total = vectors.len::<Declaration>(&(*state).declarations);
+    var seq: usize = 0;
+    while true {
+        const index = if indexed {
+            if cur == 0 { break; }
+            const next_idx = cur - 1;
+            cur = *vectors.get::<usize>(&(*state).decl_next, next_idx);
+            next_idx
+        } else {
+            if seq >= total { break; }
+            const next_idx = seq;
+            seq += 1;
+            next_idx
+        };
         const declaration = *vectors.get::<Declaration>(&(*state).declarations, index);
         const source = *vectors.get::<Source>(&(*state).files, declaration.file);
         if source.module != module || !same(get(pool, declaration.name), name) {

@@ -615,6 +615,27 @@ fn call_reference(kind: ReferenceKind) -> bool {
     return kind == ReferenceKind.Call || kind == ReferenceKind.SpecializedCall;
 }
 
+fn fast_position(src_bytes: Slice, line_starts: &vectors.Vec<usize>, offset: usize) -> source.Position {
+    var lo: usize = 0;
+    var hi = vectors.len::<usize>(line_starts);
+    while lo + 1 < hi {
+        const mid = lo + (hi - lo) / 2;
+        if *vectors.get::<usize>(line_starts, mid) <= offset {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    const line_start = *vectors.get::<usize>(line_starts, lo);
+    var col: usize = 1;
+    for i in line_start..offset {
+        if src_bytes[i] & 0xc0 != 0x80 {
+            col += 1;
+        }
+    }
+    return source.Position { line: lo + 1, column: col };
+}
+
 fn collect_references(
     heap: &HeapAllocator,
     collect: Collect,
@@ -627,7 +648,16 @@ fn collect_references(
     defer strings.release(move canonical);
     var callee_buf = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move callee_buf);
-    const view = source.from_text(source.SourceId.new(""), collect.input);
+    var line_starts = try vectors.heap::<usize>(heap, 64).map_err(storage);
+    defer vectors.release::<usize>(move line_starts);
+    const src_bytes = core.text.bytes(collect.input);
+    const src_len = core.mem.len(src_bytes);
+    try append::<usize>(&mut line_starts, 0);
+    for off in 0..src_len {
+        if src_bytes[off] == b'\n' {
+            try append::<usize>(&mut line_starts, off + 1);
+        }
+    }
     for cursor in tree.node(index).first..index {
         const syntax = tree.node(cursor);
         const parent = parent_node(tree, cursor, index);
@@ -663,10 +693,11 @@ fn collect_references(
             _ = try append_node_path(collect.input, tree, recv, &mut callee_buf);
         } else {}
         const callee_id = try put(pool, try strings.view(&callee_buf).map_err(text_error));
-        const extent = match source.span(view, syntax.span.start, syntax.span.end) {
-            Result.Ok(span) => source.location(span),
-            Result.Err(_) => return Result.Err(Error.Syntax),
-        };
+        if syntax.span.start > syntax.span.end || syntax.span.end > src_len {
+            return Result.Err(Error.Syntax);
+        }
+        const extent_start = fast_position(src_bytes, &line_starts, syntax.span.start);
+        const extent_end = fast_position(src_bytes, &line_starts, syntax.span.end);
         const id = try put(pool, path);
         const written = if style == PathStyle.Grouped {
             const span = match syntax.callee_span() {
@@ -688,8 +719,8 @@ fn collect_references(
             shadowed_value,
             initializers,
             kind: candidate.kind,
-            start: extent.start,
-            end: extent.end,
+            start: extent_start,
+            end: extent_end,
             span: if node.kind == parser.Kind.Specialize {
                 tree.node(first_child(tree, candidate.node)).span
             } else {

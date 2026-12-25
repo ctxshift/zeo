@@ -387,7 +387,7 @@ fn resolve_view_sig_type(
             arg = next_child(s, tree, args_node, arg);
         }
         const list = try reverse_type_pair_list(state, rev);
-        if find_aggregate(s, tree, head, name) == tree.len() - 1 {
+        if find_aggregate_indexed(s, tree, &*state, head, name) == tree.len() - 1 {
             if same(name, "Option") {
                 match state.shape(list) {
                     Shape.Pair(inner, rest) if rest == END => {
@@ -419,7 +419,7 @@ fn resolve_view_sig_type(
                 }
             }
         }
-        const decl = find_aggregate(s, tree, head, name);
+        const decl = find_aggregate_indexed(s, tree, &*state, head, name);
         if decl != tree.len() - 1 {
             const ty = try state.intern(Shape.Nominal(decl, list));
             return Result.Ok(Option.Some(ty));
@@ -662,7 +662,7 @@ fn record_view_methods(
             match try view_method_info(s, tree, view_info.1, view_info.2, view_info.0, child, state) {
                 Option.Some(_) => {
                     const target = implementation_method(s, tree, resolved.impl_node, child);
-                    if node_kind(s, tree, method_container(s, tree, target)) == parser.Kind.Interface {
+                    if node_kind(s, tree, method_container_fast(&*state, target)) == parser.Kind.Interface {
                         const method_args = try state.intern(Shape.Pair(concrete, END));
                         try state.row(RowKind.Instantiation, node, target, method_args);
                         if !(*state).lower && ((*state).proof || (*state).record_evidence || (*state).inspect_graph) && !try evidence_has_instance(&*state, target, method_args) {

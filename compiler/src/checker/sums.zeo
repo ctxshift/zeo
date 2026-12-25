@@ -9,16 +9,16 @@ derive(Eq) enum BuiltinVariant {
     Err,
 }
 
-fn builtin_constructor(s: Text, tree: &parser.Tree, owner: usize, name: usize) -> BuiltinVariant {
-    return variant_for(s, tree, owner, node_text(s, tree, owner), node_text(s, tree, name));
+fn builtin_constructor(s: Text, tree: &parser.Tree, state: &State, owner: usize, name: usize) -> BuiltinVariant {
+    return variant_for(s, tree, state, owner, node_text(s, tree, owner), node_text(s, tree, name));
 }
 
-fn builtin_sum_name(s: Text, tree: &parser.Tree, site: usize, name: Text) -> bool {
-    return (same(name, "Option") || same(name, "Result")) && find_aggregate(s, tree, site, name) == tree.len() - 1;
+fn builtin_sum_name(s: Text, tree: &parser.Tree, state: &State, site: usize, name: Text) -> bool {
+    return (same(name, "Option") || same(name, "Result")) && find_aggregate_indexed(s, tree, state, site, name) == tree.len() - 1;
 }
 
-fn variant_for(s: Text, tree: &parser.Tree, site: usize, owner: Text, name: Text) -> BuiltinVariant {
-    if !builtin_sum_name(s, tree, site, owner) {
+fn variant_for(s: Text, tree: &parser.Tree, state: &State, site: usize, owner: Text, name: Text) -> BuiltinVariant {
+    if !builtin_sum_name(s, tree, state, site, owner) {
         return BuiltinVariant.Other;
     }
     if same(owner, "Option") {
@@ -40,9 +40,9 @@ fn variant_for(s: Text, tree: &parser.Tree, site: usize, owner: Text, name: Text
     return BuiltinVariant.Other;
 }
 
-fn builtin_variant(s: Text, tree: &parser.Tree, pattern: usize) -> BuiltinVariant {
+fn builtin_variant(s: Text, tree: &parser.Tree, state: &State, pattern: usize) -> BuiltinVariant {
     return match variant_path(s, tree, pattern) {
-        VariantPath.Qualified(owner, name) => variant_for(s, tree, pattern, owner, name),
+        VariantPath.Qualified(owner, name) => variant_for(s, tree, state, pattern, owner, name),
         VariantPath.Invalid => BuiltinVariant.Other,
     };
 }
@@ -117,7 +117,7 @@ fn builtin_pattern(
     actual: usize,
     state: &mut State,
 ) -> Result<void, Problem> {
-    const ty = payload(&*state, builtin_variant(s, tree, pattern), actual);
+    const ty = payload(&*state, builtin_variant(s, tree, &*state, pattern), actual);
     const binding = next_child(s, tree, pattern, first_child(s, tree, pattern));
     const kind = node_kind(s, tree, pattern);
     if (ty == VOID && kind == parser.Kind.Pattern) {
@@ -154,7 +154,7 @@ fn builtin_covered(
     while arm != stop {
         const pattern = first_child(s, tree, arm);
         if next_child(s, tree, arm, pattern) == arm - 1 {
-            const variant = builtin_variant(s, tree, pattern);
+            const variant = builtin_variant(s, tree, state, pattern);
             if payload(state, variant, actual) != END {
                 if variant == BuiltinVariant.Some || variant == BuiltinVariant.Ok {
                     first = true;

@@ -525,6 +525,7 @@ pub struct FileRegion {
     pub byte_start: usize,
     pub byte_end: usize,
     pub paired_with: Option<usize>,
+    pub first_declaration: Option<usize>,
 }
 
 pub fn empty<'a>(heap: &'a HeapAllocator, files: usize) -> Result<Tree<'a>, Error> {
@@ -688,6 +689,7 @@ impl Tree {
             byte_start,
             byte_end: byte_start + file.node(root).span.end,
             paired_with: Option.None(),
+            first_declaration: first,
         };
         return match core.storage.push(&mut (*self).files, region) {
             Result.Ok => Result.Ok(),

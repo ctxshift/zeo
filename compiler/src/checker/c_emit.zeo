@@ -29,6 +29,7 @@ pub struct COutput<'a> {
     pub destination: Text<'a>,
     pub native_target: bool,
     pub wasm: WasmOutput,
+    pub save_metadata: bool,
 }
 
 resource struct CWriter {
@@ -1026,10 +1027,10 @@ fn emit_checked_c(
         try c_save_unit(&mut w, &mut path, output.directory, "program.c", Option.None());
     }
     try c_header_units(&mut w, &mut path, input, tree, state, heap, output.directory);
-    if output.layout != CLayout.SingleFile && vectors.len::<HeaderImport>(&(*state).headers.imports) != 0 {
+    if output.save_metadata && output.layout != CLayout.SingleFile && vectors.len::<HeaderImport>(&(*state).headers.imports) != 0 {
         try c_save_header_imports_meta(input, tree, state, heap, &mut path, output.directory);
     }
-    if output.layout != CLayout.SingleFile {
+    if output.save_metadata && output.layout != CLayout.SingleFile {
         try c_save_semantic_snapshot(input, tree, state, heap, &mut path, output.directory);
     }
     return Result.Ok();
@@ -1964,7 +1965,7 @@ fn c_find_view_target_function(
     target: usize,
     concrete: usize,
 ) -> Result<CheckedFunction, Problem> {
-    if node_kind(input.text(), tree, method_container(input.text(), tree, target)) == parser.Kind.Interface {
+    if node_kind(input.text(), tree, method_container_fast(&*state, target)) == parser.Kind.Interface {
         for i in 0..(*state).checked.function_count() {
             const item = try c_function(input, tree, state, i);
             if item.declaration == target && item.arguments != END {

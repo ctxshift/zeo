@@ -35,7 +35,7 @@ fn lower_value_bindings(
     state: &mut State,
 ) -> Result<CheckedSequence, Problem> {
     var sequence = checked_empty();
-    const container = method_container(s, tree, function);
+    const container = method_container_fast(&*state, function);
     if container != function && node_kind(s, tree, container) == parser.Kind.Implementation {
         sequence = try lower_owner_value_bindings(s, tree, container, sequence, state);
     }
@@ -368,7 +368,7 @@ fn lower_call(
     };
     const string_helper = node_kind(s, tree, head) == parser.Kind.Member &&
         core.bytes.starts_with(core.text.bytes(node_text(s, tree, name_node(s, tree, call.target))), core.text.bytes(CPP_STRING_FUNCTION_PREFIX));
-    const method = method_container(s, tree, call.target) != call.target;
+    const method = method_container_fast(&*state, call.target) != call.target;
     if !method && !direct && !string_helper && node_kind(s, tree, head) != parser.Kind.Name && node_kind(s, tree, head) != parser.Kind.Specialize {
         return Result.Err(at_node(s, tree, node, ProblemKind.LoweringUnsupported));
     }
@@ -533,7 +533,7 @@ fn lowered_variant(
                 };
             }
             if call.target == written && node_kind(s, tree, head) == parser.Kind.Member && is_builtin_sum(state, ty) {
-                return runtime_variant(builtin_constructor(s, tree, first_child(s, tree, head), head - 1));
+                return runtime_variant(builtin_constructor(s, tree, &*state, first_child(s, tree, head), head - 1));
             }
         },
         Option.None => {

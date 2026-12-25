@@ -5,8 +5,24 @@ use parser;
 
 fn method_container(s: Text, tree: &parser.Tree, method: usize) -> usize {
     const root = tree.len() - 1;
-    var node = first_child(s, tree, root);
-    while node != root {
+    var node = root;
+    var limit = root;
+    if tree.file_count() != 0 {
+        match tree.file_of_node(method) {
+            Option.Some(f) => {
+                const region = tree.file_region(f);
+                limit = region.after_node;
+                node = match region.first_declaration {
+                    Option.Some(first) => first,
+                    Option.None => root,
+                };
+            },
+            Option.None => return method,
+        }
+    } else {
+        node = first_child(s, tree, root);
+    }
+    while node != root && node < limit {
         if tree.node(node).first <= method && method < node {
             const kind = node_kind(s, tree, node);
             if kind == parser.Kind.Implementation || kind == parser.Kind.Interface {
@@ -286,7 +302,7 @@ fn implementation_method(
     return override;
 }
 
-fn enclosing_container(s: Text, tree: &parser.Tree, owner: usize) -> usize {
+fn enclosing_container(s: Text, tree: &parser.Tree, state: &State, owner: usize) -> usize {
     if owner == NO_NODE || owner >= tree.len() {
         return owner;
     }
@@ -294,7 +310,7 @@ fn enclosing_container(s: Text, tree: &parser.Tree, owner: usize) -> usize {
     if kind == parser.Kind.Interface || kind == parser.Kind.Implementation {
         return owner;
     }
-    return method_container(s, tree, owner);
+    return method_container_fast(state, owner);
 }
 
 fn find_implementation(
@@ -305,6 +321,26 @@ fn find_implementation(
     state: &mut State,
 ) -> Result<usize, Problem> {
     const root = tree.len() - 1;
+    const ccount = vectors.len::<ContainerSpan>(&(*state).containers);
+    if ccount != 0 {
+        for ci in 0..ccount {
+            const span = *vectors.get::<ContainerSpan>(&(*state).containers, ci);
+            if span.kind != parser.Kind.Implementation { continue; }
+            const entry = span.node;
+            if implementation_contract(s, tree, entry) == contract {
+                const target = implementation_type(s, tree, entry);
+                const shape = try resolve_type_shape(s, tree, entry, target, state);
+                if impl_has_generics(s, tree, entry) {
+                    if try match_generic_impl(s, tree, entry, shape, ty, contract, state) {
+                        return Result.Ok(entry);
+                    }
+                } else if shape == ty {
+                    return Result.Ok(entry);
+                }
+            }
+        }
+        return Result.Ok(root);
+    }
     var entry = first_child(s, tree, root);
     while entry != root {
         if node_kind(s, tree, entry) == parser.Kind.Implementation {
@@ -348,7 +384,7 @@ fn validate_associated_constant_literal(
 ) -> Result<FoldValue, Problem> {
     const bare = ungroup(s, tree, val_node);
     if node_kind(s, tree, bare) == parser.Kind.Name {
-        const param = value_parameter(s, tree, owner, node_text(s, tree, bare));
+        const param = value_parameter(s, tree, owner, node_text(s, tree, bare), &*state);
         if param != child_kind(s, tree, owner, parser.Kind.Generics) {
             const param_ty = try resolve_type(s, tree, owner, annotation(s, tree, param), state);
             if param_ty != ty {
@@ -513,7 +549,7 @@ fn resolve_associated_constant(
     }
     const root = tree.len() - 1;
     if same(base_name, "Self") {
-        const container = enclosing_container(s, tree, owner);
+        const container = enclosing_container(s, tree, &*state, owner);
         if container == owner && node_kind(s, tree, container) != parser.Kind.Interface && node_kind(s, tree, container) != parser.Kind.Implementation {
             return Result.Ok(AssociatedConst.None);
         }
@@ -558,7 +594,7 @@ fn resolve_associated_constant(
         return Result.Ok(AssociatedConst.None);
     }
     const generics = child_kind(s, tree, owner, parser.Kind.Generics);
-    const param = type_parameter(s, tree, owner, base_name);
+    const param = type_parameter(s, tree, owner, base_name, &*state);
     if param == generics {
         return Result.Ok(AssociatedConst.None);
     }
@@ -603,7 +639,7 @@ fn associated_constant_kind(
     }
     const root = tree.len() - 1;
     if same(base_name, "Self") {
-        const container = enclosing_container(s, tree, owner);
+        const container = enclosing_container(s, tree, &*state, owner);
         const ckind = node_kind(s, tree, container);
         if ckind == parser.Kind.Implementation {
             const contract = implementation_contract(s, tree, container);
@@ -623,7 +659,7 @@ fn associated_constant_kind(
         return ComptimeExprKind.Runtime;
     }
     const generics = child_kind(s, tree, owner, parser.Kind.Generics);
-    const param = type_parameter(s, tree, owner, base_name);
+    const param = type_parameter(s, tree, owner, base_name, &*state);
     if param == generics {
         return ComptimeExprKind.Runtime;
     }
@@ -684,7 +720,10 @@ fn record_bound_dispatch(
     parameter: usize,
 ) -> Result<void, Problem> {
     return match selected {
-        BoundMethod.Source(method) => record_dispatch(state, node, method_container(s, tree, method), parameter),
+        BoundMethod.Source(method) => {
+            const container = method_container_fast(&*state, method);
+            record_dispatch(state, node, container, parameter)
+        },
         _ => Result.Ok(),
     };
 }
@@ -756,7 +795,7 @@ fn method_call(
                     },
                     _ => {
                         const generics = child_kind(s, tree, cx.owner, parser.Kind.Generics);
-                        const parameter = type_parameter(s, tree, cx.owner, node_text(s, tree, subject));
+                        const parameter = type_parameter(s, tree, cx.owner, node_text(s, tree, subject), &*state);
                         if parameter != generics {
                             const qualifier = node_text(s, tree, base - 1);
                             var bound = first_child(s, tree, parameter);
@@ -786,7 +825,7 @@ fn method_call(
     var ty = END;
     if specialized {
         const name_node = ungroup(s, tree, first_child(s, tree, base));
-        const owner = find_aggregate(s, tree, name_node, node_text(s, tree, name_node));
+        const owner = find_aggregate_indexed(s, tree, &*state, name_node, node_text(s, tree, name_node));
         if owner == root {
             return Result.Err(at_node(s, tree, name_node, ProblemKind.BareSpecialization));
         }
@@ -813,7 +852,7 @@ fn method_call(
         match named_type(s, tree, cx.owner, base, node_text(s, tree, base), state) {
             Result.Ok(candidate) => { ty = candidate; },
             Result.Err(issue) => {
-                const owner = find_aggregate(s, tree, base, node_text(s, tree, base));
+                const owner = find_aggregate_indexed(s, tree, &*state, base, node_text(s, tree, base));
                 const kind = if owner != root && node_kind(s, tree, owner) == parser.Kind.Enum && nominal_arguments(&*state, expected, owner) != END {
                     ProblemKind.UnknownVariant
                 } else if issue.kind == ProblemKind.TypeArity || issue.kind == ProblemKind.NominalTypeArity {
@@ -856,7 +895,7 @@ fn method_call(
     };
     if value == END && !abstract_method_type(&*state, ty) && !specialized && node_kind(s, tree, base) == parser.Kind.Name {
         if same(node_text(s, tree, base), "Self") {
-            const container = enclosing_container(s, tree, cx.owner);
+            const container = enclosing_container(s, tree, &*state, cx.owner);
             const ckind = node_kind(s, tree, container);
             const contract = if ckind == parser.Kind.Interface {
                 container
@@ -871,11 +910,11 @@ fn method_call(
             }
         }
         const parameters = child_kind(s, tree, cx.owner, parser.Kind.Generics);
-        const parameter = type_parameter(s, tree, cx.owner, node_text(s, tree, base));
+        const parameter = type_parameter(s, tree, cx.owner, node_text(s, tree, base), &*state);
         if parameter != parameters {
             match try bound_method(s, tree, parameter, name, head, form) {
                 BoundMethod.Source(requirement) => {
-                    const contract = method_container(s, tree, requirement);
+                    const contract = method_container_fast(&*state, requirement);
                     const candidate = try qualified_method_target(s, tree, head, contract, ty, state);
                     return associated_call(s, tree, cx, node, written, candidate, ty, expected, state);
                 },
@@ -948,7 +987,7 @@ fn method_call(
     }
     const mark = vectors.len::<Substitution>(&(*state).substitutions);
     defer restore::<Substitution>(&mut (*state).substitutions, mark);
-    const container = method_container(s, tree, candidate);
+    const container = method_container_fast(&*state, candidate);
     try push::<Substitution>(
         &mut (*state).substitutions,
         Substitution {
@@ -1043,7 +1082,7 @@ fn adapt_receiver(
             const kind = node_kind(s, tree, place);
             if target == value && kind == parser.Kind.Member {
                 const base = first_child(s, tree, place);
-                const owner = find_aggregate(s, tree, base, node_text(s, tree, base));
+                const owner = find_aggregate_indexed(s, tree, &*state, base, node_text(s, tree, base));
                 if owner != tree.len() - 1 && node_kind(s, tree, owner) == parser.Kind.Enum &&
                     local_type(s, tree, base, &*state) == END &&
                     named_child(s, tree, owner, parser.Kind.Variant, node_text(s, tree, place - 1)) != owner {
@@ -1209,7 +1248,7 @@ fn validate_bound_call_rewrite(
     const name = node_text(s, tree, head - 1);
     if node_kind(s, tree, base) == parser.Kind.Name {
         const text = node_text(s, tree, base);
-        const parameter = type_parameter(s, tree, owner, text);
+        const parameter = type_parameter(s, tree, owner, text, &*state);
         if parameter != params {
             const candidate = match bound_method(s, tree, parameter, name, head, MethodForm.Associated) {
                 Result.Ok(method) => method,
@@ -1241,7 +1280,7 @@ fn validate_bound_call_rewrite(
             prefix = ungroup(s, tree, first_child(s, tree, prefix));
         }
         if node_kind(s, tree, prefix) == parser.Kind.Name {
-            const parameter = type_parameter(s, tree, owner, node_text(s, tree, prefix));
+            const parameter = type_parameter(s, tree, owner, node_text(s, tree, prefix), &*state);
             if parameter != params && specialized {
                 return Result.Err(at_node(s, tree, head, ProblemKind.GenericCall));
             }
@@ -1345,9 +1384,20 @@ fn concrete_method(
     var found = root;
     var ambiguous = false;
     var deferred = false;
-    var entry = first_child(s, tree, root);
-    while entry != root {
-        if node_kind(s, tree, entry) == parser.Kind.Implementation {
+    var ci: usize = 0;
+    const ccount = vectors.len::<ContainerSpan>(&(*state).containers);
+    var entry = if ccount != 0 { root } else { first_child(s, tree, root) };
+    while true {
+        if ccount != 0 {
+            if ci >= ccount { break; }
+            const span = *vectors.get::<ContainerSpan>(&(*state).containers, ci);
+            ci += 1;
+            if span.kind != parser.Kind.Implementation { continue; }
+            entry = span.node;
+        } else {
+            if entry == root { break; }
+        }
+        if ccount != 0 || node_kind(s, tree, entry) == parser.Kind.Implementation {
             const target = implementation_type(s, tree, entry);
             const declared = annotation(s, tree, entry);
             const inherent = target == declared;
@@ -1394,7 +1444,9 @@ fn concrete_method(
                 }
             }
         }
-        entry = next_child(s, tree, root, entry);
+        if ccount == 0 {
+            entry = next_child(s, tree, root, entry);
+        }
     }
     if deferred {
         return Result.Err(at_node(s, tree, site, ProblemKind.Unsupported));
@@ -1509,7 +1561,7 @@ fn associated_call(
 ) -> Result<usize, Problem> {
     const mark = vectors.len::<Substitution>(&(*state).substitutions);
     defer restore::<Substitution>(&mut (*state).substitutions, mark);
-    const container = method_container(s, tree, candidate);
+    const container = method_container_fast(&*state, candidate);
     try push::<Substitution>(
         &mut (*state).substitutions,
         Substitution {
@@ -2151,15 +2203,34 @@ fn validate_inherent(
             if has_type_parameters(s, tree, member) {
                 return Result.Err(at_node(s, tree, name, ProblemKind.GenericMethod));
             }
-            var prior = first_child(s, tree, root);
-            while prior != implementation && prior != root {
-                if node_kind(s, tree, prior) == parser.Kind.Implementation && child_kind(s, tree, prior, parser.Kind.Generics) == prior && named_child(s, tree, prior, parser.Kind.Function, node_text(s, tree, name)) != prior {
-                    const other = implementation_type(s, tree, prior);
-                    if other == annotation(s, tree, prior) && try resolve_type_shape(s, tree, prior, other, state) == ty {
-                        return Result.Err(at_node(s, tree, name, ProblemKind.DuplicateInherent));
+            const ccount = vectors.len::<ContainerSpan>(&(*state).containers);
+            if ccount != 0 {
+                for ci in 0..ccount {
+                    const span = *vectors.get::<ContainerSpan>(&(*state).containers, ci);
+                    if span.node >= implementation {
+                        break;
+                    }
+                    if span.kind == parser.Kind.Implementation {
+                        const prior = span.node;
+                        if child_kind(s, tree, prior, parser.Kind.Generics) == prior && named_child(s, tree, prior, parser.Kind.Function, node_text(s, tree, name)) != prior {
+                            const other = implementation_type(s, tree, prior);
+                            if other == annotation(s, tree, prior) && try resolve_type_shape(s, tree, prior, other, state) == ty {
+                                return Result.Err(at_node(s, tree, name, ProblemKind.DuplicateInherent));
+                            }
+                        }
                     }
                 }
-                prior = next_child(s, tree, root, prior);
+            } else {
+                var prior = first_child(s, tree, root);
+                while prior != implementation && prior != root {
+                    if node_kind(s, tree, prior) == parser.Kind.Implementation && child_kind(s, tree, prior, parser.Kind.Generics) == prior && named_child(s, tree, prior, parser.Kind.Function, node_text(s, tree, name)) != prior {
+                        const other = implementation_type(s, tree, prior);
+                        if other == annotation(s, tree, prior) && try resolve_type_shape(s, tree, prior, other, state) == ty {
+                            return Result.Err(at_node(s, tree, name, ProblemKind.DuplicateInherent));
+                        }
+                    }
+                    prior = next_child(s, tree, root, prior);
+                }
             }
         }
         member = next_child(s, tree, implementation, member);
@@ -2189,6 +2260,16 @@ fn validate_inherent_owner(
             if child_kind(s, tree, declaration, parser.Kind.Generics) != declaration {
                 return Result.Ok();
             }
+            return match layout_with(s, tree, ty, name_node(s, tree, declaration), END, 0, LayoutMode.Expansion, state) {
+                Result.Ok => Result.Ok(),
+                Result.Err(issue) => {
+                    if !deferred_slice(issue.kind) && (!has_external_types(s, tree) || !unsupported(issue.kind)) {
+                        Result.Err(aggregate_storage_problem(issue))
+                    } else {
+                        Result.Ok()
+                    }
+                },
+            };
         },
         _ => {
         },

@@ -774,13 +774,13 @@ fn lower_expression(
         parser.Kind.Void => CheckedOperation.Void,
         parser.Kind.Name => {
             if fact.binding == NO_NODE {
-                const declaration = static_declaration(s, tree, node);
+                const declaration = static_declaration(s, tree, node, &*state);
                 if declaration != tree.len() - 1 {
                     CheckedOperation.Static(declaration)
                 } else {
                     match state.shape(fact.ty) {
                         Shape.Function(_, _) => {
-                            const fn_decl = top_named(s, tree, node, parser.Kind.Function, node_text(s, tree, node));
+                            const fn_decl = top_named_indexed(s, tree, &*state, node, parser.Kind.Function, node_text(s, tree, node));
                             if fn_decl != tree.len() - 1 {
                                 CheckedOperation.Raw(RawOperation.Callback(fn_decl), checked_empty())
                             } else {
@@ -1193,7 +1193,7 @@ fn lower_package_instance(
     args: usize,
     state: &mut State,
 ) -> Result<void, Problem> {
-    const container = method_container(s, tree, node);
+    const container = method_container_fast(&*state, node);
     const rows = vectors.len::<Row>(&(*state).rows);
     const jobs = vectors.len::<Row>(&(*state).evaluation_jobs);
     const substitutions = vectors.len::<Substitution>(&(*state).substitutions);

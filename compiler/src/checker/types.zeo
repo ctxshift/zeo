@@ -390,7 +390,7 @@ fn resolve_type_shape_with(
                             return state.intern(Shape.UnresolvedType(node, END, ProblemKind.UnknownType));
                         }
                         if issue.kind == ProblemKind.NominalTypeArity {
-                            const declaration = find_aggregate(s, tree, node, node_text(s, tree, node));
+                            const declaration = find_aggregate_indexed(s, tree, &*state, node, node_text(s, tree, node));
                             return state.intern(Shape.Nominal(declaration, END));
                         }
                     }
@@ -431,7 +431,7 @@ fn resolve_type_shape_with(
         parser.Kind.TypeApplied => {
             const name = node_text(s, tree, first_child(s, tree, node));
             const arguments = child_kind(s, tree, node, parser.Kind.GenericArguments);
-            const declaration = find_aggregate(s, tree, node, name);
+            const declaration = find_aggregate_indexed(s, tree, &*state, node, name);
             const unshadowed = declaration == tree.len() - 1;
             if unshadowed && same(name, "HashMap") {
                 const items = try type_list_with(s, tree, owner, arguments, nested_resolution(resolution), state);
@@ -541,7 +541,7 @@ fn resolve_type_shape_with(
                 if declaration == tree.len() - 1 && !has_external_types(s, tree) {
                     return Result.Err(at_node(s, tree, site, ProblemKind.UnknownType));
                 }
-                try require_unambiguous_aggregate(s, tree, site, declaration);
+                try require_unambiguous_aggregate(s, tree, &*state, site, declaration);
             }
             if resolution == Resolution.Checked || expanding_resolution(resolution) {
                 // Ordinary resolution validates the written application head
@@ -642,12 +642,34 @@ fn resolve_type_shape_with(
 fn require_unambiguous_aggregate(
     s: Text,
     tree: &parser.Tree,
+    state: &State,
     site: usize,
     owner: usize,
 ) -> Result<void, Problem> {
     const root = tree.len() - 1;
     if owner != root {
         const name = node_text(s, tree, name_node(s, tree, owner));
+        const cap = vectors.len::<usize>(&(*state).top_decl_buckets);
+        if cap != 0 {
+            const loc = site_loc_info(tree, owner);
+            const mask = core.num.assert_exact(u64, cap - 1);
+            const slot = core.num.assert_exact(usize, decl_text_hash(name) & mask);
+            var file_local = private_declaration(s, tree, owner);
+            var cur = *vectors.get::<usize>(&(*state).top_decl_buckets, slot);
+            while cur != 0 {
+                const entry = *vectors.get::<TopDeclEntry>(&(*state).top_decls, cur - 1);
+                cur = entry.next;
+                if entry.node != owner
+                    && (entry.kind == parser.Kind.Struct || entry.kind == parser.Kind.Enum || entry.kind == parser.Kind.GeneratedRecord)
+                    && (!loc.0 || (loc.1 != NO_NODE && entry.file != NO_NODE && loc.2 == entry.module))
+                    && (!file_local || !loc.0 || loc.1 == entry.file)
+                    && same(name, fragment(s, entry.name_start, entry.name_end))
+                    && (entry.vis == 2) == file_local {
+                    return Result.Err(at_node(s, tree, site, ProblemKind.UnknownType));
+                }
+            }
+            return Result.Ok();
+        }
         const file_local = private_declaration(s, tree, owner);
         var candidate = first_child(s, tree, root);
         while candidate != root {
@@ -1010,7 +1032,7 @@ fn small_c_string_type_capacity(
             } else {}
             return Result.Ok(total);
         } else {}
-        const parameter = value_parameter(s, tree, owner, name);
+        const parameter = value_parameter(s, tree, owner, name, &*state);
         if parameter != child_kind(s, tree, owner, parser.Kind.Generics) {
             match value_argument(&*state, parameter) {
                 Option.Some(value) => {
@@ -1067,7 +1089,7 @@ fn small_c_string_type_capacity(
                 AssociatedConst.None => {},
             }
         }
-        const declaration = top_named(s, tree, node, parser.Kind.Constant, name);
+        const declaration = top_named_indexed(s, tree, &*state, node, parser.Kind.Constant, name);
         if declaration != root {
             const value = try fold_constant(s, tree, declaration, state);
             if value.ty != word {
@@ -1082,7 +1104,7 @@ fn small_c_string_type_capacity(
     } else {}
     if kind == parser.Kind.Name {
         const name = node_text(s, tree, node);
-        const parameter = value_parameter(s, tree, owner, name);
+        const parameter = value_parameter(s, tree, owner, name, &*state);
         if parameter != child_kind(s, tree, owner, parser.Kind.Generics) {
             match value_argument(&*state, parameter) {
                 Option.Some(value) => {
@@ -1526,7 +1548,7 @@ fn resolve_named_type(
     state: &mut State,
 ) -> Result<usize, Problem> {
     if same(name, "Self") {
-        const container = enclosing_container(s, tree, owner);
+        const container = enclosing_container(s, tree, &*state, owner);
         const ckind = node_kind(s, tree, container);
         if ckind == parser.Kind.Interface || ckind == parser.Kind.Implementation {
             return self_type(s, tree, container, state);
@@ -1559,7 +1581,7 @@ fn resolve_named_type(
         const prefix = fragment(name, 0, dot);
         const suffix = fragment(name, dot + 1, length(name));
         if same(prefix, "Self") {
-            const container = enclosing_container(s, tree, owner);
+            const container = enclosing_container(s, tree, &*state, owner);
             const ckind = node_kind(s, tree, container);
             if ckind == parser.Kind.Implementation {
                 const contract = implementation_contract(s, tree, container);
@@ -1587,7 +1609,7 @@ fn resolve_named_type(
                 }
             }
         }
-        const assoc_param = type_parameter(s, tree, owner, prefix);
+        const assoc_param = type_parameter(s, tree, owner, prefix, &*state);
         if assoc_param != generics {
             if same(suffix, "Output") && has_bound(s, tree, assoc_param, "AsyncTask") {
                 const subst = lookup_substitution(&*state, assoc_param);
@@ -1644,7 +1666,7 @@ fn resolve_named_type(
         }
         param = next_child(s, tree, generics, param);
     }
-    const impl_container = method_container(s, tree, owner);
+    const impl_container = method_container_fast(&*state, owner);
     if impl_container != owner && node_kind(s, tree, impl_container) == parser.Kind.Implementation {
         const cgens = child_kind(s, tree, impl_container, parser.Kind.Generics);
         var cparam = first_child(s, tree, cgens);
@@ -1663,10 +1685,10 @@ fn resolve_named_type(
         Option.Some(record) => return Result.Ok(record.ty),
         Option.None => {},
     }
-    const declaration = find_aggregate(s, tree, node, name);
+    const declaration = find_aggregate_indexed(s, tree, &*state, node, name);
     if declaration != tree.len() - 1 {
         if expanding_resolution(resolution) {
-            try require_unambiguous_aggregate(s, tree, node, declaration);
+            try require_unambiguous_aggregate(s, tree, &*state, node, declaration);
         }
         try verify_nominal_arity(s, tree, declaration, node, END, NominalArity.Ordinary, &*state);
         return state.intern(Shape.Nominal(declaration, END));
@@ -1926,7 +1948,7 @@ fn resolve_nominal_value_argument(
     const inner = first_child(s, tree, item);
     if node_kind(s, tree, item) == parser.Kind.ValueArgument {
         if node_kind(s, tree, inner) == parser.Kind.Name {
-            const forwarded = value_parameter(s, tree, owner, node_text(s, tree, inner));
+            const forwarded = value_parameter(s, tree, owner, node_text(s, tree, inner), &*state);
             if forwarded != child_kind(s, tree, owner, parser.Kind.Generics) {
                 const forwarded_ty = try resolve_type(s, tree, owner, annotation(s, tree, forwarded), state);
                 if forwarded_ty != param_ty {
@@ -1984,7 +2006,7 @@ fn resolve_nominal_value_argument(
             },
         };
     }
-    const forwarded = value_parameter(s, tree, owner, text);
+    const forwarded = value_parameter(s, tree, owner, text, &*state);
     if forwarded != child_kind(s, tree, owner, parser.Kind.Generics) {
         const forwarded_ty = try resolve_type(s, tree, owner, annotation(s, tree, forwarded), state);
         if forwarded_ty != param_ty {
@@ -2026,7 +2048,7 @@ fn resolve_nominal_value_argument(
             AssociatedConst.None => {},
         }
     }
-    const declaration = top_named(s, tree, inner, parser.Kind.Constant, text);
+    const declaration = top_named_indexed(s, tree, &*state, inner, parser.Kind.Constant, text);
     if declaration != tree.len() - 1 {
         const val = try fold_constant(s, tree, declaration, state);
         return nominal_fold_shape(s, tree, inner, param_ty, val, state);
@@ -2351,7 +2373,7 @@ fn bind_arguments(
     arguments: usize,
     state: &mut State,
 ) -> Result<void, Problem> {
-    const container = method_container(s, tree, owner);
+    const container = method_container_fast(&*state, owner);
     if arguments != END && container != owner && node_kind(s, tree, container) == parser.Kind.Interface {
         match state.shape(arguments) {
             Shape.Pair(self_ty, _) => {

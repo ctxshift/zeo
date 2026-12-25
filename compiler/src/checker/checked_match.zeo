@@ -97,7 +97,7 @@ fn lower_match_pattern(
     }
     const first = next_child(s, tree, pattern, first_child(s, tree, pattern));
     if is_builtin_sum(&*state, ty) {
-        const variant = builtin_variant(s, tree, pattern);
+        const variant = builtin_variant(s, tree, &*state, pattern);
         const tag = match runtime_variant(variant) {
             Option.Some(value) => value,
             Option.None => return Result.Err(at_node(s, tree, pattern, ProblemKind.LoweringInvariant)),

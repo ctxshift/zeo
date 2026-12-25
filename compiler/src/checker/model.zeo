@@ -2737,6 +2737,23 @@ struct CompletionItem {
     extra_ty: usize,
 }
 
+struct ContainerSpan {
+    first: usize,
+    node: usize,
+    kind: parser.Kind,
+}
+
+struct TopDeclEntry {
+    node: usize,
+    kind: parser.Kind,
+    file: usize,
+    module: usize,
+    vis: u8,
+    name_start: usize,
+    name_end: usize,
+    next: usize,
+}
+
 resource struct State<'a> {
     program: Option<&'a resolver.Program>,
     headers: HeaderBindings,
@@ -2786,6 +2803,13 @@ resource struct State<'a> {
     eq_seen_fn: vectors.Vec<usize>,
     eq_seen_types: vectors.Vec<usize>,
     eq_seen_buckets: vectors.Vec<usize>,
+    containers: vectors.Vec<ContainerSpan>,
+    top_decls: vectors.Vec<TopDeclEntry>,
+    top_decl_buckets: vectors.Vec<usize>,
+    has_header_imports: bool,
+    has_statics: bool,
+    flow_prop_cache: vectors.Vec<u8>,
+    type_prop_cache: vectors.Vec<u8>,
     locals: vectors.Vec<Binding>,
     substitutions: vectors.Vec<Substitution>,
     rows: vectors.Vec<Row>,
@@ -2854,6 +2878,16 @@ fn state<'a>(
     errdefer vectors.release::<usize>(move eq_seen_types);
     var eq_seen_buckets = try vectors.heap::<usize>(heap, 64).map_err(storage);
     errdefer vectors.release::<usize>(move eq_seen_buckets);
+    var containers = try vectors.heap::<ContainerSpan>(heap, 0).map_err(storage);
+    errdefer vectors.release::<ContainerSpan>(move containers);
+    var top_decls = try vectors.heap::<TopDeclEntry>(heap, 0).map_err(storage);
+    errdefer vectors.release::<TopDeclEntry>(move top_decls);
+    var top_decl_buckets = try vectors.heap::<usize>(heap, 0).map_err(storage);
+    errdefer vectors.release::<usize>(move top_decl_buckets);
+    var flow_prop_cache = try vectors.heap::<u8>(heap, 0).map_err(storage);
+    errdefer vectors.release::<u8>(move flow_prop_cache);
+    var type_prop_cache = try vectors.heap::<u8>(heap, 0).map_err(storage);
+    errdefer vectors.release::<u8>(move type_prop_cache);
     var locals = try vectors.heap::<Binding>(heap, 0).map_err(storage);
     errdefer vectors.release::<Binding>(move locals);
     var substitutions = try vectors.heap::<Substitution>(heap, 0).map_err(storage);
@@ -2934,6 +2968,13 @@ fn state<'a>(
         eq_seen_fn: move eq_seen_fn,
         eq_seen_types: move eq_seen_types,
         eq_seen_buckets: move eq_seen_buckets,
+        containers: move containers,
+        top_decls: move top_decls,
+        top_decl_buckets: move top_decl_buckets,
+        has_header_imports: false,
+        has_statics: false,
+        flow_prop_cache: move flow_prop_cache,
+        type_prop_cache: move type_prop_cache,
         locals: move locals,
         substitutions: move substitutions,
         rows: move rows,
@@ -2964,6 +3005,11 @@ fn release(state: State) -> void {
     vectors.release::<usize>(move state.eq_seen_fn);
     vectors.release::<usize>(move state.eq_seen_types);
     vectors.release::<usize>(move state.eq_seen_buckets);
+    vectors.release::<ContainerSpan>(move state.containers);
+    vectors.release::<TopDeclEntry>(move state.top_decls);
+    vectors.release::<usize>(move state.top_decl_buckets);
+    vectors.release::<u8>(move state.flow_prop_cache);
+    vectors.release::<u8>(move state.type_prop_cache);
     vectors.release::<Binding>(move state.locals);
     vectors.release::<Substitution>(move state.substitutions);
     vectors.release::<Row>(move state.rows);
@@ -3539,6 +3585,269 @@ fn package_visible(s: Text, tree: &parser.Tree, site: usize, declaration: usize)
         },
         lexer.Item.Error(_) => false,
     };
+}
+
+fn decl_name_hash(s: Text, start: usize, end: usize) -> u64 {
+    const b = core.text.bytes(s);
+    var h: u64 = 0xcbf29ce484222325;
+    for i in start..end {
+        h = core.num.wrapping_mul(h ^ core.num.assert_exact(u64, b[i]), 0x100000001b3);
+    }
+    return h;
+}
+
+fn decl_text_hash(name: Text) -> u64 {
+    const b = core.text.bytes(name);
+    return decl_name_hash(name, 0, core.mem.len(b));
+}
+
+fn indexable_top_kind(kind: parser.Kind) -> bool {
+    return kind == parser.Kind.Struct || kind == parser.Kind.Enum || kind == parser.Kind.GeneratedRecord
+        || kind == parser.Kind.Function || kind == parser.Kind.Constant || kind == parser.Kind.Static
+        || kind == parser.Kind.Interface || kind == parser.Kind.Schema;
+}
+
+fn build_top_index(s: Text, tree: &parser.Tree, state: &mut State) -> Result<void, Problem> {
+    vectors.clear::<ContainerSpan>(&mut (*state).containers);
+    vectors.clear::<TopDeclEntry>(&mut (*state).top_decls);
+    vectors.clear::<usize>(&mut (*state).top_decl_buckets);
+    (*state).has_header_imports = false;
+    (*state).has_statics = false;
+    vectors.clear::<u8>(&mut (*state).flow_prop_cache);
+    vectors.clear::<u8>(&mut (*state).type_prop_cache);
+    const root = tree.len() - 1;
+    const multifile = tree.file_count() != 0;
+    var node = first_child(s, tree, root);
+    while node != root {
+        const kind = node_kind(s, tree, node);
+        if kind == parser.Kind.Implementation || kind == parser.Kind.Interface {
+            try push::<ContainerSpan>(&mut (*state).containers, ContainerSpan { first: tree.node(node).first, node, kind });
+        }
+        if kind == parser.Kind.CImport || kind == parser.Kind.CppImport {
+            (*state).has_header_imports = true;
+        }
+        if kind == parser.Kind.Static {
+            (*state).has_statics = true;
+        }
+        if indexable_top_kind(kind) {
+            const nn = name_node(s, tree, node);
+            if nn != node {
+                var vis: u8 = 0;
+                const dtext = node_text(s, tree, node);
+                var scanner = lexer.Scanner.new(dtext);
+                match scanner.next() {
+                    lexer.Item.Token(token) => {
+                        const qualifier = fragment(dtext, token.span.start, token.span.end);
+                        if same(qualifier, "pub") {
+                            vis = 1;
+                        } else if same(qualifier, "private") {
+                            vis = 2;
+                        } else {}
+                    },
+                    lexer.Item.Error(_) => {},
+                }
+                var file = NO_NODE;
+                var module = NO_NODE;
+                if multifile {
+                    match tree.file_of_node(node) {
+                        Option.Some(f) => {
+                            file = f;
+                            module = tree.file_region(f).module;
+                        },
+                        Option.None => {},
+                    }
+                }
+                const span = tree.node(nn).span;
+                try push::<TopDeclEntry>(&mut (*state).top_decls, TopDeclEntry {
+                    node,
+                    kind,
+                    file,
+                    module,
+                    vis,
+                    name_start: span.start,
+                    name_end: span.end,
+                    next: 0,
+                });
+            }
+        }
+        node = next_child(s, tree, root, node);
+    }
+    const count = vectors.len::<TopDeclEntry>(&(*state).top_decls);
+    if count == 0 {
+        return Result.Ok();
+    }
+    var cap: usize = 64;
+    while cap < count * 2 {
+        cap = cap * 2;
+    }
+    for _ in 0..cap {
+        try push::<usize>(&mut (*state).top_decl_buckets, 0);
+    }
+    const mask = core.num.assert_exact(u64, cap - 1);
+    var ri = count;
+    while ri > 0 {
+        ri -= 1;
+        const entry = *vectors.get::<TopDeclEntry>(&(*state).top_decls, ri);
+        const slot = core.num.assert_exact(usize, decl_name_hash(s, entry.name_start, entry.name_end) & mask);
+        const prev = *vectors.get::<usize>(&(*state).top_decl_buckets, slot);
+        (*vectors.get_mut::<TopDeclEntry>(&mut (*state).top_decls, ri)).next = prev;
+        *vectors.get_mut::<usize>(&mut (*state).top_decl_buckets, slot) = ri + 1;
+    }
+    return Result.Ok();
+}
+
+fn cache_read_2bit(cache: &vectors.Vec<u8>, ty: usize, shift: u8) -> u8 {
+    if ty >= vectors.len::<u8>(cache) {
+        return 0;
+    }
+    return (*vectors.get::<u8>(cache, ty) >> shift) & 3;
+}
+
+fn cache_write_2bit(cache: &mut vectors.Vec<u8>, ty: usize, shift: u8, val: bool) -> Result<void, Problem> {
+    while vectors.len::<u8>(&*cache) <= ty {
+        try push::<u8>(cache, 0);
+    }
+    const three: u8 = 3;
+    const code: u8 = if val { 2 } else { 1 };
+    const keep: u8 = 255 - (three << shift);
+    const cleared = *vectors.get::<u8>(&*cache, ty) & keep;
+    *vectors.get_mut::<u8>(cache, ty) = cleared | (code << shift);
+    return Result.Ok();
+}
+
+fn has_top_kind_named(s: Text, tree: &parser.Tree, state: &State, kind: parser.Kind, name: Text) -> bool {
+    const cap = vectors.len::<usize>(&(*state).top_decl_buckets);
+    if cap == 0 {
+        const root = tree.len() - 1;
+        return named_child(s, tree, root, kind, name) != root;
+    }
+    const mask = core.num.assert_exact(u64, cap - 1);
+    const slot = core.num.assert_exact(usize, decl_text_hash(name) & mask);
+    var cur = *vectors.get::<usize>(&(*state).top_decl_buckets, slot);
+    while cur != 0 {
+        const entry = *vectors.get::<TopDeclEntry>(&(*state).top_decls, cur - 1);
+        cur = entry.next;
+        if entry.kind == kind && same(fragment(s, entry.name_start, entry.name_end), name) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn entry_locally_visible(multifile: bool, site_file: usize, site_module: usize, site_paired: usize, entry: TopDeclEntry) -> bool {
+    if !multifile { return true; }
+    if site_file == NO_NODE || entry.file == NO_NODE || site_module != entry.module { return false; }
+    return entry.vis != 2 || site_file == entry.file || site_paired == entry.file;
+}
+
+fn site_loc_info(tree: &parser.Tree, site: usize) -> (bool, usize, usize, usize) {
+    if tree.file_count() == 0 {
+        return (false, NO_NODE, NO_NODE, NO_NODE);
+    }
+    return match tree.file_of_node(site) {
+        Option.Some(sf) => {
+            const region = tree.file_region(sf);
+            const paired = match region.paired_with {
+                Option.Some(p) => p,
+                Option.None => NO_NODE,
+            };
+            (true, sf, region.module, paired)
+        },
+        Option.None => (true, NO_NODE, NO_NODE, NO_NODE),
+    };
+}
+
+fn method_container_fast(state: &State, method: usize) -> usize {
+    const n = vectors.len::<ContainerSpan>(&(*state).containers);
+    if n == 0 { return method; }
+    var lo: usize = 0;
+    var hi = n;
+    while lo < hi {
+        const mid = lo + (hi - lo) / 2;
+        const item = *vectors.get::<ContainerSpan>(&(*state).containers, mid);
+        if method < item.first {
+            hi = mid;
+        } else if method >= item.node {
+            lo = mid + 1;
+        } else {
+            return item.node;
+        }
+    }
+    return method;
+}
+
+fn find_aggregate_indexed(s: Text, tree: &parser.Tree, state: &State, site: usize, name: Text) -> usize {
+    const cap = vectors.len::<usize>(&(*state).top_decl_buckets);
+    if cap == 0 {
+        return find_aggregate(s, tree, site, name);
+    }
+    const root = tree.len() - 1;
+    match tree.bound(site) {
+        Option.Some(target) => {
+            const kind = tree.node(target).kind;
+            if kind == parser.Kind.Struct || kind == parser.Kind.Enum || kind == parser.Kind.GeneratedRecord {
+                return target;
+            }
+        },
+        Option.None => {},
+    }
+    const loc = site_loc_info(tree, site);
+    const mask = core.num.assert_exact(u64, cap - 1);
+    const slot = core.num.assert_exact(usize, decl_text_hash(name) & mask);
+    var cur = *vectors.get::<usize>(&(*state).top_decl_buckets, slot);
+    var module_declaration = root;
+    while cur != 0 {
+        const entry = *vectors.get::<TopDeclEntry>(&(*state).top_decls, cur - 1);
+        cur = entry.next;
+        const kind = entry.kind;
+        if (kind == parser.Kind.Struct || kind == parser.Kind.Enum || kind == parser.Kind.GeneratedRecord)
+            && entry_locally_visible(loc.0, loc.1, loc.2, loc.3, entry)
+            && same(fragment(s, entry.name_start, entry.name_end), name) {
+            if entry.vis == 2 {
+                return entry.node;
+            }
+            if module_declaration == root {
+                module_declaration = entry.node;
+            }
+        }
+    }
+    if module_declaration != root { return module_declaration; }
+    const dot = path_dot(name);
+    if dot == length(name) || !(*state).has_header_imports { return root; }
+    const alias = fragment(name, 0, dot);
+    const type_name = fragment(name, dot + 1, length(name));
+    var node = first_child(s, tree, root);
+    while node != root {
+        const kind = node_kind(s, tree, node);
+        if (kind == parser.Kind.CImport || kind == parser.Kind.CppImport) && same_file(tree, site, node) {
+            const local = first_child(s, tree, node);
+            if same(alias, node_text(s, tree, local)) {
+                if kind == parser.Kind.CppImport {
+                    const exception = cpp_exception_aggregate(s, tree, node, alias, type_name);
+                    if exception != root { return exception; }
+                    const class = cpp_class_aggregate(s, tree, node, alias, type_name);
+                    if class != root { return class; }
+                }
+                const literal = next_child(s, tree, node, local);
+                var selection = next_child(s, tree, node, literal);
+                if selection == node && kind == parser.Kind.CppImport {
+                    return cpp_record_type_anchor(s, tree, local, name);
+                }
+                while selection != node {
+                    if c_value_selection(s, tree, selection) {
+                        const foreign = first_child(s, tree, selection);
+                        const renamed = next_child(s, tree, selection, foreign);
+                        const selected = if renamed != selection { renamed } else { foreign };
+                        const written = if selected == foreign { header_tail(node_text(s, tree, foreign)) } else { node_text(s, tree, selected) };
+                        if same(type_name, written) { return selection; }
+                    }
+                    selection = next_child(s, tree, node, selection);
+                }
+            }
+        }
+        node = next_child(s, tree, root, node);
+    }
+    return root;
 }
 
 fn find_aggregate(s: Text, tree: &parser.Tree, site: usize, name: Text) -> usize {

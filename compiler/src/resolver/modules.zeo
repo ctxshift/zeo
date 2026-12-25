@@ -36,6 +36,9 @@ resource struct Modules<'a> {
     modules: vectors.Vec<Module>,
     files: vectors.Vec<Source>,
     declarations: vectors.Vec<Declaration>,
+    decl_buckets: vectors.Vec<usize>,
+    decl_next: vectors.Vec<usize>,
+    static_decls: vectors.Vec<usize>,
     members: vectors.Vec<DeclaredMember>,
     initializers: vectors.Vec<TextId>,
     imports: vectors.Vec<Import>,
@@ -57,6 +60,12 @@ fn modules<'a>(heap: &'a HeapAllocator, diagnostics: Option<diagnostic.Format>) 
     errdefer vectors.release::<Source>(move files);
     var declarations = try vectors.heap::<Declaration>(heap, 0).map_err(storage);
     errdefer vectors.release::<Declaration>(move declarations);
+    var decl_buckets = try vectors.heap::<usize>(heap, 0).map_err(storage);
+    errdefer vectors.release::<usize>(move decl_buckets);
+    var decl_next = try vectors.heap::<usize>(heap, 0).map_err(storage);
+    errdefer vectors.release::<usize>(move decl_next);
+    var static_decls = try vectors.heap::<usize>(heap, 0).map_err(storage);
+    errdefer vectors.release::<usize>(move static_decls);
     var members = try vectors.heap::<DeclaredMember>(heap, 0).map_err(storage);
     errdefer vectors.release::<DeclaredMember>(move members);
     var initializers = try vectors.heap::<TextId>(heap, 0).map_err(storage);
@@ -77,6 +86,9 @@ fn modules<'a>(heap: &'a HeapAllocator, diagnostics: Option<diagnostic.Format>) 
         modules: move modules,
         files: move files,
         declarations: move declarations,
+        decl_buckets: move decl_buckets,
+        decl_next: move decl_next,
+        static_decls: move static_decls,
         members: move members,
         initializers: move initializers,
         imports: move imports,
@@ -94,6 +106,9 @@ fn release_modules(state: Modules) -> void {
     vectors.release::<Module>(move state.modules);
     vectors.release::<Source>(move state.files);
     vectors.release::<Declaration>(move state.declarations);
+    vectors.release::<usize>(move state.decl_buckets);
+    vectors.release::<usize>(move state.decl_next);
+    vectors.release::<usize>(move state.static_decls);
     vectors.release::<DeclaredMember>(move state.members);
     vectors.release::<TextId>(move state.initializers);
     vectors.release::<Import>(move state.imports);

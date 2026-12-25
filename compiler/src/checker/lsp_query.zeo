@@ -1904,7 +1904,7 @@ fn maybe_complete_member(
     } else {}
     // 2. Check non-local type name or imported module.
     const base_root = place_root(s, tree, receiver);
-    if local_type(s, tree, base_root, &*state) == END && static_declaration(s, tree, base_root) == root {
+    if local_type(s, tree, base_root, &*state) == END && static_declaration(s, tree, base_root, &*state) == root {
         var type_decl = root;
         match tree.bound(receiver) {
             Option.Some(bound) => {

@@ -369,7 +369,7 @@ fn is_nominal_shadow(s: Text, tree: &parser.Tree, base: usize, state: &mut State
             _ => false,
         };
     } else {}
-    const st = static_declaration(s, tree, base);
+    const st = static_declaration(s, tree, base, &*state);
     if st != tree.len() - 1 {
         const ann = annotation(s, tree, st);
         if ann != st {
@@ -396,7 +396,7 @@ fn is_nominal_shadow_field(s: Text, tree: &parser.Tree, base: usize, field_name:
             _ => false,
         };
     } else {}
-    const st = static_declaration(s, tree, base);
+    const st = static_declaration(s, tree, base, &*state);
     if st != tree.len() - 1 {
         const ann = annotation(s, tree, st);
         if ann != st {

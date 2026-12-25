@@ -91,7 +91,7 @@ fn flow_signature(
     var input_lifetime = NO_NODE;
     while param != params {
         const name = name_node(s, tree, param);
-        const ty = flow_info(&*state, (*flow).floor, name, FlowFactKind.Typed).ty;
+        const ty = flow_info_indexed(&*flow, &*state, name, FlowFactKind.Typed).ty;
         if try flow_property(s, tree, ty, FlowProperty.Borrow, 0, state) {
             const input = flow_lifetime(s, tree, annotation(s, tree, param));
             if output == NO_NODE && candidate != NO_NODE && (input == NO_NODE || input_lifetime == NO_NODE || !same(node_text(s, tree, input), node_text(s, tree, input_lifetime))) {
@@ -215,7 +215,7 @@ fn flow_written_lifetime(
             const ty = try resolve_type_shape(s, tree, owner, written, state);
             const shape = state.shape(ty);
             const elided = match shape {
-                Shape.Variable(_) => find_aggregate(s, tree, written, name) == tree.len() - 1,
+                Shape.Variable(_) => find_aggregate_indexed(s, tree, &*state, written, name) == tree.len() - 1,
                 Shape.Text => true,
                 Shape.Slice => true,
                 Shape.SliceMut => true,
@@ -262,7 +262,7 @@ fn flow_written_lifetime(
     }
     if common == WrittenLifetime.Absent && kind == parser.Kind.TypeApplied {
         const applied_name = node_text(s, tree, first);
-        if same(applied_name, "Slice") || same(applied_name, "SliceMut") || same(applied_name, "SmallCString") || same(applied_name, "OwnerArena") || same(applied_name, "OwnerRegion") || same(applied_name, "VacantSlot") || same(applied_name, "RegionOwner") || ((same(applied_name, "View") || same(applied_name, "ViewMut") || same(applied_name, "OwnedView")) && find_aggregate(s, tree, first, applied_name) == tree.len() - 1) {
+        if same(applied_name, "Slice") || same(applied_name, "SliceMut") || same(applied_name, "SmallCString") || same(applied_name, "OwnerArena") || same(applied_name, "OwnerRegion") || same(applied_name, "VacantSlot") || same(applied_name, "RegionOwner") || ((same(applied_name, "View") || same(applied_name, "ViewMut") || same(applied_name, "OwnedView")) && find_aggregate_indexed(s, tree, &*state, first, applied_name) == tree.len() - 1) {
             return Result.Ok(WrittenLifetime.Elided);
         } else {}
     } else {}

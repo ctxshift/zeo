@@ -388,7 +388,7 @@ fn reflect_dependencies(
     }
     const file_idx = reflect_file_of(tree, scope_node);
     const root = tree.len() - 1;
-    const decl = find_aggregate(s, tree, ty_node, name);
+    const decl = find_aggregate_indexed(s, tree, &*state, ty_node, name);
     if decl == root {
         return Result.Ok();
     }
@@ -569,7 +569,7 @@ fn eval_fields(
     }
     try reflect_dependencies(s, tree, expr, type_expr, run, state);
     const root = tree.len() - 1;
-    const decl = find_aggregate(s, tree, type_expr, node_text(s, tree, type_expr));
+    const decl = find_aggregate_indexed(s, tree, &*state, type_expr, node_text(s, tree, type_expr));
     if decl == root || !is_record_declaration(s, tree, decl) || has_type_parameters(s, tree, decl) {
         return Result.Err(at_node(s, tree, type_expr, ProblemKind.ReflectionRequiresRecord));
     }

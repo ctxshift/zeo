@@ -1833,6 +1833,7 @@ fn native_emit_for_driver(
         destination,
         native_target: request.cross != CrossTarget.Host || request.mode != BuildMode.EmitC,
         wasm,
+        save_metadata: true,
     };
     var inputs = try checker.comptime_inputs(heap).map_err(checker_message);
     if request.has_comptime_inputs {

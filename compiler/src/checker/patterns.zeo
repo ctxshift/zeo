@@ -397,7 +397,7 @@ fn match_arm(
                 try literal(s, tree, pattern, actual, state);
             } else if tree.file_count() != 0 && node_kind(s, tree, pattern) == parser.Kind.Pattern {
                 const name = first_child(s, tree, pattern);
-                const constant = top_named(s, tree, name, parser.Kind.Constant, node_text(s, tree, name));
+                const constant = top_named_indexed(s, tree, &*state, name, parser.Kind.Constant, node_text(s, tree, name));
                 if constant == tree.len() - 1 {
                     return Result.Err(at_node(s, tree, pattern, ProblemKind.Unsupported));
                 }
@@ -495,7 +495,7 @@ fn bind_variant_pattern(
 ) -> Result<void, Problem> {
     const token = first_child(s, tree, pattern);
     try maybe_complete_pattern(s, tree, token, owner, state);
-    const pattern_owner = find_aggregate(s, tree, token, qualifier);
+    const pattern_owner = find_aggregate_indexed(s, tree, &*state, token, qualifier);
     if pattern_owner != owner {
         if pattern_owner == tree.len() - 1 {
             return Result.Err(at_node(s, tree, token, ProblemKind.VariantName));

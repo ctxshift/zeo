@@ -2,13 +2,13 @@ use core;
 use core.vector as vectors;
 use parser;
 
-fn type_parameter(s: Text, tree: &parser.Tree, owner: usize, name: Text) -> usize {
+fn type_parameter(s: Text, tree: &parser.Tree, owner: usize, name: Text, state: &State) -> usize {
     const generics = child_kind(s, tree, owner, parser.Kind.Generics);
     const found = named_child(s, tree, generics, parser.Kind.TypeParameter, name);
     if found != generics {
         return found;
     }
-    const container = method_container(s, tree, owner);
+    const container = method_container_fast(state, owner);
     if container != owner && node_kind(s, tree, container) == parser.Kind.Implementation {
         const impl_generics = child_kind(s, tree, container, parser.Kind.Generics);
         const impl_found = named_child(s, tree, impl_generics, parser.Kind.TypeParameter, name);
@@ -19,13 +19,13 @@ fn type_parameter(s: Text, tree: &parser.Tree, owner: usize, name: Text) -> usiz
     return generics;
 }
 
-fn value_parameter(s: Text, tree: &parser.Tree, owner: usize, name: Text) -> usize {
+fn value_parameter(s: Text, tree: &parser.Tree, owner: usize, name: Text, state: &State) -> usize {
     const generics = child_kind(s, tree, owner, parser.Kind.Generics);
     const found = named_child(s, tree, generics, parser.Kind.ValueParameter, name);
     if found != generics {
         return found;
     }
-    const container = method_container(s, tree, owner);
+    const container = method_container_fast(state, owner);
     if container != owner && node_kind(s, tree, container) == parser.Kind.Implementation {
         const impl_generics = child_kind(s, tree, container, parser.Kind.Generics);
         const impl_found = named_child(s, tree, impl_generics, parser.Kind.ValueParameter, name);
@@ -115,7 +115,7 @@ fn resolve_value_argument(
             Result.Err(_) => return Result.Err(at_node(s, tree, inner, ProblemKind.GenericValueLiteral)),
         }
     } else {
-        const forwarded = value_parameter(s, tree, owner, node_text(s, tree, inner));
+        const forwarded = value_parameter(s, tree, owner, node_text(s, tree, inner), &*state);
         if forwarded == child_kind(s, tree, owner, parser.Kind.Generics) {
             return Result.Err(at_node(
                 s,
@@ -190,7 +190,7 @@ fn bind_value_parameters(
     owner: usize,
     state: &mut State,
 ) -> Result<void, Problem> {
-    const container = method_container(s, tree, owner);
+    const container = method_container_fast(&*state, owner);
     if container != owner && node_kind(s, tree, container) == parser.Kind.Implementation {
         try bind_owner_value_parameters(s, tree, container, state);
     }
@@ -211,7 +211,7 @@ fn array_length(
         const value = try fold_literal(s, tree, node, word, FoldMode.Scalar, state);
         return length_from_fold(s, tree, node, value, &*state, word);
     }
-    const parameter = value_parameter(s, tree, owner, name);
+    const parameter = value_parameter(s, tree, owner, name, &*state);
     if parameter != child_kind(s, tree, owner, parser.Kind.Generics) {
         match value_argument(&*state, parameter) {
             Option.Some(value) => return length_from_fold(s, tree, node, value, &*state, word),

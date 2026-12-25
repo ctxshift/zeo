@@ -15,6 +15,42 @@ fn named_child(s: Text, tree: &parser.Tree, parent: usize, kind: parser.Kind, na
     return parent;
 }
 
+fn top_named_indexed(s: Text, tree: &parser.Tree, state: &State, site: usize, kind: parser.Kind, name: Text) -> usize {
+    const cap = vectors.len::<usize>(&(*state).top_decl_buckets);
+    if cap == 0 {
+        return top_named(s, tree, site, kind, name);
+    }
+    const root = tree.len() - 1;
+    if tree.file_count() != 0 {
+        match tree.bound(site) {
+            Option.Some(target) => {
+                if tree.node(target).kind == kind {
+                    return target;
+                }
+            },
+            Option.None => {},
+        }
+    }
+    const loc = site_loc_info(tree, site);
+    const mask = core.num.assert_exact(u64, cap - 1);
+    const slot = core.num.assert_exact(usize, decl_text_hash(name) & mask);
+    var cur = *vectors.get::<usize>(&(*state).top_decl_buckets, slot);
+    var selected = root;
+    while cur != 0 {
+        const entry = *vectors.get::<TopDeclEntry>(&(*state).top_decls, cur - 1);
+        cur = entry.next;
+        if entry.kind == kind && entry_locally_visible(loc.0, loc.1, loc.2, loc.3, entry) && same(fragment(s, entry.name_start, entry.name_end), name) {
+            if entry.vis == 2 {
+                return entry.node;
+            }
+            if selected == root {
+                selected = entry.node;
+            }
+        }
+    }
+    return selected;
+}
+
 fn top_named(s: Text, tree: &parser.Tree, site: usize, kind: parser.Kind, name: Text) -> usize {
     const root = tree.len() - 1;
     if tree.file_count() == 0 {
@@ -165,34 +201,34 @@ fn member(
         },
     }
     if node_kind(s, tree, receiver) == parser.Kind.Name && local_type(s, tree, receiver, &*state) == END {
-        if same(name, "OutOfMemory") && same(node_text(s, tree, receiver), "AllocError") && find_aggregate(s, tree, receiver, "AllocError") == root {
+        if same(name, "OutOfMemory") && same(node_text(s, tree, receiver), "AllocError") && find_aggregate_indexed(s, tree, &*state, receiver, "AllocError") == root {
             return state.intern(Shape.AllocError);
         } else {}
-        if same(node_text(s, tree, receiver), "TextError") && find_aggregate(s, tree, receiver, "TextError") == root {
+        if same(node_text(s, tree, receiver), "TextError") && find_aggregate_indexed(s, tree, &*state, receiver, "TextError") == root {
             if same(name, "InvalidUtf8") || same(name, "EmbeddedZero") || same(name, "OutOfMemory") {
                 return state.intern(Shape.TextError);
             } else {}
             return Result.Err(at_node(s, tree, node, ProblemKind.UnknownVariant));
         } else {}
-        if same(node_text(s, tree, receiver), "Ordering") && find_aggregate(s, tree, receiver, "Ordering") == root {
+        if same(node_text(s, tree, receiver), "Ordering") && find_aggregate_indexed(s, tree, &*state, receiver, "Ordering") == root {
             if same(name, "Relaxed") || same(name, "Acquire") || same(name, "Release") || same(name, "AcqRel") || same(name, "SeqCst") {
                 return state.intern(Shape.Ordering);
             }
             return Result.Err(at_node(s, tree, node, ProblemKind.UnknownVariant));
         }
-        if same(node_text(s, tree, receiver), "Order") && find_aggregate(s, tree, receiver, "Order") == root {
+        if same(node_text(s, tree, receiver), "Order") && find_aggregate_indexed(s, tree, &*state, receiver, "Order") == root {
             if same(name, "Less") || same(name, "Equal") || same(name, "Greater") {
                 return state.intern(Shape.Order);
             }
             return Result.Err(at_node(s, tree, node, ProblemKind.UnknownVariant));
         }
-        if same(node_text(s, tree, receiver), "Cancelled") && find_aggregate(s, tree, receiver, "Cancelled") == root {
+        if same(node_text(s, tree, receiver), "Cancelled") && find_aggregate_indexed(s, tree, &*state, receiver, "Cancelled") == root {
             if same(name, "Requested") {
                 return state.intern(Shape.Cancel(CancelKind.Cancelled));
             }
             return Result.Err(at_node(s, tree, node, ProblemKind.UnknownVariant));
         }
-        if same(node_text(s, tree, receiver), "NetError") && find_aggregate(s, tree, receiver, "NetError") == root {
+        if same(node_text(s, tree, receiver), "NetError") && find_aggregate_indexed(s, tree, &*state, receiver, "NetError") == root {
             if (*state).target.architecture == Architecture.Wasm {
                 return Result.Err(at_node(s, tree, node, ProblemKind.HostWasmNet));
             } else {}
@@ -201,12 +237,12 @@ fn member(
             }
             return Result.Err(at_node(s, tree, node, ProblemKind.UnknownVariant));
         }
-        const builtin = builtin_constructor(s, tree, receiver, node - 1);
+        const builtin = builtin_constructor(s, tree, &*state, receiver, node - 1);
         if builtin != BuiltinVariant.Other {
             return construct_builtin(s, tree, cx, node, node, builtin, expected, state);
         }
         if owner == root {
-            owner = find_aggregate(s, tree, node, node_text(s, tree, receiver));
+            owner = find_aggregate_indexed(s, tree, &*state, node, node_text(s, tree, receiver));
         }
     }
     if owner != root && node_kind(s, tree, owner) == parser.Kind.Enum {
@@ -466,7 +502,7 @@ fn record(
         head = first_child(s, tree, head);
     }
     const root = tree.len() - 1;
-    var owner = find_aggregate(s, tree, node, node_text(s, tree, head));
+    var owner = find_aggregate_indexed(s, tree, &*state, node, node_text(s, tree, head));
     var target = owner;
     if node_kind(s, tree, written) == parser.Kind.Specialize {
         const written_args = child_kind(s, tree, written, parser.Kind.GenericArguments);
@@ -486,7 +522,7 @@ fn record(
         };
     }
     if node_kind(s, tree, head) == parser.Kind.Member && (owner == root || !is_record_declaration(s, tree, owner)) {
-        owner = find_aggregate(s, tree, node, node_text(s, tree, first_child(s, tree, head)));
+        owner = find_aggregate_indexed(s, tree, &*state, node, node_text(s, tree, first_child(s, tree, head)));
         target = named_child(s, tree, owner, parser.Kind.Variant, node_text(s, tree, head - 1));
         if target == owner {
             return Result.Err(at_node(
@@ -1101,7 +1137,7 @@ fn layout_argument(s: Text, tree: &parser.Tree, at: usize, index: usize) -> usiz
         return at;
     }
     const name = node_text(s, tree, first_child(s, tree, at));
-    var arg = if builtin_sum_name(s, tree, at, name) {
+    var arg = if (same(name, "Option") || same(name, "Result")) && find_aggregate(s, tree, at, name) == tree.len() - 1 {
         first_child(s, tree, arguments)
     } else {
         first_type_argument(s, tree, arguments)

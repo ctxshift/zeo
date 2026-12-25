@@ -45,13 +45,17 @@ fn call(
                 const receiver = ungroup(s, tree, first_child(s, tree, head));
                 if node_kind(s, tree, receiver) == parser.Kind.Member {
                     const nominal = node_text(s, tree, name_node(s, tree, function));
-                    const ty = try named_type(s, tree, cx.owner, node, nominal, state);
-                    const name = node_text(s, tree, head - 1);
-                    const method = try concrete_method(s, tree, ty, root, name, head, MethodForm.Associated, state);
-                    if method == root {
-                        return Result.Err(at_node(s, tree, head, ProblemKind.UnknownCall));
+                    const recv_tail = node_text(s, tree, receiver - 1);
+                    const recv_head = node_text(s, tree, ungroup(s, tree, first_child(s, tree, receiver)));
+                    if same(recv_tail, nominal) && !(kind == parser.Kind.Enum && same(recv_head, nominal)) {
+                        const ty = try named_type(s, tree, cx.owner, node, nominal, state);
+                        const name = node_text(s, tree, head - 1);
+                        const method = try concrete_method(s, tree, ty, root, name, head, MethodForm.Associated, state);
+                        if method == root {
+                            return Result.Err(at_node(s, tree, head, ProblemKind.UnknownCall));
+                        }
+                        return associated_call(s, tree, cx, node, written, method, ty, expected, state);
                     }
-                    return associated_call(s, tree, cx, node, written, method, ty, expected, state);
                 }
             }
         },
@@ -73,7 +77,7 @@ fn call(
                 return Result.Err(at_node(s, tree, callee - 1, ProblemKind.SpecializedCallee));
             }
             if receiver_kind == parser.Kind.Name {
-                const contract = top_named(s, tree, receiver, parser.Kind.Interface, node_text(s, tree, receiver));
+                const contract = top_named_indexed(s, tree, &*state, receiver, parser.Kind.Interface, node_text(s, tree, receiver));
                 if contract != root || same(node_text(s, tree, receiver), "Eq") {
                     return interface_call(
                         s,
@@ -99,7 +103,7 @@ fn call(
         var specialized_nominal = root;
         if node_kind(s, tree, callee) == parser.Kind.Name {
             const name = node_text(s, tree, callee);
-            const owner = find_aggregate(s, tree, node, name);
+            const owner = find_aggregate_indexed(s, tree, &*state, node, name);
             specialized_nominal = owner;
             specialized_function = visible_generic_function(s, tree, node, name);
             if specialized_function == root && owner != root && node_kind(s, tree, owner) == parser.Kind.Struct && child_kind(s, tree, owner, parser.Kind.Generics) == owner {
@@ -107,7 +111,7 @@ fn call(
                 try verify_nominal_arity_count(s, tree, owner, head, count, NominalArity.Ordinary);
             }
         } else if node_kind(s, tree, callee) == parser.Kind.Member {
-            specialized_nominal = find_aggregate(s, tree, node, node_text(s, tree, callee));
+            specialized_nominal = find_aggregate_indexed(s, tree, &*state, node, node_text(s, tree, callee));
         }
         arguments = if specialized_function == root {
             if specialized_nominal != root {
@@ -158,7 +162,7 @@ fn call(
         }
         const name = node_text(s, tree, head);
         const function = if arguments == END {
-            top_named(s, tree, node, parser.Kind.Function, name)
+            top_named_indexed(s, tree, &*state, node, parser.Kind.Function, name)
         } else {
             specialized_function
         };
@@ -203,21 +207,21 @@ fn call(
         const receiver = first_child(s, tree, head);
         const name = node_text(s, tree, head - 1);
         if node_kind(s, tree, receiver) == parser.Kind.Name && local_type(s, tree, receiver, &*state) == END {
-            const builtin = builtin_constructor(s, tree, receiver, head - 1);
+            const builtin = builtin_constructor(s, tree, &*state, receiver, head - 1);
             if builtin != BuiltinVariant.Other {
                 if arguments != END {
                     return Result.Err(at_node(s, tree, head, ProblemKind.Unsupported));
                 }
                 return construct_builtin(s, tree, cx, node, written, builtin, expected, state);
             }
-            if builtin_sum_name(s, tree, receiver, node_text(s, tree, receiver)) {
+            if builtin_sum_name(s, tree, &*state, receiver, node_text(s, tree, receiver)) {
                 return Result.Err(at_node(s, tree, head, ProblemKind.UnknownVariant));
             }
             const contract = top_named(s, tree, receiver, parser.Kind.Interface, node_text(s, tree, receiver));
             if contract != root {
                 return Result.Err(at_node(s, tree, head, ProblemKind.UnknownCall));
             }
-            const owner = find_aggregate(s, tree, receiver, node_text(s, tree, receiver));
+            const owner = find_aggregate_indexed(s, tree, &*state, receiver, node_text(s, tree, receiver));
             if owner != root && node_kind(s, tree, owner) == parser.Kind.Enum {
                 const variant = named_child(s, tree, owner, parser.Kind.Variant, name);
                 if variant != owner {
@@ -252,11 +256,11 @@ fn call(
         }
         const base = place_root(s, tree, receiver);
         if arguments != END {
-            const agg = find_aggregate(s, tree, node, node_text(s, tree, head));
+            const agg = find_aggregate_indexed(s, tree, &*state, node, node_text(s, tree, head));
             if agg != root && node_kind(s, tree, agg) == parser.Kind.Struct {
                 return tuple_constructor(s, tree, cx, node, agg, agg, arguments, expected, state);
             }
-            const known = !has_external_types(s, tree) || local_type(s, tree, base, &*state) != END || find_aggregate(s, tree, base, node_text(s, tree, base)) != root;
+            const known = !has_external_types(s, tree) || local_type(s, tree, base, &*state) != END || find_aggregate_indexed(s, tree, &*state, base, node_text(s, tree, base)) != root;
             return Result.Err(at_node(
                 s,
                 tree,
@@ -268,7 +272,7 @@ fn call(
                 },
             ));
         }
-        if local_type(s, tree, base, &*state) == END && static_declaration(s, tree, base) == root && top_named(s, tree, base, parser.Kind.Constant, node_text(s, tree, base)) == root {
+        if local_type(s, tree, base, &*state) == END && static_declaration(s, tree, base, &*state) == root && top_named_indexed(s, tree, &*state, base, parser.Kind.Constant, node_text(s, tree, base)) == root {
             match imported_module(s, tree, head, node_text(s, tree, base)) {
                 Option.Some(_) => return Result.Err(at_node(s, tree, head, ProblemKind.UnknownCall)),
                 Option.None => {},
@@ -402,7 +406,7 @@ fn rewrite_call(
         }
         if receiver_kind == parser.Kind.Name {
             const name = node_text(s, tree, receiver);
-            const contract = top_named(s, tree, receiver, parser.Kind.Interface, name);
+            const contract = top_named_indexed(s, tree, &*state, receiver, parser.Kind.Interface, name);
             if contract != root || same(name, "Eq") {
                 const argument = first_child(s, tree, arguments);
                 if node_kind(s, tree, argument) != parser.Kind.TypeArgument || next_child(s, tree, arguments, argument) != arguments {
@@ -440,7 +444,7 @@ fn rewrite_call(
     const name = node_text(s, tree, head);
     const function = visible_generic_function(s, tree, node, name);
     if function == root {
-        const nominal = find_aggregate(s, tree, node, name);
+        const nominal = find_aggregate_indexed(s, tree, &*state, node, name);
         if nominal != root && node_kind(s, tree, nominal) == parser.Kind.Struct {
             if child_kind(s, tree, nominal, parser.Kind.Generics) == nominal {
                 try rewrite_type_argument_bounds(s, tree, owner, nominal, callee, state);
@@ -559,7 +563,7 @@ fn rewrite_nominal_call_type(
 ) -> Result<usize, Problem> {
     const head = ungroup(s, tree, first_child(s, tree, callee));
     const written = child_kind(s, tree, callee, parser.Kind.GenericArguments);
-    try require_unambiguous_aggregate(s, tree, head, nominal).map_err(specialization_type_problem);
+    try require_unambiguous_aggregate(s, tree, &*state, head, nominal).map_err(specialization_type_problem);
     try rewrite_type_argument_bounds(s, tree, owner, nominal, callee, state);
     const count = child_count(s, tree, written, first_type_argument(s, tree, written));
     try verify_nominal_arity_count(s, tree, nominal, callee, count, NominalArity.Bounds);
@@ -854,7 +858,7 @@ fn default_method_instantiation(
     function: usize,
     state: &mut State,
 ) -> Result<usize, Problem> {
-    const container = method_container(s, tree, function);
+    const container = method_container_fast(&*state, function);
     if container == function {
         return Result.Ok(END);
     }
@@ -1312,9 +1316,25 @@ fn ownership_call(s: Text, tree: &parser.Tree, head: usize, state: &State) -> bo
 
 fn has_import(s: Text, tree: &parser.Tree, site: usize, name: Text) -> bool {
     const root = tree.len() - 1;
-    var node = first_child(s, tree, root);
-    while node != root {
-        if node_kind(s, tree, node) == parser.Kind.Import && same_file(tree, site, node) && same(node_text(s, tree, first_child(s, tree, node)), name) {
+    var node = root;
+    var limit = root;
+    if tree.file_count() != 0 {
+        match tree.file_of_node(site) {
+            Option.Some(f) => {
+                const region = tree.file_region(f);
+                limit = region.after_node;
+                node = match region.first_declaration {
+                    Option.Some(first) => first,
+                    Option.None => root,
+                };
+            },
+            Option.None => return false,
+        }
+    } else {
+        node = first_child(s, tree, root);
+    }
+    while node != root && node < limit {
+        if node_kind(s, tree, node) == parser.Kind.Import && same(node_text(s, tree, first_child(s, tree, node)), name) {
             return true;
         }
         node = next_child(s, tree, root, node);

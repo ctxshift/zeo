@@ -6,8 +6,8 @@ pub const VERSION: Text = "0.3.5";
 
 // Fingerprints of the Zeo manifest parser and language surface source revisions.
 // Update them when releasing a change to either surface.
-const MANIFEST_PARSER: Text = "c90edfd06b40";
-const LANGUAGE_SURFACE: Text = "d5d371aa9849";
+const MANIFEST_PARSER: Text = "5b8174a90fe0";
+const LANGUAGE_SURFACE: Text = "332866041495";
 
 pub fn print_version(program: Text) -> i32 {
     match console.print(program) {

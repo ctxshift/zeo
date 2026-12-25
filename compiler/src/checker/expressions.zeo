@@ -117,7 +117,7 @@ fn record_name_editor_ref(s: Text, tree: &parser.Tree, node: usize, ty: usize, s
         Option.None => {},
     }
     const root = tree.len() - 1;
-    const storage = static_declaration(s, tree, node);
+    const storage = static_declaration(s, tree, node, &*state);
     if storage != root {
         return push::<EditorRef>(&mut (*state).editor_refs, EditorRef {
             node,
@@ -127,7 +127,7 @@ fn record_name_editor_ref(s: Text, tree: &parser.Tree, node: usize, ty: usize, s
             ty,
         });
     } else {}
-    const constant = top_named(s, tree, node, parser.Kind.Constant, node_text(s, tree, node));
+    const constant = top_named_indexed(s, tree, &*state, node, parser.Kind.Constant, node_text(s, tree, node));
     if constant != root {
         return push::<EditorRef>(&mut (*state).editor_refs, EditorRef {
             node,
@@ -756,9 +756,12 @@ fn ungroup(s: Text, tree: &parser.Tree, node: usize) -> usize {
     return inner;
 }
 
-fn static_declaration(s: Text, tree: &parser.Tree, node: usize) -> usize {
+fn static_declaration(s: Text, tree: &parser.Tree, node: usize, state: &State) -> usize {
     const root = tree.len() - 1;
-    const first = top_named(s, tree, node, parser.Kind.Static, node_text(s, tree, node));
+    if !(*state).has_statics && vectors.len::<usize>(&(*state).top_decl_buckets) != 0 {
+        return root;
+    }
+    const first = top_named_indexed(s, tree, state, node, parser.Kind.Static, node_text(s, tree, node));
     var candidate = first;
     while candidate != root {
         if private_declaration(s, tree, candidate) {
@@ -769,10 +772,10 @@ fn static_declaration(s: Text, tree: &parser.Tree, node: usize) -> usize {
     return first;
 }
 
-fn static_place_anchor(s: Text, tree: &parser.Tree, place: usize, root: usize) -> (usize, usize) {
+fn static_place_anchor(s: Text, tree: &parser.Tree, place: usize, root: usize, state: &State) -> (usize, usize) {
     const global = tree.len() - 1;
     if node_kind(s, tree, root) == parser.Kind.Name {
-        const local = static_declaration(s, tree, root);
+        const local = static_declaration(s, tree, root, state);
         if local != global {
             return (local, root);
         } else {}
@@ -790,8 +793,8 @@ fn static_place_anchor(s: Text, tree: &parser.Tree, place: usize, root: usize) -
     return (global, global);
 }
 
-fn static_place_declaration(s: Text, tree: &parser.Tree, place: usize, root: usize) -> usize {
-    return static_place_anchor(s, tree, place, root).0;
+fn static_place_declaration(s: Text, tree: &parser.Tree, place: usize, root: usize, state: &State) -> usize {
+    return static_place_anchor(s, tree, place, root, state).0;
 }
 
 fn value_type(s: Text, tree: &parser.Tree, node: usize, state: &mut State) -> Result<usize, Problem> {
@@ -801,11 +804,11 @@ fn value_type(s: Text, tree: &parser.Tree, node: usize, state: &mut State) -> Re
         return Result.Ok(local);
     }
     const root = tree.len() - 1;
-    const storage = static_declaration(s, tree, node);
+    const storage = static_declaration(s, tree, node, &*state);
     const declaration = if storage != root {
         storage
     } else {
-        top_named(s, tree, node, parser.Kind.Constant, node_text(s, tree, node))
+        top_named_indexed(s, tree, &*state, node, parser.Kind.Constant, node_text(s, tree, node))
     };
     if declaration != root {
         const ty = annotation(s, tree, declaration);
@@ -814,7 +817,7 @@ fn value_type(s: Text, tree: &parser.Tree, node: usize, state: &mut State) -> Re
         }
         return Result.Err(at_node(s, tree, node, ProblemKind.Unsupported));
     }
-    const function = top_named(s, tree, node, parser.Kind.Function, node_text(s, tree, node));
+    const function = top_named_indexed(s, tree, &*state, node, parser.Kind.Function, node_text(s, tree, node));
     if function != root && !has_type_parameters(s, tree, function) &&
         !unavailable_function(s, tree, function, (*state).target.platform) {
         const params = child_kind(s, tree, function, parser.Kind.Parameters);
@@ -845,7 +848,7 @@ fn binary_hint(s: Text, tree: &parser.Tree, node: usize, state: &mut State) -> u
             if local != END {
                 return local;
             }
-            const storage = static_declaration(s, tree, value);
+            const storage = static_declaration(s, tree, value, &*state);
             if storage == tree.len() - 1 {
                 return END;
             }
@@ -875,7 +878,7 @@ fn binary_hint(s: Text, tree: &parser.Tree, node: usize, state: &mut State) -> u
             if node_kind(s, tree, callee) != parser.Kind.Name {
                 return END;
             }
-            const function = top_named(s, tree, node, parser.Kind.Function, node_text(s, tree, callee));
+            const function = top_named_indexed(s, tree, &*state, node, parser.Kind.Function, node_text(s, tree, callee));
             if function == root || has_type_parameters(s, tree, function) || local_type(s, tree, callee, &*state) != END {
                 return END;
             }
@@ -989,7 +992,7 @@ fn try_add_bound(
         Option.None => if primitive {
             root
         } else {
-            top_named(s, tree, operator, parser.Kind.Interface, "Add")
+            top_named_indexed(s, tree, &*state, operator, parser.Kind.Interface, "Add")
         },
     };
     if contract == root {
@@ -1467,7 +1470,7 @@ fn comptime_expr_kind(s: Text, tree: &parser.Tree, cx: Context, node: usize, sta
             Option.None => {},
         }
         const name = node_text(s, tree, bare);
-        const parameter = value_parameter(s, tree, cx.owner, name);
+        const parameter = value_parameter(s, tree, cx.owner, name, &*state);
         if parameter != child_kind(s, tree, cx.owner, parser.Kind.Generics) {
             return match value_argument(state, parameter) {
                 Option.None => ComptimeExprKind.Abstract,
@@ -2241,7 +2244,7 @@ fn comparison_call_hint(
         const function = if specialized {
             visible_generic_function(s, tree, node, name)
         } else {
-            top_named(s, tree, node, parser.Kind.Function, name)
+            top_named_indexed(s, tree, &*state, node, parser.Kind.Function, name)
         };
         if !record && function != root {
             if has_type_parameters(s, tree, function) != specialized {
@@ -2249,7 +2252,7 @@ fn comparison_call_hint(
             }
             return comparison_function_hint(s, tree, cx, node, function, specialized, state);
         }
-        const declaration = find_aggregate(s, tree, node, name);
+        const declaration = find_aggregate_indexed(s, tree, &*state, node, name);
         if declaration != root && (record || tuple_record(s, tree, declaration)) {
             if specialized {
                 return rewrite_nominal_call_type(s, tree, cx.owner, declaration, callee, state);
@@ -2297,7 +2300,7 @@ fn comparison_variant_hint(
     if node_kind(s, tree, head) != parser.Kind.Name || local_type(s, tree, head, &*state) != END {
         return END;
     }
-    const declaration = find_aggregate(s, tree, site, node_text(s, tree, head));
+    const declaration = find_aggregate_indexed(s, tree, &*state, site, node_text(s, tree, head));
     if declaration == root || node_kind(s, tree, declaration) != parser.Kind.Enum || child_kind(s, tree, declaration, parser.Kind.Generics) != declaration {
         return END;
     }
@@ -2346,10 +2349,11 @@ fn comparison_member_call_hint(
     }
     const mark = vectors.len::<Substitution>(&(*state).substitutions);
     defer restore::<Substitution>(&mut (*state).substitutions, mark);
+    const param_container = method_container_fast(&*state, method);
     try push::<Substitution>(
         &mut (*state).substitutions,
         Substitution {
-            parameter: method_container(s, tree, method),
+            parameter: param_container,
             ty: target,
         },
     );
@@ -2439,7 +2443,7 @@ fn check_comparison(
         try adapt_comparison_operand(s, tree, cx, left, ty, borrowed, state);
         try adapt_comparison_operand(s, tree, cx, right, ty, borrowed, state);
         const cmp_name = if equality { "Eq" } else { "Ord" };
-        if top_named(s, tree, operator, parser.Kind.Interface, cmp_name) == tree.len() - 1 {
+        if top_named_indexed(s, tree, &*state, operator, parser.Kind.Interface, cmp_name) == tree.len() - 1 {
             match state.shape(ty) {
                 Shape.Nominal(_, _) => {
                     const impl_node = try find_builtin_impl(s, tree, cmp_name, ty, state);
@@ -2529,7 +2533,7 @@ fn comparison_place(s: Text, tree: &parser.Tree, cx: Context, node: usize, state
     const kind = node_kind(s, tree, base);
     if kind == parser.Kind.Name {
         const root = tree.len() - 1;
-        return local_type(s, tree, base, &*state) != END || static_declaration(s, tree, base) != root;
+        return local_type(s, tree, base, &*state) != END || static_declaration(s, tree, base, &*state) != root;
     }
     if kind == parser.Kind.Member || kind == parser.Kind.Index {
         const receiver = first_child(s, tree, base);
@@ -2557,7 +2561,7 @@ fn has_comparison_method(
         "Ord"
     };
     const root = tree.len() - 1;
-    const contract = top_named(s, tree, operator, parser.Kind.Interface, name);
+    const contract = top_named_indexed(s, tree, &*state, operator, parser.Kind.Interface, name);
     return match state.shape(ty) {
         Shape.Variable(parameter) => Result.Ok(if equality {
             has_bound(s, tree, parameter, "Eq") || has_bound(s, tree, parameter, "Ord")
@@ -2913,7 +2917,7 @@ fn writable_place(
             },
             Option.None => {
                 const global = tree.len() - 1;
-                const storage = static_place_declaration(s, tree, base, root);
+                const storage = static_place_declaration(s, tree, base, root, &*state);
                 if storage != global {
                     if static_storage(s, tree, storage).0 {
                         return Result.Ok(WriteAccess.Direct);

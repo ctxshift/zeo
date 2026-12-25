@@ -52,9 +52,25 @@ fn import_binding_name(family: Text) -> Text {
 
 fn imported_module<'a>(s: Text<'a>, tree: &parser.Tree, head: usize, prefix: Text) -> Option<Text<'a>> {
     const root = tree.len() - 1;
-    var node = first_child(s, tree, root);
-    while node != root {
-        if node_kind(s, tree, node) == parser.Kind.Import && same_file(tree, head, node) {
+    var node = root;
+    var limit = root;
+    if tree.file_count() != 0 {
+        match tree.file_of_node(head) {
+            Option.Some(f) => {
+                const region = tree.file_region(f);
+                limit = region.after_node;
+                node = match region.first_declaration {
+                    Option.Some(first) => first,
+                    Option.None => root,
+                };
+            },
+            Option.None => return Option.None(),
+        }
+    } else {
+        node = first_child(s, tree, root);
+    }
+    while node != root && node < limit {
+        if node_kind(s, tree, node) == parser.Kind.Import {
             const module = first_child(s, tree, node);
             const alias = next_child(s, tree, node, module);
             const family = node_text(s, tree, module);

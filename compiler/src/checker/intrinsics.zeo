@@ -62,7 +62,7 @@ fn reject_bare_intrinsic(s: Text, tree: &parser.Tree, node: usize, state: &State
         return Result.Ok();
     } else {}
     const root = tree.len() - 1;
-    if static_declaration(s, tree, base) != root {
+    if static_declaration(s, tree, base, &*state) != root {
         return Result.Ok();
     } else {}
     if top_named(s, tree, node, parser.Kind.Constant, prefix) != root ||

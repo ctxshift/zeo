@@ -263,7 +263,7 @@ fn check_package_closure(
                     if kind == RowKind.Instantiation {
                         try closure_push(target, ty, &mut pending);
                     } else if kind == RowKind.Call || kind == RowKind.MapError {
-                        const tcontainer = method_container(s, tree, target);
+                        const tcontainer = method_container_fast(&*state, target);
                         if !has_type_parameters(s, tree, target) && node_kind(s, tree, tcontainer) != parser.Kind.Interface && !(node_kind(s, tree, tcontainer) == parser.Kind.Implementation && impl_has_generics(s, tree, tcontainer)) {
                             try closure_push(target, END, &mut pending);
                         } else if !try has_instance_edge(&*state, owner, arguments, site, target) {
@@ -274,7 +274,7 @@ fn check_package_closure(
             }
         }
         if !checked && callable.ty != END {
-            const ccontainer = method_container(s, tree, callable.node);
+            const ccontainer = method_container_fast(&*state, callable.node);
             if has_type_parameters(s, tree, callable.node) || node_kind(s, tree, ccontainer) == parser.Kind.Interface || (node_kind(s, tree, ccontainer) == parser.Kind.Implementation && impl_has_generics(s, tree, ccontainer)) {
                 const ev_before = vectors.len::<Row>(&(*state).evidence);
                 match check_package_instance(s, tree, callable.node, callable.ty, state) {
@@ -288,7 +288,7 @@ fn check_package_closure(
                                         if kind == RowKind.Instantiation {
                                             try closure_push(target, ty, &mut pending);
                                         } else if kind == RowKind.Call || kind == RowKind.MapError {
-                                            const tcontainer = method_container(s, tree, target);
+                                            const tcontainer = method_container_fast(&*state, target);
                                             if !has_type_parameters(s, tree, target) && node_kind(s, tree, tcontainer) != parser.Kind.Interface && !(node_kind(s, tree, tcontainer) == parser.Kind.Implementation && impl_has_generics(s, tree, tcontainer)) {
                                                 try closure_push(target, END, &mut pending);
                                             } else {}
