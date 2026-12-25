@@ -71,6 +71,14 @@ struct NativeTimings {
     final_image_bytes: u64,
     static_dependency_captures: usize,
     static_dependency_validations: usize,
+    native_toolchain_probes: usize,
+    native_toolchain_probe_hits: usize,
+    native_toolchain_watch_paths: usize,
+    native_dependency_search_paths: usize,
+    dependency_validations: usize,
+    transcript_dependency_captures: usize,
+    fingerprint_files: usize,
+    fingerprint_bytes: u64,
     objects_compiled: usize,
     objects_reused: usize,
     native_source_objects_compiled: usize,
@@ -147,6 +155,14 @@ fn new_native_timings() -> NativeTimings {
         final_image_bytes: 0,
         static_dependency_captures: 0,
         static_dependency_validations: 0,
+        native_toolchain_probes: 0,
+        native_toolchain_probe_hits: 0,
+        native_toolchain_watch_paths: 0,
+        native_dependency_search_paths: 0,
+        dependency_validations: 0,
+        transcript_dependency_captures: 0,
+        fingerprint_files: 0,
+        fingerprint_bytes: 0,
         objects_compiled: 0,
         objects_reused: 0,
         native_source_objects_compiled: 0,
@@ -398,6 +414,38 @@ fn native_emit_timings(heap: &HeapAllocator, t: &NativeTimings, success: bool) -
         _ = strings.append(&mut out, ",\"static_dependency_validations\":");
         _ = strings.append_usize(&mut out, (*t).static_dependency_validations);
     }
+    if (*t).native_toolchain_probes > 0 {
+        _ = strings.append(&mut out, ",\"native_toolchain_probes\":");
+        _ = strings.append_usize(&mut out, (*t).native_toolchain_probes);
+    }
+    if (*t).native_toolchain_probe_hits > 0 {
+        _ = strings.append(&mut out, ",\"native_toolchain_probe_hits\":");
+        _ = strings.append_usize(&mut out, (*t).native_toolchain_probe_hits);
+    }
+    if (*t).native_toolchain_watch_paths > 0 {
+        _ = strings.append(&mut out, ",\"native_toolchain_watch_paths\":");
+        _ = strings.append_usize(&mut out, (*t).native_toolchain_watch_paths);
+    }
+    if (*t).native_dependency_search_paths > 0 {
+        _ = strings.append(&mut out, ",\"native_dependency_search_paths\":");
+        _ = strings.append_usize(&mut out, (*t).native_dependency_search_paths);
+    }
+    if (*t).dependency_validations > 0 {
+        _ = strings.append(&mut out, ",\"dependency_validations\":");
+        _ = strings.append_usize(&mut out, (*t).dependency_validations);
+    }
+    if (*t).transcript_dependency_captures > 0 {
+        _ = strings.append(&mut out, ",\"transcript_dependency_captures\":");
+        _ = strings.append_usize(&mut out, (*t).transcript_dependency_captures);
+    }
+    if (*t).fingerprint_files > 0 {
+        _ = strings.append(&mut out, ",\"fingerprint_files\":");
+        _ = strings.append_usize(&mut out, (*t).fingerprint_files);
+    }
+    if (*t).fingerprint_bytes > 0 {
+        _ = strings.append(&mut out, ",\"fingerprint_bytes\":");
+        _ = strings.append_u64(&mut out, (*t).fingerprint_bytes);
+    }
     if (*t).native_source_objects_compiled > 0 {
         _ = strings.append(&mut out, ",\"native_source_objects_compiled\":");
         _ = strings.append_usize(&mut out, (*t).native_source_objects_compiled);
@@ -497,7 +545,7 @@ enum NativeError {
     CacheConflict, CacheOverlapsOutput, TestCacheDirectory, RuntimeInputs,
     EmptyInput, DuplicateOutput, EmitNoCache, EmitRuntimeRoot,
     DllExtension, ObjectInput, OutputIsZeoSource, OutputIsNativeSource, OutputIsLinkInput,
-    Cross(CrossProblem), Reported,
+    Cross(CrossProblem), Reported, CachedOnlyMiss,
     OutputTarget(OutputTargetError),
     WasmToolchain(WasiError),
     Wasi(WasiError),
@@ -556,6 +604,7 @@ impl NativeError {
             NativeError.ChangedInputs => "native C inputs changed during the build",
             NativeError.Cross(problem) => problem.message(),
             NativeError.Reported => "native build failed",
+            NativeError.CachedOnlyMiss => "cached test harness unavailable",
             NativeError.OutputTarget(problem) => problem.message(),
             NativeError.WasmToolchain(problem) => problem.message(),
             NativeError.Wasi(problem) => problem.message(),
@@ -1239,9 +1288,62 @@ fn run_manifest_test_batches(
         const mod_inputs = try mod_prog.native_inputs(heap).map_err(resolver_message);
         defer resolver.release_native_inputs(move mod_inputs);
         const batch_label = if single { first_label } else { key };
+        comptime if core.comptime.is_macos() && core.comptime.is_aarch64() {
+            if !equals(request.test_filter, "") && !spec.is_integration && mod_inputs.count() == 0 {
+                var full_batches = try new_test_batch_list(heap);
+                defer release_test_batch_list(move full_batches);
+                try discover_test_batches(heap, program, "", true, &mut full_batches);
+                var full_count: usize = 0;
+                for fi in 0..test_batch_count(&full_batches) {
+                    const fs = test_batch_at(&full_batches, fi);
+                    if !fs.is_integration && equals(test_batch_key(&full_batches, fi), key) {
+                        full_count = fs.match_count;
+                        break;
+                    }
+                }
+                if full_count > spec.match_count {
+                    var fk_buf = try strings.heap(heap, 0).map_err(native_alloc);
+                    defer strings.release(move fk_buf);
+                    try strings.append(&mut fk_buf, "unit:").map_err(native_alloc);
+                    try strings.append(&mut fk_buf, key).map_err(native_alloc);
+                    try strings.append(&mut fk_buf, "\0").map_err(native_alloc);
+                    const fdig = resolver.native_text_digest(try strings.view(&fk_buf).map_err(native_text));
+                    const fhex = native_part(try native_digest_text(&fdig), 0, 16);
+                    var fout_buf = try strings.heap(heap, 0).map_err(native_alloc);
+                    defer strings.release(move fout_buf);
+                    const fout_path = try native_join::<comptime 3>(&mut fout_buf, [root, "/build/tests/unit-", fhex]);
+                    if native_exists(fout_path) {
+                        var full_req = request;
+                        full_req.test_module = key;
+                        full_req.filter_test_module = true;
+                        full_req.test_name = "";
+                        full_req.test_filter = "";
+                        full_req.output = fout_path;
+                        var cached_hit = false;
+                        match native_output_inner(
+                            heap, full_req, format, key, Option.Some(&mod_prog), Option.Some(&mod_inputs),
+                            prefix, timings, true, true, spec.match_count, &mut total_passed, &mut total_failed,
+                            true, request.test_filter,
+                        ) {
+                            Result.Ok(_) => { cached_hit = true; },
+                            Result.Err(problem) => {
+                                match problem {
+                                    NativeError.CachedOnlyMiss => {},
+                                    _ => return Result.Err(problem),
+                                };
+                            },
+                        }
+                        if cached_hit {
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
         _ = try native_output_inner(
             heap, batch_req, format, batch_label, Option.Some(&mod_prog), Option.Some(&mod_inputs),
             prefix, timings, true, !single, spec.match_count, &mut total_passed, &mut total_failed,
+            false, "",
         );
     }
     strings.clear(&mut report_buf);
@@ -1273,7 +1375,7 @@ fn native_output(
     var dummy_failed: usize = 0;
     return native_output_inner(
         heap, request, format, name, program, inputs, prefix, timings,
-        false, false, 1, &mut dummy_passed, &mut dummy_failed,
+        false, false, 1, &mut dummy_passed, &mut dummy_failed, false, "",
     );
 }
 
@@ -1291,6 +1393,8 @@ fn native_output_inner(
     batch_fail_count: usize,
     batch_passed: &mut usize,
     batch_failed: &mut usize,
+    cached_only: bool,
+    filtered_run_filter: Text,
 ) -> Result<Exit, NativeError> {
     var cwd_data = try native_buffer(heap);
     defer core.mem.release(move cwd_data);
@@ -1471,6 +1575,8 @@ fn native_output_inner(
             native_explain_println(format, "load: reused checked source manifest;");
             native_explain_println(format, "check: reused;");
         }
+    } else if cached_only {
+        return Result.Err(NativeError.CachedOnlyMiss);
     } else {
         if use_manifest_cache {
             if mstatus.lookup == ManifestLookup.ErrHit {
@@ -1674,7 +1780,11 @@ fn native_output_inner(
             try manifest_populate_units(heap, program, request.path, stage, &mut units);
         }
         const force_recompile = use_manifest_cache && mstatus.lookup == ManifestLookup.GeneratedCorrupt;
-        try native_link_posix(heap, request, format, program, stage, runtime, inputs, &units, cache, image, output, check_reused, force_recompile, timings);
+        try native_link_posix(heap, request, format, program, stage, runtime, inputs, &units, cache, image, output, check_reused, force_recompile, cached_only, timings);
+        if cached_only {
+            try run_native_tests_batch_filtered(heap, output, stage, cwd, filtered_run_filter, batch_passed, batch_failed);
+            return Result.Ok(Exit.Success);
+        }
         if use_manifest_cache {
             _ = native_prune_cache(heap, cache, "", timings);
         }

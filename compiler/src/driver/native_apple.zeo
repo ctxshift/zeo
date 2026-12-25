@@ -1,0 +1,3417 @@
+use core;
+use core.buffer as buffers;
+use core.bytes;
+use core.json;
+use core.string_builder as strings;
+use core.vector as vectors;
+use diagnostic;
+use resolver;
+use std.file;
+use std.process;
+
+extern C fn zdev_posix_stat_stamp(path: RawPointer, len: usize, follow_symlink: u32, out_fields: RawPointer) -> i32;
+extern C fn zdev_posix_canonical_path(path: RawPointer, len: usize, out: RawPointer, cap: usize) -> usize;
+extern C fn zdev_has_forbidden_apple_env() -> u32;
+
+const APPLE_PROBE_SCHEMA: Text = "apple-clang-probe-v9";
+const APPLE_JSON_MAX: usize = 16 * 1024 * 1024;
+const APPLE_JSON_NODES: usize = 131072;
+const APPLE_MAX_SCAN_BYTES: u64 = 4 * 1024 * 1024;
+
+const APPLE_STAT_MISSING: i32 = 0;
+const APPLE_STAT_FILE: i32 = 1;
+const APPLE_STAT_DIR: i32 = 2;
+
+const APPLE_WATCH_TOOL: u8 = 0;
+const APPLE_WATCH_DIR: u8 = 1;
+
+derive(Eq) enum AppleProbeStatus { Ineligible, Unvalidated, Ready }
+
+struct AppleStamp {
+    kind: i32,
+    dev: u64,
+    ino: u64,
+    mode: u64,
+    size: u64,
+    mtime_sec: u64,
+    mtime_nsec: u64,
+    ctime_sec: u64,
+    ctime_nsec: u64,
+    nlink: u64,
+}
+
+struct ApplePoolSpan {
+    off: usize,
+    len: usize,
+}
+
+struct AppleWatchedEntry {
+    path_off: usize,
+    path_len: usize,
+    kind: u8,
+    entry: AppleStamp,
+    has_target: bool,
+    target_off: usize,
+    target_len: usize,
+    target: AppleStamp,
+}
+
+struct AppleDigestEntry {
+    target_off: usize,
+    target_len: usize,
+    digest: [u8; 64],
+}
+
+struct AppleDigestCache {
+    pool: buffers.ByteBuffer,
+    entries: vectors.Vec<AppleDigestEntry>,
+    files: usize,
+    bytes: u64,
+}
+
+struct AppleTopoEntry {
+    path_off: usize,
+    path_len: usize,
+    kind: i32,
+    target_off: usize,
+    target_len: usize,
+    dev: u64,
+    ino: u64,
+    mode: u64,
+    nlink: u64,
+}
+
+struct AppleTopoDigestEntry {
+    key_off: usize,
+    key_len: usize,
+    ok: bool,
+    digest: [u8; 64],
+}
+
+struct AppleTopologySnapshot {
+    pool: buffers.ByteBuffer,
+    paths: vectors.Vec<AppleTopoEntry>,
+    digests: vectors.Vec<AppleTopoDigestEntry>,
+    search_paths: usize,
+}
+
+struct AppleProbe {
+    status: AppleProbeStatus,
+    key: strings.StringBuilder,
+    artifact_scope: strings.StringBuilder,
+    developer: strings.StringBuilder,
+    compiler: strings.StringBuilder,
+    shim_compiler: strings.StringBuilder,
+    ld: strings.StringBuilder,
+    sdk: strings.StringBuilder,
+    runtime: strings.StringBuilder,
+    include_roots_pool: buffers.ByteBuffer,
+    include_roots: vectors.Vec<ApplePoolSpan>,
+    ignored_roots_pool: buffers.ByteBuffer,
+    ignored_roots: vectors.Vec<ApplePoolSpan>,
+    implicit_darwin_frameworks: bool,
+    watched_pool: buffers.ByteBuffer,
+    watched: vectors.Vec<AppleWatchedEntry>,
+    probes_count: usize,
+    probe_hits: usize,
+    watch_paths: usize,
+}
+
+struct AppleTextSet {
+    pool: buffers.ByteBuffer,
+    items: vectors.Vec<ApplePoolSpan>,
+}
+
+struct AppleScanResult {
+    needs_replay: bool,
+    uncacheable: bool,
+    checkout_specific: bool,
+    rel: AppleTextSet,
+    quoted: AppleTextSet,
+}
+
+struct AppleFileDep {
+    path_off: usize,
+    path_len: usize,
+    target_off: usize,
+    target_len: usize,
+    rel_off: usize,
+    rel_len: usize,
+    digest: [u8; 64],
+}
+
+struct AppleClosureData {
+    valid: bool,
+    is_apple: bool,
+    is_preprocessor: bool,
+    editable: bool,
+    pool: buffers.ByteBuffer,
+    files: vectors.Vec<AppleFileDep>,
+    source_path: ApplePoolSpan,
+    source_target: ApplePoolSpan,
+    source_digest: [u8; 64],
+    source_dev: u64,
+    source_ino: u64,
+    source_mode: u64,
+    lookups_rel: AppleTextSet,
+    lookups_quoted: AppleTextSet,
+    proof_digest: [u8; 64],
+    checkout_root: ApplePoolSpan,
+}
+
+struct AppleLinkDeps {
+    inputs: AppleTextSet,
+    missing: AppleTextSet,
+}
+
+fn apple_new_text_set(heap: &HeapAllocator) -> Result<AppleTextSet, NativeError> {
+    const pool = try buffers.heap(heap, 0).map_err(native_alloc);
+    errdefer buffers.release(move pool);
+    const items = try vectors.heap::<ApplePoolSpan>(heap, 0).map_err(native_alloc);
+    return Result.Ok(AppleTextSet { pool: move pool, items: move items });
+}
+
+fn apple_release_text_set(set: AppleTextSet) -> void {
+    buffers.release(move set.pool);
+    vectors.release::<ApplePoolSpan>(move set.items);
+}
+
+fn apple_text_set_clear(set: &mut AppleTextSet) -> void {
+    buffers.clear(&mut (*set).pool);
+    vectors.clear::<ApplePoolSpan>(&mut (*set).items);
+}
+
+fn apple_pool_span_text<'a>(pool: &'a buffers.ByteBuffer, sp: ApplePoolSpan) -> Text<'a> {
+    if sp.len == 0 { return ""; }
+    const s = core.mem.subslice(buffers.view(pool), sp.off, sp.len);
+    return match core.text.validate(s) {
+        Result.Ok(v) => v,
+        Result.Err(_) => "",
+    };
+}
+
+fn apple_pool_push(pool: &mut buffers.ByteBuffer, text: Text) -> Result<ApplePoolSpan, NativeError> {
+    const off = buffers.len(&*pool);
+    const raw = core.text.bytes(text);
+    const len = core.mem.len(raw);
+    if len > 0 {
+        try buffers.append(&mut *pool, raw).map_err(native_alloc);
+    }
+    return Result.Ok(ApplePoolSpan { off, len });
+}
+
+fn apple_text_set_contains(set: &AppleTextSet, text: Text) -> bool {
+    const n = vectors.len::<ApplePoolSpan>(&(*set).items);
+    for i in 0..n {
+        if equals(apple_pool_span_text(&(*set).pool, *vectors.get::<ApplePoolSpan>(&(*set).items, i)), text) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn apple_text_set_add_unique(set: &mut AppleTextSet, text: Text) -> Result<void, NativeError> {
+    if apple_text_set_contains(&*set, text) {
+        return Result.Ok();
+    }
+    const sp = try apple_pool_push(&mut (*set).pool, text);
+    return match vectors.push::<ApplePoolSpan>(&mut (*set).items, sp) {
+        Result.Ok => Result.Ok(),
+        Result.Err(_) => Result.Err(NativeError.Storage),
+    };
+}
+
+fn apple_text_set_push_raw(set: &mut AppleTextSet, text: Text) -> Result<void, NativeError> {
+    const sp = try apple_pool_push(&mut (*set).pool, text);
+    return match vectors.push::<ApplePoolSpan>(&mut (*set).items, sp) {
+        Result.Ok => Result.Ok(),
+        Result.Err(_) => Result.Err(NativeError.Storage),
+    };
+}
+
+fn apple_text_set_sort(set: &mut AppleTextSet) -> void {
+    const n = vectors.len::<ApplePoolSpan>(&(*set).items);
+    var i: usize = 1;
+    while i < n {
+        const key = *vectors.get::<ApplePoolSpan>(&(*set).items, i);
+        const key_t = apple_pool_span_text(&(*set).pool, key);
+        var j = i;
+        while j > 0 {
+            const prev = *vectors.get::<ApplePoolSpan>(&(*set).items, j - 1);
+            if core.text.compare(apple_pool_span_text(&(*set).pool, prev), key_t) <= 0 {
+                break;
+            }
+            *vectors.get_mut::<ApplePoolSpan>(&mut (*set).items, j) = prev;
+            j -= 1;
+        }
+        *vectors.get_mut::<ApplePoolSpan>(&mut (*set).items, j) = key;
+        i += 1;
+    }
+}
+
+fn apple_new_digest_cache(heap: &HeapAllocator) -> Result<AppleDigestCache, NativeError> {
+    const pool = try buffers.heap(heap, 0).map_err(native_alloc);
+    errdefer buffers.release(move pool);
+    const entries = try vectors.heap::<AppleDigestEntry>(heap, 0).map_err(native_alloc);
+    return Result.Ok(AppleDigestCache { pool: move pool, entries: move entries, files: 0, bytes: 0 });
+}
+
+fn apple_release_digest_cache(cache: AppleDigestCache) -> void {
+    buffers.release(move cache.pool);
+    vectors.release::<AppleDigestEntry>(move cache.entries);
+}
+
+fn apple_new_topology_snapshot(heap: &HeapAllocator) -> Result<AppleTopologySnapshot, NativeError> {
+    const pool = try buffers.heap(heap, 0).map_err(native_alloc);
+    errdefer buffers.release(move pool);
+    const paths = try vectors.heap::<AppleTopoEntry>(heap, 0).map_err(native_alloc);
+    errdefer vectors.release::<AppleTopoEntry>(move paths);
+    const digests = try vectors.heap::<AppleTopoDigestEntry>(heap, 0).map_err(native_alloc);
+    return Result.Ok(AppleTopologySnapshot { pool: move pool, paths: move paths, digests: move digests, search_paths: 0 });
+}
+
+fn apple_release_topology_snapshot(snap: AppleTopologySnapshot) -> void {
+    buffers.release(move snap.pool);
+    vectors.release::<AppleTopoEntry>(move snap.paths);
+    vectors.release::<AppleTopoDigestEntry>(move snap.digests);
+}
+
+fn apple_new_probe(heap: &HeapAllocator, status: AppleProbeStatus) -> Result<AppleProbe, NativeError> {
+    const key = try strings.heap(heap, 0).map_err(native_alloc);
+    errdefer strings.release(move key);
+    const artifact_scope = try strings.heap(heap, 0).map_err(native_alloc);
+    errdefer strings.release(move artifact_scope);
+    const developer = try strings.heap(heap, 0).map_err(native_alloc);
+    errdefer strings.release(move developer);
+    const compiler = try strings.heap(heap, 0).map_err(native_alloc);
+    errdefer strings.release(move compiler);
+    const shim_compiler = try strings.heap(heap, 0).map_err(native_alloc);
+    errdefer strings.release(move shim_compiler);
+    const ld = try strings.heap(heap, 0).map_err(native_alloc);
+    errdefer strings.release(move ld);
+    const sdk = try strings.heap(heap, 0).map_err(native_alloc);
+    errdefer strings.release(move sdk);
+    const runtime = try strings.heap(heap, 0).map_err(native_alloc);
+    errdefer strings.release(move runtime);
+    const include_roots_pool = try buffers.heap(heap, 0).map_err(native_alloc);
+    errdefer buffers.release(move include_roots_pool);
+    const include_roots = try vectors.heap::<ApplePoolSpan>(heap, 0).map_err(native_alloc);
+    errdefer vectors.release::<ApplePoolSpan>(move include_roots);
+    const ignored_roots_pool = try buffers.heap(heap, 0).map_err(native_alloc);
+    errdefer buffers.release(move ignored_roots_pool);
+    const ignored_roots = try vectors.heap::<ApplePoolSpan>(heap, 0).map_err(native_alloc);
+    errdefer vectors.release::<ApplePoolSpan>(move ignored_roots);
+    const watched_pool = try buffers.heap(heap, 0).map_err(native_alloc);
+    errdefer buffers.release(move watched_pool);
+    const watched = try vectors.heap::<AppleWatchedEntry>(heap, 0).map_err(native_alloc);
+    return Result.Ok(AppleProbe {
+        status,
+        key: move key,
+        artifact_scope: move artifact_scope,
+        developer: move developer,
+        compiler: move compiler,
+        shim_compiler: move shim_compiler,
+        ld: move ld,
+        sdk: move sdk,
+        runtime: move runtime,
+        include_roots_pool: move include_roots_pool,
+        include_roots: move include_roots,
+        ignored_roots_pool: move ignored_roots_pool,
+        ignored_roots: move ignored_roots,
+        implicit_darwin_frameworks: false,
+        watched_pool: move watched_pool,
+        watched: move watched,
+        probes_count: 0,
+        probe_hits: 0,
+        watch_paths: 0,
+    });
+}
+
+fn apple_release_probe(probe: AppleProbe) -> void {
+    strings.release(move probe.key);
+    strings.release(move probe.artifact_scope);
+    strings.release(move probe.developer);
+    strings.release(move probe.compiler);
+    strings.release(move probe.shim_compiler);
+    strings.release(move probe.ld);
+    strings.release(move probe.sdk);
+    strings.release(move probe.runtime);
+    buffers.release(move probe.include_roots_pool);
+    vectors.release::<ApplePoolSpan>(move probe.include_roots);
+    buffers.release(move probe.ignored_roots_pool);
+    vectors.release::<ApplePoolSpan>(move probe.ignored_roots);
+    buffers.release(move probe.watched_pool);
+    vectors.release::<AppleWatchedEntry>(move probe.watched);
+}
+
+fn apple_read_u64_le(bytes: Slice, off: usize) -> u64 {
+    var acc: u64 = 0;
+    for i in 0..8 {
+        const b = core.num.assert_exact(u64, bytes[off + i]);
+        acc |= b << core.num.assert_exact(u64, i * 8);
+    }
+    return acc;
+}
+
+fn apple_zero_stamp(kind: i32) -> AppleStamp {
+    return AppleStamp { kind, dev: 0, ino: 0, mode: 0, size: 0, mtime_sec: 0, mtime_nsec: 0, ctime_sec: 0, ctime_nsec: 0, nlink: 0 };
+}
+
+fn apple_stat_stamp(path: Text, follow: bool, watch_kind: u8) -> AppleStamp {
+    const raw = core.text.bytes(path);
+    var fields: [u8; 72] = [0; 72];
+    const fslice = core.mem.slice_mut_from_array(&mut fields);
+    var kind: i32 = -1;
+    // SAFETY: raw and fslice are valid for this synchronous call; C writes exactly 72 bytes.
+    unsafe {
+        kind = zdev_posix_stat_stamp(core.mem.raw_slice(raw), core.mem.len(raw), if follow { 1 } else { 0 }, core.mem.raw_slice_mut(&fslice));
+    }
+    if kind <= 0 {
+        return apple_zero_stamp(kind);
+    }
+    const rslice = core.mem.slice_from_array(&fields);
+    var st = AppleStamp {
+        kind,
+        dev: apple_read_u64_le(rslice, 0),
+        ino: apple_read_u64_le(rslice, 8),
+        mode: apple_read_u64_le(rslice, 16),
+        size: apple_read_u64_le(rslice, 24),
+        mtime_sec: apple_read_u64_le(rslice, 32),
+        mtime_nsec: apple_read_u64_le(rslice, 40),
+        ctime_sec: apple_read_u64_le(rslice, 48),
+        ctime_nsec: apple_read_u64_le(rslice, 56),
+        nlink: apple_read_u64_le(rslice, 64),
+    };
+    if watch_kind == APPLE_WATCH_DIR && kind == APPLE_STAT_DIR {
+        st.size = 0;
+        st.mtime_sec = 0;
+        st.mtime_nsec = 0;
+        st.ctime_sec = 0;
+        st.ctime_nsec = 0;
+    }
+    return st;
+}
+
+fn apple_stamp_eq(a: AppleStamp, b: AppleStamp) -> bool {
+    return a.kind == b.kind && a.dev == b.dev && a.ino == b.ino && a.mode == b.mode
+        && a.size == b.size && a.mtime_sec == b.mtime_sec && a.mtime_nsec == b.mtime_nsec
+        && a.ctime_sec == b.ctime_sec && a.ctime_nsec == b.ctime_nsec;
+}
+
+fn apple_canonical_path<'a>(path: Text, out: &'a mut Buffer) -> Option<Text<'a>> {
+    const raw = core.text.bytes(path);
+    const dst = core.mem.slice_mut(&mut *out);
+    var written: usize = 0;
+    // SAFETY: raw and dst are valid for this synchronous realpath call.
+    unsafe {
+        written = zdev_posix_canonical_path(core.mem.raw_slice(raw), core.mem.len(raw), core.mem.raw_slice_mut(&dst), core.mem.len(dst));
+    }
+    if written == 0 {
+        return Option.None();
+    }
+    return match core.text.validate(core.mem.subslice(core.mem.slice(&*out), 0, written)) {
+        Result.Ok(v) => Option.Some(v),
+        Result.Err(_) => Option.None(),
+    };
+}
+
+fn apple_is_abs(path: Text) -> bool {
+    return bytes.starts_with(core.text.bytes(path), b"/");
+}
+
+fn apple_trim_trailing_slash(path: Text) -> Text {
+    const raw = core.text.bytes(path);
+    var len = core.mem.len(raw);
+    while len > 1 && raw[len - 1] == b'/' {
+        len -= 1;
+    }
+    return native_part(path, 0, len);
+}
+
+fn apple_append_json_str(out: &mut strings.StringBuilder, text: Text) -> Result<void, NativeError> {
+    try strings.append(out, "\"").map_err(native_alloc);
+    const data = core.text.bytes(text);
+    const len = core.mem.len(data);
+    var start: usize = 0;
+    const hex = "0123456789abcdef";
+    for i in 0..len {
+        const b = data[i];
+        if b == b'"' || b == b'\\' || b < 0x20 {
+            if i > start {
+                try strings.append(out, native_part(text, start, i)).map_err(native_alloc);
+            }
+            if b == b'"' {
+                try strings.append(out, "\\\"").map_err(native_alloc);
+            } else if b == b'\\' {
+                try strings.append(out, "\\\\").map_err(native_alloc);
+            } else if b == b'\r' {
+                try strings.append(out, "\\r").map_err(native_alloc);
+            } else if b == b'\n' {
+                try strings.append(out, "\\n").map_err(native_alloc);
+            } else if b == b'\t' {
+                try strings.append(out, "\\t").map_err(native_alloc);
+            } else {
+                const hi = core.num.assert_exact(usize, (b >> 4) & 0x0f);
+                const lo = core.num.assert_exact(usize, b & 0x0f);
+                try strings.append(out, "\\u00").map_err(native_alloc);
+                try strings.append(out, native_part(hex, hi, hi + 1)).map_err(native_alloc);
+                try strings.append(out, native_part(hex, lo, lo + 1)).map_err(native_alloc);
+            }
+            start = i + 1;
+        }
+    }
+    if len > start {
+        try strings.append(out, native_part(text, start, len)).map_err(native_alloc);
+    }
+    return strings.append(out, "\"").map_err(native_alloc);
+}
+
+fn apple_parse_u64(text: Text) -> Option<u64> {
+    const data = core.text.bytes(text);
+    const len = core.mem.len(data);
+    if len == 0 { return Option.None(); }
+    var acc: u64 = 0;
+    for i in 0..len {
+        const b = data[i];
+        if b < b'0' || b > b'9' { return Option.None(); }
+        const d = core.num.assert_exact(u64, b - b'0');
+        if acc > (18446744073709551615 - d) / 10 { return Option.None(); }
+        acc = acc * 10 + d;
+    }
+    return Option.Some(acc);
+}
+
+fn apple_parse_i32(text: Text) -> Option<i32> {
+    const data = core.text.bytes(text);
+    const len = core.mem.len(data);
+    if len == 0 { return Option.None(); }
+    if equals(text, "-1") { return Option.Some(-1); }
+    return match apple_parse_u64(text) {
+        Option.Some(v) if v <= 2147483647 => Option.Some(core.num.assert_exact(i32, v)),
+        _ => Option.None(),
+    };
+}
+
+fn apple_append_i32(out: &mut strings.StringBuilder, v: i32) -> Result<void, NativeError> {
+    if v < 0 {
+        try strings.append(out, "-").map_err(native_alloc);
+        if v == -1 {
+            return strings.append(out, "1").map_err(native_alloc);
+        }
+        const neg = core.num.assert_exact(u64, -(v + 1)) + 1;
+        return strings.append_u64(out, neg).map_err(native_format_error);
+    }
+    return strings.append_u64(out, core.num.assert_exact(u64, v)).map_err(native_format_error);
+}
+
+fn apple_json_parse<'a>(heap: &'a HeapAllocator, text: Text) -> Option<json.Value<'a>> {
+    const storage = match json.heap(heap, 0, 0) {
+        Result.Ok(v) => move v,
+        Result.Err(_) => return Option.None(),
+    };
+    return match json.parse(text, move storage, json.Limits {
+        max_input_bytes: APPLE_JSON_MAX, max_depth: 16,
+        max_nodes: APPLE_JSON_NODES, max_text_bytes: APPLE_JSON_MAX,
+    }) {
+        Result.Ok(v) => Option.Some(move v),
+        Result.Err(_) => Option.None(),
+    };
+}
+
+fn apple_json_field(val: &json.Value, obj: usize, name: Text) -> Option<usize> {
+    match json.kind(val, obj) {
+        json.Kind.Object => {},
+        _ => return Option.None(),
+    }
+    var cur = json.first(val, obj);
+    while true {
+        const idx = match cur {
+            Option.Some(v) => v,
+            Option.None => break,
+        };
+        match json.key(val, idx) {
+            Result.Ok(maybe_k) => match maybe_k {
+                Option.Some(k) if equals(k, name) => return Option.Some(idx),
+                _ => {},
+            },
+            Result.Err(_) => {},
+        }
+        cur = json.next(val, idx);
+    }
+    return Option.None();
+}
+
+fn apple_json_str<'a>(val: &'a json.Value, node: usize) -> Option<Text<'a>> {
+    match json.kind(val, node) {
+        json.Kind.String => {},
+        _ => return Option.None(),
+    }
+    return match json.spelling(val, node) {
+        Result.Ok(maybe_s) => maybe_s,
+        Result.Err(_) => Option.None(),
+    };
+}
+
+fn apple_json_field_str<'a>(val: &'a json.Value, obj: usize, name: Text) -> Option<Text<'a>> {
+    const idx = match apple_json_field(val, obj, name) {
+        Option.Some(v) => v,
+        Option.None => return Option.None(),
+    };
+    return apple_json_str(val, idx);
+}
+
+fn apple_json_field_u64(val: &json.Value, obj: usize, name: Text) -> Option<u64> {
+    const s = match apple_json_field_str(val, obj, name) {
+        Option.Some(v) => v,
+        Option.None => return Option.None(),
+    };
+    return apple_parse_u64(s);
+}
+
+fn apple_digest_hex_eq(a: &[u8; 64], b: &[u8; 64]) -> bool {
+    for i in 0..64 {
+        if a[i] != b[i] { return false; }
+    }
+    return true;
+}
+
+fn apple_parse_digest_hex(text: Text, out: &mut [u8; 64]) -> bool {
+    const raw = core.text.bytes(text);
+    if core.mem.len(raw) != 64 { return false; }
+    for i in 0..64 {
+        const b = raw[i];
+        if !((b >= b'0' && b <= b'9') || (b >= b'a' && b <= b'f')) { return false; }
+        (*out)[i] = b;
+    }
+    return true;
+}
+
+fn apple_digest_cached(
+    cache: &mut AppleDigestCache,
+    target: Text,
+    io_buf: &mut Buffer,
+) -> Option<[u8; 64]> {
+    const n = vectors.len::<AppleDigestEntry>(&(*cache).entries);
+    for i in 0..n {
+        const entry = *vectors.get::<AppleDigestEntry>(&(*cache).entries, i);
+        if equals(apple_pool_span_text(&(*cache).pool, ApplePoolSpan { off: entry.target_off, len: entry.target_len }), target) {
+            return Option.Some(entry.digest);
+        }
+    }
+    const before = apple_stat_stamp(target, true, APPLE_WATCH_TOOL);
+    if before.kind != APPLE_STAT_FILE {
+        return Option.None();
+    }
+    const sum = match native_digest(target, io_buf) {
+        Result.Ok(v) => v,
+        Result.Err(_) => return Option.None(),
+    };
+    const after = apple_stat_stamp(target, true, APPLE_WATCH_TOOL);
+    if !apple_stamp_eq(before, after) {
+        return Option.None();
+    }
+    const sp = match apple_pool_push(&mut (*cache).pool, target) {
+        Result.Ok(v) => v,
+        Result.Err(_) => return Option.None(),
+    };
+    match vectors.push::<AppleDigestEntry>(&mut (*cache).entries, AppleDigestEntry {
+        target_off: sp.off, target_len: sp.len, digest: sum,
+    }) {
+        Result.Ok => {},
+        Result.Err(_) => return Option.None(),
+    }
+    (*cache).files += 1;
+    (*cache).bytes += before.size;
+    return Option.Some(sum);
+}
+
+fn apple_has_forbidden_env() -> bool {
+    var flag: u32 = 0;
+    // SAFETY: No arguments or memory passed.
+    unsafe { flag = zdev_has_forbidden_apple_env(); }
+    return flag != 0;
+}
+
+fn apple_capture_wait(
+    command: &process.Command, captured: &mut buffers.ByteBuffer, capture_stderr: bool,
+) -> Result<i32, NativeError> {
+    const stdio = if capture_stderr {
+        process.ChildStdio { stdin: process.Stdio.Null, stdout: process.Stdio.Null, stderr: process.Stdio.Piped }
+    } else {
+        process.ChildStdio { stdin: process.Stdio.Null, stdout: process.Stdio.Piped, stderr: process.Stdio.Null }
+    };
+    var child = try command.spawn(stdio).map_err(native_process_error);
+    const output = if capture_stderr { child.take_stderr() } else { child.take_stdout() };
+    var pipe = match move output {
+        Option.Some(value) => move value,
+        Option.None => {
+            _ = process.Child.close(move child);
+            return Result.Err(NativeError.Process);
+        },
+    };
+    var bytes: [u8; 4096] = [0; 4096];
+    var read_err: Option<NativeError> = Option.None();
+    while true {
+        match pipe.read_some(core.mem.slice_mut_from_array(&mut bytes)) {
+            Result.Ok(chunk) => {
+                if chunk.count != 0 {
+                    const part = core.mem.subslice(core.mem.slice_from_array(&bytes), 0, chunk.count);
+                    match buffers.append(captured, part) {
+                        Result.Ok => {},
+                        Result.Err(err) => {
+                            read_err = Option.Some(native_alloc(err));
+                            break;
+                        },
+                    }
+                } else {}
+                if chunk.eof {
+                    break;
+                } else {}
+            },
+            Result.Err(err) => {
+                read_err = Option.Some(native_process_error(err));
+                break;
+            },
+        }
+    }
+    _ = process.ChildReader.close(move pipe);
+    match read_err {
+        Option.Some(err) => {
+            _ = process.Child.close(move child);
+            return Result.Err(err);
+        },
+        Option.None => {},
+    }
+    return native_child_status(move child);
+}
+
+fn apple_run_capture_set(
+    tool: Text,
+    args: &AppleTextSet,
+    cwd: Text,
+    captured: &mut buffers.ByteBuffer,
+    capture_stderr: bool,
+) -> Result<i32, NativeError> {
+    var cmd = try process.Command.new(tool).map_err(native_process_error);
+    defer process.Command.close(move cmd);
+    if native_length(cwd) != 0 {
+        try cmd.working_directory(cwd).map_err(native_process_error);
+    }
+    const n = vectors.len::<ApplePoolSpan>(&(*args).items);
+    for i in 0..n {
+        const arg = apple_pool_span_text(&(*args).pool, *vectors.get::<ApplePoolSpan>(&(*args).items, i));
+        try cmd.arg(arg).map_err(native_process_error);
+    }
+    return apple_capture_wait(&cmd, captured, capture_stderr);
+}
+
+fn apple_run_capture_fixed(
+    tool: Text,
+    a0: Text, a1: Text, a2: Text, a3: Text, a4: Text, a5: Text,
+    count: usize,
+    captured: &mut buffers.ByteBuffer,
+    capture_stderr: bool,
+) -> Result<i32, NativeError> {
+    var cmd = try process.Command.new(tool).map_err(native_process_error);
+    defer process.Command.close(move cmd);
+    if count > 0 { try cmd.arg(a0).map_err(native_process_error); }
+    if count > 1 { try cmd.arg(a1).map_err(native_process_error); }
+    if count > 2 { try cmd.arg(a2).map_err(native_process_error); }
+    if count > 3 { try cmd.arg(a3).map_err(native_process_error); }
+    if count > 4 { try cmd.arg(a4).map_err(native_process_error); }
+    if count > 5 { try cmd.arg(a5).map_err(native_process_error); }
+    return apple_capture_wait(&cmd, captured, capture_stderr);
+}
+
+fn apple_developer_dir(heap: &HeapAllocator, env_buf: &mut Buffer, canon_buf: &mut Buffer, out: &mut strings.StringBuilder) -> bool {
+    strings.clear(out);
+    match process.environment("DEVELOPER_DIR", env_buf) {
+        Result.Ok(maybe_v) => match maybe_v {
+            Option.Some(v) if native_length(v) != 0 => {
+                if !apple_is_abs(v) { return false; }
+                match strings.append(out, v) { Result.Ok => {}, Result.Err(_) => return false };
+                if bytes.ends_with(core.text.bytes(v), b".app") {
+                    match strings.append(out, "/Contents/Developer") { Result.Ok => {}, Result.Err(_) => return false };
+                }
+                return true;
+            },
+            _ => {},
+        },
+        Result.Err(_) => {},
+    }
+    match apple_canonical_path("/var/db/xcode_select_link", canon_buf) {
+        Option.Some(p) => {
+            match strings.append(out, p) { Result.Ok => {}, Result.Err(_) => return false };
+            return true;
+        },
+        Option.None => {},
+    }
+    var stdout_b = match buffers.heap(heap, 0) { Result.Ok(v) => move v, Result.Err(_) => return false };
+    defer buffers.release(move stdout_b);
+    match apple_run_capture_fixed("/usr/bin/xcode-select", "-p", "", "", "", "", "", 1, &mut stdout_b, false) {
+        Result.Ok(rc) if rc == 0 => {
+            match core.text.validate(buffers.view(&stdout_b)) {
+                Result.Ok(t) => {
+                    const trimmed = native_trim_ascii(t);
+                    if apple_is_abs(trimmed) {
+                        match strings.append(out, trimmed) { Result.Ok => return true, Result.Err(_) => return false };
+                    }
+                },
+                Result.Err(_) => {},
+            }
+        },
+        _ => {},
+    }
+    return false;
+}
+
+fn apple_resolve_shim(heap: &HeapAllocator, compiler: Text, out: &mut strings.StringBuilder) -> bool {
+    strings.clear(out);
+    if !equals(compiler, "/usr/bin/cc") && !equals(compiler, "/usr/bin/clang") {
+        return true;
+    }
+    const base = native_basename(compiler);
+    var stdout_b = match buffers.heap(heap, 0) { Result.Ok(v) => move v, Result.Err(_) => return false };
+    defer buffers.release(move stdout_b);
+    match apple_run_capture_fixed("/usr/bin/xcrun", "--find", base, "", "", "", "", 2, &mut stdout_b, false) {
+        Result.Ok(rc) if rc == 0 => {
+            match core.text.validate(buffers.view(&stdout_b)) {
+                Result.Ok(t) => {
+                    const trimmed = native_trim_ascii(t);
+                    if apple_is_abs(trimmed) {
+                        match strings.append(out, trimmed) { Result.Ok => return true, Result.Err(_) => return false };
+                    }
+                },
+                Result.Err(_) => {},
+            }
+        },
+        _ => {},
+    }
+    return false;
+}
+
+fn apple_parse_dry_run_args(heap: &HeapAllocator, command: Text, out: &mut AppleTextSet) -> bool {
+    const data = core.text.bytes(command);
+    const len = core.mem.len(data);
+    var cur = match strings.heap(heap, 0) { Result.Ok(v) => move v, Result.Err(_) => return false };
+    defer strings.release(move cur);
+    var i: usize = 0;
+    while i < len {
+        const ch = data[i];
+        if ch == b'\r' || ch == b'\n' { return false; }
+        if ch == b' ' || ch == b'\t' { i += 1; continue; }
+        if ch != b'"' { return false; }
+        i += 1;
+        strings.clear(&mut cur);
+        var closed = false;
+        while i < len {
+            const c = data[i];
+            if c == b'\r' || c == b'\n' { return false; }
+            if c == b'"' {
+                i += 1;
+                closed = true;
+                break;
+            }
+            if c == b'\\' {
+                i += 1;
+                if i >= len { return false; }
+                const esc = data[i];
+                if esc == b'\r' || esc == b'\n' { return false; }
+                const s = core.mem.subslice(data, i, 1);
+                match core.text.validate(s) {
+                    Result.Ok(t) => { match strings.append(&mut cur, t) { Result.Ok => {}, Result.Err(_) => return false } },
+                    Result.Err(_) => return false,
+                }
+                i += 1;
+                continue;
+            }
+            var end = i + 1;
+            if c >= 0x80 {
+                while end < len && (data[end] & 0xc0) == 0x80 { end += 1; }
+            }
+            const s = core.mem.subslice(data, i, end - i);
+            match core.text.validate(s) {
+                Result.Ok(t) => { match strings.append(&mut cur, t) { Result.Ok => {}, Result.Err(_) => return false } },
+                Result.Err(_) => return false,
+            }
+            i = end;
+        }
+        if !closed { return false; }
+        if i < len && data[i] != b' ' && data[i] != b'\t' { return false; }
+        const view = match strings.view(&cur) { Result.Ok(v) => v, Result.Err(_) => return false };
+        match apple_text_set_push_raw(out, view) { Result.Ok => {}, Result.Err(_) => return false }
+    }
+    return true;
+}
+
+fn apple_dry_run_last_line(stderr: Text) -> Option<Text> {
+    const data = core.text.bytes(stderr);
+    var len = core.mem.len(data);
+    while len > 0 && data[len - 1] == b'\n' { len -= 1; }
+    if len == 0 { return Option.None(); }
+    var start = len;
+    while start > 0 && data[start - 1] != b'\n' { start -= 1; }
+    return Option.Some(native_part(stderr, start, len));
+}
+
+fn apple_parse_include_search(
+    heap: &HeapAllocator,
+    dry_run: Text,
+    verbose: Text,
+    active_out: &mut AppleTextSet,
+    missing_out: &mut AppleTextSet,
+    dups_out: &mut AppleTextSet,
+    implicit_out: &mut bool,
+) -> bool {
+    const dbytes = core.text.bytes(dry_run);
+    const dlen = core.mem.len(dbytes);
+    if dlen == 0 || dbytes[dlen - 1] != b'\n' { return false; }
+    // Reject if header contains "Configuration file:".
+    const trimmed_dry = native_part(dry_run, 0, dlen - 1);
+    var split_pos: usize = 0;
+    var found_split = false;
+    for i in 0..native_length(trimmed_dry) {
+        if i + 2 < native_length(trimmed_dry) && dbytes[i] == b'\n' && dbytes[i + 1] == b' ' && dbytes[i + 2] == b'"' {
+            split_pos = i;
+            found_split = true;
+            break;
+        }
+    }
+    if !found_split { return false; }
+    const heading = native_part(trimmed_dry, 0, split_pos);
+    var hpos: usize = 0;
+    while hpos < native_length(heading) {
+        var hend = hpos;
+        while hend < native_length(heading) && core.text.bytes(heading)[hend] != b'\n' { hend += 1; }
+        if bytes.starts_with(core.text.bytes(native_part(heading, hpos, hend)), b"Configuration file:") {
+            return false;
+        }
+        hpos = hend + 1;
+    }
+    const cmd_line = native_part(trimmed_dry, split_pos + 1, native_length(trimmed_dry));
+    var args = match apple_new_text_set(heap) { Result.Ok(v) => move v, Result.Err(_) => return false };
+    defer apple_release_text_set(move args);
+    if !apple_parse_dry_run_args(heap, cmd_line, &mut args) { return false; }
+    const argc = vectors.len::<ApplePoolSpan>(&args.items);
+    if argc < 2 || !equals(apple_pool_span_text(&args.pool, *vectors.get::<ApplePoolSpan>(&args.items, 1)), "-cc1") {
+        return false;
+    }
+    // Reject any CR in verbose output (matches apple_include_search.rs).
+    if native_text_contains(verbose, "\r") { return false; }
+    var decl_disp = match apple_new_text_set(heap) { Result.Ok(v) => move v, Result.Err(_) => return false };
+    defer apple_release_text_set(move decl_disp);
+    var decl_path = match apple_new_text_set(heap) { Result.Ok(v) => move v, Result.Err(_) => return false };
+    defer apple_release_text_set(move decl_path);
+    var triple_buf = match strings.heap(heap, 0) { Result.Ok(v) => move v, Result.Err(_) => return false };
+    defer strings.release(move triple_buf);
+    var sysroot_buf = match strings.heap(heap, 0) { Result.Ok(v) => move v, Result.Err(_) => return false };
+    defer strings.release(move sysroot_buf);
+    match strings.append(&mut sysroot_buf, "/") { Result.Ok => {}, Result.Err(_) => return false }
+    var std_sys_inc = true;
+    var explicit_sys_fw = false;
+    var disp_buf = match strings.heap(heap, 0) { Result.Ok(v) => move v, Result.Err(_) => return false };
+    defer strings.release(move disp_buf);
+    var ai: usize = 2;
+    while ai < argc {
+        const arg = apple_pool_span_text(&args.pool, *vectors.get::<ApplePoolSpan>(&args.items, ai));
+        ai += 1;
+        var pval: Text = "";
+        var is_fw = false;
+        var has_inc = false;
+        if equals(arg, "-I") || equals(arg, "-c-isystem") || equals(arg, "-isystem")
+            || equals(arg, "-internal-isystem") || equals(arg, "-internal-externc-isystem") || equals(arg, "-idirafter") {
+            if ai >= argc { return false; }
+            pval = apple_pool_span_text(&args.pool, *vectors.get::<ApplePoolSpan>(&args.items, ai));
+            ai += 1;
+            has_inc = true;
+        } else if equals(arg, "-F") || equals(arg, "-iframework") {
+            if ai >= argc { return false; }
+            pval = apple_pool_span_text(&args.pool, *vectors.get::<ApplePoolSpan>(&args.items, ai));
+            ai += 1;
+            is_fw = true;
+            has_inc = true;
+        } else if equals(arg, "-internal-iframework") {
+            if ai >= argc { return false; }
+            pval = apple_pool_span_text(&args.pool, *vectors.get::<ApplePoolSpan>(&args.items, ai));
+            ai += 1;
+            explicit_sys_fw = true;
+            is_fw = true;
+            has_inc = true;
+        } else if equals(arg, "-triple") {
+            if ai >= argc { return false; }
+            strings.clear(&mut triple_buf);
+            match strings.append(&mut triple_buf, apple_pool_span_text(&args.pool, *vectors.get::<ApplePoolSpan>(&args.items, ai))) { Result.Ok => {}, Result.Err(_) => return false }
+            ai += 1;
+        } else if equals(arg, "-isysroot") {
+            if ai >= argc { return false; }
+            strings.clear(&mut sysroot_buf);
+            match strings.append(&mut sysroot_buf, apple_pool_span_text(&args.pool, *vectors.get::<ApplePoolSpan>(&args.items, ai))) { Result.Ok => {}, Result.Err(_) => return false }
+            ai += 1;
+        } else if equals(arg, "-nostdsysteminc") {
+            std_sys_inc = false;
+        } else if bytes.starts_with(core.text.bytes(arg), b"-I") {
+            pval = native_part(arg, 2, native_length(arg));
+            has_inc = true;
+        } else if bytes.starts_with(core.text.bytes(arg), b"-F") {
+            pval = native_part(arg, 2, native_length(arg));
+            is_fw = true;
+            has_inc = true;
+        } else if bytes.starts_with(core.text.bytes(arg), b"-i") || equals(arg, "-vfsoverlay") {
+            return false;
+        }
+        if has_inc {
+            if !apple_is_abs(pval) { return false; }
+            strings.clear(&mut disp_buf);
+            match strings.append(&mut disp_buf, pval) { Result.Ok => {}, Result.Err(_) => return false }
+            if is_fw {
+                match strings.append(&mut disp_buf, " (framework directory)") { Result.Ok => {}, Result.Err(_) => return false }
+            }
+            const disp = match strings.view(&disp_buf) { Result.Ok(v) => v, Result.Err(_) => return false };
+            var dup = false;
+            for di in 0..vectors.len::<ApplePoolSpan>(&decl_disp.items) {
+                if equals(apple_pool_span_text(&decl_disp.pool, *vectors.get::<ApplePoolSpan>(&decl_disp.items, di)), disp) {
+                    if !equals(apple_pool_span_text(&decl_path.pool, *vectors.get::<ApplePoolSpan>(&decl_path.items, di)), pval) {
+                        return false;
+                    }
+                    dup = true;
+                    break;
+                }
+            }
+            if !dup {
+                match apple_text_set_push_raw(&mut decl_disp, disp) { Result.Ok => {}, Result.Err(_) => return false }
+                match apple_text_set_push_raw(&mut decl_path, pval) { Result.Ok => {}, Result.Err(_) => return false }
+            }
+        }
+    }
+    const triple = match strings.view(&triple_buf) { Result.Ok(v) => v, Result.Err(_) => return false };
+    const sysroot = match strings.view(&sysroot_buf) { Result.Ok(v) => v, Result.Err(_) => return false };
+    const implicit_fw = std_sys_inc && !explicit_sys_fw
+        && (native_text_contains(triple, "-apple-macosx") || native_text_contains(triple, "-apple-darwin"));
+    *implicit_out = implicit_fw;
+    if implicit_fw {
+        if !apple_is_abs(sysroot) { return false; }
+        const sroot = apple_trim_trailing_slash(sysroot);
+        const fws: [Text; 2] = ["/System/Library/Frameworks", "/Library/Frameworks"];
+        for fi in 0..2 {
+            strings.clear(&mut disp_buf);
+            match strings.append(&mut disp_buf, sroot) { Result.Ok => {}, Result.Err(_) => return false }
+            match strings.append(&mut disp_buf, fws[fi]) { Result.Ok => {}, Result.Err(_) => return false }
+            const p = match strings.view(&disp_buf) { Result.Ok(v) => v, Result.Err(_) => return false };
+            var fdisp_buf = match strings.heap(heap, 0) { Result.Ok(v) => move v, Result.Err(_) => return false };
+            defer strings.release(move fdisp_buf);
+            match strings.append(&mut fdisp_buf, p) { Result.Ok => {}, Result.Err(_) => return false }
+            match strings.append(&mut fdisp_buf, " (framework directory)") { Result.Ok => {}, Result.Err(_) => return false }
+            const fdisp = match strings.view(&fdisp_buf) { Result.Ok(v) => v, Result.Err(_) => return false };
+            if !apple_text_set_contains(&decl_disp, fdisp) {
+                match apple_text_set_push_raw(&mut decl_disp, fdisp) { Result.Ok => {}, Result.Err(_) => return false }
+                match apple_text_set_push_raw(&mut decl_path, p) { Result.Ok => {}, Result.Err(_) => return false }
+            }
+        }
+        var sub_buf = match strings.heap(heap, 0) { Result.Ok(v) => move v, Result.Err(_) => return false };
+        defer strings.release(move sub_buf);
+        match strings.append(&mut sub_buf, sroot) { Result.Ok => {}, Result.Err(_) => return false }
+        match strings.append(&mut sub_buf, "/System/Library/SubFrameworks") { Result.Ok => {}, Result.Err(_) => return false }
+        const sub = match strings.view(&sub_buf) { Result.Ok(v) => v, Result.Err(_) => return false };
+        if native_text_contains(verbose, sub) {
+            var sd_buf = match strings.heap(heap, 0) { Result.Ok(v) => move v, Result.Err(_) => return false };
+            defer strings.release(move sd_buf);
+            match strings.append(&mut sd_buf, sub) { Result.Ok => {}, Result.Err(_) => return false }
+            match strings.append(&mut sd_buf, " (framework directory)") { Result.Ok => {}, Result.Err(_) => return false }
+            const sdisp = match strings.view(&sd_buf) { Result.Ok(v) => v, Result.Err(_) => return false };
+            if !apple_text_set_contains(&decl_disp, sdisp) {
+                match apple_text_set_push_raw(&mut decl_disp, sdisp) { Result.Ok => {}, Result.Err(_) => return false }
+                match apple_text_set_push_raw(&mut decl_path, sub) { Result.Ok => {}, Result.Err(_) => return false }
+            }
+        }
+    }
+    const marker = "#include \"...\" search starts here:\n#include <...> search starts here:\n";
+    const end_marker = "End of search list.\n";
+    const mpos = match core.bytes.find(core.text.bytes(verbose), core.text.bytes(marker)) {
+        Option.Some(v) => v,
+        Option.None => return false,
+    };
+    const preamble = native_part(verbose, 0, mpos);
+    if native_length(preamble) > 0 && core.text.bytes(preamble)[native_length(preamble) - 1] != b'\n' {
+        return false;
+    }
+    const after_start = native_part(verbose, mpos + native_length(marker), native_length(verbose));
+    const epos = match core.bytes.find(core.text.bytes(after_start), core.text.bytes(end_marker)) {
+        Option.Some(v) => v,
+        Option.None => return false,
+    };
+    const search_body = native_part(after_start, 0, epos);
+    const dcount = vectors.len::<ApplePoolSpan>(&decl_disp.items);
+    var accounted = match vectors.heap::<u8>(heap, dcount) { Result.Ok(v) => move v, Result.Err(_) => return false };
+    defer vectors.release::<u8>(move accounted);
+    for zi in 0..dcount {
+        match vectors.push::<u8>(&mut accounted, 0) { Result.Ok => {}, Result.Err(_) => return false }
+    }
+    var spos: usize = 0;
+    const sbytes = core.text.bytes(search_body);
+    const slen = core.mem.len(sbytes);
+    while spos < slen {
+        var send = spos;
+        while send < slen && sbytes[send] != b'\n' { send += 1; }
+        const line = native_part(search_body, spos, send);
+        spos = send + 1;
+        if !bytes.starts_with(core.text.bytes(line), b" ") { return false; }
+        const displayed = native_part(line, 1, native_length(line));
+        var found_idx = dcount;
+        for di in 0..dcount {
+            if equals(apple_pool_span_text(&decl_disp.pool, *vectors.get::<ApplePoolSpan>(&decl_disp.items, di)), displayed) {
+                found_idx = di;
+                break;
+            }
+        }
+        if found_idx == dcount { return false; }
+        if *vectors.get::<u8>(&accounted, found_idx) != 0 { return false; }
+        *vectors.get_mut::<u8>(&mut accounted, found_idx) = 1;
+        const resolved = apple_pool_span_text(&decl_path.pool, *vectors.get::<ApplePoolSpan>(&decl_path.items, found_idx));
+        match apple_text_set_add_unique(active_out, resolved) { Result.Ok => {}, Result.Err(_) => return false }
+    }
+    const pbytes = core.text.bytes(preamble);
+    const plen = core.mem.len(pbytes);
+    var ppos: usize = 0;
+    while ppos < plen {
+        var pend = ppos;
+        while pend < plen && pbytes[pend] != b'\n' { pend += 1; }
+        const line = native_part(preamble, ppos, pend);
+        ppos = pend + 1;
+        var is_miss = false;
+        var is_dup = false;
+        var qpart: Text = "";
+        const miss_p = "ignoring nonexistent directory \"";
+        const dup_p = "ignoring duplicate directory \"";
+        if bytes.starts_with(core.text.bytes(line), core.text.bytes(miss_p)) {
+            is_miss = true;
+            qpart = native_part(line, native_length(miss_p), native_length(line));
+        } else if bytes.starts_with(core.text.bytes(line), core.text.bytes(dup_p)) {
+            is_dup = true;
+            qpart = native_part(line, native_length(dup_p), native_length(line));
+        } else {
+            continue;
+        }
+        if !bytes.ends_with(core.text.bytes(qpart), b"\"") { return false; }
+        const ipath = native_part(qpart, 0, native_length(qpart) - 1);
+        var match_count: usize = 0;
+        var rem_idx = dcount;
+        var rem_count: usize = 0;
+        for di in 0..dcount {
+            if equals(apple_pool_span_text(&decl_path.pool, *vectors.get::<ApplePoolSpan>(&decl_path.items, di)), ipath) {
+                match_count += 1;
+                if *vectors.get::<u8>(&accounted, di) == 0 {
+                    rem_idx = di;
+                    rem_count += 1;
+                }
+            }
+        }
+        if match_count == 0 { return false; }
+        if rem_count > 1 { return false; }
+        if rem_count == 1 {
+            *vectors.get_mut::<u8>(&mut accounted, rem_idx) = 1;
+        }
+        if is_miss {
+            match apple_text_set_add_unique(missing_out, ipath) { Result.Ok => {}, Result.Err(_) => return false }
+        } else if is_dup {
+            match apple_text_set_add_unique(dups_out, ipath) { Result.Ok => {}, Result.Err(_) => return false }
+        }
+    }
+    for di in 0..dcount {
+        if *vectors.get::<u8>(&accounted, di) == 0 { return false; }
+    }
+    return vectors.len::<ApplePoolSpan>(&(*active_out).items) > 0;
+}
+
+fn apple_watch_add(
+    pool: &mut buffers.ByteBuffer,
+    watched: &mut vectors.Vec<AppleWatchedEntry>,
+    seen: &mut AppleTextSet,
+    path: Text,
+    kind: u8,
+    canon_buf: &mut Buffer,
+) -> Result<bool, NativeError> {
+    if !apple_is_abs(path) { return Result.Ok(false); }
+    if apple_text_set_contains(&*seen, path) { return Result.Ok(true); }
+    try apple_text_set_push_raw(&mut *seen, path);
+    const entry = apple_stat_stamp(path, false, kind);
+    if entry.kind < 0 { return Result.Ok(false); }
+    const tstat = apple_stat_stamp(path, true, kind);
+    if tstat.kind < 0 { return Result.Ok(false); }
+    var has_target = false;
+    var t_off: usize = 0;
+    var t_len: usize = 0;
+    if tstat.kind > 0 {
+        const canon = match apple_canonical_path(path, canon_buf) {
+            Option.Some(v) => v,
+            Option.None => return Result.Ok(false),
+        };
+        const tsp = try apple_pool_push(&mut *pool, canon);
+        has_target = true;
+        t_off = tsp.off;
+        t_len = tsp.len;
+    }
+    const psp = try apple_pool_push(&mut *pool, path);
+    match vectors.push::<AppleWatchedEntry>(&mut *watched, AppleWatchedEntry {
+        path_off: psp.off, path_len: psp.len, kind, entry, has_target, target_off: t_off, target_len: t_len, target: tstat,
+    }) { Result.Ok => {}, Result.Err(_) => return Result.Err(NativeError.Storage) }
+    return Result.Ok(true);
+}
+
+fn apple_probe_fingerprint(heap: &HeapAllocator, probe: &AppleProbe, out: &mut [u8; 64]) -> Result<void, NativeError> {
+    var payload = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move payload);
+    try strings.append(&mut payload, "key:").map_err(native_alloc);
+    try strings.append(&mut payload, try strings.view(&probe.key).map_err(native_text)).map_err(native_alloc);
+    try strings.append(&mut payload, "\nscope:").map_err(native_alloc);
+    try strings.append(&mut payload, try strings.view(&probe.artifact_scope).map_err(native_text)).map_err(native_alloc);
+    try strings.append(&mut payload, "\ndev:").map_err(native_alloc);
+    try strings.append(&mut payload, try strings.view(&probe.developer).map_err(native_text)).map_err(native_alloc);
+    try strings.append(&mut payload, "\ncc:").map_err(native_alloc);
+    try strings.append(&mut payload, try strings.view(&probe.compiler).map_err(native_text)).map_err(native_alloc);
+    try strings.append(&mut payload, "\nshim:").map_err(native_alloc);
+    try strings.append(&mut payload, try strings.view(&probe.shim_compiler).map_err(native_text)).map_err(native_alloc);
+    try strings.append(&mut payload, "\nld:").map_err(native_alloc);
+    try strings.append(&mut payload, try strings.view(&probe.ld).map_err(native_text)).map_err(native_alloc);
+    try strings.append(&mut payload, "\nsdk:").map_err(native_alloc);
+    try strings.append(&mut payload, try strings.view(&probe.sdk).map_err(native_text)).map_err(native_alloc);
+    try strings.append(&mut payload, "\nrt:").map_err(native_alloc);
+    try strings.append(&mut payload, try strings.view(&probe.runtime).map_err(native_text)).map_err(native_alloc);
+    try strings.append(&mut payload, if probe.implicit_darwin_frameworks { "\nimp:1\n" } else { "\nimp:0\n" }).map_err(native_alloc);
+    for i in 0..vectors.len::<ApplePoolSpan>(&probe.include_roots) {
+        try strings.append(&mut payload, "inc:").map_err(native_alloc);
+        try strings.append(&mut payload, apple_pool_span_text(&probe.include_roots_pool, *vectors.get::<ApplePoolSpan>(&probe.include_roots, i))).map_err(native_alloc);
+        try strings.append(&mut payload, "\n").map_err(native_alloc);
+    }
+    for i in 0..vectors.len::<AppleWatchedEntry>(&probe.watched) {
+        const w = *vectors.get::<AppleWatchedEntry>(&probe.watched, i);
+        try strings.append(&mut payload, if w.kind == APPLE_WATCH_DIR { "wd:" } else { "wt:" }).map_err(native_alloc);
+        try strings.append(&mut payload, apple_pool_span_text(&probe.watched_pool, ApplePoolSpan { off: w.path_off, len: w.path_len })).map_err(native_alloc);
+        try strings.append(&mut payload, ":").map_err(native_alloc);
+        try apple_append_i32(&mut payload, w.entry.kind);
+        try strings.append(&mut payload, ":").map_err(native_alloc);
+        try strings.append_u64(&mut payload, w.entry.dev).map_err(native_format_error);
+        try strings.append(&mut payload, ":").map_err(native_alloc);
+        try strings.append_u64(&mut payload, w.entry.ino).map_err(native_format_error);
+        try strings.append(&mut payload, ":").map_err(native_alloc);
+        try strings.append_u64(&mut payload, w.entry.mode).map_err(native_format_error);
+        try strings.append(&mut payload, ":").map_err(native_alloc);
+        try strings.append_u64(&mut payload, w.entry.size).map_err(native_format_error);
+        try strings.append(&mut payload, ":").map_err(native_alloc);
+        try strings.append_u64(&mut payload, w.entry.mtime_sec).map_err(native_format_error);
+        try strings.append(&mut payload, ":").map_err(native_alloc);
+        try strings.append_u64(&mut payload, w.entry.mtime_nsec).map_err(native_format_error);
+        try strings.append(&mut payload, ":").map_err(native_alloc);
+        try strings.append_u64(&mut payload, w.entry.ctime_sec).map_err(native_format_error);
+        try strings.append(&mut payload, ":").map_err(native_alloc);
+        try strings.append_u64(&mut payload, w.entry.ctime_nsec).map_err(native_format_error);
+        if w.has_target {
+            try strings.append(&mut payload, ">").map_err(native_alloc);
+            try strings.append(&mut payload, apple_pool_span_text(&probe.watched_pool, ApplePoolSpan { off: w.target_off, len: w.target_len })).map_err(native_alloc);
+            try strings.append(&mut payload, ":").map_err(native_alloc);
+            try strings.append_u64(&mut payload, w.target.dev).map_err(native_format_error);
+            try strings.append(&mut payload, ":").map_err(native_alloc);
+            try strings.append_u64(&mut payload, w.target.ino).map_err(native_format_error);
+            try strings.append(&mut payload, ":").map_err(native_alloc);
+            try strings.append_u64(&mut payload, w.target.mode).map_err(native_format_error);
+            try strings.append(&mut payload, ":").map_err(native_alloc);
+            try strings.append_u64(&mut payload, w.target.size).map_err(native_format_error);
+            try strings.append(&mut payload, ":").map_err(native_alloc);
+            try strings.append_u64(&mut payload, w.target.mtime_sec).map_err(native_format_error);
+            try strings.append(&mut payload, ":").map_err(native_alloc);
+            try strings.append_u64(&mut payload, w.target.mtime_nsec).map_err(native_format_error);
+            try strings.append(&mut payload, ":").map_err(native_alloc);
+            try strings.append_u64(&mut payload, w.target.ctime_sec).map_err(native_format_error);
+            try strings.append(&mut payload, ":").map_err(native_alloc);
+            try strings.append_u64(&mut payload, w.target.ctime_nsec).map_err(native_format_error);
+        }
+        try strings.append(&mut payload, "\n").map_err(native_alloc);
+    }
+    *out = resolver.native_text_digest(try strings.view(&payload).map_err(native_text));
+    return Result.Ok();
+}
+
+fn apple_append_stamp_json(out: &mut strings.StringBuilder, prefix: Text, st: AppleStamp) -> Result<void, NativeError> {
+    try strings.append(out, ",\"").map_err(native_alloc);
+    try strings.append(out, prefix).map_err(native_alloc);
+    try strings.append(out, "\":[\"").map_err(native_alloc);
+    try apple_append_i32(out, st.kind);
+    try strings.append(out, "\",\"").map_err(native_alloc);
+    try strings.append_u64(out, st.dev).map_err(native_format_error);
+    try strings.append(out, "\",\"").map_err(native_alloc);
+    try strings.append_u64(out, st.ino).map_err(native_format_error);
+    try strings.append(out, "\",\"").map_err(native_alloc);
+    try strings.append_u64(out, st.mode).map_err(native_format_error);
+    try strings.append(out, "\",\"").map_err(native_alloc);
+    try strings.append_u64(out, st.size).map_err(native_format_error);
+    try strings.append(out, "\",\"").map_err(native_alloc);
+    try strings.append_u64(out, st.mtime_sec).map_err(native_format_error);
+    try strings.append(out, "\",\"").map_err(native_alloc);
+    try strings.append_u64(out, st.mtime_nsec).map_err(native_format_error);
+    try strings.append(out, "\",\"").map_err(native_alloc);
+    try strings.append_u64(out, st.ctime_sec).map_err(native_format_error);
+    try strings.append(out, "\",\"").map_err(native_alloc);
+    try strings.append_u64(out, st.ctime_nsec).map_err(native_format_error);
+    return strings.append(out, "\"]").map_err(native_alloc);
+}
+
+fn apple_read_stamp_json(val: &json.Value, obj: usize, name: Text) -> Option<AppleStamp> {
+    const arr = match apple_json_field(val, obj, name) {
+        Option.Some(v) => v,
+        Option.None => return Option.None(),
+    };
+    match json.kind(val, arr) {
+        json.Kind.Array => {},
+        _ => return Option.None(),
+    }
+    var cur = json.first(val, arr);
+    var vals: [u64; 8] = [0; 8];
+    var kind: i32 = 0;
+    for idx in 0..9 {
+        const node = match cur {
+            Option.Some(v) => v,
+            Option.None => return Option.None(),
+        };
+        const s = match apple_json_str(val, node) {
+            Option.Some(v) => v,
+            Option.None => return Option.None(),
+        };
+        if idx == 0 {
+            kind = match apple_parse_i32(s) { Option.Some(v) => v, Option.None => return Option.None() };
+        } else {
+            vals[idx - 1] = match apple_parse_u64(s) { Option.Some(v) => v, Option.None => return Option.None() };
+        }
+        cur = json.next(val, node);
+    }
+    return Option.Some(AppleStamp {
+        kind, dev: vals[0], ino: vals[1], mode: vals[2], size: vals[3],
+        mtime_sec: vals[4], mtime_nsec: vals[5], ctime_sec: vals[6], ctime_nsec: vals[7], nlink: 0,
+    });
+}
+
+fn apple_write_probe(heap: &HeapAllocator, cache_dir: Text, stage_base: Text, probe: &AppleProbe) -> Result<void, NativeError> {
+    var fp_data: [u8; 64] = [0; 64];
+    try apple_probe_fingerprint(heap, probe, &mut fp_data);
+    var out = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move out);
+    try strings.append(&mut out, "{\"fingerprint\":").map_err(native_alloc);
+    try apple_append_json_str(&mut out, try native_digest_text(&fp_data));
+    try strings.append(&mut out, ",\"key\":").map_err(native_alloc);
+    try apple_append_json_str(&mut out, try strings.view(&probe.key).map_err(native_text));
+    try strings.append(&mut out, ",\"scope\":").map_err(native_alloc);
+    try apple_append_json_str(&mut out, try strings.view(&probe.artifact_scope).map_err(native_text));
+    try strings.append(&mut out, ",\"developer\":").map_err(native_alloc);
+    try apple_append_json_str(&mut out, try strings.view(&probe.developer).map_err(native_text));
+    try strings.append(&mut out, ",\"compiler\":").map_err(native_alloc);
+    try apple_append_json_str(&mut out, try strings.view(&probe.compiler).map_err(native_text));
+    try strings.append(&mut out, ",\"shim\":").map_err(native_alloc);
+    try apple_append_json_str(&mut out, try strings.view(&probe.shim_compiler).map_err(native_text));
+    try strings.append(&mut out, ",\"ld\":").map_err(native_alloc);
+    try apple_append_json_str(&mut out, try strings.view(&probe.ld).map_err(native_text));
+    try strings.append(&mut out, ",\"sdk\":").map_err(native_alloc);
+    try apple_append_json_str(&mut out, try strings.view(&probe.sdk).map_err(native_text));
+    try strings.append(&mut out, ",\"runtime\":").map_err(native_alloc);
+    try apple_append_json_str(&mut out, try strings.view(&probe.runtime).map_err(native_text));
+    try strings.append(&mut out, if probe.implicit_darwin_frameworks { ",\"imp\":\"1\"" } else { ",\"imp\":\"0\"" }).map_err(native_alloc);
+    try strings.append(&mut out, ",\"roots\":[").map_err(native_alloc);
+    for i in 0..vectors.len::<ApplePoolSpan>(&probe.include_roots) {
+        if i > 0 { try strings.append(&mut out, ",").map_err(native_alloc); }
+        try apple_append_json_str(&mut out, apple_pool_span_text(&probe.include_roots_pool, *vectors.get::<ApplePoolSpan>(&probe.include_roots, i)));
+    }
+    try strings.append(&mut out, "],\"watched\":[").map_err(native_alloc);
+    for i in 0..vectors.len::<AppleWatchedEntry>(&probe.watched) {
+        if i > 0 { try strings.append(&mut out, ",").map_err(native_alloc); }
+        const w = *vectors.get::<AppleWatchedEntry>(&probe.watched, i);
+        try strings.append(&mut out, "{\"p\":").map_err(native_alloc);
+        try apple_append_json_str(&mut out, apple_pool_span_text(&probe.watched_pool, ApplePoolSpan { off: w.path_off, len: w.path_len }));
+        try strings.append(&mut out, if w.kind == APPLE_WATCH_DIR { ",\"k\":\"d\"" } else { ",\"k\":\"t\"" }).map_err(native_alloc);
+        try apple_append_stamp_json(&mut out, "e", w.entry);
+        if w.has_target {
+            try strings.append(&mut out, ",\"tp\":").map_err(native_alloc);
+            try apple_append_json_str(&mut out, apple_pool_span_text(&probe.watched_pool, ApplePoolSpan { off: w.target_off, len: w.target_len }));
+            try apple_append_stamp_json(&mut out, "t", w.target);
+        }
+        try strings.append(&mut out, "}").map_err(native_alloc);
+    }
+    try strings.append(&mut out, "]}").map_err(native_alloc);
+    var pbuf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move pbuf);
+    const pdir = try native_join::<comptime 2>(&mut pbuf, [cache_dir, "/native-probes"]);
+    _ = file.create_directory_all(pdir);
+    const ppath = try native_join::<comptime 4>(&mut pbuf, [cache_dir, "/native-probes/", try strings.view(&probe.key).map_err(native_text), ".json"]);
+    return manifest_write_atomic(heap, ppath, stage_base, try strings.view(&out).map_err(native_text));
+}
+
+fn apple_load_and_validate_probe(
+    heap: &HeapAllocator,
+    cache_dir: Text,
+    key: Text,
+    scope: Text,
+    probe: &mut AppleProbe,
+) -> bool {
+    var pbuf = match strings.heap(heap, 0) { Result.Ok(v) => move v, Result.Err(_) => return false };
+    defer strings.release(move pbuf);
+    const ppath = match native_join::<comptime 4>(&mut pbuf, [cache_dir, "/native-probes/", key, ".json"]) {
+        Result.Ok(v) => v, Result.Err(_) => return false,
+    };
+    if !native_exists(ppath) { return false; }
+    var raw = match buffers.heap(heap, 0) { Result.Ok(v) => move v, Result.Err(_) => return false };
+    defer buffers.release(move raw);
+    match native_read_text_file(heap, ppath, &mut raw) {
+        Result.Ok => {}, Result.Err(_) => return false,
+    }
+    const text = match core.text.validate(buffers.view(&raw)) { Result.Ok(v) => v, Result.Err(_) => return false };
+    const doc = match apple_json_parse(heap, text) { Option.Some(v) => move v, Option.None => return false };
+    defer json.release(move doc);
+    const root = match json.root(&doc) { Option.Some(v) => v, Option.None => return false };
+    const saved_fp = match apple_json_field_str(&doc, root, "fingerprint") { Option.Some(v) => v, Option.None => return false };
+    const saved_key = match apple_json_field_str(&doc, root, "key") { Option.Some(v) => v, Option.None => return false };
+    const saved_scope = match apple_json_field_str(&doc, root, "scope") { Option.Some(v) => v, Option.None => return false };
+    const saved_dev = match apple_json_field_str(&doc, root, "developer") { Option.Some(v) => v, Option.None => return false };
+    const saved_cc = match apple_json_field_str(&doc, root, "compiler") { Option.Some(v) => v, Option.None => return false };
+    const saved_shim = match apple_json_field_str(&doc, root, "shim") { Option.Some(v) => v, Option.None => return false };
+    const saved_ld = match apple_json_field_str(&doc, root, "ld") { Option.Some(v) => v, Option.None => return false };
+    const saved_sdk = match apple_json_field_str(&doc, root, "sdk") { Option.Some(v) => v, Option.None => return false };
+    const saved_rt = match apple_json_field_str(&doc, root, "runtime") { Option.Some(v) => v, Option.None => return false };
+    const saved_imp = match apple_json_field_str(&doc, root, "imp") { Option.Some(v) => v, Option.None => return false };
+    if !equals(saved_key, key) || !equals(saved_scope, scope) { return false; }
+    strings.clear(&mut (*probe).key);
+    strings.clear(&mut (*probe).artifact_scope);
+    strings.clear(&mut (*probe).developer);
+    strings.clear(&mut (*probe).compiler);
+    strings.clear(&mut (*probe).shim_compiler);
+    strings.clear(&mut (*probe).ld);
+    strings.clear(&mut (*probe).sdk);
+    strings.clear(&mut (*probe).runtime);
+    match strings.append(&mut (*probe).key, saved_key) { Result.Ok => {}, Result.Err(_) => return false }
+    match strings.append(&mut (*probe).artifact_scope, saved_scope) { Result.Ok => {}, Result.Err(_) => return false }
+    match strings.append(&mut (*probe).developer, saved_dev) { Result.Ok => {}, Result.Err(_) => return false }
+    match strings.append(&mut (*probe).compiler, saved_cc) { Result.Ok => {}, Result.Err(_) => return false }
+    match strings.append(&mut (*probe).shim_compiler, saved_shim) { Result.Ok => {}, Result.Err(_) => return false }
+    match strings.append(&mut (*probe).ld, saved_ld) { Result.Ok => {}, Result.Err(_) => return false }
+    match strings.append(&mut (*probe).sdk, saved_sdk) { Result.Ok => {}, Result.Err(_) => return false }
+    match strings.append(&mut (*probe).runtime, saved_rt) { Result.Ok => {}, Result.Err(_) => return false }
+    (*probe).implicit_darwin_frameworks = equals(saved_imp, "1");
+    buffers.clear(&mut (*probe).include_roots_pool);
+    vectors.clear::<ApplePoolSpan>(&mut (*probe).include_roots);
+    const roots_arr = match apple_json_field(&doc, root, "roots") { Option.Some(v) => v, Option.None => return false };
+    var rcur = json.first(&doc, roots_arr);
+    while true {
+        const rn = match rcur { Option.Some(v) => v, Option.None => break };
+        const rs = match apple_json_str(&doc, rn) { Option.Some(v) => v, Option.None => return false };
+        const rsp = match apple_pool_push(&mut (*probe).include_roots_pool, rs) { Result.Ok(v) => v, Result.Err(_) => return false };
+        match vectors.push::<ApplePoolSpan>(&mut (*probe).include_roots, rsp) { Result.Ok => {}, Result.Err(_) => return false }
+        rcur = json.next(&doc, rn);
+    }
+    buffers.clear(&mut (*probe).watched_pool);
+    vectors.clear::<AppleWatchedEntry>(&mut (*probe).watched);
+    const w_arr = match apple_json_field(&doc, root, "watched") { Option.Some(v) => v, Option.None => return false };
+    var wcur = json.first(&doc, w_arr);
+    while true {
+        const wn = match wcur { Option.Some(v) => v, Option.None => break };
+        const wp = match apple_json_field_str(&doc, wn, "p") { Option.Some(v) => v, Option.None => return false };
+        const wk = match apple_json_field_str(&doc, wn, "k") { Option.Some(v) => v, Option.None => return false };
+        const kind = if equals(wk, "d") { APPLE_WATCH_DIR } else { APPLE_WATCH_TOOL };
+        const entry = match apple_read_stamp_json(&doc, wn, "e") { Option.Some(v) => v, Option.None => return false };
+        var has_target = false;
+        var t_off: usize = 0;
+        var t_len: usize = 0;
+        var target = apple_zero_stamp(0);
+        match apple_json_field_str(&doc, wn, "tp") {
+            Option.Some(tp) => {
+                target = match apple_read_stamp_json(&doc, wn, "t") { Option.Some(v) => v, Option.None => return false };
+                const tsp = match apple_pool_push(&mut (*probe).watched_pool, tp) { Result.Ok(v) => v, Result.Err(_) => return false };
+                has_target = true;
+                t_off = tsp.off;
+                t_len = tsp.len;
+            },
+            Option.None => {},
+        }
+        const psp = match apple_pool_push(&mut (*probe).watched_pool, wp) { Result.Ok(v) => v, Result.Err(_) => return false };
+        match vectors.push::<AppleWatchedEntry>(&mut (*probe).watched, AppleWatchedEntry {
+            path_off: psp.off, path_len: psp.len, kind, entry, has_target, target_off: t_off, target_len: t_len, target,
+        }) { Result.Ok => {}, Result.Err(_) => return false }
+        wcur = json.next(&doc, wn);
+    }
+    var fp_data: [u8; 64] = [0; 64];
+    match apple_probe_fingerprint(heap, &*probe, &mut fp_data) { Result.Ok => {}, Result.Err(_) => return false }
+    const computed_fp = match native_digest_text(&fp_data) { Result.Ok(v) => v, Result.Err(_) => return false };
+    if !equals(computed_fp, saved_fp) { return false; }
+    return apple_probe_valid(heap, probe);
+}
+
+fn apple_probe_valid(heap: &HeapAllocator, probe: &mut AppleProbe) -> bool {
+    var canon_buf = match native_buffer(heap) { Result.Ok(v) => move v, Result.Err(_) => return false };
+    defer core.mem.release(move canon_buf);
+    const n = vectors.len::<AppleWatchedEntry>(&(*probe).watched);
+    for i in 0..n {
+        const w = *vectors.get::<AppleWatchedEntry>(&(*probe).watched, i);
+        const path = apple_pool_span_text(&(*probe).watched_pool, ApplePoolSpan { off: w.path_off, len: w.path_len });
+        (*probe).watch_paths += 1;
+        const cur_entry = apple_stat_stamp(path, false, w.kind);
+        if !apple_stamp_eq(cur_entry, w.entry) { return false; }
+        const cur_target = apple_stat_stamp(path, true, w.kind);
+        if cur_target.kind < 0 { return false; }
+        if w.has_target {
+            if cur_target.kind <= 0 || !apple_stamp_eq(cur_target, w.target) { return false; }
+            const cur_canon = match apple_canonical_path(path, &mut canon_buf) { Option.Some(v) => v, Option.None => return false };
+            const exp_canon = apple_pool_span_text(&(*probe).watched_pool, ApplePoolSpan { off: w.target_off, len: w.target_len });
+            if !equals(cur_canon, exp_canon) { return false; }
+        } else if cur_target.kind > 0 {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn apple_append_search_dirs(
+    heap: &HeapAllocator,
+    env_val: Text,
+    search_paths: &mut AppleTextSet,
+) -> bool {
+    if native_length(env_val) == 0 { return true; }
+    const raw = core.text.bytes(env_val);
+    const len = core.mem.len(raw);
+    var start: usize = 0;
+    while start <= len {
+        var end = start;
+        while end < len && raw[end] != b':' { end += 1; }
+        const seg = native_part(env_val, start, end);
+        if !apple_is_abs(seg) { return false; }
+        match apple_text_set_add_unique(search_paths, seg) { Result.Ok => {}, Result.Err(_) => return false }
+        if end == len { break; }
+        start = end + 1;
+    }
+    return true;
+}
+
+fn apple_load_or_discover_probe(
+    heap: &HeapAllocator,
+    cache_dir: Text,
+    stage_base: Text,
+    cwd: Text,
+    compiler: Text,
+    linker_pref: resolver.VerificationLinker,
+    effective_lto: resolver.VerificationLto,
+    kind: NativeKind,
+    use_cache: bool,
+    reuse_disabled: bool,
+    is_clang: bool,
+    probe: &mut AppleProbe,
+) -> Result<void, NativeError> {
+    comptime if !(core.comptime.is_macos() && core.comptime.is_aarch64()) {
+        (*probe).status = AppleProbeStatus.Ineligible;
+        return Result.Ok();
+    }
+    if !use_cache || reuse_disabled || !is_clang || kind == NativeKind.Static {
+        (*probe).status = AppleProbeStatus.Ineligible;
+        return Result.Ok();
+    }
+    if linker_pref != resolver.VerificationLinker.Auto && linker_pref != resolver.VerificationLinker.System {
+        (*probe).status = AppleProbeStatus.Ineligible;
+        return Result.Ok();
+    }
+    if apple_has_forbidden_env() {
+        (*probe).status = AppleProbeStatus.Ineligible;
+        return Result.Ok();
+    }
+    var env_buf = try native_buffer(heap);
+    defer core.mem.release(move env_buf);
+    var canon_buf = try native_buffer(heap);
+    defer core.mem.release(move canon_buf);
+    var dev_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move dev_buf);
+    if !apple_developer_dir(heap, &mut env_buf, &mut canon_buf, &mut dev_buf) {
+        (*probe).status = AppleProbeStatus.Ineligible;
+        return Result.Ok();
+    }
+    const developer = try strings.view(&dev_buf).map_err(native_text);
+    const real_cc = match apple_canonical_path(compiler, &mut canon_buf) {
+        Option.Some(v) => v,
+        Option.None => {
+            (*probe).status = AppleProbeStatus.Ineligible;
+            return Result.Ok();
+        },
+    };
+    var real_cc_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move real_cc_buf);
+    try strings.append(&mut real_cc_buf, real_cc).map_err(native_alloc);
+    const real_cc_text = try strings.view(&real_cc_buf).map_err(native_text);
+    var bin0_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move bin0_buf);
+    var bin1_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move bin1_buf);
+    const bin0 = try native_join::<comptime 2>(&mut bin0_buf, [developer, "/usr/bin"]);
+    const bin1 = try native_join::<comptime 2>(&mut bin1_buf, [developer, "/Toolchains/XcodeDefault.xctoolchain/usr/bin"]);
+    var eligible = equals(compiler, "/usr/bin/cc") || equals(compiler, "/usr/bin/clang");
+    if !eligible {
+        var c0_buf = try strings.heap(heap, 0).map_err(native_alloc);
+        defer strings.release(move c0_buf);
+        const c0 = try native_join::<comptime 2>(&mut c0_buf, [bin0, "/clang"]);
+        match apple_canonical_path(c0, &mut canon_buf) {
+            Option.Some(v) if equals(v, real_cc_text) => eligible = true,
+            _ => {},
+        }
+    }
+    if !eligible {
+        var c1_buf = try strings.heap(heap, 0).map_err(native_alloc);
+        defer strings.release(move c1_buf);
+        const c1 = try native_join::<comptime 2>(&mut c1_buf, [bin1, "/clang"]);
+        match apple_canonical_path(c1, &mut canon_buf) {
+            Option.Some(v) if equals(v, real_cc_text) => eligible = true,
+            _ => {},
+        }
+    }
+    if !eligible {
+        (*probe).status = AppleProbeStatus.Ineligible;
+        return Result.Ok();
+    }
+    const env_names: [Text; 21] = [
+        "CC", "PATH", "SDKROOT", "DEVELOPER_DIR", "CPATH", "C_INCLUDE_PATH", "LIBRARY_PATH",
+        "MACOSX_DEPLOYMENT_TARGET", "IPHONEOS_DEPLOYMENT_TARGET", "TVOS_DEPLOYMENT_TARGET",
+        "WATCHOS_DEPLOYMENT_TARGET", "XROS_DEPLOYMENT_TARGET", "SOURCE_DATE_EPOCH",
+        "HOME", "CFFIXED_USER_HOME", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "LC_CTYPE",
+    ];
+    var cfg_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move cfg_buf);
+    try strings.append(&mut cfg_buf, APPLE_PROBE_SCHEMA).map_err(native_alloc);
+    try strings.append(&mut cfg_buf, "\ncc:").map_err(native_alloc);
+    try strings.append(&mut cfg_buf, compiler).map_err(native_alloc);
+    try strings.append(&mut cfg_buf, "\ndev:").map_err(native_alloc);
+    try strings.append(&mut cfg_buf, developer).map_err(native_alloc);
+    try strings.append(&mut cfg_buf, "\nlinker:").map_err(native_alloc);
+    try strings.append(&mut cfg_buf, linker_pref.name()).map_err(native_alloc);
+    try strings.append(&mut cfg_buf, "\nlto:").map_err(native_alloc);
+    try strings.append(&mut cfg_buf, native_lto_tag(effective_lto)).map_err(native_alloc);
+    try strings.append(&mut cfg_buf, "\n").map_err(native_alloc);
+    var cwd_dep = false;
+    var path_env = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move path_env);
+    var home_env = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move home_env);
+    var cpath_env = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move cpath_env);
+    var cinc_env = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move cinc_env);
+    var libpath_env = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move libpath_env);
+    for ei in 0..21 {
+        const ename = env_names[ei];
+        try strings.append(&mut cfg_buf, ename).map_err(native_alloc);
+        try strings.append(&mut cfg_buf, "=").map_err(native_alloc);
+        match process.environment(ename, &mut env_buf) {
+            Result.Ok(maybe_v) => match maybe_v {
+                Option.Some(v) => {
+                    try strings.append(&mut cfg_buf, "1:").map_err(native_alloc);
+                    try strings.append(&mut cfg_buf, v).map_err(native_alloc);
+                    if (equals(ename, "SDKROOT") || equals(ename, "CFFIXED_USER_HOME") || equals(ename, "TMPDIR") || equals(ename, "TMP") || equals(ename, "TEMP"))
+                        && native_length(v) != 0 && !apple_is_abs(v) {
+                        cwd_dep = true;
+                    }
+                    if equals(ename, "PATH") { try strings.append(&mut path_env, v).map_err(native_alloc); }
+                    else if equals(ename, "HOME") { try strings.append(&mut home_env, v).map_err(native_alloc); }
+                    else if equals(ename, "CPATH") { try strings.append(&mut cpath_env, v).map_err(native_alloc); }
+                    else if equals(ename, "C_INCLUDE_PATH") { try strings.append(&mut cinc_env, v).map_err(native_alloc); }
+                    else if equals(ename, "LIBRARY_PATH") { try strings.append(&mut libpath_env, v).map_err(native_alloc); }
+                    else {}
+                },
+                Option.None => { try strings.append(&mut cfg_buf, "0").map_err(native_alloc); },
+            },
+            Result.Err(_) => { try strings.append(&mut cfg_buf, "0").map_err(native_alloc); },
+        }
+        try strings.append(&mut cfg_buf, "\n").map_err(native_alloc);
+    }
+    const cfg_sum = resolver.native_text_digest(try strings.view(&cfg_buf).map_err(native_text));
+    const cfg_hex = try native_digest_text(&cfg_sum);
+    var key_in = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move key_in);
+    try strings.append(&mut key_in, cfg_hex).map_err(native_alloc);
+    try strings.append(&mut key_in, "\ncwd:").map_err(native_alloc);
+    try strings.append(&mut key_in, cwd).map_err(native_alloc);
+    const key_sum = resolver.native_text_digest(try strings.view(&key_in).map_err(native_text));
+    const key_hex = try native_digest_text(&key_sum);
+    const scope_hex = if cwd_dep { key_hex } else { cfg_hex };
+    if apple_load_and_validate_probe(heap, cache_dir, key_hex, scope_hex, probe) {
+        (*probe).probe_hits += 1;
+        (*probe).status = AppleProbeStatus.Ready;
+        return Result.Ok();
+    }
+    (*probe).probes_count += 1;
+    // Discover probe fresh.
+    var tool_paths = try apple_new_text_set(heap);
+    defer apple_release_text_set(move tool_paths);
+    var search_paths = try apple_new_text_set(heap);
+    defer apple_release_text_set(move search_paths);
+    try apple_text_set_add_unique(&mut tool_paths, compiler);
+    try apple_text_set_add_unique(&mut tool_paths, "/var/db/xcode_select_link");
+    try apple_text_set_add_unique(&mut tool_paths, "/System/Library/CoreServices/SystemVersion.plist");
+    try apple_text_set_add_unique(&mut tool_paths, "/usr/bin/xcrun");
+    try apple_text_set_add_unique(&mut tool_paths, "/etc/clang");
+    var tmp_s = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move tmp_s);
+    try apple_text_set_add_unique(&mut tool_paths, try native_join::<comptime 2>(&mut tmp_s, [developer, "/SDKs"]));
+    try apple_text_set_add_unique(&mut tool_paths, try native_join::<comptime 2>(&mut tmp_s, [developer, "/Platforms/MacOSX.platform/Developer/SDKs"]));
+    const hval = try strings.view(&home_env).map_err(native_text);
+    if native_length(hval) != 0 {
+        if !apple_is_abs(hval) { (*probe).status = AppleProbeStatus.Unvalidated; return Result.Ok(); }
+        try apple_text_set_add_unique(&mut tool_paths, try native_join::<comptime 2>(&mut tmp_s, [hval, "/.config/clang"]));
+    }
+    const cc_parent = native_parent_dir(compiler);
+    if native_length(cc_parent) != 0 {
+        try apple_text_set_add_unique(&mut tool_paths, cc_parent);
+    }
+    const pval = try strings.view(&path_env).map_err(native_text);
+    if native_length(pval) == 0 { (*probe).status = AppleProbeStatus.Unvalidated; return Result.Ok(); }
+    var path_dirs = try apple_new_text_set(heap);
+    defer apple_release_text_set(move path_dirs);
+    if !apple_append_search_dirs(heap, pval, &mut path_dirs) {
+        (*probe).status = AppleProbeStatus.Unvalidated; return Result.Ok();
+    }
+    const bins: [Text; 2] = [bin0, bin1];
+    const bin_tools: [Text; 4] = ["/cc", "/clang", "/ld", "/ld-classic"];
+    const lib_tools: [Text; 4] = ["/libLTO.dylib", "/libtapi.dylib", "/libcodedirectory.dylib", "/libswiftDemangle.dylib"];
+    for bi in 0..2 {
+        const b = bins[bi];
+        try apple_text_set_add_unique(&mut tool_paths, b);
+        for ti in 0..4 {
+            try apple_text_set_add_unique(&mut tool_paths, try native_join::<comptime 2>(&mut tmp_s, [b, bin_tools[ti]]));
+        }
+        const bparent = native_parent_dir(b);
+        for li in 0..4 {
+            try apple_text_set_add_unique(&mut tool_paths, try native_join::<comptime 3>(&mut tmp_s, [bparent, "/lib", lib_tools[li]]));
+        }
+    }
+    const alt_linkers: [Text; 7] = ["/ld64.lld", "/ld.lld", "/lld", "/ld64.mold", "/ld.mold", "/mold", "/ld"];
+    if native_length(cc_parent) != 0 {
+        for ai in 0..7 {
+            try apple_text_set_add_unique(&mut tool_paths, try native_join::<comptime 2>(&mut tmp_s, [cc_parent, alt_linkers[ai]]));
+        }
+    }
+    for bi in 0..2 {
+        for ai in 0..7 {
+            try apple_text_set_add_unique(&mut tool_paths, try native_join::<comptime 2>(&mut tmp_s, [bins[bi], alt_linkers[ai]]));
+        }
+    }
+    for pi in 0..vectors.len::<ApplePoolSpan>(&path_dirs.items) {
+        const pd = apple_pool_span_text(&path_dirs.pool, *vectors.get::<ApplePoolSpan>(&path_dirs.items, pi));
+        for ai in 0..7 {
+            try apple_text_set_add_unique(&mut tool_paths, try native_join::<comptime 2>(&mut tmp_s, [pd, alt_linkers[ai]]));
+        }
+    }
+    if !apple_append_search_dirs(heap, try strings.view(&cpath_env).map_err(native_text), &mut search_paths)
+        || !apple_append_search_dirs(heap, try strings.view(&cinc_env).map_err(native_text), &mut search_paths)
+        || !apple_append_search_dirs(heap, try strings.view(&libpath_env).map_err(native_text), &mut search_paths) {
+        (*probe).status = AppleProbeStatus.Unvalidated;
+        return Result.Ok();
+    }
+    var shim_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move shim_buf);
+    if !apple_resolve_shim(heap, compiler, &mut shim_buf) {
+        (*probe).status = AppleProbeStatus.Unvalidated;
+        return Result.Ok();
+    }
+    const shim_text = try strings.view(&shim_buf).map_err(native_text);
+    if native_length(shim_text) != 0 {
+        try apple_text_set_add_unique(&mut tool_paths, shim_text);
+    }
+    var ver_out = try buffers.heap(heap, 0).map_err(native_alloc);
+    defer buffers.release(move ver_out);
+    const vrc = try apple_run_capture_fixed(compiler, "--version", "", "", "", "", "", 1, &mut ver_out, false);
+    if vrc != 0 { (*probe).status = AppleProbeStatus.Unvalidated; return Result.Ok(); }
+    const ver_text = match core.text.validate(buffers.view(&ver_out)) { Result.Ok(v) => v, Result.Err(_) => { (*probe).status = AppleProbeStatus.Unvalidated; return Result.Ok(); } };
+    if !bytes.starts_with(core.text.bytes(ver_text), b"Apple clang version ") || native_text_contains(ver_text, "\nConfiguration file:") {
+        (*probe).status = AppleProbeStatus.Unvalidated;
+        return Result.Ok();
+    }
+    var dry_e_err = try buffers.heap(heap, 0).map_err(native_alloc);
+    defer buffers.release(move dry_e_err);
+    if (try apple_run_capture_fixed(compiler, "-###", "-E", "-x", "c", "/dev/null", "", 5, &mut dry_e_err, true)) != 0 {
+        (*probe).status = AppleProbeStatus.Unvalidated; return Result.Ok();
+    }
+    var wp_err = try buffers.heap(heap, 0).map_err(native_alloc);
+    defer buffers.release(move wp_err);
+    if (try apple_run_capture_fixed(compiler, "-E", "-Wp,-v", "-x", "c", "/dev/null", "", 5, &mut wp_err, true)) != 0 {
+        (*probe).status = AppleProbeStatus.Unvalidated; return Result.Ok();
+    }
+    const dry_e_text = match core.text.validate(buffers.view(&dry_e_err)) { Result.Ok(v) => v, Result.Err(_) => { (*probe).status = AppleProbeStatus.Unvalidated; return Result.Ok(); } };
+    const wp_text = match core.text.validate(buffers.view(&wp_err)) { Result.Ok(v) => v, Result.Err(_) => { (*probe).status = AppleProbeStatus.Unvalidated; return Result.Ok(); } };
+    var active = try apple_new_text_set(heap);
+    defer apple_release_text_set(move active);
+    var missing = try apple_new_text_set(heap);
+    defer apple_release_text_set(move missing);
+    var dups = try apple_new_text_set(heap);
+    defer apple_release_text_set(move dups);
+    var implicit_fw = false;
+    if !apple_parse_include_search(heap, dry_e_text, wp_text, &mut active, &mut missing, &mut dups, &mut implicit_fw) {
+        (*probe).status = AppleProbeStatus.Unvalidated;
+        return Result.Ok();
+    }
+    // Validate ignored missing/duplicate directories.
+    for mi in 0..vectors.len::<ApplePoolSpan>(&missing.items) {
+        const mp = apple_pool_span_text(&missing.pool, *vectors.get::<ApplePoolSpan>(&missing.items, mi));
+        const mst = apple_stat_stamp(mp, true, APPLE_WATCH_DIR);
+        if mst.kind != APPLE_STAT_MISSING { (*probe).status = AppleProbeStatus.Unvalidated; return Result.Ok(); }
+        try apple_text_set_add_unique(&mut search_paths, mp);
+    }
+    for di in 0..vectors.len::<ApplePoolSpan>(&dups.items) {
+        const dp = apple_pool_span_text(&dups.pool, *vectors.get::<ApplePoolSpan>(&dups.items, di));
+        const dst = apple_stat_stamp(dp, true, APPLE_WATCH_DIR);
+        if dst.kind != APPLE_STAT_DIR { (*probe).status = AppleProbeStatus.Unvalidated; return Result.Ok(); }
+        try apple_text_set_add_unique(&mut search_paths, dp);
+    }
+    // Run link dry-run to discover ld, -syslibroot, libclang_rt.osx.a, -L, -F, -lto_library.
+    var ld_err = try buffers.heap(heap, 0).map_err(native_alloc);
+    defer buffers.release(move ld_err);
+    if (try apple_run_capture_fixed(compiler, "-###", "-x", "c", "/dev/null", "-o", "/dev/null", 6, &mut ld_err, true)) != 0 {
+        (*probe).status = AppleProbeStatus.Unvalidated; return Result.Ok();
+    }
+    const ld_text = match core.text.validate(buffers.view(&ld_err)) { Result.Ok(v) => v, Result.Err(_) => { (*probe).status = AppleProbeStatus.Unvalidated; return Result.Ok(); } };
+    if bytes.starts_with(core.text.bytes(ld_text), b"Configuration file:") || native_text_contains(ld_text, "\nConfiguration file:") {
+        (*probe).status = AppleProbeStatus.Unvalidated; return Result.Ok();
+    }
+    const ld_line = match apple_dry_run_last_line(ld_text) { Option.Some(v) => v, Option.None => { (*probe).status = AppleProbeStatus.Unvalidated; return Result.Ok(); } };
+    var ld_args = try apple_new_text_set(heap);
+    defer apple_release_text_set(move ld_args);
+    if !apple_parse_dry_run_args(heap, ld_line, &mut ld_args) || vectors.len::<ApplePoolSpan>(&ld_args.items) == 0 {
+        (*probe).status = AppleProbeStatus.Unvalidated; return Result.Ok();
+    }
+    const ld_path = apple_pool_span_text(&ld_args.pool, *vectors.get::<ApplePoolSpan>(&ld_args.items, 0));
+    if (!equals(ld_path, try native_join::<comptime 2>(&mut tmp_s, [bin0, "/ld"]))
+        && !equals(ld_path, try native_join::<comptime 2>(&mut tmp_s, [bin1, "/ld"])))
+        || apple_stat_stamp(ld_path, true, APPLE_WATCH_TOOL).kind != APPLE_STAT_FILE {
+        (*probe).status = AppleProbeStatus.Unvalidated; return Result.Ok();
+    }
+    var sdk_span = ApplePoolSpan { off: 0, len: 0 };
+    var rt_span = ApplePoolSpan { off: 0, len: 0 };
+    var lto_span = ApplePoolSpan { off: 0, len: 0 };
+    const largc = vectors.len::<ApplePoolSpan>(&ld_args.items);
+    for li in 0..largc {
+        const sp = *vectors.get::<ApplePoolSpan>(&ld_args.items, li);
+        const a = apple_pool_span_text(&ld_args.pool, sp);
+        if equals(a, "-syslibroot") && li + 1 < largc {
+            sdk_span = *vectors.get::<ApplePoolSpan>(&ld_args.items, li + 1);
+        } else if equals(a, "-lto_library") && li + 1 < largc {
+            lto_span = *vectors.get::<ApplePoolSpan>(&ld_args.items, li + 1);
+        } else if bytes.ends_with(core.text.bytes(a), b"/libclang_rt.osx.a") {
+            rt_span = sp;
+        }
+    }
+    const sdk_path = apple_pool_span_text(&ld_args.pool, sdk_span);
+    const rt_path = apple_pool_span_text(&ld_args.pool, rt_span);
+    const lto_lib = apple_pool_span_text(&ld_args.pool, lto_span);
+    if !apple_is_abs(sdk_path) || !apple_is_abs(rt_path)
+        || apple_stat_stamp(sdk_path, true, APPLE_WATCH_TOOL).kind != APPLE_STAT_DIR
+        || apple_stat_stamp(rt_path, true, APPLE_WATCH_TOOL).kind != APPLE_STAT_FILE {
+        (*probe).status = AppleProbeStatus.Unvalidated; return Result.Ok();
+    }
+    for ai in 0..vectors.len::<ApplePoolSpan>(&active.items) {
+        try apple_text_set_add_unique(&mut search_paths, apple_pool_span_text(&active.pool, *vectors.get::<ApplePoolSpan>(&active.items, ai)));
+    }
+    try apple_text_set_add_unique(&mut tool_paths, sdk_path);
+    try apple_text_set_add_unique(&mut tool_paths, rt_path);
+    try apple_text_set_add_unique(&mut tool_paths, try native_join::<comptime 2>(&mut tmp_s, [sdk_path, "/SDKSettings.json"]));
+    try apple_text_set_add_unique(&mut tool_paths, try native_join::<comptime 2>(&mut tmp_s, [sdk_path, "/SDKSettings.plist"]));
+    const std_dirs: [Text; 4] = ["/usr/lib", "/usr/local/lib", "/Library/Frameworks", "/System/Library/Frameworks"];
+    for si in 0..4 {
+        try apple_text_set_add_unique(&mut tool_paths, std_dirs[si]);
+        try apple_text_set_add_unique(&mut tool_paths, try native_join::<comptime 2>(&mut tmp_s, [sdk_path, std_dirs[si]]));
+    }
+    for li in 0..largc {
+        const a = apple_pool_span_text(&ld_args.pool, *vectors.get::<ApplePoolSpan>(&ld_args.items, li));
+        if bytes.starts_with(core.text.bytes(a), b"-L") {
+            const p = native_part(a, 2, native_length(a));
+            if !apple_is_abs(p) { (*probe).status = AppleProbeStatus.Unvalidated; return Result.Ok(); }
+            try apple_text_set_add_unique(&mut search_paths, p);
+            try apple_text_set_add_unique(&mut search_paths, try native_join::<comptime 2>(&mut tmp_s, [sdk_path, p]));
+        } else if bytes.starts_with(core.text.bytes(a), b"-F") {
+            const p = native_part(a, 2, native_length(a));
+            if !apple_is_abs(p) { (*probe).status = AppleProbeStatus.Unvalidated; return Result.Ok(); }
+            try apple_text_set_add_unique(&mut tool_paths, p);
+            try apple_text_set_add_unique(&mut tool_paths, try native_join::<comptime 2>(&mut tmp_s, [sdk_path, p]));
+        }
+    }
+    if native_length(lto_lib) != 0 {
+        try apple_text_set_add_unique(&mut tool_paths, lto_lib);
+    }
+    // Populate probe struct.
+    try strings.append(&mut (*probe).key, key_hex).map_err(native_alloc);
+    try strings.append(&mut (*probe).artifact_scope, scope_hex).map_err(native_alloc);
+    try strings.append(&mut (*probe).developer, developer).map_err(native_alloc);
+    try strings.append(&mut (*probe).compiler, compiler).map_err(native_alloc);
+    try strings.append(&mut (*probe).shim_compiler, shim_text).map_err(native_alloc);
+    try strings.append(&mut (*probe).ld, ld_path).map_err(native_alloc);
+    try strings.append(&mut (*probe).sdk, sdk_path).map_err(native_alloc);
+    try strings.append(&mut (*probe).runtime, rt_path).map_err(native_alloc);
+    (*probe).implicit_darwin_frameworks = implicit_fw;
+    for ai in 0..vectors.len::<ApplePoolSpan>(&active.items) {
+        const sp = try apple_pool_push(&mut (*probe).include_roots_pool, apple_pool_span_text(&active.pool, *vectors.get::<ApplePoolSpan>(&active.items, ai)));
+        match vectors.push::<ApplePoolSpan>(&mut (*probe).include_roots, sp) { Result.Ok => {}, Result.Err(_) => return Result.Err(NativeError.Storage) }
+    }
+    apple_text_set_sort(&mut tool_paths);
+    apple_text_set_sort(&mut search_paths);
+    var seen_watch = try apple_new_text_set(heap);
+    defer apple_release_text_set(move seen_watch);
+    for wi in 0..vectors.len::<ApplePoolSpan>(&tool_paths.items) {
+        const wp = apple_pool_span_text(&tool_paths.pool, *vectors.get::<ApplePoolSpan>(&tool_paths.items, wi));
+        if !(try apple_watch_add(&mut (*probe).watched_pool, &mut (*probe).watched, &mut seen_watch, wp, APPLE_WATCH_TOOL, &mut canon_buf)) {
+            (*probe).status = AppleProbeStatus.Unvalidated; return Result.Ok();
+        }
+    }
+    for wi in 0..vectors.len::<ApplePoolSpan>(&search_paths.items) {
+        const wp = apple_pool_span_text(&search_paths.pool, *vectors.get::<ApplePoolSpan>(&search_paths.items, wi));
+        if !(try apple_watch_add(&mut (*probe).watched_pool, &mut (*probe).watched, &mut seen_watch, wp, APPLE_WATCH_DIR, &mut canon_buf)) {
+            (*probe).status = AppleProbeStatus.Unvalidated; return Result.Ok();
+        }
+    }
+    _ = apple_write_probe(heap, cache_dir, stage_base, &*probe);
+    (*probe).status = AppleProbeStatus.Ready;
+    return Result.Ok();
+}
+
+// --- Static C Scanner for Apple Lookup Proof ---
+
+fn apple_path_has_framework_component(path: Text) -> bool {
+    const raw = core.text.bytes(path);
+    const len = core.mem.len(raw);
+    var start: usize = 0;
+    while start < len {
+        while start < len && raw[start] == b'/' { start += 1; }
+        var end = start;
+        while end < len && raw[end] != b'/' { end += 1; }
+        if end > start {
+            const comp = native_part(path, start, end);
+            const clen = end - start;
+            if clen >= 10 {
+                const tail = native_part(comp, clen - 10, clen);
+                if posix_contains_ci(tail, ".framework") && native_length(tail) == 10 {
+                    return true;
+                }
+            }
+        }
+        start = end;
+    }
+    return false;
+}
+
+fn apple_scan_ident_char(b: u8) -> bool {
+    return (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9') || b == b'_';
+}
+
+fn apple_scan_file(heap: &HeapAllocator, path: Text, result: &mut AppleScanResult) -> Result<void, NativeError> {
+    if apple_path_has_framework_component(path) {
+        (*result).needs_replay = true;
+        return Result.Ok();
+    }
+    if native_file_size(path) > APPLE_MAX_SCAN_BYTES {
+        (*result).needs_replay = true;
+        return Result.Ok();
+    }
+    var raw_buf = try buffers.heap(heap, 0).map_err(native_alloc);
+    defer buffers.release(move raw_buf);
+    match native_read_text_file(heap, path, &mut raw_buf) {
+        Result.Ok => {},
+        Result.Err(_) => {
+            (*result).needs_replay = true;
+            return Result.Ok();
+        },
+    }
+    const data = buffers.view(&raw_buf);
+    const len = core.mem.len(data);
+    // Reject CR-only line splice (backslash followed by CR not followed by LF).
+    for k in 0..len {
+        if data[k] == b'\\' && k + 1 < len && data[k + 1] == b'\r' && (k + 2 >= len || data[k + 2] != b'\n') {
+            (*result).needs_replay = true;
+            return Result.Ok();
+        }
+    }
+    const full_text = match core.text.validate(data) {
+        Result.Ok(v) => v,
+        Result.Err(_) => {
+            (*result).needs_replay = true;
+            return Result.Ok();
+        },
+    };
+    if native_text_contains(full_text, ".incbin") {
+        (*result).uncacheable = true;
+    }
+    if native_text_contains(full_text, "__FILE__") || native_text_contains(full_text, "__BASE_FILE__") || native_text_contains(full_text, "__builtin_FILE") {
+        (*result).checkout_specific = true;
+    }
+    const origin_parent = native_parent_dir(path);
+    var canon_buf = try native_buffer(heap);
+    defer core.mem.release(move canon_buf);
+    var target_parent_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move target_parent_buf);
+    match apple_canonical_path(path, &mut canon_buf) {
+        Option.Some(c) => { try strings.append(&mut target_parent_buf, native_parent_dir(c)).map_err(native_alloc); },
+        Option.None => {},
+    }
+    const target_parent = try strings.view(&target_parent_buf).map_err(native_text);
+    var joined_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move joined_buf);
+    // Scan directives and __has_include / __has_include_next.
+    var i: usize = 0;
+    var at_line_start = true;
+    while i < len {
+        const b = data[i];
+        if b == b'/' && i + 1 < len && data[i + 1] == b'/' {
+            i += 2;
+            while i < len && data[i] != b'\n' { i += 1; }
+            continue;
+        }
+        if b == b'/' && i + 1 < len && data[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < len && !(data[i] == b'*' && data[i + 1] == b'/') {
+                if data[i] == b'\n' { at_line_start = true; }
+                i += 1;
+            }
+            if i + 1 < len { i += 2; }
+            continue;
+        }
+        if b == b'\n' {
+            at_line_start = true;
+            i += 1;
+            continue;
+        }
+        if b == b' ' || b == b'\t' || b == b'\r' {
+            i += 1;
+            continue;
+        }
+        if at_line_start && b == b'#' {
+            at_line_start = false;
+            var p = i + 1;
+            while p < len && (data[p] == b' ' || data[p] == b'\t') { p += 1; }
+            var kw_end = p;
+            while kw_end < len && apple_scan_ident_char(data[kw_end]) { kw_end += 1; }
+            const kw = native_part(full_text, p, kw_end);
+            if equals(kw, "include") || equals(kw, "include_next") {
+                const is_next = equals(kw, "include_next");
+                var q = kw_end;
+                while q < len && (data[q] == b' ' || data[q] == b'\t') { q += 1; }
+                if q < len && (data[q] == b'"' || data[q] == b'<') {
+                    const is_quoted = data[q] == b'"';
+                    const close_ch: u8 = if is_quoted { b'"' } else { b'>' };
+                    q += 1;
+                    const name_start = q;
+                    while q < len && data[q] != close_ch && data[q] != b'\n' && data[q] != b'\r' { q += 1; }
+                    if q >= len || data[q] != close_ch || q == name_start {
+                        (*result).needs_replay = true;
+                        return Result.Ok();
+                    }
+                    const inc_name = native_part(full_text, name_start, q);
+                    try apple_text_set_add_unique(&mut (*result).rel, inc_name);
+                    if is_quoted && !is_next {
+                        if native_length(origin_parent) != 0 {
+                            try apple_text_set_add_unique(&mut (*result).quoted, try native_join::<comptime 3>(&mut joined_buf, [origin_parent, "/", inc_name]));
+                        }
+                        if native_length(target_parent) != 0 {
+                            try apple_text_set_add_unique(&mut (*result).quoted, try native_join::<comptime 3>(&mut joined_buf, [target_parent, "/", inc_name]));
+                        }
+                    }
+                    i = q + 1;
+                    continue;
+                } else {
+                    (*result).needs_replay = true;
+                    (*result).checkout_specific = true;
+                    return Result.Ok();
+                }
+            }
+            i = kw_end;
+            continue;
+        }
+        at_line_start = false;
+        if b == b'"' || b == b'\'' {
+            const qch = b;
+            i += 1;
+            while i < len && data[i] != qch {
+                if data[i] == b'\\' && i + 1 < len { i += 2; continue; }
+                if data[i] == b'\n' { at_line_start = true; }
+                i += 1;
+            }
+            if i < len { i += 1; }
+            continue;
+        }
+        if apple_scan_ident_char(b) {
+            const id_start = i;
+            while i < len && apple_scan_ident_char(data[i]) { i += 1; }
+            const ident = native_part(full_text, id_start, i);
+            if equals(ident, "__has_include") || equals(ident, "__has_include_next") {
+                const is_next = equals(ident, "__has_include_next");
+                var q = i;
+                while q < len && (data[q] == b' ' || data[q] == b'\t' || data[q] == b'\r' || data[q] == b'\n') { q += 1; }
+                if q >= len || data[q] != b'(' {
+                    (*result).needs_replay = true;
+                    return Result.Ok();
+                }
+                q += 1;
+                while q < len && (data[q] == b' ' || data[q] == b'\t' || data[q] == b'\r' || data[q] == b'\n') { q += 1; }
+                if q >= len || (data[q] != b'"' && data[q] != b'<') {
+                    (*result).needs_replay = true;
+                    return Result.Ok();
+                }
+                const is_quoted = data[q] == b'"';
+                const close_ch: u8 = if is_quoted { b'"' } else { b'>' };
+                q += 1;
+                const name_start = q;
+                while q < len && data[q] != close_ch && data[q] != b'\n' && data[q] != b'\r' { q += 1; }
+                if q >= len || data[q] != close_ch || q == name_start {
+                    (*result).needs_replay = true;
+                    return Result.Ok();
+                }
+                const inc_name = native_part(full_text, name_start, q);
+                try apple_text_set_add_unique(&mut (*result).rel, inc_name);
+                if is_quoted && !is_next {
+                    if native_length(origin_parent) != 0 {
+                        try apple_text_set_add_unique(&mut (*result).quoted, try native_join::<comptime 3>(&mut joined_buf, [origin_parent, "/", inc_name]));
+                    }
+                    if native_length(target_parent) != 0 {
+                        try apple_text_set_add_unique(&mut (*result).quoted, try native_join::<comptime 3>(&mut joined_buf, [target_parent, "/", inc_name]));
+                    }
+                }
+                i = q + 1;
+            }
+            continue;
+        }
+        i += 1;
+    }
+    return Result.Ok();
+}
+
+fn apple_topo_entry(
+    snap: &mut AppleTopologySnapshot,
+    path: Text,
+    canon_buf: &mut Buffer,
+) -> Result<AppleTopoEntry, NativeError> {
+    const n = vectors.len::<AppleTopoEntry>(&(*snap).paths);
+    for i in 0..n {
+        const e = *vectors.get::<AppleTopoEntry>(&(*snap).paths, i);
+        if equals(apple_pool_span_text(&(*snap).pool, ApplePoolSpan { off: e.path_off, len: e.path_len }), path) {
+            return Result.Ok(e);
+        }
+    }
+    (*snap).search_paths += 1;
+    const st = apple_stat_stamp(path, true, APPLE_WATCH_TOOL);
+    const psp = try apple_pool_push(&mut (*snap).pool, path);
+    var entry = AppleTopoEntry {
+        path_off: psp.off, path_len: psp.len, kind: st.kind,
+        target_off: 0, target_len: 0, dev: st.dev, ino: st.ino, mode: st.mode, nlink: st.nlink,
+    };
+    if st.kind == APPLE_STAT_FILE {
+        match apple_canonical_path(path, canon_buf) {
+            Option.Some(canon) => {
+                const tsp = try apple_pool_push(&mut (*snap).pool, canon);
+                entry.target_off = tsp.off;
+                entry.target_len = tsp.len;
+            },
+            Option.None => {
+                entry.kind = -1;
+            },
+        }
+    }
+    match vectors.push::<AppleTopoEntry>(&mut (*snap).paths, entry) { Result.Ok => {}, Result.Err(_) => return Result.Err(NativeError.Storage) }
+    return Result.Ok(entry);
+}
+
+fn apple_topo_bundle_prefix(rel: Text) -> Option<Text> {
+    const raw = core.text.bytes(rel);
+    const len = core.mem.len(raw);
+    for i in 0..len {
+        if raw[i] == b'/' {
+            if i == 0 { return Option.None(); }
+            return Option.Some(native_part(rel, 0, i));
+        }
+    }
+    return Option.None();
+}
+
+fn apple_topo_measure(
+    heap: &HeapAllocator,
+    snap: &mut AppleTopologySnapshot,
+    roots: &AppleTextSet,
+    lookups_rel: &AppleTextSet,
+    lookups_quoted: &AppleTextSet,
+    editable_root: Text,
+    canon_buf: &mut Buffer,
+    digest_out: &mut [u8; 64],
+) -> Result<bool, NativeError> {
+    var cache_key = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move cache_key);
+    try strings.append(&mut cache_key, if native_length(editable_root) != 0 { "E:" } else { "A:" }).map_err(native_alloc);
+    try strings.append(&mut cache_key, editable_root).map_err(native_alloc);
+    try strings.append(&mut cache_key, "\nR:").map_err(native_alloc);
+    const rcount = vectors.len::<ApplePoolSpan>(&(*roots).items);
+    for ri in 0..rcount {
+        try strings.append(&mut cache_key, apple_pool_span_text(&(*roots).pool, *vectors.get::<ApplePoolSpan>(&(*roots).items, ri))).map_err(native_alloc);
+        try strings.append(&mut cache_key, "\0").map_err(native_alloc);
+    }
+    try strings.append(&mut cache_key, "\nL:").map_err(native_alloc);
+    const lcount = vectors.len::<ApplePoolSpan>(&(*lookups_rel).items);
+    for li in 0..lcount {
+        try strings.append(&mut cache_key, apple_pool_span_text(&(*lookups_rel).pool, *vectors.get::<ApplePoolSpan>(&(*lookups_rel).items, li))).map_err(native_alloc);
+        try strings.append(&mut cache_key, "\0").map_err(native_alloc);
+    }
+    try strings.append(&mut cache_key, "\nQ:").map_err(native_alloc);
+    const qcount = vectors.len::<ApplePoolSpan>(&(*lookups_quoted).items);
+    for qi in 0..qcount {
+        try strings.append(&mut cache_key, apple_pool_span_text(&(*lookups_quoted).pool, *vectors.get::<ApplePoolSpan>(&(*lookups_quoted).items, qi))).map_err(native_alloc);
+        try strings.append(&mut cache_key, "\0").map_err(native_alloc);
+    }
+    const ck_view = try strings.view(&cache_key).map_err(native_text);
+    const dlen = vectors.len::<AppleTopoDigestEntry>(&(*snap).digests);
+    for di in 0..dlen {
+        const de = *vectors.get::<AppleTopoDigestEntry>(&(*snap).digests, di);
+        if equals(apple_pool_span_text(&(*snap).pool, ApplePoolSpan { off: de.key_off, len: de.key_len }), ck_view) {
+            *digest_out = de.digest;
+            return Result.Ok(de.ok);
+        }
+    }
+    var ok = true;
+    var payload = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move payload);
+    var jbuf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move jbuf);
+    var fw_checked = try apple_new_text_set(heap);
+    defer apple_release_text_set(move fw_checked);
+    // Check framework bundles do not exist under any search root.
+    for li in 0..lcount {
+        const rel = apple_pool_span_text(&(*lookups_rel).pool, *vectors.get::<ApplePoolSpan>(&(*lookups_rel).items, li));
+        const bundle_opt = apple_topo_bundle_prefix(rel);
+        const has_bundle = match bundle_opt { Option.Some(_) => true, Option.None => false };
+        if has_bundle {
+            const bundle = match bundle_opt { Option.Some(v) => v, Option.None => "" };
+            for ri in 0..rcount {
+                const root = apple_pool_span_text(&(*roots).pool, *vectors.get::<ApplePoolSpan>(&(*roots).items, ri));
+                const fw_path = try native_join::<comptime 4>(&mut jbuf, [root, "/", bundle, ".framework"]);
+                if !apple_text_set_contains(&fw_checked, fw_path) {
+                    try apple_text_set_push_raw(&mut fw_checked, fw_path);
+                    const fe = try apple_topo_entry(snap, fw_path, canon_buf);
+                    if fe.kind != APPLE_STAT_MISSING {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+        }
+        if !ok { break; }
+    }
+    if ok {
+        const editable = native_length(editable_root) != 0;
+        if editable {
+            try strings.append(&mut payload, "apple-editable-v1\n").map_err(native_alloc);
+            for ri in 0..rcount {
+                const root = apple_pool_span_text(&(*roots).pool, *vectors.get::<ApplePoolSpan>(&(*roots).items, ri));
+                const disp = match posix_strip_prefix(root, editable_root) {
+                    Option.Some(r) => r,
+                    Option.None => root,
+                };
+                try strings.append(&mut payload, "R:").map_err(native_alloc);
+                try strings.append(&mut payload, disp).map_err(native_alloc);
+                try strings.append(&mut payload, "\n").map_err(native_alloc);
+            }
+        } else {
+            try strings.append(&mut payload, "apple-abs-v1\n").map_err(native_alloc);
+        }
+        for li in 0..lcount {
+            const rel = apple_pool_span_text(&(*lookups_rel).pool, *vectors.get::<ApplePoolSpan>(&(*lookups_rel).items, li));
+            for ri in 0..rcount {
+                const root = apple_pool_span_text(&(*roots).pool, *vectors.get::<ApplePoolSpan>(&(*roots).items, ri));
+                const cand = try native_join::<comptime 3>(&mut jbuf, [root, "/", rel]);
+                const e = try apple_topo_entry(snap, cand, canon_buf);
+                if e.kind < 0 { ok = false; break; }
+                const key_p = if editable {
+                    match posix_strip_prefix(cand, editable_root) {
+                        Option.Some(r) => r,
+                        Option.None => cand,
+                    }
+                } else {
+                    cand
+                };
+                try strings.append(&mut payload, "C:").map_err(native_alloc);
+                try strings.append(&mut payload, key_p).map_err(native_alloc);
+                try strings.append(&mut payload, ":").map_err(native_alloc);
+                try apple_append_i32(&mut payload, e.kind);
+                if e.kind == APPLE_STAT_FILE {
+                    if editable && !apple_is_abs(key_p) {
+                        try strings.append(&mut payload, ":local:").map_err(native_alloc);
+                        try strings.append_u64(&mut payload, e.mode).map_err(native_format_error);
+                    } else {
+                        try strings.append(&mut payload, ":").map_err(native_alloc);
+                        try strings.append(&mut payload, apple_pool_span_text(&(*snap).pool, ApplePoolSpan { off: e.target_off, len: e.target_len })).map_err(native_alloc);
+                        try strings.append(&mut payload, ":").map_err(native_alloc);
+                        try strings.append_u64(&mut payload, e.dev).map_err(native_format_error);
+                        try strings.append(&mut payload, ":").map_err(native_alloc);
+                        try strings.append_u64(&mut payload, e.ino).map_err(native_format_error);
+                        try strings.append(&mut payload, ":").map_err(native_alloc);
+                        try strings.append_u64(&mut payload, e.mode).map_err(native_format_error);
+                    }
+                }
+                try strings.append(&mut payload, "\n").map_err(native_alloc);
+            }
+            if !ok { break; }
+        }
+        if ok {
+            for qi in 0..qcount {
+                const qp = apple_pool_span_text(&(*lookups_quoted).pool, *vectors.get::<ApplePoolSpan>(&(*lookups_quoted).items, qi));
+                const resolved_q = if editable && !apple_is_abs(qp) {
+                    try native_join::<comptime 3>(&mut jbuf, [editable_root, "/", qp])
+                } else {
+                    qp
+                };
+                const e = try apple_topo_entry(snap, resolved_q, canon_buf);
+                if e.kind < 0 { ok = false; break; }
+                try strings.append(&mut payload, "Q:").map_err(native_alloc);
+                try strings.append(&mut payload, qp).map_err(native_alloc);
+                try strings.append(&mut payload, ":").map_err(native_alloc);
+                try apple_append_i32(&mut payload, e.kind);
+                if e.kind == APPLE_STAT_FILE {
+                    if editable && !apple_is_abs(qp) {
+                        try strings.append(&mut payload, ":local:").map_err(native_alloc);
+                        try strings.append_u64(&mut payload, e.mode).map_err(native_format_error);
+                    } else {
+                        try strings.append(&mut payload, ":").map_err(native_alloc);
+                        try strings.append(&mut payload, apple_pool_span_text(&(*snap).pool, ApplePoolSpan { off: e.target_off, len: e.target_len })).map_err(native_alloc);
+                        try strings.append(&mut payload, ":").map_err(native_alloc);
+                        try strings.append_u64(&mut payload, e.dev).map_err(native_format_error);
+                        try strings.append(&mut payload, ":").map_err(native_alloc);
+                        try strings.append_u64(&mut payload, e.ino).map_err(native_format_error);
+                        try strings.append(&mut payload, ":").map_err(native_alloc);
+                        try strings.append_u64(&mut payload, e.mode).map_err(native_format_error);
+                    }
+                }
+                try strings.append(&mut payload, "\n").map_err(native_alloc);
+            }
+        }
+    }
+    var sum: [u8; 64] = [0; 64];
+    if ok {
+        sum = resolver.native_text_digest(try strings.view(&payload).map_err(native_text));
+    }
+    const ck_sp = try apple_pool_push(&mut (*snap).pool, ck_view);
+    match vectors.push::<AppleTopoDigestEntry>(&mut (*snap).digests, AppleTopoDigestEntry {
+        key_off: ck_sp.off, key_len: ck_sp.len, ok, digest: sum,
+    }) { Result.Ok => {}, Result.Err(_) => return Result.Err(NativeError.Storage) }
+    *digest_out = sum;
+    return Result.Ok(ok);
+}
+
+// --- Apple Link Dependency Info Parser ---
+
+fn apple_parse_link_deps(heap: &HeapAllocator, report_path: Text, output: Text, out: &mut AppleLinkDeps) -> bool {
+    var raw = match buffers.heap(heap, 0) { Result.Ok(v) => move v, Result.Err(_) => return false };
+    defer buffers.release(move raw);
+    match native_read_text_file(heap, report_path, &mut raw) {
+        Result.Ok => {}, Result.Err(_) => return false,
+    }
+    const data = buffers.view(&raw);
+    const len = core.mem.len(data);
+    var pos: usize = 0;
+    var saw_ver = false;
+    var saw_end = false;
+    while pos < len {
+        const op = data[pos];
+        pos += 1;
+        var end = pos;
+        while end < len && data[end] != 0 { end += 1; }
+        if end >= len { return false; }
+        const val = match core.text.validate(core.mem.subslice(data, pos, end - pos)) {
+            Result.Ok(v) => v, Result.Err(_) => return false,
+        };
+        pos = end + 1;
+        if !saw_ver {
+            if op != 0x00 || !bytes.starts_with(core.text.bytes(val), b"@(#)PROGRAM:ld ") { return false; }
+            saw_ver = true;
+            continue;
+        }
+        if !bytes.starts_with(core.text.bytes(val), b"/") || bytes.starts_with(core.text.bytes(val), b"//") || native_text_contains(val, "/../") {
+            return false;
+        }
+        if op == 0x10 {
+            if !equals(val, output) {
+                match apple_text_set_add_unique(&mut (*out).inputs, val) { Result.Ok => {}, Result.Err(_) => return false }
+            }
+        } else if op == 0x11 {
+            if !equals(val, output) {
+                match apple_text_set_add_unique(&mut (*out).missing, val) { Result.Ok => {}, Result.Err(_) => return false }
+            }
+        } else if op == 0x40 {
+            if !equals(val, output) { return false; }
+            saw_end = true;
+            break;
+        } else {
+            return false;
+        }
+    }
+    return saw_ver && saw_end && pos == len && vectors.len::<ApplePoolSpan>(&(*out).inputs.items) > 0;
+}
+
+// --- Apple Closure JSON Serialization & Validation ---
+
+fn apple_new_closure_data(heap: &HeapAllocator) -> Result<AppleClosureData, NativeError> {
+    const pool = try buffers.heap(heap, 0).map_err(native_alloc);
+    errdefer buffers.release(move pool);
+    const files = try vectors.heap::<AppleFileDep>(heap, 0).map_err(native_alloc);
+    errdefer vectors.release::<AppleFileDep>(move files);
+    const lookups_rel = try apple_new_text_set(heap);
+    errdefer apple_release_text_set(move lookups_rel);
+    const lookups_quoted = try apple_new_text_set(heap);
+    return Result.Ok(AppleClosureData {
+        valid: false, is_apple: false, is_preprocessor: false, editable: false,
+        pool: move pool, files: move files,
+        source_path: ApplePoolSpan { off: 0, len: 0 },
+        source_target: ApplePoolSpan { off: 0, len: 0 },
+        source_digest: [0; 64], source_dev: 0, source_ino: 0, source_mode: 0,
+        lookups_rel: move lookups_rel, lookups_quoted: move lookups_quoted,
+        proof_digest: [0; 64],
+        checkout_root: ApplePoolSpan { off: 0, len: 0 },
+    });
+}
+
+fn apple_release_closure_data(data: AppleClosureData) -> void {
+    buffers.release(move data.pool);
+    vectors.release::<AppleFileDep>(move data.files);
+    apple_release_text_set(move data.lookups_rel);
+    apple_release_text_set(move data.lookups_quoted);
+}
+
+fn apple_closure_to_json(heap: &HeapAllocator, data: &AppleClosureData, out: &mut strings.StringBuilder) -> Result<void, NativeError> {
+    try strings.append(out, "{\"files\":[").map_err(native_alloc);
+    for i in 0..vectors.len::<AppleFileDep>(&(*data).files) {
+        if i > 0 { try strings.append(out, ",").map_err(native_alloc); }
+        const f = *vectors.get::<AppleFileDep>(&(*data).files, i);
+        try strings.append(out, "{\"path\":").map_err(native_alloc);
+        try apple_append_json_str(out, apple_pool_span_text(&(*data).pool, ApplePoolSpan { off: f.path_off, len: f.path_len }));
+        try strings.append(out, ",\"target\":").map_err(native_alloc);
+        try apple_append_json_str(out, apple_pool_span_text(&(*data).pool, ApplePoolSpan { off: f.target_off, len: f.target_len }));
+        if f.rel_len > 0 {
+            try strings.append(out, ",\"rel\":").map_err(native_alloc);
+            try apple_append_json_str(out, apple_pool_span_text(&(*data).pool, ApplePoolSpan { off: f.rel_off, len: f.rel_len }));
+        }
+        try strings.append(out, ",\"digest\":").map_err(native_alloc);
+        try apple_append_json_str(out, try native_digest_text(&f.digest));
+        try strings.append(out, "}").map_err(native_alloc);
+    }
+    try strings.append(out, "],\"compile_proof\":{").map_err(native_alloc);
+    if (*data).is_apple {
+        try strings.append(out, "\"Apple\":{\"source\":{\"path\":").map_err(native_alloc);
+    } else {
+        try strings.append(out, "\"Preprocessor\":{\"source\":{\"path\":").map_err(native_alloc);
+    }
+    try apple_append_json_str(out, apple_pool_span_text(&(*data).pool, (*data).source_path));
+    try strings.append(out, ",\"target\":").map_err(native_alloc);
+    try apple_append_json_str(out, apple_pool_span_text(&(*data).pool, (*data).source_target));
+    try strings.append(out, ",\"digest\":").map_err(native_alloc);
+    try apple_append_json_str(out, try native_digest_text(&(*data).source_digest));
+    try strings.append(out, "}").map_err(native_alloc);
+    if (*data).is_apple {
+        try strings.append(out, ",\"dev\":\"").map_err(native_alloc);
+        try strings.append_u64(out, (*data).source_dev).map_err(native_format_error);
+        try strings.append(out, "\",\"ino\":\"").map_err(native_alloc);
+        try strings.append_u64(out, (*data).source_ino).map_err(native_format_error);
+        try strings.append(out, "\",\"mode\":\"").map_err(native_alloc);
+        try strings.append_u64(out, (*data).source_mode).map_err(native_format_error);
+        try strings.append(out, "\",\"editable\":").map_err(native_alloc);
+        try strings.append(out, if (*data).editable { "\"1\"" } else { "\"0\"" }).map_err(native_alloc);
+        try strings.append(out, ",\"rel\":[").map_err(native_alloc);
+        for ri in 0..vectors.len::<ApplePoolSpan>(&(*data).lookups_rel.items) {
+            if ri > 0 { try strings.append(out, ",").map_err(native_alloc); }
+            try apple_append_json_str(out, apple_pool_span_text(&(*data).lookups_rel.pool, *vectors.get::<ApplePoolSpan>(&(*data).lookups_rel.items, ri)));
+        }
+        try strings.append(out, "],\"quoted\":[").map_err(native_alloc);
+        for qi in 0..vectors.len::<ApplePoolSpan>(&(*data).lookups_quoted.items) {
+            if qi > 0 { try strings.append(out, ",").map_err(native_alloc); }
+            try apple_append_json_str(out, apple_pool_span_text(&(*data).lookups_quoted.pool, *vectors.get::<ApplePoolSpan>(&(*data).lookups_quoted.items, qi)));
+        }
+        try strings.append(out, "]").map_err(native_alloc);
+    }
+    try strings.append(out, ",\"digest\":").map_err(native_alloc);
+    try apple_append_json_str(out, try native_digest_text(&(*data).proof_digest));
+    if (*data).checkout_root.len > 0 {
+        try strings.append(out, ",\"checkout\":").map_err(native_alloc);
+        try apple_append_json_str(out, apple_pool_span_text(&(*data).pool, (*data).checkout_root));
+    }
+    return strings.append(out, "}}}").map_err(native_alloc);
+}
+
+fn apple_load_closure_node(val: &json.Value, closure_obj: usize, out: &mut AppleClosureData) -> bool {
+    const files_arr = match apple_json_field(val, closure_obj, "files") { Option.Some(v) => v, Option.None => return false };
+    var fcur = json.first(val, files_arr);
+    while true {
+        const fn_idx = match fcur { Option.Some(v) => v, Option.None => break };
+        const fp = match apple_json_field_str(val, fn_idx, "path") { Option.Some(v) => v, Option.None => return false };
+        const ft = match apple_json_field_str(val, fn_idx, "target") { Option.Some(v) => v, Option.None => return false };
+        const fd = match apple_json_field_str(val, fn_idx, "digest") { Option.Some(v) => v, Option.None => return false };
+        var dsum: [u8; 64] = [0; 64];
+        if !apple_parse_digest_hex(fd, &mut dsum) { return false; }
+        const psp = match apple_pool_push(&mut (*out).pool, fp) { Result.Ok(v) => v, Result.Err(_) => return false };
+        const tsp = match apple_pool_push(&mut (*out).pool, ft) { Result.Ok(v) => v, Result.Err(_) => return false };
+        var rsp = ApplePoolSpan { off: 0, len: 0 };
+        match apple_json_field_str(val, fn_idx, "rel") {
+            Option.Some(rs) => { rsp = match apple_pool_push(&mut (*out).pool, rs) { Result.Ok(v) => v, Result.Err(_) => return false }; },
+            Option.None => {},
+        }
+        match vectors.push::<AppleFileDep>(&mut (*out).files, AppleFileDep {
+            path_off: psp.off, path_len: psp.len, target_off: tsp.off, target_len: tsp.len, rel_off: rsp.off, rel_len: rsp.len, digest: dsum,
+        }) { Result.Ok => {}, Result.Err(_) => return false }
+        fcur = json.next(val, fn_idx);
+    }
+    const cp = match apple_json_field(val, closure_obj, "compile_proof") { Option.Some(v) => v, Option.None => return false };
+    var pnode: usize = 0;
+    match apple_json_field(val, cp, "Apple") {
+        Option.Some(v) => { (*out).is_apple = true; pnode = v; },
+        Option.None => {
+            match apple_json_field(val, cp, "Preprocessor") {
+                Option.Some(v) => { (*out).is_preprocessor = true; pnode = v; },
+                Option.None => return false,
+            }
+        },
+    }
+    const src_obj = match apple_json_field(val, pnode, "source") { Option.Some(v) => v, Option.None => return false };
+    const sp_t = match apple_json_field_str(val, src_obj, "path") { Option.Some(v) => v, Option.None => return false };
+    const st_t = match apple_json_field_str(val, src_obj, "target") { Option.Some(v) => v, Option.None => return false };
+    const sd_t = match apple_json_field_str(val, src_obj, "digest") { Option.Some(v) => v, Option.None => return false };
+    if !apple_parse_digest_hex(sd_t, &mut (*out).source_digest) { return false; }
+    (*out).source_path = match apple_pool_push(&mut (*out).pool, sp_t) { Result.Ok(v) => v, Result.Err(_) => return false };
+    (*out).source_target = match apple_pool_push(&mut (*out).pool, st_t) { Result.Ok(v) => v, Result.Err(_) => return false };
+    const pd_t = match apple_json_field_str(val, pnode, "digest") { Option.Some(v) => v, Option.None => return false };
+    if !apple_parse_digest_hex(pd_t, &mut (*out).proof_digest) { return false; }
+    match apple_json_field_str(val, pnode, "checkout") {
+        Option.Some(co) => { (*out).checkout_root = match apple_pool_push(&mut (*out).pool, co) { Result.Ok(v) => v, Result.Err(_) => return false }; },
+        Option.None => {},
+    }
+    if (*out).is_apple {
+        (*out).source_dev = match apple_json_field_u64(val, pnode, "dev") { Option.Some(v) => v, Option.None => return false };
+        (*out).source_ino = match apple_json_field_u64(val, pnode, "ino") { Option.Some(v) => v, Option.None => return false };
+        (*out).source_mode = match apple_json_field_u64(val, pnode, "mode") { Option.Some(v) => v, Option.None => return false };
+        const ed_s = match apple_json_field_str(val, pnode, "editable") { Option.Some(v) => v, Option.None => return false };
+        (*out).editable = equals(ed_s, "1");
+        const rel_arr = match apple_json_field(val, pnode, "rel") { Option.Some(v) => v, Option.None => return false };
+        var rcur = json.first(val, rel_arr);
+        while true {
+            const rn = match rcur { Option.Some(v) => v, Option.None => break };
+            const rs = match apple_json_str(val, rn) { Option.Some(v) => v, Option.None => return false };
+            match apple_text_set_push_raw(&mut (*out).lookups_rel, rs) { Result.Ok => {}, Result.Err(_) => return false }
+            rcur = json.next(val, rn);
+        }
+        const q_arr = match apple_json_field(val, pnode, "quoted") { Option.Some(v) => v, Option.None => return false };
+        var qcur = json.first(val, q_arr);
+        while true {
+            const qn = match qcur { Option.Some(v) => v, Option.None => break };
+            const qs = match apple_json_str(val, qn) { Option.Some(v) => v, Option.None => return false };
+            match apple_text_set_push_raw(&mut (*out).lookups_quoted, qs) { Result.Ok => {}, Result.Err(_) => return false }
+            qcur = json.next(val, qn);
+        }
+    }
+    (*out).valid = true;
+    return true;
+}
+
+fn apple_load_closure_file(
+    heap: &HeapAllocator,
+    json_path: Text,
+    wrapped: bool,
+    out: &mut AppleClosureData,
+) -> bool {
+    if !native_exists(json_path) { return false; }
+    var raw = match buffers.heap(heap, 0) { Result.Ok(v) => move v, Result.Err(_) => return false };
+    defer buffers.release(move raw);
+    match native_read_text_file(heap, json_path, &mut raw) {
+        Result.Ok => {}, Result.Err(_) => return false,
+    }
+    const text = match core.text.validate(buffers.view(&raw)) { Result.Ok(v) => v, Result.Err(_) => return false };
+    const doc = match apple_json_parse(heap, text) { Option.Some(v) => move v, Option.None => return false };
+    defer json.release(move doc);
+    const root = match json.root(&doc) { Option.Some(v) => v, Option.None => return false };
+    const cobj = if wrapped {
+        match apple_json_field(&doc, root, "closure") { Option.Some(v) => v, Option.None => return false }
+    } else {
+        root
+    };
+    return apple_load_closure_node(&doc, cobj, out);
+}
+
+fn apple_validate_closure_files(
+    heap: &HeapAllocator,
+    cl: &AppleClosureData,
+    checkout_root: Text,
+    digest_cache: &mut AppleDigestCache,
+    canon_buf: &mut Buffer,
+    io_buf: &mut Buffer,
+) -> bool {
+    var jbuf = match strings.heap(heap, 0) { Result.Ok(v) => move v, Result.Err(_) => return false };
+    defer strings.release(move jbuf);
+    const src_path = apple_pool_span_text(&(*cl).pool, (*cl).source_path);
+    const src_target = apple_pool_span_text(&(*cl).pool, (*cl).source_target);
+    if !(*cl).editable {
+        if (*cl).checkout_root.len > 0 {
+            const co_saved = apple_pool_span_text(&(*cl).pool, (*cl).checkout_root);
+            if !equals(co_saved, checkout_root) { return false; }
+        }
+        const cur_canon = match apple_canonical_path(src_path, canon_buf) { Option.Some(v) => v, Option.None => return false };
+        if !equals(cur_canon, src_target) { return false; }
+        const cur_sum = match apple_digest_cached(digest_cache, cur_canon, io_buf) { Option.Some(v) => v, Option.None => return false };
+        if !apple_digest_hex_eq(&cur_sum, &(*cl).source_digest) { return false; }
+    } else {
+        // Editable native source: relocatable checkout path.
+        const co_saved = apple_pool_span_text(&(*cl).pool, (*cl).checkout_root);
+        const eff_src = match posix_strip_prefix(src_path, co_saved) {
+            Option.Some(rel) => match native_join::<comptime 3>(&mut jbuf, [checkout_root, "/", rel]) { Result.Ok(v) => v, Result.Err(_) => return false },
+            Option.None => src_path,
+        };
+        const cur_canon = match apple_canonical_path(eff_src, canon_buf) { Option.Some(v) => v, Option.None => return false };
+        const cur_sum = match apple_digest_cached(digest_cache, cur_canon, io_buf) { Option.Some(v) => v, Option.None => return false };
+        if !apple_digest_hex_eq(&cur_sum, &(*cl).source_digest) { return false; }
+    }
+    const n = vectors.len::<AppleFileDep>(&(*cl).files);
+    for i in 0..n {
+        const f = *vectors.get::<AppleFileDep>(&(*cl).files, i);
+        const fpath = apple_pool_span_text(&(*cl).pool, ApplePoolSpan { off: f.path_off, len: f.path_len });
+        const ftarget = apple_pool_span_text(&(*cl).pool, ApplePoolSpan { off: f.target_off, len: f.target_len });
+        const frel = apple_pool_span_text(&(*cl).pool, ApplePoolSpan { off: f.rel_off, len: f.rel_len });
+        if (*cl).editable && native_length(frel) != 0 {
+            const eff_p = match native_join::<comptime 3>(&mut jbuf, [checkout_root, "/", frel]) { Result.Ok(v) => v, Result.Err(_) => return false };
+            const cur_c = match apple_canonical_path(eff_p, canon_buf) { Option.Some(v) => v, Option.None => return false };
+            const cur_s = match apple_digest_cached(digest_cache, cur_c, io_buf) { Option.Some(v) => v, Option.None => return false };
+            if !apple_digest_hex_eq(&cur_s, &f.digest) { return false; }
+        } else {
+            const cur_c = match apple_canonical_path(fpath, canon_buf) { Option.Some(v) => v, Option.None => return false };
+            if !equals(cur_c, ftarget) { return false; }
+            const cur_s = match apple_digest_cached(digest_cache, cur_c, io_buf) { Option.Some(v) => v, Option.None => return false };
+            if !apple_digest_hex_eq(&cur_s, &f.digest) { return false; }
+        }
+    }
+    return true;
+}
+
+fn apple_validate_topology_only(
+    heap: &HeapAllocator,
+    cl: &AppleClosureData,
+    roots: &AppleTextSet,
+    checkout_root: Text,
+    snap: &mut AppleTopologySnapshot,
+    canon_buf: &mut Buffer,
+) -> Result<bool, NativeError> {
+    if !(*cl).is_apple { return Result.Ok(true); }
+    if !(*cl).editable {
+        const src_path = apple_pool_span_text(&(*cl).pool, (*cl).source_path);
+        const se = try apple_topo_entry(snap, src_path, canon_buf);
+        if se.kind != APPLE_STAT_FILE || se.dev != (*cl).source_dev || se.ino != (*cl).source_ino || se.mode != (*cl).source_mode {
+            return Result.Ok(false);
+        }
+    }
+    var cur_digest: [u8; 64] = [0; 64];
+    const eroot = if (*cl).editable { checkout_root } else { "" };
+    if !(try apple_topo_measure(heap, snap, roots, &(*cl).lookups_rel, &(*cl).lookups_quoted, eroot, canon_buf, &mut cur_digest)) {
+        return Result.Ok(false);
+    }
+    return Result.Ok(apple_digest_hex_eq(&cur_digest, &(*cl).proof_digest));
+}
+
+// --- Stock Apple Developer Layout & Plain Mach-O Executable Verification ---
+
+fn apple_is_stock_sdk_root(path: Text, dev_sdks: Text, clt_sdks: Text) -> bool {
+    return equals(path, dev_sdks) || equals(path, clt_sdks);
+}
+
+fn apple_in_dir(path: Text, dir: Text, name: Text, canon_buf: &mut Buffer, tmp: &mut strings.StringBuilder) -> bool {
+    const exp = match native_join::<comptime 3>(tmp, [dir, "/", name]) { Result.Ok(v) => v, Result.Err(_) => return false };
+    if !equals(path, exp) { return false; }
+    const canon = match apple_canonical_path(path, canon_buf) { Option.Some(v) => v, Option.None => return false };
+    const st = apple_stat_stamp(canon, true, APPLE_WATCH_TOOL);
+    return st.kind == APPLE_STAT_FILE && equals(native_parent_dir(canon), dir);
+}
+
+fn apple_installed_test_headers(
+    heap: &HeapAllocator,
+    probe: &AppleProbe,
+    sdk_inc_out: &mut strings.StringBuilder,
+    sdk_inc_canon_out: &mut strings.StringBuilder,
+    clang_inc_out: &mut strings.StringBuilder,
+    clang_inc_canon_out: &mut strings.StringBuilder,
+    sdk_settings_out: &mut strings.StringBuilder,
+    sdk_settings_canon_out: &mut strings.StringBuilder,
+) -> bool {
+    var env_buf = match native_buffer(heap) { Result.Ok(v) => move v, Result.Err(_) => return false };
+    defer core.mem.release(move env_buf);
+    const forbidden: [Text; 4] = ["CPATH", "C_INCLUDE_PATH", "SDKROOT", "LIBRARY_PATH"];
+    for fi in 0..4 {
+        match process.environment(forbidden[fi], &mut env_buf) {
+            Result.Ok(maybe_v) => match maybe_v {
+                Option.Some(v) if native_length(v) != 0 => return false,
+                _ => {},
+            },
+            Result.Err(_) => {},
+        }
+    }
+    var canon_buf = match native_buffer(heap) { Result.Ok(v) => move v, Result.Err(_) => return false };
+    defer core.mem.release(move canon_buf);
+    var tmp = match strings.heap(heap, 0) { Result.Ok(v) => move v, Result.Err(_) => return false };
+    defer strings.release(move tmp);
+    var dev_raw_buf = match strings.heap(heap, 0) { Result.Ok(v) => move v, Result.Err(_) => return false };
+    defer strings.release(move dev_raw_buf);
+    if !apple_developer_dir(heap, &mut env_buf, &mut canon_buf, &mut dev_raw_buf) { return false; }
+    const dev_raw = match strings.view(&dev_raw_buf) { Result.Ok(v) => v, Result.Err(_) => return false };
+    const dev_canon_opt = apple_canonical_path(dev_raw, &mut canon_buf);
+    const dev_canon_t = match dev_canon_opt { Option.Some(v) => v, Option.None => return false };
+    var dev_buf = match strings.heap(heap, 0) { Result.Ok(v) => move v, Result.Err(_) => return false };
+    defer strings.release(move dev_buf);
+    match strings.append(&mut dev_buf, dev_canon_t) { Result.Ok => {}, Result.Err(_) => return false }
+    const developer = match strings.view(&dev_buf) { Result.Ok(v) => v, Result.Err(_) => return false };
+    const clt = "/Library/Developer/CommandLineTools";
+    var sdks_buf = match strings.heap(heap, 0) { Result.Ok(v) => move v, Result.Err(_) => return false };
+    defer strings.release(move sdks_buf);
+    var clang_buf = match strings.heap(heap, 0) { Result.Ok(v) => move v, Result.Err(_) => return false };
+    defer strings.release(move clang_buf);
+    if equals(developer, clt) {
+        match strings.append(&mut sdks_buf, "/Library/Developer/CommandLineTools/SDKs") { Result.Ok => {}, Result.Err(_) => return false }
+        match strings.append(&mut clang_buf, "/Library/Developer/CommandLineTools/usr/lib/clang") { Result.Ok => {}, Result.Err(_) => return false }
+    } else if bytes.starts_with(core.text.bytes(developer), b"/Applications/")
+        && bytes.ends_with(core.text.bytes(developer), b".app/Contents/Developer") {
+        // Reject nested directories like /Applications/Tools/Xcode.app/Contents/Developer.
+        const rest = native_part(developer, 14, native_length(developer) - 23);
+        if native_length(rest) == 0 || native_text_contains(rest, "/") { return false; }
+        match strings.append(&mut sdks_buf, developer) { Result.Ok => {}, Result.Err(_) => return false }
+        match strings.append(&mut sdks_buf, "/Platforms/MacOSX.platform/Developer/SDKs") { Result.Ok => {}, Result.Err(_) => return false }
+        match strings.append(&mut clang_buf, developer) { Result.Ok => {}, Result.Err(_) => return false }
+        match strings.append(&mut clang_buf, "/Toolchains/XcodeDefault.xctoolchain/usr/lib/clang") { Result.Ok => {}, Result.Err(_) => return false }
+    } else {
+        return false;
+    }
+    const dev_sdks = match strings.view(&sdks_buf) { Result.Ok(v) => v, Result.Err(_) => return false };
+    const clt_sdks = "/Library/Developer/CommandLineTools/SDKs";
+    const clang_root = match strings.view(&clang_buf) { Result.Ok(v) => v, Result.Err(_) => return false };
+    const probe_sdk = match strings.view(&(*probe).sdk) { Result.Ok(v) => v, Result.Err(_) => return false };
+    const probe_rt = match strings.view(&(*probe).runtime) { Result.Ok(v) => v, Result.Err(_) => return false };
+    const probe_cc = match strings.view(&(*probe).compiler) { Result.Ok(v) => v, Result.Err(_) => return false };
+    const probe_shim = match strings.view(&(*probe).shim_compiler) { Result.Ok(v) => v, Result.Err(_) => return false };
+    const probe_ld = match strings.view(&(*probe).ld) { Result.Ok(v) => v, Result.Err(_) => return false };
+    if !apple_is_stock_sdk_root(native_parent_dir(probe_sdk), dev_sdks, clt_sdks) { return false; }
+    const sdk_c_opt = apple_canonical_path(probe_sdk, &mut canon_buf);
+    const sdk_c_t = match sdk_c_opt { Option.Some(v) => v, Option.None => return false };
+    var sdk_canon_buf = match strings.heap(heap, 0) { Result.Ok(v) => move v, Result.Err(_) => return false };
+    defer strings.release(move sdk_canon_buf);
+    match strings.append(&mut sdk_canon_buf, sdk_c_t) { Result.Ok => {}, Result.Err(_) => return false }
+    const sdk_canon = match strings.view(&sdk_canon_buf) { Result.Ok(v) => v, Result.Err(_) => return false };
+    const sdk_base = native_basename(sdk_canon);
+    if !apple_is_stock_sdk_root(native_parent_dir(sdk_canon), dev_sdks, clt_sdks)
+        || !bytes.starts_with(core.text.bytes(sdk_base), b"MacOSX")
+        || !bytes.ends_with(core.text.bytes(sdk_base), b".sdk") {
+        return false;
+    }
+    const res_dir = native_parent_dir(native_parent_dir(native_parent_dir(probe_rt)));
+    if !equals(native_parent_dir(res_dir), clang_root) { return false; }
+    const res_c_opt = apple_canonical_path(res_dir, &mut canon_buf);
+    const res_c_t = match res_c_opt { Option.Some(v) => v, Option.None => return false };
+    var res_canon_buf = match strings.heap(heap, 0) { Result.Ok(v) => move v, Result.Err(_) => return false };
+    defer strings.release(move res_canon_buf);
+    match strings.append(&mut res_canon_buf, res_c_t) { Result.Ok => {}, Result.Err(_) => return false }
+    const res_canon = match strings.view(&res_canon_buf) { Result.Ok(v) => v, Result.Err(_) => return false };
+    if !equals(native_parent_dir(res_canon), clang_root) { return false; }
+    const exp_rt = match native_join::<comptime 2>(&mut tmp, [res_canon, "/lib/darwin/libclang_rt.osx.a"]) { Result.Ok(v) => v, Result.Err(_) => return false };
+    const rt_canon = match apple_canonical_path(probe_rt, &mut canon_buf) { Option.Some(v) => v, Option.None => return false };
+    if !equals(rt_canon, exp_rt) { return false; }
+    var bin0_b = match strings.heap(heap, 0) { Result.Ok(v) => move v, Result.Err(_) => return false };
+    defer strings.release(move bin0_b);
+    var bin1_b = match strings.heap(heap, 0) { Result.Ok(v) => move v, Result.Err(_) => return false };
+    defer strings.release(move bin1_b);
+    const b0 = match native_join::<comptime 2>(&mut bin0_b, [developer, "/usr/bin"]) { Result.Ok(v) => v, Result.Err(_) => return false };
+    const b1 = match native_join::<comptime 2>(&mut bin1_b, [developer, "/Toolchains/XcodeDefault.xctoolchain/usr/bin"]) { Result.Ok(v) => v, Result.Err(_) => return false };
+    const ld_ok = apple_in_dir(probe_ld, b0, "ld", &mut canon_buf, &mut tmp) || apple_in_dir(probe_ld, b1, "ld", &mut canon_buf, &mut tmp);
+    if !ld_ok { return false; }
+    var cc_ok = false;
+    if equals(probe_cc, "/usr/bin/cc") || equals(probe_cc, "/usr/bin/clang") {
+        const cc_c = match apple_canonical_path(probe_cc, &mut canon_buf) { Option.Some(v) => v, Option.None => return false };
+        if !equals(cc_c, probe_cc) || native_length(probe_shim) == 0 { return false; }
+        cc_ok = apple_in_dir(probe_shim, b0, "clang", &mut canon_buf, &mut tmp)
+            || apple_in_dir(probe_shim, b0, "cc", &mut canon_buf, &mut tmp)
+            || apple_in_dir(probe_shim, b1, "clang", &mut canon_buf, &mut tmp)
+            || apple_in_dir(probe_shim, b1, "cc", &mut canon_buf, &mut tmp);
+    } else {
+        cc_ok = apple_in_dir(probe_cc, b0, "clang", &mut canon_buf, &mut tmp)
+            || apple_in_dir(probe_cc, b1, "clang", &mut canon_buf, &mut tmp);
+    }
+    if !cc_ok { return false; }
+    // Verify SDK usr/include, clang resource include, and SDKSettings.json.
+    strings.clear(sdk_inc_out);
+    strings.clear(sdk_inc_canon_out);
+    strings.clear(clang_inc_out);
+    strings.clear(clang_inc_canon_out);
+    strings.clear(sdk_settings_out);
+    strings.clear(sdk_settings_canon_out);
+    match strings.append(sdk_inc_out, probe_sdk) { Result.Ok => {}, Result.Err(_) => return false }
+    match strings.append(sdk_inc_out, "/usr/include") { Result.Ok => {}, Result.Err(_) => return false }
+    match strings.append(clang_inc_out, res_dir) { Result.Ok => {}, Result.Err(_) => return false }
+    match strings.append(clang_inc_out, "/include") { Result.Ok => {}, Result.Err(_) => return false }
+    match strings.append(sdk_settings_out, probe_sdk) { Result.Ok => {}, Result.Err(_) => return false }
+    match strings.append(sdk_settings_out, "/SDKSettings.json") { Result.Ok => {}, Result.Err(_) => return false }
+    const si = match strings.view(&*sdk_inc_out) { Result.Ok(v) => v, Result.Err(_) => return false };
+    const ci = match strings.view(&*clang_inc_out) { Result.Ok(v) => v, Result.Err(_) => return false };
+    const ss = match strings.view(&*sdk_settings_out) { Result.Ok(v) => v, Result.Err(_) => return false };
+    const sic = match apple_canonical_path(si, &mut canon_buf) { Option.Some(v) => v, Option.None => return false };
+    match strings.append(sdk_inc_canon_out, sic) { Result.Ok => {}, Result.Err(_) => return false }
+    const cic = match apple_canonical_path(ci, &mut canon_buf) { Option.Some(v) => v, Option.None => return false };
+    match strings.append(clang_inc_canon_out, cic) { Result.Ok => {}, Result.Err(_) => return false }
+    const ssc = match apple_canonical_path(ss, &mut canon_buf) { Option.Some(v) => v, Option.None => return false };
+    match strings.append(sdk_settings_canon_out, ssc) { Result.Ok => {}, Result.Err(_) => return false }
+    const exp_sic = match native_join::<comptime 2>(&mut tmp, [sdk_canon, "/usr/include"]) { Result.Ok(v) => v, Result.Err(_) => return false };
+    if !equals(match strings.view(&*sdk_inc_canon_out) { Result.Ok(v) => v, Result.Err(_) => return false }, exp_sic) { return false; }
+    const exp_cic = match native_join::<comptime 2>(&mut tmp, [res_canon, "/include"]) { Result.Ok(v) => v, Result.Err(_) => return false };
+    if !equals(match strings.view(&*clang_inc_canon_out) { Result.Ok(v) => v, Result.Err(_) => return false }, exp_cic) { return false; }
+    const exp_ssc = match native_join::<comptime 2>(&mut tmp, [sdk_canon, "/SDKSettings.json"]) { Result.Ok(v) => v, Result.Err(_) => return false };
+    if !equals(match strings.view(&*sdk_settings_canon_out) { Result.Ok(v) => v, Result.Err(_) => return false }, exp_ssc) { return false; }
+    return true;
+}
+
+fn apple_macho_u32(data: Slice, off: usize) -> Option<u32> {
+    if off + 4 > core.mem.len(data) { return Option.None(); }
+    return Option.Some(
+        core.num.assert_exact(u32, data[off])
+        | (core.num.assert_exact(u32, data[off + 1]) << 8)
+        | (core.num.assert_exact(u32, data[off + 2]) << 16)
+        | (core.num.assert_exact(u32, data[off + 3]) << 24)
+    );
+}
+
+fn apple_macho_cstr(data: Slice, off: usize) -> Option<Slice> {
+    const len = core.mem.len(data);
+    if off >= len { return Option.None(); }
+    var end = off;
+    while end < len && data[end] != 0 { end += 1; }
+    if end >= len { return Option.None(); }
+    return Option.Some(core.mem.subslice(data, off, end - off));
+}
+
+fn apple_macho_forbidden_sym(name: Slice) -> bool {
+    const bad: [Slice; 24] = [
+        b"_abort", b"_exit", b"_fflush", b"_fprintf", b"_fputc", b"_fputs", b"_fwrite", b"_getenv",
+        b"_memcpy", b"_memmove", b"_memset", b"_printf", b"_putchar", b"_puts", b"_stderr", b"_stdout",
+        b"_strlen", b"_strtoul", b"___stderrp", b"___stdoutp", b"___memcpy_chk", b"___memmove_chk",
+        b"___memset_chk", b"___stack_chk_fail",
+    ];
+    for i in 0..24 {
+        if bytes.compare(name, bad[i]) == 0 { return true; }
+    }
+    return bytes.compare(name, b"___stack_chk_guard") == 0;
+}
+
+fn apple_is_plain_macho_executable(heap: &HeapAllocator, path: Text) -> bool {
+    const contents = match native_test_output(heap, path) {
+        Result.Ok(v) => move v,
+        Result.Err(_) => return false,
+    };
+    defer file.release_contents(move contents);
+    const data = file.contents_view(&contents);
+    const total = core.mem.len(data);
+    const magic = match apple_macho_u32(data, 0) { Option.Some(v) => v, Option.None => return false };
+    const ftype = match apple_macho_u32(data, 12) { Option.Some(v) => v, Option.None => return false };
+    if magic != 0xfeedfacf || ftype != 2 { return false; }
+    const ncmds = match apple_macho_u32(data, 16) { Option.Some(v) => v, Option.None => return false };
+    const sizeofcmds = match apple_macho_u32(data, 20) { Option.Some(v) => core.num.assert_exact(usize, v), Option.None => return false };
+    if 32 + sizeofcmds > total { return false; }
+    var pos: usize = 32;
+    const cmds_end = 32 + sizeofcmds;
+    var has_sym = false;
+    var has_loader = false;
+    var has_libsystem = false;
+    for _ in 0..ncmds {
+        const kind = match apple_macho_u32(data, pos) { Option.Some(v) => v, Option.None => return false };
+        const sz = match apple_macho_u32(data, pos + 4) { Option.Some(v) => core.num.assert_exact(usize, v), Option.None => return false };
+        if sz < 8 || pos + sz > cmds_end { return false; }
+        if kind == 0x19 {
+            const nsects = match apple_macho_u32(data, pos + 64) { Option.Some(v) => core.num.assert_exact(usize, v), Option.None => return false };
+            if 72 + nsects * 80 > sz { return false; }
+            for si in 0..nsects {
+                const soff = pos + 72 + si * 80;
+                const flags = match apple_macho_u32(data, soff + 64) { Option.Some(v) => v & 0xff, Option.None => return false };
+                const allowed = (flags <= 8) || flags == 0xb || flags == 0xc || flags == 0xe;
+                if !allowed { return false; }
+                if bytes.starts_with(core.mem.subslice(data, soff, 16), b"__objc_") { return false; }
+            }
+        } else if kind == 0x2 && !has_sym {
+            const symoff = match apple_macho_u32(data, pos + 8) { Option.Some(v) => core.num.assert_exact(usize, v), Option.None => return false };
+            const nsyms = match apple_macho_u32(data, pos + 12) { Option.Some(v) => core.num.assert_exact(usize, v), Option.None => return false };
+            const stroff = match apple_macho_u32(data, pos + 16) { Option.Some(v) => core.num.assert_exact(usize, v), Option.None => return false };
+            const strsize = match apple_macho_u32(data, pos + 20) { Option.Some(v) => core.num.assert_exact(usize, v), Option.None => return false };
+            if symoff + nsyms * 16 > total || stroff + strsize > total { return false; }
+            const strs = core.mem.subslice(data, stroff, strsize);
+            for yi in 0..nsyms {
+                const yoff = symoff + yi * 16;
+                const ntype = data[yoff + 4];
+                if (ntype & 0xe0) != 0 || (ntype & 0x0e) == 0 { continue; }
+                const strx = match apple_macho_u32(data, yoff) { Option.Some(v) => core.num.assert_exact(usize, v), Option.None => return false };
+                const sname = match apple_macho_cstr(strs, strx) { Option.Some(v) => v, Option.None => return false };
+                if apple_macho_forbidden_sym(sname) { return false; }
+            }
+            has_sym = true;
+        } else if kind == 0xc && !has_libsystem {
+            const noff = match apple_macho_u32(data, pos + 8) { Option.Some(v) => core.num.assert_exact(usize, v), Option.None => return false };
+            if noff >= sz { return false; }
+            const dname = match apple_macho_cstr(core.mem.subslice(data, pos, sz), noff) { Option.Some(v) => v, Option.None => return false };
+            if bytes.compare(dname, b"/usr/lib/libSystem.B.dylib") != 0 { return false; }
+            has_libsystem = true;
+        } else if kind == 0xe && !has_loader {
+            const noff = match apple_macho_u32(data, pos + 8) { Option.Some(v) => core.num.assert_exact(usize, v), Option.None => return false };
+            if noff >= sz { return false; }
+            const lname = match apple_macho_cstr(core.mem.subslice(data, pos, sz), noff) { Option.Some(v) => v, Option.None => return false };
+            if bytes.compare(lname, b"/usr/lib/dyld") != 0 { return false; }
+            has_loader = true;
+        } else if kind == 0xb || kind == 0x1b || kind == 0x1d || kind == 0x24 || kind == 0x26
+            || kind == 0x29 || kind == 0x2a || kind == 0x32 || kind == 0x80000022
+            || kind == 0x80000028 || kind == 0x80000033 || kind == 0x80000034 {
+        } else {
+            return false;
+        }
+        pos += sz;
+    }
+    return pos == cmds_end && has_sym && has_loader && has_libsystem;
+}
+
+// --- Apple Persistent Generated Staging & Link Cache ---
+
+fn apple_sync_gen_file(
+    heap: &HeapAllocator,
+    src: Text,
+    dst: Text,
+    stage_base: Text,
+    io_buf: &mut Buffer,
+) -> Result<void, NativeError> {
+    if native_exists(dst) {
+        const ssum = try native_digest(src, io_buf);
+        const dsum = match native_digest(dst, io_buf) {
+            Result.Ok(v) => v,
+            Result.Err(_) => [0; 64],
+        };
+        if apple_digest_hex_eq(&ssum, &dsum) {
+            return Result.Ok();
+        }
+    }
+    var tmp_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move tmp_buf);
+    const tmp = try native_atomic_tmp_path(&mut tmp_buf, dst, stage_base);
+    defer { _ = file.remove_file(tmp); }
+    try native_copy_file(heap, src, tmp);
+    return file.rename(tmp, dst).map_err(native_file_error);
+}
+
+fn apple_read_link_cache(
+    heap: &HeapAllocator,
+    cache_dir: Text,
+    debug_cache_dir: Text,
+    key: Text,
+    image: Text,
+    format: diagnostic.Format,
+    explain: bool,
+    digest_cache: &mut AppleDigestCache,
+    io_buf: &mut Buffer,
+    canon_buf: &mut Buffer,
+) -> bool {
+    var pbuf = match strings.heap(heap, 0) { Result.Ok(v) => move v, Result.Err(_) => return false };
+    defer strings.release(move pbuf);
+    const bin_path = match native_join::<comptime 4>(&mut pbuf, [cache_dir, "/links/", key, ".bin"]) { Result.Ok(v) => v, Result.Err(_) => return false };
+    var sbuf = match strings.heap(heap, 0) { Result.Ok(v) => move v, Result.Err(_) => return false };
+    defer strings.release(move sbuf);
+    const sha_path = match native_join::<comptime 4>(&mut sbuf, [cache_dir, "/links/", key, ".bin.sha256"]) { Result.Ok(v) => v, Result.Err(_) => return false };
+    var jbuf = match strings.heap(heap, 0) { Result.Ok(v) => move v, Result.Err(_) => return false };
+    defer strings.release(move jbuf);
+    const json_path = match native_join::<comptime 4>(&mut jbuf, [cache_dir, "/links/", key, ".json"]) { Result.Ok(v) => v, Result.Err(_) => return false };
+    if !native_exists(bin_path) || !native_exists(sha_path) || !native_exists(json_path) { return false; }
+    var raw_j = match buffers.heap(heap, 0) { Result.Ok(v) => move v, Result.Err(_) => return false };
+    defer buffers.release(move raw_j);
+    match native_read_text_file(heap, json_path, &mut raw_j) { Result.Ok => {}, Result.Err(_) => return false }
+    const jtext = match core.text.validate(buffers.view(&raw_j)) { Result.Ok(v) => v, Result.Err(_) => return false };
+    const doc = match apple_json_parse(heap, jtext) { Option.Some(v) => move v, Option.None => return false };
+    defer json.release(move doc);
+    const root = match json.root(&doc) { Option.Some(v) => v, Option.None => return false };
+    match json.kind(&doc, root) { json.Kind.Array => {}, _ => return false }
+    const n0 = match json.first(&doc, root) { Option.Some(v) => v, Option.None => return false };
+    const n1 = match json.next(&doc, n0) { Option.Some(v) => v, Option.None => return false };
+    const n2 = match json.next(&doc, n1) { Option.Some(v) => v, Option.None => return false };
+    match json.next(&doc, n2) { Option.Some(_) => return false, Option.None => {} }
+    const saved_rec_sha = match apple_json_str(&doc, n0) { Option.Some(v) => v, Option.None => return false };
+    const saved_img_sha = match apple_json_str(&doc, n2) { Option.Some(v) => v, Option.None => return false };
+    const saved_dbg = match apple_json_field_str(&doc, n1, "debug_dir") { Option.Some(v) => v, Option.None => return false };
+    const saved_body = match apple_json_field_str(&doc, n1, "rec") { Option.Some(v) => v, Option.None => return false };
+    if !equals(saved_dbg, debug_cache_dir) {
+        if explain { native_explain_println(format, "link: debug directory changed"); }
+        return false;
+    }
+    var rec_in = match strings.heap(heap, 0) { Result.Ok(v) => move v, Result.Err(_) => return false };
+    defer strings.release(move rec_in);
+    match strings.append(&mut rec_in, key) { Result.Ok => {}, Result.Err(_) => return false }
+    match strings.append(&mut rec_in, "\n") { Result.Ok => {}, Result.Err(_) => return false }
+    match strings.append(&mut rec_in, saved_body) { Result.Ok => {}, Result.Err(_) => return false }
+    match strings.append(&mut rec_in, "\n") { Result.Ok => {}, Result.Err(_) => return false }
+    match strings.append(&mut rec_in, saved_img_sha) { Result.Ok => {}, Result.Err(_) => return false }
+    match strings.append(&mut rec_in, "\n") { Result.Ok => {}, Result.Err(_) => return false }
+    match strings.append(&mut rec_in, saved_dbg) { Result.Ok => {}, Result.Err(_) => return false }
+    const rec_sum = resolver.native_text_digest(match strings.view(&rec_in) { Result.Ok(v) => v, Result.Err(_) => return false });
+    const rec_hex = match native_digest_text(&rec_sum) { Result.Ok(v) => v, Result.Err(_) => return false };
+    if !equals(rec_hex, saved_rec_sha) { return false; }
+    // Verify absent paths are still missing.
+    const abs_arr = match apple_json_field(&doc, n1, "absent") { Option.Some(v) => v, Option.None => return false };
+    var acur = json.first(&doc, abs_arr);
+    while true {
+        const an = match acur { Option.Some(v) => v, Option.None => break };
+        const ap = match apple_json_str(&doc, an) { Option.Some(v) => v, Option.None => return false };
+        if apple_stat_stamp(ap, true, APPLE_WATCH_TOOL).kind != APPLE_STAT_MISSING { return false; }
+        acur = json.next(&doc, an);
+    }
+    // Verify input files via shared AppleDigestCache.
+    const files_arr = match apple_json_field(&doc, n1, "files") { Option.Some(v) => v, Option.None => return false };
+    var fcur = json.first(&doc, files_arr);
+    while true {
+        const fn_idx = match fcur { Option.Some(v) => v, Option.None => break };
+        const fp = match apple_json_field_str(&doc, fn_idx, "path") { Option.Some(v) => v, Option.None => return false };
+        const ft = match apple_json_field_str(&doc, fn_idx, "target") { Option.Some(v) => v, Option.None => return false };
+        const fd = match apple_json_field_str(&doc, fn_idx, "digest") { Option.Some(v) => v, Option.None => return false };
+        var exp_d: [u8; 64] = [0; 64];
+        if !apple_parse_digest_hex(fd, &mut exp_d) { return false; }
+        const cur_c = match apple_canonical_path(fp, canon_buf) { Option.Some(v) => v, Option.None => return false };
+        if !equals(cur_c, ft) { return false; }
+        const cur_s = match apple_digest_cached(digest_cache, cur_c, io_buf) { Option.Some(v) => v, Option.None => return false };
+        if !apple_digest_hex_eq(&cur_s, &exp_d) { return false; }
+        fcur = json.next(&doc, fn_idx);
+    }
+    // Verify cached binary integrity sidecar AND match against link record's image digest.
+    var raw_sha = match buffers.heap(heap, 0) { Result.Ok(v) => move v, Result.Err(_) => return false };
+    defer buffers.release(move raw_sha);
+    match native_read_text_file(heap, sha_path, &mut raw_sha) { Result.Ok => {}, Result.Err(_) => return false }
+    const sidecar = match core.text.validate(buffers.view(&raw_sha)) { Result.Ok(v) => native_trim_ascii(v), Result.Err(_) => return false };
+    if native_length(sidecar) != 64 || !equals(sidecar, saved_img_sha) { return false; }
+    const actual_bin = match native_digest(bin_path, io_buf) { Result.Ok(v) => v, Result.Err(_) => return false };
+    const actual_hex = match native_digest_text(&actual_bin) { Result.Ok(v) => v, Result.Err(_) => return false };
+    if !equals(actual_hex, saved_img_sha) { return false; }
+    if native_length(image) != 0 {
+        match native_copy_file(heap, bin_path, image) { Result.Ok => {}, Result.Err(_) => return false }
+    }
+    return true;
+}
+
+fn apple_write_link_cache(
+    heap: &HeapAllocator,
+    cache_dir: Text,
+    debug_cache_dir: Text,
+    stage_base: Text,
+    key: Text,
+    image: Text,
+    inputs: &AppleTextSet,
+    missing: &AppleTextSet,
+    digest_cache: &mut AppleDigestCache,
+    io_buf: &mut Buffer,
+    canon_buf: &mut Buffer,
+) -> Result<void, NativeError> {
+    const img_sum = try native_digest(image, io_buf);
+    const img_hex = try native_digest_text(&img_sum);
+    var pbuf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move pbuf);
+    var tmp_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move tmp_buf);
+    const bin_path = try native_join::<comptime 4>(&mut pbuf, [cache_dir, "/links/", key, ".bin"]);
+    const bin_tmp = try native_atomic_tmp_path(&mut tmp_buf, bin_path, stage_base);
+    {
+        defer { _ = file.remove_file(bin_tmp); }
+        try native_copy_file(heap, image, bin_tmp);
+        try file.rename(bin_tmp, bin_path).map_err(native_file_error);
+    }
+    var sbuf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move sbuf);
+    const sha_path = try native_join::<comptime 4>(&mut sbuf, [cache_dir, "/links/", key, ".bin.sha256"]);
+    try manifest_write_atomic(heap, sha_path, stage_base, img_hex);
+    var files_sig = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move files_sig);
+    var files_json = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move files_json);
+    var target_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move target_buf);
+    try strings.append(&mut files_json, "[").map_err(native_alloc);
+    var wrote: usize = 0;
+    for i in 0..vectors.len::<ApplePoolSpan>(&(*inputs).items) {
+        const p = apple_pool_span_text(&(*inputs).pool, *vectors.get::<ApplePoolSpan>(&(*inputs).items, i));
+        const st = apple_stat_stamp(p, true, APPLE_WATCH_TOOL);
+        if st.kind != APPLE_STAT_FILE { continue; }
+        const c = match apple_canonical_path(p, canon_buf) { Option.Some(v) => v, Option.None => continue };
+        strings.clear(&mut target_buf);
+        try strings.append(&mut target_buf, c).map_err(native_alloc);
+        const ct = try strings.view(&target_buf).map_err(native_text);
+        const dsum = match apple_digest_cached(digest_cache, ct, io_buf) { Option.Some(v) => v, Option.None => continue };
+        const dhex = try native_digest_text(&dsum);
+        if wrote > 0 { try strings.append(&mut files_json, ",").map_err(native_alloc); }
+        wrote += 1;
+        try strings.append(&mut files_json, "{\"path\":").map_err(native_alloc);
+        try apple_append_json_str(&mut files_json, p);
+        try strings.append(&mut files_json, ",\"target\":").map_err(native_alloc);
+        try apple_append_json_str(&mut files_json, ct);
+        try strings.append(&mut files_json, ",\"digest\":").map_err(native_alloc);
+        try apple_append_json_str(&mut files_json, dhex);
+        try strings.append(&mut files_json, "}").map_err(native_alloc);
+        try strings.append(&mut files_sig, p).map_err(native_alloc);
+        try strings.append(&mut files_sig, "|").map_err(native_alloc);
+        try strings.append(&mut files_sig, ct).map_err(native_alloc);
+        try strings.append(&mut files_sig, "|").map_err(native_alloc);
+        try strings.append(&mut files_sig, dhex).map_err(native_alloc);
+        try strings.append(&mut files_sig, "\n").map_err(native_alloc);
+    }
+    try strings.append(&mut files_json, "]").map_err(native_alloc);
+    var abs_json = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move abs_json);
+    try strings.append(&mut abs_json, "[").map_err(native_alloc);
+    for i in 0..vectors.len::<ApplePoolSpan>(&(*missing).items) {
+        const mp = apple_pool_span_text(&(*missing).pool, *vectors.get::<ApplePoolSpan>(&(*missing).items, i));
+        if i > 0 { try strings.append(&mut abs_json, ",").map_err(native_alloc); }
+        try apple_append_json_str(&mut abs_json, mp);
+        try strings.append(&mut files_sig, "!").map_err(native_alloc);
+        try strings.append(&mut files_sig, mp).map_err(native_alloc);
+        try strings.append(&mut files_sig, "\n").map_err(native_alloc);
+    }
+    try strings.append(&mut abs_json, "]").map_err(native_alloc);
+    const sig_sum = resolver.native_text_digest(try strings.view(&files_sig).map_err(native_text));
+    const sig_hex = try native_digest_text(&sig_sum);
+    var rec_in = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move rec_in);
+    try strings.append(&mut rec_in, key).map_err(native_alloc);
+    try strings.append(&mut rec_in, "\n").map_err(native_alloc);
+    try strings.append(&mut rec_in, sig_hex).map_err(native_alloc);
+    try strings.append(&mut rec_in, "\n").map_err(native_alloc);
+    try strings.append(&mut rec_in, img_hex).map_err(native_alloc);
+    try strings.append(&mut rec_in, "\n").map_err(native_alloc);
+    try strings.append(&mut rec_in, debug_cache_dir).map_err(native_alloc);
+    const rec_sum = resolver.native_text_digest(try strings.view(&rec_in).map_err(native_text));
+    const rec_hex = try native_digest_text(&rec_sum);
+    var doc_out = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move doc_out);
+    try strings.append(&mut doc_out, "[").map_err(native_alloc);
+    try apple_append_json_str(&mut doc_out, rec_hex);
+    try strings.append(&mut doc_out, ",{\"rec\":").map_err(native_alloc);
+    try apple_append_json_str(&mut doc_out, sig_hex);
+    try strings.append(&mut doc_out, ",\"debug_dir\":").map_err(native_alloc);
+    try apple_append_json_str(&mut doc_out, debug_cache_dir);
+    try strings.append(&mut doc_out, ",\"files\":").map_err(native_alloc);
+    try strings.append(&mut doc_out, try strings.view(&files_json).map_err(native_text)).map_err(native_alloc);
+    try strings.append(&mut doc_out, ",\"absent\":").map_err(native_alloc);
+    try strings.append(&mut doc_out, try strings.view(&abs_json).map_err(native_text)).map_err(native_alloc);
+    try strings.append(&mut doc_out, "},").map_err(native_alloc);
+    try apple_append_json_str(&mut doc_out, img_hex);
+    try strings.append(&mut doc_out, "]").map_err(native_alloc);
+    var jbuf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move jbuf);
+    const json_path = try native_join::<comptime 4>(&mut jbuf, [cache_dir, "/links/", key, ".json"]);
+    return manifest_write_atomic(heap, json_path, stage_base, try strings.view(&doc_out).map_err(native_text));
+}
+
+fn apple_closure_path<'a>(bucket: Text, cache_dir: Text, key: Text, out: &'a mut strings.StringBuilder) -> Result<Text<'a>, NativeError> {
+    if equals(bucket, "/objects/") {
+        return native_join::<comptime 4>(out, [cache_dir, "/object-closures/", key, ".json"]);
+    }
+    return native_join::<comptime 4>(out, [cache_dir, bucket, key, ".json"]);
+}
+
+fn apple_is_installed_header(
+    path: Text, target: Text,
+    sdk_inc: Text, sdk_inc_canon: Text,
+    clang_inc: Text, clang_inc_canon: Text,
+    sdk_settings: Text, sdk_settings_canon: Text,
+) -> bool {
+    if bytes.starts_with(core.text.bytes(path), core.text.bytes(sdk_inc))
+        && bytes.starts_with(core.text.bytes(target), core.text.bytes(sdk_inc_canon)) {
+        return true;
+    }
+    if bytes.starts_with(core.text.bytes(path), core.text.bytes(clang_inc))
+        && bytes.starts_with(core.text.bytes(target), core.text.bytes(clang_inc_canon)) {
+        return true;
+    }
+    return equals(path, sdk_settings) && equals(target, sdk_settings_canon);
+}
+
+fn apple_closure_uses_installed_headers(
+    cl: &AppleClosureData,
+    sdk_inc: Text, sdk_inc_canon: Text,
+    clang_inc: Text, clang_inc_canon: Text,
+    sdk_settings: Text, sdk_settings_canon: Text,
+    runtime_root: Text,
+    apple_gen_dir: Text,
+) -> bool {
+    if !(*cl).is_apple { return false; }
+    const n = vectors.len::<AppleFileDep>(&(*cl).files);
+    for i in 0..n {
+        const f = *vectors.get::<AppleFileDep>(&(*cl).files, i);
+        const fp = apple_pool_span_text(&(*cl).pool, ApplePoolSpan { off: f.path_off, len: f.path_len });
+        const ft = apple_pool_span_text(&(*cl).pool, ApplePoolSpan { off: f.target_off, len: f.target_len });
+        if bytes.starts_with(core.text.bytes(ft), core.text.bytes(apple_gen_dir))
+            || bytes.starts_with(core.text.bytes(ft), core.text.bytes(runtime_root)) {
+            continue;
+        }
+        if !apple_is_installed_header(fp, ft, sdk_inc, sdk_inc_canon, clang_inc, clang_inc_canon, sdk_settings, sdk_settings_canon) {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn apple_capture_raw_dep_paths(
+    heap: &HeapAllocator,
+    raw_depfile: Text,
+    base_dir: Text,
+    out: &mut AppleTextSet,
+) -> Result<void, NativeError> {
+    var raw = try buffers.heap(heap, 0).map_err(native_alloc);
+    defer buffers.release(move raw);
+    try native_read_text_file(heap, raw_depfile, &mut raw);
+    const data = buffers.view(&raw);
+    const len = core.mem.len(data);
+    var pos: usize = 0;
+    while pos < len {
+        if data[pos] == b'\\' && pos + 1 < len { pos += 2; continue; }
+        if data[pos] == b':' { pos += 1; break; }
+        pos += 1;
+    }
+    var token = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move token);
+    var abs_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move abs_buf);
+    while pos <= len {
+        if pos < len && (data[pos] == b' ' || data[pos] == b'\t' || data[pos] == b'\r' || data[pos] == b'\n') {
+            if strings.len(&token) != 0 {
+                const dep_raw = try strings.view(&token).map_err(native_text);
+                strings.clear(&mut abs_buf);
+                const resolved = try native_absolute(&mut abs_buf, base_dir, dep_raw);
+                try apple_text_set_add_unique(out, resolved);
+                strings.clear(&mut token);
+            }
+            pos += 1;
+            continue;
+        }
+        if pos == len {
+            if strings.len(&token) != 0 {
+                const dep_raw = try strings.view(&token).map_err(native_text);
+                strings.clear(&mut abs_buf);
+                const resolved = try native_absolute(&mut abs_buf, base_dir, dep_raw);
+                try apple_text_set_add_unique(out, resolved);
+                strings.clear(&mut token);
+            }
+            break;
+        }
+        if data[pos] == b'\\' && pos + 1 < len {
+            const next = data[pos + 1];
+            if next == b'\n' || (next == b'\r' && pos + 2 < len && data[pos + 2] == b'\n') {
+                pos += if next == b'\n' { 2 } else { 3 };
+                if strings.len(&token) != 0 {
+                    const dep_raw = try strings.view(&token).map_err(native_text);
+                    strings.clear(&mut abs_buf);
+                    const resolved = try native_absolute(&mut abs_buf, base_dir, dep_raw);
+                    try apple_text_set_add_unique(out, resolved);
+                    strings.clear(&mut token);
+                }
+                continue;
+            }
+            if next == b' ' || next == b'\t' || next == b'#' || next == b'\\' || next == b':' {
+                match core.text.validate(core.mem.subslice(data, pos + 1, 1)) {
+                    Result.Ok(ch) => { try strings.append(&mut token, ch).map_err(native_alloc); },
+                    Result.Err(_) => {},
+                }
+                pos += 2;
+                continue;
+            }
+        }
+        if data[pos] == b'$' && pos + 1 < len && data[pos + 1] == b'$' {
+            try strings.append(&mut token, "$").map_err(native_alloc);
+            pos += 2;
+            continue;
+        }
+        match core.text.validate(core.mem.subslice(data, pos, 1)) {
+            Result.Ok(ch) => { try strings.append(&mut token, ch).map_err(native_alloc); },
+            Result.Err(_) => {
+                var ch_end = pos + 1;
+                while ch_end < len && (data[ch_end] & 0xc0) == 0x80 { ch_end += 1; }
+                match core.text.validate(core.mem.subslice(data, pos, ch_end - pos)) {
+                    Result.Ok(s) => { try strings.append(&mut token, s).map_err(native_alloc); },
+                    Result.Err(_) => {},
+                }
+                pos = ch_end;
+                continue;
+            },
+        }
+        pos += 1;
+    }
+    return Result.Ok();
+}
+
+fn apple_capture_closure(
+    heap: &HeapAllocator,
+    src_abs: Text,
+    raw_depfile: Text,
+    base_dir: Text,
+    checkout_root: Text,
+    roots: &AppleTextSet,
+    is_native_source: bool,
+    pp_compiler: Text,
+    pp_args: &AppleTextSet,
+    snap: &mut AppleTopologySnapshot,
+    digest_cache: &mut AppleDigestCache,
+    canon_buf: &mut Buffer,
+    io_buf: &mut Buffer,
+    out: &mut AppleClosureData,
+    uncacheable_out: &mut bool,
+    is_static_out: &mut bool,
+    is_transcript_out: &mut bool,
+) -> Result<bool, NativeError> {
+    var dep_paths = try apple_new_text_set(heap);
+    defer apple_release_text_set(move dep_paths);
+    try apple_capture_raw_dep_paths(heap, raw_depfile, base_dir, &mut dep_paths);
+    var src_canon_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move src_canon_buf);
+    const src_canon = match apple_canonical_path(src_abs, canon_buf) {
+        Option.Some(v) => v,
+        Option.None => return Result.Ok(false),
+    };
+    try strings.append(&mut src_canon_buf, src_canon).map_err(native_alloc);
+    const src_canon_t = try strings.view(&src_canon_buf).map_err(native_text);
+    const src_digest = match apple_digest_cached(digest_cache, src_canon_t, io_buf) {
+        Option.Some(v) => v,
+        Option.None => return Result.Ok(false),
+    };
+    var scan_rel = try apple_new_text_set(heap);
+    var scan_quoted = match apple_new_text_set(heap) {
+        Result.Ok(v) => move v,
+        Result.Err(e) => {
+            apple_release_text_set(move scan_rel);
+            return Result.Err(e);
+        },
+    };
+    var scan = AppleScanResult {
+        needs_replay: false, uncacheable: false, checkout_specific: false,
+        rel: move scan_rel, quoted: move scan_quoted,
+    };
+    defer {
+        apple_release_text_set(move scan.rel);
+        apple_release_text_set(move scan.quoted);
+    }
+    try apple_scan_file(heap, src_abs, &mut scan);
+    if scan.uncacheable { *uncacheable_out = true; return Result.Ok(false); }
+    var target_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move target_buf);
+    var fcount = vectors.len::<ApplePoolSpan>(&dep_paths.items);
+    for di in 0..fcount {
+        const dp = apple_pool_span_text(&dep_paths.pool, *vectors.get::<ApplePoolSpan>(&dep_paths.items, di));
+        if equals(dp, src_abs) { continue; }
+        const dst = apple_stat_stamp(dp, true, APPLE_WATCH_TOOL);
+        if dst.kind != APPLE_STAT_FILE { continue; }
+        const dcanon = match apple_canonical_path(dp, canon_buf) {
+            Option.Some(v) => v,
+            Option.None => return Result.Ok(false),
+        };
+        if equals(dcanon, src_canon_t) { continue; }
+        strings.clear(&mut target_buf);
+        try strings.append(&mut target_buf, dcanon).map_err(native_alloc);
+        const dc_t = try strings.view(&target_buf).map_err(native_text);
+        const dsum = match apple_digest_cached(digest_cache, dc_t, io_buf) {
+            Option.Some(v) => v,
+            Option.None => return Result.Ok(false),
+        };
+        // Skip SDKSettings.json for scanning (still stored in closure.files!).
+        const is_sdk_settings = bytes.ends_with(core.text.bytes(dp), b"/SDKSettings.json");
+        if !is_sdk_settings {
+            try apple_scan_file(heap, dp, &mut scan);
+            if scan.uncacheable { *uncacheable_out = true; return Result.Ok(false); }
+        }
+        const psp = try apple_pool_push(&mut (*out).pool, dp);
+        const tsp = try apple_pool_push(&mut (*out).pool, dc_t);
+        var rsp = ApplePoolSpan { off: 0, len: 0 };
+        match posix_strip_prefix(dc_t, checkout_root) {
+            Option.Some(rel) => { rsp = try apple_pool_push(&mut (*out).pool, rel); },
+            Option.None => {
+                match posix_strip_prefix(dp, checkout_root) {
+                    Option.Some(rel) => { rsp = try apple_pool_push(&mut (*out).pool, rel); },
+                    Option.None => {},
+                }
+            },
+        }
+        match vectors.push::<AppleFileDep>(&mut (*out).files, AppleFileDep {
+            path_off: psp.off, path_len: psp.len, target_off: tsp.off, target_len: tsp.len, rel_off: rsp.off, rel_len: rsp.len, digest: dsum,
+        }) { Result.Ok => {}, Result.Err(_) => return Result.Err(NativeError.Storage) }
+    }
+    (*out).source_path = try apple_pool_push(&mut (*out).pool, src_abs);
+    (*out).source_target = try apple_pool_push(&mut (*out).pool, src_canon_t);
+    (*out).source_digest = src_digest;
+    const src_in_co = match posix_strip_prefix(src_canon_t, checkout_root) {
+        Option.Some(_) => true,
+        Option.None => match posix_strip_prefix(src_abs, checkout_root) {
+            Option.Some(_) => true,
+            Option.None => false,
+        },
+    };
+    const editable = is_native_source && !scan.checkout_specific && src_in_co;
+    if !scan.needs_replay {
+        const src_entry = try apple_topo_entry(snap, src_abs, canon_buf);
+        if src_entry.kind == APPLE_STAT_FILE {
+            (*out).source_dev = src_entry.dev;
+            (*out).source_ino = src_entry.ino;
+            (*out).source_mode = src_entry.mode;
+            (*out).editable = editable;
+            if editable || scan.checkout_specific {
+                (*out).checkout_root = try apple_pool_push(&mut (*out).pool, checkout_root);
+            }
+            apple_text_set_sort(&mut scan.rel);
+            apple_text_set_sort(&mut scan.quoted);
+            for ri in 0..vectors.len::<ApplePoolSpan>(&scan.rel.items) {
+                try apple_text_set_push_raw(&mut (*out).lookups_rel, apple_pool_span_text(&scan.rel.pool, *vectors.get::<ApplePoolSpan>(&scan.rel.items, ri)));
+            }
+            for qi in 0..vectors.len::<ApplePoolSpan>(&scan.quoted.items) {
+                const qp = apple_pool_span_text(&scan.quoted.pool, *vectors.get::<ApplePoolSpan>(&scan.quoted.items, qi));
+                if editable {
+                    const norm_q = match posix_strip_prefix(qp, checkout_root) { Option.Some(r) => r, Option.None => qp };
+                    try apple_text_set_add_unique(&mut (*out).lookups_quoted, norm_q);
+                } else {
+                    try apple_text_set_push_raw(&mut (*out).lookups_quoted, qp);
+                }
+            }
+            apple_text_set_sort(&mut (*out).lookups_quoted);
+            const eroot = if editable { checkout_root } else { "" };
+            var tdig: [u8; 64] = [0; 64];
+            if try apple_topo_measure(heap, snap, roots, &(*out).lookups_rel, &(*out).lookups_quoted, eroot, canon_buf, &mut tdig) {
+                (*out).is_apple = true;
+                (*out).proof_digest = tdig;
+                (*out).valid = true;
+                *is_static_out = true;
+                return Result.Ok(true);
+            }
+        }
+    }
+    // Fall back to preprocessor transcript capture.
+    var pp_out = try buffers.heap(heap, 0).map_err(native_alloc);
+    defer buffers.release(move pp_out);
+    const rc = try apple_run_capture_set(pp_compiler, pp_args, base_dir, &mut pp_out, false);
+    if rc != 0 {
+        return Result.Ok(false);
+    }
+    (*out).is_preprocessor = true;
+    (*out).editable = false;
+    if scan.checkout_specific {
+        (*out).checkout_root = try apple_pool_push(&mut (*out).pool, checkout_root);
+    }
+    (*out).proof_digest = resolver.native_bytes_digest(buffers.view(&pp_out));
+    (*out).valid = true;
+    *is_transcript_out = true;
+    return Result.Ok(true);
+}
+
+fn apple_replay_preprocessor(
+    heap: &HeapAllocator,
+    cl: &AppleClosureData,
+    checkout_root: Text,
+    pp_compiler: Text,
+    pp_args: &AppleTextSet,
+    base_dir: Text,
+) -> Result<bool, NativeError> {
+    if (*cl).checkout_root.len > 0 {
+        const co = apple_pool_span_text(&(*cl).pool, (*cl).checkout_root);
+        if !equals(co, checkout_root) {
+            return Result.Ok(false);
+        }
+    }
+    var pp_out = try buffers.heap(heap, 0).map_err(native_alloc);
+    defer buffers.release(move pp_out);
+    const rc = try apple_run_capture_set(pp_compiler, pp_args, base_dir, &mut pp_out, false);
+    if rc != 0 {
+        return Result.Ok(false);
+    }
+    const cur_sum = resolver.native_bytes_digest(buffers.view(&pp_out));
+    return Result.Ok(apple_digest_hex_eq(&cur_sum, &(*cl).proof_digest));
+}

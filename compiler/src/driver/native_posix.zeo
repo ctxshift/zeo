@@ -35,8 +35,63 @@ struct PosixBuild<'a> {
     inputs: Option<&'a resolver.NativeInputs>,
 }
 
+struct AppleReusedEntry {
+    json_off: usize,
+    json_len: usize,
+    wrapped: bool,
+    is_zeo_unit: bool,
+    has_owner: bool,
+    owner: usize,
+}
+
+struct AppleReusedList {
+    pool: buffers.ByteBuffer,
+    items: vectors.Vec<AppleReusedEntry>,
+}
+
+fn posix_new_apple_reused(heap: &HeapAllocator) -> Result<AppleReusedList, NativeError> {
+    const pool = try buffers.heap(heap, 0).map_err(native_alloc);
+    errdefer buffers.release(move pool);
+    const items = try vectors.heap::<AppleReusedEntry>(heap, 0).map_err(native_alloc);
+    return Result.Ok(AppleReusedList { pool: move pool, items: move items });
+}
+
+fn posix_release_apple_reused(list: AppleReusedList) -> void {
+    buffers.release(move list.pool);
+    vectors.release::<AppleReusedEntry>(move list.items);
+}
+
+fn posix_push_apple_reused(
+    list: &mut AppleReusedList,
+    json_path: Text,
+    wrapped: bool,
+    is_zeo_unit: bool,
+    owner: Option<usize>,
+) -> Result<void, NativeError> {
+    const sp = try apple_pool_push(&mut (*list).pool, json_path);
+    const has_owner = match owner { Option.Some(_) => true, Option.None => false };
+    const own_idx = match owner { Option.Some(v) => v, Option.None => 0 };
+    return match vectors.push::<AppleReusedEntry>(&mut (*list).items, AppleReusedEntry {
+        json_off: sp.off, json_len: sp.len, wrapped, is_zeo_unit, has_owner, owner: own_idx,
+    }) {
+        Result.Ok => Result.Ok(),
+        Result.Err(_) => Result.Err(NativeError.Storage),
+    };
+}
+
 struct PosixLinkState {
     manifest: strings.StringBuilder,
+    apple_probe: AppleProbe,
+    apple_digest: AppleDigestCache,
+    apple_snap: AppleTopologySnapshot,
+    apple_reused: AppleReusedList,
+    apple_explicit: AppleTextSet,
+    apple_gen_dir: strings.StringBuilder,
+    apple_active: bool,
+    apple_unvalidated: bool,
+    cached_only: bool,
+    dependency_validations: usize,
+    transcript_dependency_captures: usize,
     compiled: usize,
     reused: usize,
     native_source_objects_compiled: usize,
@@ -74,8 +129,31 @@ struct PosixLinkState {
 
 fn posix_new_link_state(heap: &HeapAllocator) -> Result<PosixLinkState, NativeError> {
     const manifest = try strings.heap(heap, 0).map_err(native_alloc);
+    errdefer strings.release(move manifest);
+    const apple_probe = try apple_new_probe(heap, AppleProbeStatus.Ineligible);
+    errdefer apple_release_probe(move apple_probe);
+    const apple_digest = try apple_new_digest_cache(heap);
+    errdefer apple_release_digest_cache(move apple_digest);
+    const apple_snap = try apple_new_topology_snapshot(heap);
+    errdefer apple_release_topology_snapshot(move apple_snap);
+    const apple_reused = try posix_new_apple_reused(heap);
+    errdefer posix_release_apple_reused(move apple_reused);
+    const apple_explicit = try apple_new_text_set(heap);
+    errdefer apple_release_text_set(move apple_explicit);
+    const apple_gen_dir = try strings.heap(heap, 0).map_err(native_alloc);
     return Result.Ok(PosixLinkState {
         manifest: move manifest,
+        apple_probe: move apple_probe,
+        apple_digest: move apple_digest,
+        apple_snap: move apple_snap,
+        apple_reused: move apple_reused,
+        apple_explicit: move apple_explicit,
+        apple_gen_dir: move apple_gen_dir,
+        apple_active: false,
+        apple_unvalidated: false,
+        cached_only: false,
+        dependency_validations: 0,
+        transcript_dependency_captures: 0,
         compiled: 0,
         reused: 0,
         native_source_objects_compiled: 0,
@@ -110,6 +188,116 @@ fn posix_new_link_state(heap: &HeapAllocator) -> Result<PosixLinkState, NativeEr
         static_dependency_captures: 0,
         static_dependency_validations: 0,
     });
+}
+
+fn posix_release_link_state(state: PosixLinkState) -> void {
+    strings.release(move state.manifest);
+    apple_release_probe(move state.apple_probe);
+    apple_release_digest_cache(move state.apple_digest);
+    apple_release_topology_snapshot(move state.apple_snap);
+    posix_release_apple_reused(move state.apple_reused);
+    apple_release_text_set(move state.apple_explicit);
+    strings.release(move state.apple_gen_dir);
+}
+
+fn posix_apple_unit_roots(
+    build: PosixBuild,
+    probe: &AppleProbe,
+    owner: Option<usize>,
+    cpp_unit: bool,
+    is_zeo_unit: bool,
+    apple_gen_dir: Text,
+    scratch: &mut strings.StringBuilder,
+    roots: &mut AppleTextSet,
+) -> Result<void, NativeError> {
+    if is_zeo_unit && native_length(apple_gen_dir) != 0 {
+        try apple_text_set_add_unique(roots, apple_gen_dir);
+        try apple_text_set_add_unique(roots, try native_join::<comptime 2>(&mut *scratch, [build.runtime, "/compiler/src/native"]));
+        try apple_text_set_add_unique(roots, try native_join::<comptime 2>(&mut *scratch, [build.runtime, "/src/codegen/runtime"]));
+    }
+    match build.inputs {
+        Option.Some(assets) => {
+            var idx: usize = 0;
+            while idx < assets.count() {
+                if native_include_matches(assets, idx, cpp_unit, owner) {
+                    try apple_text_set_add_unique(roots, assets.path(idx));
+                }
+                idx += 1;
+            }
+        },
+        Option.None => {},
+    }
+    const pn = vectors.len::<ApplePoolSpan>(&(*probe).include_roots);
+    for pi in 0..pn {
+        try apple_text_set_add_unique(roots, apple_pool_span_text(&(*probe).include_roots_pool, *vectors.get::<ApplePoolSpan>(&(*probe).include_roots, pi)));
+    }
+    return Result.Ok();
+}
+
+fn posix_apple_build_pp_args(
+    build: PosixBuild,
+    std_flag: Text,
+    cpp_unit: bool,
+    owner: Option<usize>,
+    apple_gen_dir: Text,
+    src_abs: Text,
+    scratch: &mut strings.StringBuilder,
+    out: &mut AppleTextSet,
+) -> Result<void, NativeError> {
+    try apple_text_set_push_raw(out, std_flag);
+    try apple_text_set_push_raw(out, "-pthread");
+    if build.request.debug_info {
+        try apple_text_set_push_raw(out, "-g");
+    }
+    if build.request.kind == NativeKind.Shared {
+        try apple_text_set_push_raw(out, "-fPIC");
+        try apple_text_set_push_raw(out, "-fvisibility=hidden");
+    }
+    comptime if core.comptime.is_macos() {
+        try apple_text_set_push_raw(out, "-D_DARWIN_C_SOURCE");
+    }
+    try apple_text_set_push_raw(out, if build.request.profile == BuildProfile.Debug { "-O0" } else { "-O2" });
+    if build.floating {
+        if build.request.fast_float {
+            try apple_text_set_push_raw(out, "-ffast-math");
+            try apple_text_set_push_raw(out, "-fno-finite-math-only");
+            try apple_text_set_push_raw(out, "-ffp-contract=fast");
+        } else {
+            try apple_text_set_push_raw(out, "-ffp-contract=off");
+            try apple_text_set_push_raw(out, "-frounding-math");
+        }
+    }
+    if native_length(apple_gen_dir) != 0 {
+        try apple_text_set_push_raw(out, try native_join::<comptime 2>(&mut *scratch, ["-I", apple_gen_dir]));
+    }
+    try apple_text_set_push_raw(out, try native_join::<comptime 3>(&mut *scratch, ["-I", build.runtime, "/compiler/src/native"]));
+    try apple_text_set_push_raw(out, try native_join::<comptime 3>(&mut *scratch, ["-I", build.runtime, "/src/codegen/runtime"]));
+    match build.inputs {
+        Option.Some(assets) => {
+            var idx: usize = 0;
+            while idx < assets.count() {
+                if native_include_matches(assets, idx, cpp_unit, owner) {
+                    try apple_text_set_push_raw(out, try native_join::<comptime 2>(&mut *scratch, ["-I", assets.path(idx)]));
+                }
+                idx += 1;
+            }
+            match owner {
+                Option.Some(pkg) => {
+                    var didx: usize = 0;
+                    while didx < assets.count() {
+                        if assets.defines_for(didx, cpp_unit) && assets.owner(didx) == pkg {
+                            try apple_text_set_push_raw(out, try native_join::<comptime 2>(&mut *scratch, ["-D", assets.path(didx)]));
+                        }
+                        didx += 1;
+                    }
+                },
+                Option.None => {},
+            };
+        },
+        Option.None => {},
+    }
+    try apple_text_set_push_raw(out, "-E");
+    return apple_text_set_push_raw(out, src_abs);
 }
 
 fn posix_contains_ci(haystack: Text, needle: Text) -> bool {
@@ -1153,6 +1341,7 @@ fn native_link_posix(
     output: Text,
     check_reused: bool,
     force_recompile: bool,
+    cached_only: bool,
     timings: &mut NativeTimings,
 ) -> Result<void, NativeError> {
     var environment = try native_buffer(heap);
@@ -1323,7 +1512,7 @@ fn native_link_posix(
         floating,
         cache: NativeCache {
             directory: cache,
-            identity: try strings.view(&identity).map_err(native_text),
+            identity: "",
             explain: request.explain,
             kind_changed: explain_state.kind_changed,
             profile_changed: explain_state.profile_changed,
@@ -1359,7 +1548,56 @@ fn native_link_posix(
         native_explain_println(format, float_s);
     }
     var state = try posix_new_link_state(heap);
-    defer strings.release(move state.manifest);
+    defer posix_release_link_state(move state);
+    state.cached_only = cached_only;
+    comptime if core.comptime.is_macos() && core.comptime.is_aarch64() {
+        try apple_load_or_discover_probe(
+            heap, cache, native_basename(stage), cwd, compiler,
+            request.linker, effective_lto, request.kind, use_cache, reuse_disabled, is_clang,
+            &mut state.apple_probe,
+        );
+        (*timings).native_toolchain_probes += state.apple_probe.probes_count;
+        (*timings).native_toolchain_probe_hits += state.apple_probe.probe_hits;
+        (*timings).native_toolchain_watch_paths += state.apple_probe.watch_paths;
+        if state.apple_probe.status == AppleProbeStatus.Ready {
+            state.apple_active = true;
+            const scope_s = try strings.view(&state.apple_probe.artifact_scope).map_err(native_text);
+            try strings.append(&mut identity, "apple_scope:").map_err(native_alloc);
+            try strings.append(&mut identity, scope_s).map_err(native_alloc);
+            try strings.append(&mut identity, "\n").map_err(native_alloc);
+            var ag_buf = try strings.heap(heap, 0).map_err(native_alloc);
+            defer strings.release(move ag_buf);
+            const ag_dir = try native_join::<comptime 2>(&mut ag_buf, [canon_cache, "/apple-gen"]);
+            try strings.append(&mut state.apple_gen_dir, ag_dir).map_err(native_alloc);
+            if !cached_only {
+                _ = file.create_directory_all(ag_dir);
+                var oc_buf = try strings.heap(heap, 0).map_err(native_alloc);
+                defer strings.release(move oc_buf);
+                _ = file.create_directory_all(try native_join::<comptime 2>(&mut oc_buf, [cache, "/object-closures"]));
+                _ = file.create_directory_all(try native_join::<comptime 2>(&mut oc_buf, [cache, "/objects"]));
+                _ = file.create_directory_all(try native_join::<comptime 2>(&mut oc_buf, [cache, "/native-objects"]));
+                _ = file.create_directory_all(try native_join::<comptime 2>(&mut oc_buf, [cache, "/links"]));
+                var hsrc_buf = try strings.heap(heap, 0).map_err(native_alloc);
+                defer strings.release(move hsrc_buf);
+                var hdst_buf = try strings.heap(heap, 0).map_err(native_alloc);
+                defer strings.release(move hdst_buf);
+                const hsrc = try native_join::<comptime 2>(&mut hsrc_buf, [stage, "/zeo_program.h"]);
+                if native_exists(hsrc) {
+                    const hdst = try native_join::<comptime 2>(&mut hdst_buf, [ag_dir, "/zeo_program.h"]);
+                    var hio = try core.mem.allocate_heap(heap, 32 * 1024, 0).map_err(native_alloc);
+                    defer core.mem.release(move hio);
+                    _ = apple_sync_gen_file(heap, hsrc, hdst, native_basename(stage), &mut hio);
+                }
+            }
+        } else if state.apple_probe.status == AppleProbeStatus.Unvalidated {
+            state.apple_unvalidated = true;
+        }
+    }
+    if cached_only && !state.apple_active {
+        return Result.Err(NativeError.CachedOnlyMiss);
+    }
+    var effective_build = build;
+    effective_build.cache.identity = try strings.view(&identity).map_err(native_text);
     var link = try process.Command.new(if request.kind == NativeKind.Static { "ar" } else { linker }).map_err(native_process_error);
     defer process.Command.close(move link);
     try link.working_directory(stage).map_err(native_process_error);
@@ -1382,10 +1620,10 @@ fn native_link_posix(
         }
     }
     const compile_start = time.now().ticks_ns;
-    try posix_units(heap, build, units, &mut link, &mut state);
+    try posix_units(heap, effective_build, units, &mut link, &mut state);
     var link_key_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move link_key_buf);
-    try strings.append(&mut link_key_buf, build.cache.identity).map_err(native_alloc);
+    try strings.append(&mut link_key_buf, effective_build.cache.identity).map_err(native_alloc);
     try strings.append(&mut link_key_buf, if use_lld { "linker:lld\n" } else { "linker:system\n" }).map_err(native_alloc);
     if request.kind == NativeKind.Shared {
         try strings.append(&mut link_key_buf, "output:").map_err(native_alloc);
@@ -1395,7 +1633,7 @@ fn native_link_posix(
     try strings.append(&mut link_key_buf, try strings.view(&state.manifest).map_err(native_text)).map_err(native_alloc);
     var bytes_buf = try core.mem.allocate_heap(heap, 32 * 1024, 0).map_err(native_alloc);
     defer core.mem.release(move bytes_buf);
-    try posix_explicit_inputs(heap, request, cwd, &mut link, &mut link_key_buf, &mut bytes_buf);
+    try posix_explicit_inputs(heap, request, cwd, &mut link, &mut link_key_buf, &mut bytes_buf, &mut state.apple_explicit);
     var used_thinlto_cache = false;
     var thinlto_opt_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move thinlto_opt_buf);
@@ -1496,15 +1734,97 @@ fn native_link_posix(
     (*timings).reused_object_digests += state.reused_object_digests;
     (*timings).static_dependency_captures += state.static_dependency_captures;
     (*timings).static_dependency_validations += state.static_dependency_validations;
+    (*timings).dependency_validations += state.dependency_validations;
+    (*timings).transcript_dependency_captures += state.transcript_dependency_captures;
+    var link_dep_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move link_dep_buf);
+    var link_dep_opt_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move link_dep_opt_buf);
+    var apple_canon_buf = try native_buffer(heap);
+    defer core.mem.release(move apple_canon_buf);
+    const link_dep_path = if state.apple_active && request.kind != NativeKind.Static && !cached_only {
+        try native_join::<comptime 2>(&mut link_dep_buf, [stage, "/link.deps"])
+    } else {
+        ""
+    };
+    if state.apple_active && cached_only {
+        var sdk_inc_b = try strings.heap(heap, 0).map_err(native_alloc);
+        defer strings.release(move sdk_inc_b);
+        var sdk_incc_b = try strings.heap(heap, 0).map_err(native_alloc);
+        defer strings.release(move sdk_incc_b);
+        var cl_inc_b = try strings.heap(heap, 0).map_err(native_alloc);
+        defer strings.release(move cl_inc_b);
+        var cl_incc_b = try strings.heap(heap, 0).map_err(native_alloc);
+        defer strings.release(move cl_incc_b);
+        var ss_b = try strings.heap(heap, 0).map_err(native_alloc);
+        defer strings.release(move ss_b);
+        var ssc_b = try strings.heap(heap, 0).map_err(native_alloc);
+        defer strings.release(move ssc_b);
+        if !apple_installed_test_headers(heap, &state.apple_probe, &mut sdk_inc_b, &mut sdk_incc_b, &mut cl_inc_b, &mut cl_incc_b, &mut ss_b, &mut ssc_b) {
+            return Result.Err(NativeError.CachedOnlyMiss);
+        }
+        const si_t = try strings.view(&sdk_inc_b).map_err(native_text);
+        const sic_t = try strings.view(&sdk_incc_b).map_err(native_text);
+        const ci_t = try strings.view(&cl_inc_b).map_err(native_text);
+        const cic_t = try strings.view(&cl_incc_b).map_err(native_text);
+        const ss_t = try strings.view(&ss_b).map_err(native_text);
+        const ssc_t = try strings.view(&ssc_b).map_err(native_text);
+        const ag_t = try strings.view(&state.apple_gen_dir).map_err(native_text);
+        var rt_canon_b = try strings.heap(heap, 0).map_err(native_alloc);
+        defer strings.release(move rt_canon_b);
+        match apple_canonical_path(runtime, &mut apple_canon_buf) {
+            Option.Some(rc_t) => { try strings.append(&mut rt_canon_b, rc_t).map_err(native_alloc); },
+            Option.None => { try strings.append(&mut rt_canon_b, runtime).map_err(native_alloc); },
+        }
+        const rt_canon_t = try strings.view(&rt_canon_b).map_err(native_text);
+        const rn = vectors.len::<AppleReusedEntry>(&state.apple_reused.items);
+        for ri in 0..rn {
+            const re = *vectors.get::<AppleReusedEntry>(&state.apple_reused.items, ri);
+            const rjp = apple_pool_span_text(&state.apple_reused.pool, ApplePoolSpan { off: re.json_off, len: re.json_len });
+            var cdata = try apple_new_closure_data(heap);
+            defer apple_release_closure_data(move cdata);
+            if !apple_load_closure_file(heap, rjp, re.wrapped, &mut cdata)
+                || !apple_closure_uses_installed_headers(&cdata, si_t, sic_t, ci_t, cic_t, ss_t, ssc_t, rt_canon_t, ag_t) {
+                return Result.Err(NativeError.CachedOnlyMiss);
+            }
+        }
+    }
     var link_reused = false;
     var link_key_data: [u8; 64] = [0; 64];
-    if reuse_disabled {
+    if reuse_disabled || state.apple_unvalidated {
         const ld_start = time.now().ticks_ns;
         (*timings).observation_loads += 1;
         (*timings).link_input_files += 1;
         (*timings).link_input_bytes += core.num.assert_exact(u64, strings.len(&state.manifest));
         (*timings).link_input_digest_ns += time.now().ticks_ns - ld_start;
         (*timings).has_link_input_digest = true;
+    } else if state.apple_active && !force_recompile {
+        link_key_data = resolver.native_text_digest(try strings.view(&link_key_buf).map_err(native_text));
+        const link_key = try native_digest_text(&link_key_data);
+        link_reused = apple_read_link_cache(
+            heap, cache, debug_cache_dir, link_key, if cached_only { "" } else { image },
+            format, request.explain, &mut state.apple_digest, &mut bytes_buf, &mut apple_canon_buf,
+        );
+        if cached_only {
+            if !link_reused || !native_exists(output) {
+                return Result.Err(NativeError.CachedOnlyMiss);
+            }
+            var lsha_b = try strings.heap(heap, 0).map_err(native_alloc);
+            defer strings.release(move lsha_b);
+            const lsha_p = try native_join::<comptime 4>(&mut lsha_b, [cache, "/links/", link_key, ".bin.sha256"]);
+            var raw_ls = try buffers.heap(heap, 0).map_err(native_alloc);
+            defer buffers.release(move raw_ls);
+            try native_read_text_file(heap, lsha_p, &mut raw_ls);
+            const exp_ls = native_trim_ascii(try core.text.validate(buffers.view(&raw_ls)).map_err(native_text));
+            const out_sum = try native_digest(output, &mut bytes_buf);
+            if !equals(try native_digest_text(&out_sum), exp_ls) || !apple_is_plain_macho_executable(heap, output) {
+                return Result.Err(NativeError.CachedOnlyMiss);
+            }
+            (*timings).native_dependency_search_paths += state.apple_snap.search_paths;
+            (*timings).fingerprint_files += state.apple_digest.files;
+            (*timings).fingerprint_bytes += state.apple_digest.bytes;
+            return Result.Ok();
+        }
     } else if use_cache && !force_recompile {
         link_key_data = resolver.native_text_digest(try strings.view(&link_key_buf).map_err(native_text));
         const link_key = try native_digest_text(&link_key_data);
@@ -1515,6 +1835,9 @@ fn native_link_posix(
     }
     const link_start = time.now().ticks_ns;
     if !link_reused {
+        if native_length(link_dep_path) != 0 {
+            try link.arg(try native_join::<comptime 2>(&mut link_dep_opt_buf, ["-Wl,-dependency_info,", link_dep_path])).map_err(native_process_error);
+        }
         var captured = try buffers.heap(heap, 0).map_err(native_alloc);
         defer buffers.release(move captured);
         if try native_link_wait(&link, &mut captured, true) != 0 {
@@ -1526,12 +1849,86 @@ fn native_link_posix(
         if used_thinlto_cache {
             (*timings).thinlto_links = 1;
         }
-        if use_cache && !reuse_disabled && !force_recompile {
+        if state.apple_active && !force_recompile {
+            link_key_data = resolver.native_text_digest(try strings.view(&link_key_buf).map_err(native_text));
+            const link_key = try native_digest_text(&link_key_data);
+            var ldeps_in = try apple_new_text_set(heap);
+            var ldeps_miss = match apple_new_text_set(heap) {
+                Result.Ok(v) => move v,
+                Result.Err(e) => {
+                    apple_release_text_set(move ldeps_in);
+                    return Result.Err(e);
+                },
+            };
+            var ldeps = AppleLinkDeps { inputs: move ldeps_in, missing: move ldeps_miss };
+            defer { apple_release_text_set(move ldeps.inputs); apple_release_text_set(move ldeps.missing); }
+            var ldeps_ok = false;
+            if native_length(link_dep_path) != 0 {
+                ldeps_ok = apple_parse_link_deps(heap, link_dep_path, image, &mut ldeps);
+                if !ldeps_ok {
+                    match apple_canonical_path(image, &mut apple_canon_buf) {
+                        Option.Some(cimg) => {
+                            apple_text_set_clear(&mut ldeps.inputs);
+                            apple_text_set_clear(&mut ldeps.missing);
+                            ldeps_ok = apple_parse_link_deps(heap, link_dep_path, cimg, &mut ldeps);
+                        },
+                        Option.None => {},
+                    }
+                }
+            }
+            if ldeps_ok {
+                // Filter out explicit unit objects and --link-input objects.
+                var filtered_in = try apple_new_text_set(heap);
+                defer apple_release_text_set(move filtered_in);
+                for ii in 0..vectors.len::<ApplePoolSpan>(&ldeps.inputs.items) {
+                    const ip = apple_pool_span_text(&ldeps.inputs.pool, *vectors.get::<ApplePoolSpan>(&ldeps.inputs.items, ii));
+                    var is_exp = apple_text_set_contains(&state.apple_explicit, ip);
+                    if !is_exp {
+                        match apple_canonical_path(ip, &mut apple_canon_buf) {
+                            Option.Some(cip) => { is_exp = apple_text_set_contains(&state.apple_explicit, cip); },
+                            Option.None => {},
+                        }
+                    }
+                    if !is_exp {
+                        try apple_text_set_add_unique(&mut filtered_in, ip);
+                    }
+                }
+                _ = apple_write_link_cache(heap, cache, debug_cache_dir, native_basename(stage), link_key, image, &filtered_in, &ldeps.missing, &mut state.apple_digest, &mut bytes_buf, &mut apple_canon_buf);
+            }
+        } else if use_cache && !reuse_disabled && !state.apple_unvalidated && !force_recompile {
             link_key_data = resolver.native_text_digest(try strings.view(&link_key_buf).map_err(native_text));
             const link_key = try native_digest_text(&link_key_data);
             _ = posix_write_link_cache(heap, cache, debug_cache_dir, native_basename(stage), link_key, image, &mut bytes_buf);
         }
+    } else if state.apple_active && state.compiled == 0 && state.native_source_objects_compiled == 0 {
+        // Pre-publish warm-hit recheck using a fresh AppleTopologySnapshot and shared digest cache.
+        var recheck_snap = try apple_new_topology_snapshot(heap);
+        defer apple_release_topology_snapshot(move recheck_snap);
+        var r_scratch = try strings.heap(heap, 0).map_err(native_alloc);
+        defer strings.release(move r_scratch);
+        const ag_t = try strings.view(&state.apple_gen_dir).map_err(native_text);
+        const rn = vectors.len::<AppleReusedEntry>(&state.apple_reused.items);
+        for ri in 0..rn {
+            const re = *vectors.get::<AppleReusedEntry>(&state.apple_reused.items, ri);
+            const rjp = apple_pool_span_text(&state.apple_reused.pool, ApplePoolSpan { off: re.json_off, len: re.json_len });
+            var cdata = try apple_new_closure_data(heap);
+            defer apple_release_closure_data(move cdata);
+            if apple_load_closure_file(heap, rjp, re.wrapped, &mut cdata) && cdata.is_apple {
+                const owner_opt: Option<usize> = if re.has_owner { Option.Some(re.owner) } else { Option.None() };
+                var uroots = try apple_new_text_set(heap);
+                defer apple_release_text_set(move uroots);
+                try posix_apple_unit_roots(effective_build, &state.apple_probe, owner_opt, false, re.is_zeo_unit, ag_t, &mut r_scratch, &mut uroots);
+                const apple_co_root = if native_length(canon_checkout_root) != 0 { canon_checkout_root } else { checkout_root };
+                if !(try apple_validate_topology_only(heap, &cdata, &uroots, apple_co_root, &mut recheck_snap, &mut apple_canon_buf)) {
+                    return Result.Err(NativeError.ChangedInputs);
+                }
+            }
+        }
+        (*timings).native_dependency_search_paths += recheck_snap.search_paths;
     }
+    (*timings).native_dependency_search_paths += state.apple_snap.search_paths;
+    (*timings).fingerprint_files += state.apple_digest.files;
+    (*timings).fingerprint_bytes += state.apple_digest.bytes;
     (*timings).link_ns = time.now().ticks_ns - link_start;
     (*timings).has_link = true;
     (*timings).link_reused = link_reused;
@@ -1590,6 +1987,7 @@ fn posix_explicit_inputs(
     link: &mut process.Command,
     link_key_buf: &mut strings.StringBuilder,
     bytes_buf: &mut Buffer,
+    explicit_out: &mut AppleTextSet,
 ) -> Result<void, NativeError> {
     if request.link_inputs == 0 {
         return Result.Ok();
@@ -1608,6 +2006,7 @@ fn posix_explicit_inputs(
         }
         strings.clear(&mut abs_buf);
         const resolved = try native_absolute(&mut abs_buf, cwd, original);
+        try apple_text_set_add_unique(explicit_out, resolved);
         try link.arg(resolved).map_err(native_process_error);
         try strings.append(link_key_buf, "input:").map_err(native_alloc);
         try strings.append(link_key_buf, resolved).map_err(native_alloc);
@@ -1743,11 +2142,170 @@ fn posix_unit(
         ""
     };
     const is_zeo_unit = !is_native_source && !is_header_adapter;
-    const is_macos_dbg = core.comptime.is_macos() && build.request.debug_info && build.use_cache && !build.reuse_disabled && !build.force_recompile && !uncacheable;
+    const use_apple_unit = (*state).apple_active && !cpp_unit;
+    const skip_cache = build.reuse_disabled || (*state).apple_unvalidated;
+    var eff_src_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move eff_src_buf);
+    var apple_json_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move apple_json_buf);
+    var apple_canon_buf = try native_buffer(heap);
+    defer core.mem.release(move apple_canon_buf);
+    var apple_gen_t: Text = "";
+    var eff_src_abs: Text = src_abs;
+    var eff_base_dir: Text = base_dir;
+    if use_apple_unit && is_zeo_unit {
+        apple_gen_t = try strings.view(&(*state).apple_gen_dir).map_err(native_text);
+        eff_src_abs = try native_join::<comptime 3>(&mut eff_src_buf, [apple_gen_t, "/", source]);
+        eff_base_dir = apple_gen_t;
+        if !(*state).cached_only {
+            _ = apple_sync_gen_file(heap, src_abs, eff_src_abs, native_basename(build.stage), &mut bytes_buf);
+        }
+    }
+    const is_macos_dbg = core.comptime.is_macos() && build.request.debug_info && build.use_cache && !skip_cache && !build.force_recompile && !uncacheable;
     const use_debug_copy = is_macos_dbg && is_zeo_unit;
     const use_direct_native_oso = is_macos_dbg && equals(bucket, "/native-objects/");
     const use_persistent_oso = use_debug_copy || use_direct_native_oso;
-    if build.use_cache && !build.reuse_disabled && !build.force_recompile && !uncacheable {
+    if use_apple_unit && !build.force_recompile && !uncacheable {
+        const int_start = time.now().ticks_ns;
+        const obj_cache_path = try native_join::<comptime 4>(&mut scratch, [build.cache.directory, bucket, key, ext]);
+        var sha_p_buf = try strings.heap(heap, 0).map_err(native_alloc);
+        defer strings.release(move sha_p_buf);
+        const sha_cache_path = try native_join::<comptime 4>(&mut sha_p_buf, [build.cache.directory, bucket, key, ".sha256"]);
+        const json_wrapped = !equals(bucket, "/objects/");
+        const json_path = try apple_closure_path(bucket, build.cache.directory, key, &mut apple_json_buf);
+        var apple_hit = false;
+        var hit_is_static = false;
+        if native_exists(obj_cache_path) && native_exists(sha_cache_path) && native_exists(json_path) {
+            var raw_sha = try buffers.heap(heap, 0).map_err(native_alloc);
+            defer buffers.release(move raw_sha);
+            var sha_ok = false;
+            match native_read_text_file(heap, sha_cache_path, &mut raw_sha) {
+                Result.Ok => {
+                    match core.text.validate(buffers.view(&raw_sha)) {
+                        Result.Ok(stxt) => {
+                            const sk = match native_line(native_trim_ascii(stxt), 0) { Option.Some(v) => native_trim_ascii(v), Option.None => "" };
+                            const ss = match native_line(native_trim_ascii(stxt), 1) { Option.Some(v) => native_trim_ascii(v), Option.None => "" };
+                            if equals(sk, key) && native_length(ss) == 64 {
+                                match native_digest(obj_cache_path, &mut bytes_buf) {
+                                    Result.Ok(actual) => { sha_ok = equals(try native_digest_text(&actual), ss); },
+                                    Result.Err(_) => {},
+                                };
+                            }
+                        },
+                        Result.Err(_) => {},
+                    }
+                },
+                Result.Err(_) => {},
+            }
+            if sha_ok {
+                const apple_co_root = if native_length(build.canon_checkout_root) != 0 { build.canon_checkout_root } else { build.checkout_root };
+                var cdata = try apple_new_closure_data(heap);
+                defer apple_release_closure_data(move cdata);
+                if apple_load_closure_file(heap, json_path, json_wrapped, &mut cdata)
+                    && apple_validate_closure_files(heap, &cdata, apple_co_root, &mut (*state).apple_digest, &mut apple_canon_buf, &mut bytes_buf) {
+                    if cdata.is_apple {
+                        var uroots = try apple_new_text_set(heap);
+                        defer apple_release_text_set(move uroots);
+                        var unit_scratch = try strings.heap(heap, 0).map_err(native_alloc);
+                        defer strings.release(move unit_scratch);
+                        try posix_apple_unit_roots(build, &(*state).apple_probe, owner, cpp_unit, is_zeo_unit, apple_gen_t, &mut unit_scratch, &mut uroots);
+                        if try apple_validate_topology_only(heap, &cdata, &uroots, apple_co_root, &mut (*state).apple_snap, &mut apple_canon_buf) {
+                            apple_hit = true;
+                            hit_is_static = true;
+                        }
+                    } else if cdata.is_preprocessor {
+                        var pp_args = try apple_new_text_set(heap);
+                        defer apple_release_text_set(move pp_args);
+                        var unit_scratch = try strings.heap(heap, 0).map_err(native_alloc);
+                        defer strings.release(move unit_scratch);
+                        try posix_apple_build_pp_args(build, std_flag, cpp_unit, owner, apple_gen_t, eff_src_abs, &mut unit_scratch, &mut pp_args);
+                        (*state).dependency_validations += 1;
+                        if try apple_replay_preprocessor(heap, &cdata, apple_co_root, build.compiler, &pp_args, eff_base_dir) {
+                            apple_hit = true;
+                        }
+                    }
+                }
+            }
+        }
+        if apple_hit {
+            (*state).object_integrity_ns += time.now().ticks_ns - int_start;
+            (*state).has_object_integrity = true;
+            (*state).integrity_checks += 1;
+            (*state).integrity_content_files += 1;
+            (*state).integrity_sidecar_files += 1;
+            (*state).reused_object_digests += 1;
+            (*state).integrity_content_bytes += native_file_size(obj_cache_path);
+            (*state).integrity_sidecar_bytes += native_file_size(sha_cache_path);
+            (*state).observation_loads += 1;
+            (*state).observation_files += 1;
+            (*state).observation_bytes += native_file_size(json_path);
+            (*state).has_observation_load = true;
+            (*state).has_native_dependency_validation = true;
+            if hit_is_static {
+                (*state).static_dependency_validations += 1;
+            }
+            try posix_push_apple_reused(&mut (*state).apple_reused, json_path, json_wrapped, is_zeo_unit, owner);
+            if is_native_source {
+                (*state).native_source_objects_reused += 1;
+            } else {
+                native_cache_report(build.format, build.cache, true, label);
+                (*state).reused += 1;
+            }
+            var linked_obj = object_abs;
+            var link_arg = object;
+            if (*state).cached_only {
+                if use_debug_copy {
+                    linked_obj = try native_join::<comptime 4>(&mut dbg_obj_buf, [build.canon_cache, "/debug-objects/", key, ".o"]);
+                    if !native_exists(linked_obj) {
+                        return Result.Err(NativeError.CachedOnlyMiss);
+                    }
+                } else if use_direct_native_oso {
+                    linked_obj = cache_obj_canon;
+                    if !native_exists(linked_obj) {
+                        return Result.Err(NativeError.CachedOnlyMiss);
+                    }
+                } else {
+                    linked_obj = obj_cache_path;
+                }
+            } else {
+                if use_debug_copy {
+                    _ = try posix_materialize_debug_object(heap, build.cache.directory, build.canon_cache, native_basename(build.stage), key, &mut bytes_buf, &mut dbg_obj_buf);
+                    linked_obj = try strings.view(&dbg_obj_buf).map_err(native_text);
+                    link_arg = linked_obj;
+                } else if use_direct_native_oso {
+                    linked_obj = cache_obj_canon;
+                    link_arg = cache_obj_canon;
+                } else {
+                    try native_copy_file(heap, obj_cache_path, object_abs);
+                }
+                try apple_text_set_add_unique(&mut (*state).apple_explicit, linked_obj);
+                match apple_canonical_path(linked_obj, &mut apple_canon_buf) {
+                    Option.Some(cl) => { try apple_text_set_add_unique(&mut (*state).apple_explicit, cl); },
+                    Option.None => {},
+                }
+            }
+            const obj_sum = try native_digest(linked_obj, &mut bytes_buf);
+            try strings.append(&mut (*state).manifest, label).map_err(native_alloc);
+            try strings.append(&mut (*state).manifest, ":").map_err(native_alloc);
+            try strings.append(&mut (*state).manifest, try native_digest_text(&obj_sum)).map_err(native_alloc);
+            comptime if core.comptime.is_macos() {
+                if use_persistent_oso {
+                    try strings.append(&mut (*state).manifest, ":mtime:").map_err(native_alloc);
+                    try strings.append_u64(&mut (*state).manifest, codec_file_mtime_ns(linked_obj)).map_err(native_format_error);
+                }
+            }
+            try strings.append(&mut (*state).manifest, "\n").map_err(native_alloc);
+            if (*state).cached_only {
+                return Result.Ok();
+            }
+            return link.arg(link_arg).map_err(native_process_error);
+        }
+        if (*state).cached_only {
+            return Result.Err(NativeError.CachedOnlyMiss);
+        }
+    } else if (*state).cached_only {
+        return Result.Err(NativeError.CachedOnlyMiss);
+    } else if build.use_cache && !skip_cache && !build.force_recompile && !uncacheable {
         const int_start = time.now().ticks_ns;
         var deps_size: u64 = 0;
         const hit = match posix_read_object_cache(heap, build.cache.directory, bucket, ext, build.checkout_root, expected_incdirs, expected_envinc, key, object_abs, !use_persistent_oso, &mut bytes_buf, &mut deps_size) {
@@ -1805,7 +2363,7 @@ fn posix_unit(
             return link.arg(link_arg).map_err(native_process_error);
         }
     }
-    if build.reuse_disabled {
+    if skip_cache {
         const gp_start = time.now().ticks_ns;
         (*state).generated_c_probes += 1;
         (*state).generated_c_files += 1;
@@ -1814,7 +2372,7 @@ fn posix_unit(
         (*state).has_generated_c_probe = true;
         (*state).object_observation_loads += 1;
         (*state).observation_loads += 1;
-    } else if build.use_cache && build.had_prior {
+    } else if build.use_cache && build.had_prior && !use_apple_unit {
         (*state).static_dependency_validations += 1;
         (*state).has_native_dependency_validation = true;
     }
@@ -1828,7 +2386,7 @@ fn posix_unit(
     const compiler = if cpp_unit { build.cpp_compiler } else { build.compiler };
     var command = try process.Command.new(compiler).map_err(native_process_error);
     defer process.Command.close(move command);
-    try command.working_directory(base_dir).map_err(native_process_error);
+    try command.working_directory(eff_base_dir).map_err(native_process_error);
     try command.arg(std_flag).map_err(native_process_error);
     try command.arg("-pthread").map_err(native_process_error);
     if build.request.debug_info {
@@ -1880,6 +2438,9 @@ fn posix_unit(
             }
         }
     }
+    if native_length(apple_gen_t) != 0 {
+        try command.arg(try native_join::<comptime 2>(&mut scratch, ["-I", apple_gen_t])).map_err(native_process_error);
+    }
     try command.arg(try native_join::<comptime 3>(&mut scratch, ["-I", build.runtime, "/compiler/src/native"])).map_err(native_process_error);
     try command.arg(try native_join::<comptime 3>(&mut scratch, ["-I", build.runtime, "/src/codegen/runtime"])).map_err(native_process_error);
     match build.inputs {
@@ -1890,15 +2451,15 @@ fn posix_unit(
         Option.None => {},
     }
     const raw_depfile = try native_join::<comptime 3>(&mut dep_tmp_buf, [build.stage, "/", try native_index(&mut scratch, "object-", index, ".d")]);
-    if build.use_cache && !build.reuse_disabled && !build.force_recompile {
+    if build.use_cache && !skip_cache && !build.force_recompile {
         try command.arg("-MMD").map_err(native_process_error);
         try command.arg("-MF").map_err(native_process_error);
         try command.arg(raw_depfile).map_err(native_process_error);
     }
     try command.arg("-c").map_err(native_process_error);
-    try command.arg(if is_abs_source { src_abs } else { source }).map_err(native_process_error);
+    try command.arg(if is_abs_source || native_length(apple_gen_t) != 0 { eff_src_abs } else { source }).map_err(native_process_error);
     try command.arg("-o").map_err(native_process_error);
-    try command.arg(if is_abs_source { object_abs } else { object }).map_err(native_process_error);
+    try command.arg(if is_abs_source || native_length(apple_gen_t) != 0 { object_abs } else { object }).map_err(native_process_error);
     const nc_start = time.now().ticks_ns;
     const rc = try native_tool_wait(&command, NativeToolOutput.Diagnostics);
     if rc != 0 {
@@ -1915,7 +2476,47 @@ fn posix_unit(
     (*state).native_compile_ns += time.now().ticks_ns - nc_start;
     (*state).has_native_compile = true;
     var cached_ok = false;
-    if build.use_cache && !build.reuse_disabled && !build.force_recompile && !uncacheable {
+    if use_apple_unit && !build.force_recompile && !uncacheable {
+        var uroots = try apple_new_text_set(heap);
+        defer apple_release_text_set(move uroots);
+        try posix_apple_unit_roots(build, &(*state).apple_probe, owner, cpp_unit, is_zeo_unit, apple_gen_t, &mut scratch, &mut uroots);
+        var pp_args = try apple_new_text_set(heap);
+        defer apple_release_text_set(move pp_args);
+        try posix_apple_build_pp_args(build, std_flag, cpp_unit, owner, apple_gen_t, eff_src_abs, &mut scratch, &mut pp_args);
+        var cdata = try apple_new_closure_data(heap);
+        defer apple_release_closure_data(move cdata);
+        var is_static = false;
+        var is_transcript = false;
+        const apple_co_root = if native_length(build.canon_checkout_root) != 0 { build.canon_checkout_root } else { build.checkout_root };
+        const captured = try apple_capture_closure(
+            heap, eff_src_abs, raw_depfile, eff_base_dir, apple_co_root, &uroots, is_native_source,
+            build.compiler, &pp_args, &mut (*state).apple_snap, &mut (*state).apple_digest, &mut apple_canon_buf, &mut bytes_buf,
+            &mut cdata, &mut uncacheable, &mut is_static, &mut is_transcript,
+        );
+        if captured && !uncacheable {
+            var json_body = try strings.heap(heap, 0).map_err(native_alloc);
+            defer strings.release(move json_body);
+            const json_wrapped = !equals(bucket, "/objects/");
+            if json_wrapped {
+                try strings.append(&mut json_body, "{\"closure\":").map_err(native_alloc);
+            }
+            try apple_closure_to_json(heap, &cdata, &mut json_body);
+            if json_wrapped {
+                try strings.append(&mut json_body, "}").map_err(native_alloc);
+            }
+            const jpath = try apple_closure_path(bucket, build.cache.directory, key, &mut apple_json_buf);
+            try manifest_write_atomic(heap, jpath, native_basename(build.stage), try strings.view(&json_body).map_err(native_text));
+            try posix_write_object_record_ext(heap, build.cache.directory, bucket, ext, native_basename(build.stage), key, object_abs, &mut bytes_buf);
+            cached_ok = true;
+            if is_static {
+                (*state).static_dependency_captures += 1;
+                (*state).static_dependency_validations += 1;
+                (*state).has_native_dependency_validation = true;
+            } else if is_transcript {
+                (*state).transcript_dependency_captures += 1;
+            }
+        }
+    } else if build.use_cache && !skip_cache && !build.force_recompile && !uncacheable {
         match posix_write_object_cache(
             heap, build.cache.directory, bucket, ext, build.stage, build.canon_stage,
             build.checkout_root, build.canon_checkout_root, base_dir, expected_incdirs, expected_envinc,
@@ -1933,7 +2534,7 @@ fn posix_unit(
         }
     }
     var linked_obj = object_abs;
-    var link_arg = if is_abs_source { object_abs } else { object };
+    var link_arg = if is_abs_source || native_length(apple_gen_t) != 0 { object_abs } else { object };
     if cached_ok && use_debug_copy {
         _ = try posix_materialize_debug_object(heap, build.cache.directory, build.canon_cache, native_basename(build.stage), key, &mut bytes_buf, &mut dbg_obj_buf);
         linked_obj = try strings.view(&dbg_obj_buf).map_err(native_text);
@@ -1941,6 +2542,13 @@ fn posix_unit(
     } else if cached_ok && use_direct_native_oso {
         linked_obj = cache_obj_canon;
         link_arg = cache_obj_canon;
+    }
+    if (*state).apple_active {
+        try apple_text_set_add_unique(&mut (*state).apple_explicit, linked_obj);
+        match apple_canonical_path(linked_obj, &mut apple_canon_buf) {
+            Option.Some(cl) => { try apple_text_set_add_unique(&mut (*state).apple_explicit, cl); },
+            Option.None => {},
+        }
     }
     const obj_sum = try native_digest(linked_obj, &mut bytes_buf);
     try strings.append(&mut (*state).manifest, label).map_err(native_alloc);

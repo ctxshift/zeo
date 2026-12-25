@@ -17,11 +17,15 @@
 #include <wchar.h>
 #include <windows.h>
 #else
+#include <errno.h>
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <crt_externs.h>
+#endif
 #endif
 
 // Match the hosted Std path adapter's UTF-8 limit.
@@ -1828,5 +1832,99 @@ uint32_t zdev_copy_mode(const uint8_t *src, uintptr_t src_len, const uint8_t *ds
     struct stat st;
     if (stat(csrc, &st) != 0) return 0u;
     return chmod(cdst, st.st_mode & 0777) == 0 ? 1u : 0u;
+#endif
+}
+
+int32_t zdev_posix_stat_stamp(const uint8_t *path, uintptr_t len, uint32_t follow_symlink, uint8_t *out_fields) {
+    if (!out_fields) return -1;
+    uint64_t fields[9];
+    memset(fields, 0, sizeof(fields));
+#ifdef _WIN32
+    (void)path; (void)len; (void)follow_symlink;
+    memcpy(out_fields, fields, sizeof(fields));
+    return -1;
+#else
+    if (!path || len == 0 || len >= PATH_CAPACITY || memchr(path, 0, len) != NULL) {
+        memcpy(out_fields, fields, sizeof(fields));
+        return -1;
+    }
+    char cname[PATH_CAPACITY];
+    memcpy(cname, path, len);
+    cname[len] = '\0';
+    struct stat st;
+    int rc = follow_symlink ? stat(cname, &st) : lstat(cname, &st);
+    if (rc != 0) {
+        memcpy(out_fields, fields, sizeof(fields));
+        if (errno == ENOENT || errno == ENOTDIR) return 0;
+        return -1;
+    }
+    fields[0] = (uint64_t)st.st_dev;
+    fields[1] = (uint64_t)st.st_ino;
+    fields[2] = (uint64_t)st.st_mode;
+    fields[3] = (uint64_t)st.st_size;
+#ifdef __APPLE__
+    fields[4] = (uint64_t)st.st_mtimespec.tv_sec;
+    fields[5] = (uint64_t)st.st_mtimespec.tv_nsec;
+    fields[6] = (uint64_t)st.st_ctimespec.tv_sec;
+    fields[7] = (uint64_t)st.st_ctimespec.tv_nsec;
+#else
+    fields[4] = (uint64_t)st.st_mtim.tv_sec;
+    fields[5] = (uint64_t)st.st_mtim.tv_nsec;
+    fields[6] = (uint64_t)st.st_ctim.tv_sec;
+    fields[7] = (uint64_t)st.st_ctim.tv_nsec;
+#endif
+    fields[8] = (uint64_t)st.st_nlink;
+    memcpy(out_fields, fields, sizeof(fields));
+    if (S_ISREG(st.st_mode)) return 1;
+    if (S_ISDIR(st.st_mode)) return 2;
+    return 3;
+#endif
+}
+
+uintptr_t zdev_posix_canonical_path(const uint8_t *path, uintptr_t len, uint8_t *out, uintptr_t cap) {
+#ifdef _WIN32
+    (void)path; (void)len; (void)out; (void)cap;
+    return 0;
+#else
+    if (!path || !out || len == 0 || len >= PATH_CAPACITY || memchr(path, 0, len) != NULL) return 0;
+    char cname[PATH_CAPACITY];
+    memcpy(cname, path, len);
+    cname[len] = '\0';
+    char *resolved = realpath(cname, NULL);
+    if (!resolved) return 0;
+    size_t rlen = strlen(resolved);
+    if (rlen > cap) {
+        free(resolved);
+        return 0;
+    }
+    memcpy(out, resolved, rlen);
+    free(resolved);
+    return (uintptr_t)rlen;
+#endif
+}
+
+uint32_t zdev_has_forbidden_apple_env(void) {
+#ifdef __APPLE__
+    char ***envp = _NSGetEnviron();
+    if (!envp || !*envp) return 0u;
+    static const char *const prefixes[] = { "CCC_", "CLANG_", "DYLD_", "LD_", "RC_", "XCODE_", "XCRUN_" };
+    static const char *const exacts[] = { "CLANGCFG", "TOOLCHAINS", "COMPILER_PATH", "GCC_EXEC_PREFIX" };
+    for (char **p = *envp; *p != NULL; ++p) {
+        const char *entry = *p;
+        const char *eq = strchr(entry, '=');
+        if (!eq || eq[1] == '\0') continue;
+        size_t nlen = (size_t)(eq - entry);
+        for (size_t i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); ++i) {
+            size_t plen = strlen(prefixes[i]);
+            if (nlen >= plen && memcmp(entry, prefixes[i], plen) == 0) return 1u;
+        }
+        for (size_t i = 0; i < sizeof(exacts) / sizeof(exacts[0]); ++i) {
+            size_t elen = strlen(exacts[i]);
+            if (nlen == elen && memcmp(entry, exacts[i], elen) == 0) return 1u;
+        }
+    }
+    return 0u;
+#else
+    return 0u;
 #endif
 }
