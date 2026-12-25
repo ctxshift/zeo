@@ -1,0 +1,35 @@
+# Zeo
+
+> Zeo is a systems programming language with checked arithmetic, linear ownership, and explicit C interoperability.
+
+## Self-Documenting CLI
+
+`zeo guide [overview|core|std|list|<topic>] [--format=human|json]` opens the offline language and command guide.
+`zeo explain CODE|--list [--format=human|json]` looks up diagnostic codes.
+`zeo map [SOURCE] [--pub] [--kind KIND] [--sig] [--format=human|json]` lists checked declarations.
+`zeo show [SOURCE] (SYMBOL | --symbol NAME) [--callers] [--callees] [--body] [--format=human|json]` inspects a declaration. Pass a positional symbol or `--symbol NAME`, not both.
+For `map` and `show`, pass `--diagnostic-format=human|compact|json` (also supported by `check`, `lint`, `build`, `emit-c`, and `verify`), or set `ZEO_OUTPUT=human|compact|json` as the default diagnostic format.
+
+- [CLI workflow](reference/cli-and-packages.html#self-documenting-cli): Learn how to use these commands together.
+
+## Reference Guides
+
+- [Zeo Language Tour](reference/language-tour.html): This guide walks through the core implemented Zeo language features: primitives, conversions, structured values, variants, typed errors, ownership, references, and UTF-8 text.
+- [CLI, targets, and packages](reference/cli-and-packages.html): This guide covers Zeo's build commands, directory modules, persistent caching, manifest targets, build profiles, locked source dependencies, and source diagnostics.
+- [Memory, Byte Buffers, and Typed Regions](reference/memory-and-regions.html): This guide covers explicit byte allocators (`FixedAllocator` and hosted heap allocation), typed `VectorStorage<T>` containers, scoped byte arenas, and typed resource region handles in Zeo.
+- [Caller-owned async tasks](reference/async.html): `async fn` constructs an unstarted task value.
+- [Generics, Interfaces, and Compile-Time Execution](reference/generics-and-comptime.html): This guide covers bounded compile-time evaluation, compile-time reflection and code generation, constrained generics, methods, operators, and associated items in Zeo.
+- [Direct C++ imports](reference/cpp-interop.html): Zeo can import selected declarations from a C++ header without copying their signatures into Zeo or writing a C wrapper.
+- [Core values](reference/core-values.html): These principles guide the design and implementation of the Zeo programming language, its compiler, and its tooling.
+- [Atomics and interior mutability](reference/interior-mutability.html): Zeo provides opaque, move-only atomic scalars and a local integer cell.
+- [Static storage](reference/static-storage.html): Static declarations reserve program-lifetime storage with a compile-time initializer.
+- [Thread-transfer permissions](reference/thread-permissions.html): Zeo derives transfer permission (`Send`) for moving values between threads and shared-access permission (`Sync`) for concurrent access through shared references.
+- [Reviewed C boundaries](reference/c-interop.html): This host project imports one function from a C header, compiles its C source, and tests a reviewed Zeo wrapper.
+- [Toolchain internals and bootstrap notes](reference/toolchain-internals.html): Host compiler discovery, pinned WASI component tooling, and runtime bootstrap notes.
+
+## Core Pages
+
+- [Getting started](start.html)
+- [Syntax tour](tour.html)
+- [Language features](features.html)
+- [Core values](values.html)

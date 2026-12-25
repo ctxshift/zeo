@@ -35,6 +35,37 @@ session, run the command printed by `zeo env powershell`.
 Invoke-Expression (& zeo env powershell)
 ```
 
+## Self-documenting CLI
+
+- `zeo guide` opens the offline overview, and `zeo guide list` shows all topics.
+  Use `zeo guide core` and `zeo guide std` to browse the library references.
+- `zeo explain CODE` shows a diagnostic's causes, safe fixes, and examples.
+  Use `zeo explain --list` to browse the catalog.
+- `zeo map --pub --sig` lists public declarations with signatures. Use
+  `--kind KIND` to filter the list.
+- `zeo show SYMBOL --callers` finds checked call sites. Use `--callees` for calls
+  from the declaration, `--body` for its source body, or `--symbol NAME` to
+  supply the name in place of the positional symbol.
+
+`map` and `show` use the current directory's `package.toml` by default and
+accept an explicit source file, directory, or manifest. Add `--format=json`
+to any of these four commands for structured output on stdout.
+
+Use `--diagnostic-format=compact` with commands such as `zeo check`, `zeo map`,
+and `zeo show` for one line per diagnostic on stderr. Use
+`--diagnostic-format=json` for structured diagnostics. Set `ZEO_OUTPUT` to
+`human`, `compact`, or `json` to choose the default diagnostic format. An
+explicit `--diagnostic-format` takes precedence on commands that accept it.
+
+### Compiler-specific behavior
+
+When `zeo fmt` receives a missing `.zeo` file, the self-hosted compiler reports
+`ETOOL` and the Rust reference compiler reports `E9000`.
+
+Use `zeo verify --help` to see the options on the installed compiler. The Rust
+reference compiler's `verify` also accepts `--platform` and custom compile-time
+evaluation budgets (`--comptime-steps`, `--comptime-memory`, and `--comptime-ms`).
+
 ## Replay the installed CLI controls
 
 Run from the repository root with the pinned Rust seed, the installed

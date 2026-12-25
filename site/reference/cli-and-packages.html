@@ -83,6 +83,16 @@ the <a href="toolchain-internals.html#experimental-direct-wasm-backend">supporte
 <td>â€”</td>
 </tr>
 <tr>
+<td><code>zeo guide</code> / <code>zeo explain</code></td>
+<td>Browse the offline guide or look up diagnostic codes</td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>zeo map</code> / <code>zeo show</code></td>
+<td>List and inspect checked declarations</td>
+<td>—</td>
+</tr>
+<tr>
 <td><code>zeo verify export</code> / <code>zeo verify check</code> / <code>zeo verify suggest</code></td>
 <td>Export source laws, check proofs, or <span>generate Lean proof candidates — <code>docs/source-verification.md</code></span></td>
 <td><code>iteration</code></td>
@@ -129,6 +139,26 @@ the <a href="toolchain-internals.html#experimental-direct-wasm-backend">supporte
 </tr>
 </tbody>
 </table>
+<h2 id="self-documenting-cli">Self-documenting CLI</h2>
+<ul>
+<li><code>zeo guide</code> opens the offline overview. Use <code>zeo guide core</code> or <code>zeo guide std</code>
+for library references, and <code>zeo guide list</code> to find more topics.</li>
+<li><code>zeo explain E0302</code> describes possible causes, safe fixes, and examples for a
+diagnostic. Use <code>zeo explain --list</code> to browse the catalog. Code lookup is
+case-insensitive.</li>
+<li><code>zeo map --pub --sig</code> lists public declarations with their signatures. Use
+<code>--kind KIND</code> to filter by declaration kind. Repeat <code>--kind</code> or pass a
+comma-separated list to select several kinds.</li>
+<li><code>zeo show SYMBOL --callers</code> shows where the checker resolved calls to a
+declaration. Use <code>--callees</code> for calls from it and <code>--body</code> for its source
+body. Use a qualified name such as <code>module.name</code> or <code>Type.member</code> to identify
+a declaration, or supply the name explicitly with <code>--symbol NAME</code> in place of
+the positional symbol.</li>
+</ul>
+<p><code>map</code> and <code>show</code> accept a source file, directory, or manifest as their first
+positional argument. They default to <code>package.toml</code> in the current directory.
+All four commands accept <code>--format=human|json</code> for the report on stdout.
+See <a href="#source-diagnostics">source diagnostics</a> for diagnostic output on stderr.</p>
 <h2 id="package-commands-and-tests">Package commands and tests</h2>
 <p>To start a standalone package, run <code>zeo init DIRECTORY</code> (or <code>zeo init</code> in an
 empty current directory). This creates <code>package.toml</code>, an <code>src/app</code> executable
@@ -155,7 +185,7 @@ Add <a href="#inspect-module-and-call-boundaries"><code>--emit-graph=json</code>
 checked source from CI.</li>
 <li><code>zeo lint package.toml</code> adds warnings for trailing whitespace (<code>W0001</code>) and
 indentation tabs (<code>W0002</code>); <code>--deny-warnings</code> makes warnings fail CI. Both
-<code>check</code> and <code>lint</code> accept <code>--diagnostic-format=json</code>. Packages with
+<code>check</code> and <code>lint</code> accept <code>--diagnostic-format=compact|json</code>. Packages with
 <span>host build steps — <code>docs/host-build-steps.md</code></span> still require a full build because
 their generated source must first be produced.</li>
 <li><code>zeo fmt</code> formats the current package (<code>zeo fmt --check</code> is a read-only CI
@@ -762,13 +792,16 @@ declarations, and repair guidance. For example, returning <code>true</code> from
 function highlights <code>true</code> and points back to the declared <code>i32</code> return type.
 Argument mismatches point to the parameter declaration, including across files.
 Duplicate and visibility errors retain their earlier declarations.</p>
-<p>Use <code>--diagnostic-format=json</code> for one JSON object on stderr containing a
-<code>diagnostics</code> array. Human-readable output is the default; both formats use the
-same diagnostic records. With JSON diagnostics, <code>--explain</code> writes build reasons
-to stdout so stderr remains valid JSON. Successful commands produce no diagnostic
-object. Source syntax, resolution, and type errors use <code>E0001</code>, <code>E0201</code>â€“<code>E0203</code>,
-and <code>E0301</code>â€“<code>E0302</code>; setup, filesystem, configuration, and foreign compiler errors
-use <code>E9000</code> and retain their original details.</p>
+<p>Diagnostics default to human-readable output. Use
+<code>--diagnostic-format=compact</code> for one line per diagnostic, in the form
+<code>path:line:column: severity[code]: message</code>. Diagnostics without a source
+span omit the coordinates. <code>--diagnostic-format=json</code> writes a JSON object
+with a <code>diagnostics</code> array to stderr. With JSON diagnostics, the build
+<code>--explain</code> option writes build reasons to stdout so stderr remains valid JSON.</p>
+<p>Set <code>ZEO_OUTPUT</code> to <code>human</code>, <code>compact</code>, or <code>json</code> to choose the default
+for a process. Values are case-insensitive. The last explicit
+<code>--diagnostic-format</code> option takes precedence where the command accepts it.</p>
+<p>Look up any reported code with <a href="#self-documenting-cli"><code>zeo explain</code></a>.</p>
 <p>Each source range has a path, zero-based UTF-8 <code>byte_start</code>/<code>byte_end</code> (end
 exclusive), one-based Unicode-scalar line/column positions, and rendered snippet
 data. CRLF bytes remain part of offsets; terminal snippets expand tabs at four

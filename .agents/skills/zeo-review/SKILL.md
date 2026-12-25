@@ -40,6 +40,9 @@ If the repo defines `mise` verification tasks (`mise run test`, `mise run test:w
 etc.), note whether those passed. If no `zeo` binary is available, say so upfront and
 review by reading.
 
+Use the self-documenting compiler workflow in `zeo-best-practices` to look up
+diagnostic codes, inspect public signatures, and trace checked call sites.
+
 ## 3. Priority checklist
 
 Examine code in this priority order (real soundness/safety bugs first, then brittle magic

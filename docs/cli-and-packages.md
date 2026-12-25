@@ -70,6 +70,8 @@ the [supported subset and runnable example](toolchain-internals.md#experimental-
 | `zeo init [DIRECTORY]` | Scaffold a default executable project or WASI component (`--template wasi-command\|wasi-http-command`) | â€” |
 | `zeo check` | Typecheck, check ownership/lifetimes, and validate modules | â€” |
 | `zeo lint` / `zeo fmt` | Run lint checks or format `.zeo` source files | â€” |
+| `zeo guide` / `zeo explain` | Browse the offline guide or look up diagnostic codes | — |
+| `zeo map` / `zeo show` | List and inspect checked declarations | — |
 | `zeo verify export` / `zeo verify check` / `zeo verify suggest` | Export source laws, check proofs, or [generate Lean proof candidates](source-verification.md#generate-proof-candidates-locally) | `iteration` |
 | `zeo test` | Compile and run unit and integration tests | `debug` |
 | `zeo build` | Compile to native binary, library, or WASI component | `iteration` |
@@ -79,6 +81,27 @@ the [supported subset and runnable example](toolchain-internals.md#experimental-
 | `zeo setup wasm` / `zeo doctor wasm` | Install or inspect WASI 0.3 component tooling | â€” |
 | `zeo component inspect` | Inspect a built WASI component's imports, exports, and worlds | â€” |
 | `zeo env powershell` | Print PowerShell environment commands for the MSVC x64 toolchain | â€” |
+
+## Self-documenting CLI
+
+- `zeo guide` opens the offline overview. Use `zeo guide core` or `zeo guide std`
+  for library references, and `zeo guide list` to find more topics.
+- `zeo explain E0302` describes possible causes, safe fixes, and examples for a
+  diagnostic. Use `zeo explain --list` to browse the catalog. Code lookup is
+  case-insensitive.
+- `zeo map --pub --sig` lists public declarations with their signatures. Use
+  `--kind KIND` to filter by declaration kind. Repeat `--kind` or pass a
+  comma-separated list to select several kinds.
+- `zeo show SYMBOL --callers` shows where the checker resolved calls to a
+  declaration. Use `--callees` for calls from it and `--body` for its source
+  body. Use a qualified name such as `module.name` or `Type.member` to identify
+  a declaration, or supply the name explicitly with `--symbol NAME` in place of
+  the positional symbol.
+
+`map` and `show` accept a source file, directory, or manifest as their first
+positional argument. They default to `package.toml` in the current directory.
+All four commands accept `--format=human|json` for the report on stdout.
+See [source diagnostics](#source-diagnostics) for diagnostic output on stderr.
 
 ## Package commands and tests
 
@@ -109,7 +132,7 @@ compiler configures the native tools from an ordinary PowerShell session.
   checked source from CI.
 - `zeo lint package.toml` adds warnings for trailing whitespace (`W0001`) and
   indentation tabs (`W0002`); `--deny-warnings` makes warnings fail CI. Both
-  `check` and `lint` accept `--diagnostic-format=json`. Packages with
+  `check` and `lint` accept `--diagnostic-format=compact|json`. Packages with
   [host build steps](host-build-steps.md) still require a full build because
   their generated source must first be produced.
 - `zeo fmt` formats the current package (`zeo fmt --check` is a read-only CI
@@ -774,10 +797,7 @@ Set `ZEO_OUTPUT` to `human`, `compact`, or `json` to choose the default
 for a process. Values are case-insensitive. The last explicit
 `--diagnostic-format` option takes precedence where the command accepts it.
 
-Run `zeo explain E0302` for common causes, safe fixes, and examples, or
-`zeo explain --list` to browse the catalog. Diagnostic codes are
-case-insensitive on lookup. Add `--format=json` to either form for structured
-catalog output.
+Look up any reported code with [`zeo explain`](#self-documenting-cli).
 
 Each source range has a path, zero-based UTF-8 `byte_start`/`byte_end` (end
 exclusive), one-based Unicode-scalar line/column positions, and rendered snippet

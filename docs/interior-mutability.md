@@ -1,10 +1,11 @@
 # Atomics and interior mutability
 
-The bootstrap APIs expose two opaque, move-only scalar cells. Both permit moving
-their owned storage when no borrow is live, require no heap or cleanup, and hide
-their fields. Containing records, tuples, arrays, enums, and closures also require
-explicit moves. This prevents an ordinary struct copy from reading atomic storage
-while another thread updates it. Read the contained integer through the API.
+Zeo provides opaque, move-only atomic scalars and a local integer cell. They
+permit moving their owned storage when no borrow is live, require no heap or
+cleanup, and hide their fields. Records, tuples, arrays, enums, and closures
+that contain these cells also require explicit moves. This prevents an ordinary
+struct copy from reading atomic storage while another thread updates it. Read the
+contained integer through the API.
 
 | API | Operations | Permissions |
 | --- | --- | --- |

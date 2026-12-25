@@ -446,14 +446,12 @@ heap dependencies) and lock-free scalar cells (<code>AtomicBool</code>, <code>At
 <a href="interior-mutability.html">Atomics and interior mutability</a> and
 <a href="static-storage.html">Static storage</a>.</li>
 </ul>
-<h2 id="future-self-hosting">Future self-hosting</h2>
-<p>Zeo is intended eventually to compile a compiler written in Zeo; the Rust
-implementation remains the bootstrap and behavioral reference while language
-and host-library prerequisites mature. The planned source-bootstrap route uses a
-versioned generated-C bootstrap snapshot built by a supported C toolchain into a
-seed compiler, verified through shared conformance tests and staged self-rebuilds
-recording provenance, hashes, and build inputs. No self-hosted compiler or C
-snapshot exists yet.</p>
+<h2 id="self-hosting">Self-hosting</h2>
+<p>Zeo's self-hosted compiler lives in <code>compiler/</code> and can rebuild itself from
+source. The generated-C bootstrap snapshot lets a supported C toolchain build
+the initial Zeo compiler. The Rust compiler remains available as a bootstrap
+seed and independent behavioral reference. See <span>how Zeo builds itself — <code>docs/self-hosting.md</code></span>
+and <span>project commands with the self-hosted compiler — <code>docs/self-hosted-cli.md</code></span>.</p>
 <h2 id="nonblocking-tcp-connections">Nonblocking TCP connections</h2>
 <p><code>std.net.connect_nonblocking(host, port)</code> resolves the host synchronously before
 starting a nonblocking TCP connection. When a caller already has an IPv4 address,

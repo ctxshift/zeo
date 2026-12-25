@@ -491,16 +491,13 @@ thread handles, checked by Zeo's `Send`/`Sync` rules in
   [Atomics and interior mutability](interior-mutability.md) and
   [Static storage](static-storage.md).
 
-## Future self-hosting
+## Self-hosting
 
-Zeo is intended eventually to compile a compiler written in Zeo; the Rust
-implementation remains the bootstrap and behavioral reference while language
-and host-library prerequisites mature. The planned source-bootstrap route uses a
-versioned generated-C bootstrap snapshot built by a supported C toolchain into a
-seed compiler, verified through shared conformance tests and staged self-rebuilds
-recording provenance, hashes, and build inputs. No self-hosted compiler or C
-snapshot exists yet.
-
+Zeo's self-hosted compiler lives in `compiler/` and can rebuild itself from
+source. The generated-C bootstrap snapshot lets a supported C toolchain build
+the initial Zeo compiler. The Rust compiler remains available as a bootstrap
+seed and independent behavioral reference. See [how Zeo builds itself](self-hosting.md)
+and [project commands with the self-hosted compiler](self-hosted-cli.md).
 
 ## Nonblocking TCP connections
 

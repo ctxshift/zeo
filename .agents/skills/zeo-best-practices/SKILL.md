@@ -15,6 +15,17 @@ pattern matching, checked arithmetic, and compile-time target checks carry invar
 instead of duplicating fragile C patterns. Detailed examples and patterns live in
 `references/`.
 
+## Self-documenting compiler workflow
+
+- Start with `zeo guide` for the offline overview, or run `zeo guide list` to
+  find a topic. Use `zeo explain CODE` for a diagnostic's causes and safe fixes.
+- From the package root, run `zeo map --pub --sig` to find public declarations
+  and their signatures, then `zeo show SYMBOL --callers` to locate calls to a
+  declaration. You can also pass a source file, directory, or manifest.
+- Use `--diagnostic-format=compact` for one line per diagnostic or
+  `--diagnostic-format=json` for tools that read structured diagnostics. Set
+  `ZEO_OUTPUT=compact` in the environment to make compact diagnostics the default.
+
 ## 1. Mindset
 
 - **Write Zeo-shaped code, not C in `.zeo` syntax (`Z-ZEO-SHAPED`).** Model closed

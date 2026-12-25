@@ -10,10 +10,9 @@
 <a href="../features.html">Language features</a>
 <a href="../values.html">Core values</a></aside><article class="reference">
 <h1 id="thread-transfer-permissions">Thread-transfer permissions</h1>
-<p>Zeo derives two built-in properties. Transfer permission (<code>Send</code>) allows moving
-a value to another thread. Shared-access permission (<code>Sync</code>) allows concurrent
-access through shared references. They are compiler safety properties, not
-ordinary interfaces that application code can implement to bypass checking.</p>
+<p>Zeo derives transfer permission (<code>Send</code>) for moving values between threads and
+shared-access permission (<code>Sync</code>) for concurrent access through shared
+references. The compiler alone determines these safety properties.</p>
 <p><code>std.thread.require_send(&amp;value)</code> and <code>std.thread.require_sync(&amp;value)</code> assert these
 properties during checking. They evaluate their argument once and produce no
 runtime synchronization. They do not schedule work or make a value thread-safe.
