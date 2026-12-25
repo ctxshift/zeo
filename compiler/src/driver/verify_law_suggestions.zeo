@@ -1,21 +1,36 @@
+use core;
 use core.string_builder as strings;
 
 const EXTERNAL_SUGGESTION_MAX_PARAMETERS: usize = 4;
+const SUGGESTION_MAX_PROBES: usize = 32;
+const SUGGESTION_MAX_WITNESSES: usize = 32;
+const SUGGESTION_HEARTBEATS: u32 = 200000;
+const SUGGESTION_EXHAUSTED: Text = "zeo suggestion search exhausted";
 const SUGGESTION_INTEGER_BOUNDS: Text = "IntType.Fits, IntType.lower, IntType.upper, IntType.u, IntType.i";
+
+fn proof_suggest_scalar_ok(ty: Text) -> bool {
+    if equals(ty, "bool") || equals(ty, "usize") { return true; }
+    const b = core.text.bytes(ty);
+    const n = core.mem.len(b);
+    if n < 2 || (b[0] != b'i' && b[0] != b'u') { return false; }
+    const bits = proof_id(proof_part(ty, 1, n));
+    return bits != PROOF_NONE && bits >= 1 && bits <= 128;
+}
 
 fn proof_external_candidate(
     out: &mut strings.StringBuilder, program: &ProofProgram, id: Text, mode: ProofLawMode, goal: ProofGoal, trial: usize,
 ) -> Result<bool, ProofError> {
+    if trial != 0 { return Result.Ok(false); }
     var cursor = goal.params;
     var count: usize = 0;
     while cursor != PROOF_NONE {
         if count == EXTERNAL_SUGGESTION_MAX_PARAMETERS { return Result.Ok(false); }
         const parameter = try proof_node(program, cursor);
+        if !proof_suggest_scalar_ok(parameter.ty) { return Result.Ok(false); }
         cursor = parameter.next;
         count += 1;
     }
     if goal.witness {
-        if trial != 0 { return Result.Ok(false); }
         try proof_external_witness(out, program, id, goal.params, count);
     } else {
         try proof_external_property(out, program, id, mode, goal.params, count);
@@ -24,35 +39,54 @@ fn proof_external_candidate(
 }
 
 fn proof_external_witness(out: &mut strings.StringBuilder, program: &ProofProgram, id: Text, params: usize, count: usize) -> Result<void, ProofError> {
-    try proof_write::<comptime 1>(out, ["by\n"]);
-    if count != 0 {
-        try proof_write::<comptime 1>(out, [if count == 1 { "  refine ⟨" } else { "  refine ⟨⟨" }]);
+    try proof_write::<comptime 1>(out, ["by\n  first\n"]);
+    if count == 0 {
+        try proof_write::<comptime 3>(out, ["  | simp +ground [ZeoLaws.law_", id, ".pre] <;> decide\n    done\n"]);
+    } else {
+        var combinations: usize = 1;
         var cursor = params;
         while cursor != PROOF_NONE {
-            if cursor != params { try proof_write::<comptime 1>(out, [", "]); }
-            const parameter = try proof_node(program, cursor);
-            if equals(parameter.ty, "bool") {
-                try proof_write::<comptime 1>(out, ["false"]);
-            } else {
-                try proof_write::<comptime 1>(out, ["Word.ofInt ("]);
-                try proof_int_type(out, program, parameter.ty);
-                try proof_write::<comptime 1>(out, [") 0"]);
+            const p = try proof_node(program, cursor);
+            const radix: usize = if equals(p.ty, "bool") { 2 } else { 3 };
+            if combinations < SUGGESTION_MAX_WITNESSES {
+                combinations = combinations * radix;
             }
-            cursor = parameter.next;
+            cursor = p.next;
         }
-        try proof_write::<comptime 1>(out, [if count == 1 { ", ?_⟩\n" } else { "⟩, ?_⟩\n" }]);
+        if combinations > SUGGESTION_MAX_WITNESSES {
+            combinations = SUGGESTION_MAX_WITNESSES;
+        }
+        for combo in 0..combinations {
+            try proof_write::<comptime 1>(out, [if count == 1 { "  | refine ⟨" } else { "  | refine ⟨(" }]);
+            var rem = combo;
+            cursor = params;
+            while cursor != PROOF_NONE {
+                if cursor != params { try proof_write::<comptime 1>(out, [", "]); }
+                const p = try proof_node(program, cursor);
+                if equals(p.ty, "bool") {
+                    try proof_write::<comptime 1>(out, [if rem % 2 == 0 { "false" } else { "true" }]);
+                    rem = rem / 2;
+                } else {
+                    const pick = rem % 3;
+                    try proof_write::<comptime 1>(out, [if pick == 0 { "Word.ofInt _ 0" } else if pick == 1 { "Word.ofInt _ 1" } else { "Word.ofInt _ (-1)" }]);
+                    rem = rem / 3;
+                }
+                cursor = p.next;
+            }
+            try proof_write::<comptime 3>(out, [if count == 1 { ", ?_⟩\n    simp +ground [ZeoLaws.law_" } else { "), ?_⟩\n    simp +ground [ZeoLaws.law_" }, id, ".pre] <;> decide\n    done\n"]);
+        }
     }
-    return proof_write::<comptime 3>(out, ["  simp +ground [ZeoLaws.law_", id, ".requires] <;> decide"]);
+    return proof_write::<comptime 3>(out, ["  | fail \"", SUGGESTION_EXHAUSTED, "\"\n"]);
 }
 
 fn proof_external_property(out: &mut strings.StringBuilder, program: &ProofProgram, id: Text, mode: ProofLawMode, params: usize, count: usize) -> Result<void, ProofError> {
     const conditional = mode == ProofLawMode.Conditional;
-    try proof_write::<comptime 5>(out, ["by\n  simp only [ZeoLaws.law_", id, ".property, Law.Satisfies]\n  intro ",
+    try proof_write::<comptime 5>(out, ["by\n  first\n  | simp only [ZeoLaws.law_", id, ".property, Law.Satisfies]\n    intro ",
         if count == 1 { "arg0" } else { "args" }, if conditional { " result allowed computed\n" } else { " allowed\n" }]);
     if count == 0 {
-        try proof_write::<comptime 1>(out, ["  cases args\n"]);
+        try proof_write::<comptime 1>(out, ["    cases args\n"]);
     } else if count > 1 {
-        try proof_write::<comptime 1>(out, ["  rcases args with ⟨"]);
+        try proof_write::<comptime 1>(out, ["    rcases args with ⟨"]);
         for index in 0..count {
             if index != 0 { try proof_write::<comptime 1>(out, [", "]); }
             try proof_write::<comptime 1>(out, ["arg"]);
@@ -60,38 +94,38 @@ fn proof_external_property(out: &mut strings.StringBuilder, program: &ProofProgr
         }
         try proof_write::<comptime 1>(out, ["⟩\n"]);
     }
-    try proof_write::<comptime 3>(out, ["  simp only [ZeoLaws.law_", id, ".requires] at allowed\n"]);
+    try proof_write::<comptime 3>(out, ["    simp only [ZeoLaws.law_", id, ".pre] at allowed\n"]);
     var cursor = params;
     for ordinal in 0..count {
         const parameter = try proof_node(program, cursor);
         cursor = parameter.next;
         if equals(parameter.ty, "bool") {
-            try proof_write::<comptime 1>(out, ["  all_goals cases arg"]);
+            try proof_write::<comptime 1>(out, ["    all_goals cases arg"]);
             try proof_nat(out, ordinal);
         } else {
-            try proof_write::<comptime 1>(out, ["  all_goals have bound"]);
+            try proof_write::<comptime 1>(out, ["    all_goals have bound"]);
             try proof_nat(out, ordinal);
             try proof_write::<comptime 1>(out, [" := Word.toInt_fits arg"]);
             try proof_nat(out, ordinal);
-            try proof_write::<comptime 3>(out, ["\n  all_goals simp +ground [", SUGGESTION_INTEGER_BOUNDS, "] at bound"]);
+            try proof_write::<comptime 3>(out, ["\n    all_goals simp +ground [", SUGGESTION_INTEGER_BOUNDS, "] at bound"]);
             try proof_nat(out, ordinal);
         }
         try proof_write::<comptime 1>(out, ["\n"]);
     }
-    try proof_write::<comptime 1>(out, ["  all_goals try simp +ground at allowed\n"]);
+    try proof_write::<comptime 1>(out, ["    all_goals try simp +ground at allowed\n"]);
     if conditional {
-        try proof_write::<comptime 1>(out, ["  all_goals ("]);
+        try proof_write::<comptime 1>(out, ["    all_goals ("]);
         try proof_simplify_external_law(out, id);
         try proof_write::<comptime 1>(out, [" at computed <;> subst result)\n"]);
     }
-    try proof_write::<comptime 1>(out, ["  all_goals (try "]);
+    try proof_write::<comptime 1>(out, ["    all_goals (try "]);
     try proof_simplify_external_law(out, id);
-    return proof_write::<comptime 1>(out, [" <;> try (first | assumption | omega))\n  done"]);
+    return proof_write::<comptime 3>(out, [" <;> try (first | assumption | omega))\n    done\n  | fail \"", SUGGESTION_EXHAUSTED, "\"\n"]);
 }
 
 fn proof_simplify_external_law(out: &mut strings.StringBuilder, id: Text) -> Result<void, ProofError> {
     return proof_write::<comptime 8>(out, ["simp +ground (disch := (first | assumption | (simp +ground [",
         SUGGESTION_INTEGER_BOUNDS, "] <;> omega) | skip)) [ZeoLaws.law_", id, ".run, ZeoLaws.law_", id,
-        ".ensures, zeo_model, Word.binary, Word.neg, Word.finish_of_fits, Word.toInt_ofInt, ",
-        "Word.lt, Word.le, Word.gt, Word.ge, Outcome.bind]"]);
+        ".post, zeo_model, Word.binary, Word.neg, Word.finish_of_fits, Word.toInt_ofInt, ",
+        "Word.lt, Word.le, Word.gt, Word.ge]"]);
 }

@@ -114,18 +114,21 @@ fn proof_external_law(
         try proof_write::<comptime 7>(details, ["law \"", id, "\": signature result has checked type \"", try proof_view(&actual), "\", law declares \"", declared_res, "\""]);
         return Result.Err(ProofError.LawSignature);
     }
-    var product = try strings.heap(heap, 0).map_err(proof_alloc);
-    defer strings.release(move product);
-    var tuple = try strings.heap(heap, 0).map_err(proof_alloc);
-    defer strings.release(move tuple);
-    var call = try strings.heap(heap, 0).map_err(proof_alloc);
-    defer strings.release(move call);
+    var args_type_buf = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move args_type_buf);
+    var domain_buf = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move domain_buf);
+    var binders_buf = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move binders_buf);
+    var args_buf = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move args_buf);
+    var precond_buf = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move precond_buf);
     var prior = try vectors.heap::<ProofText>(heap, 0).map_err(proof_alloc);
     defer vectors.release::<ProofText>(move prior);
     var pool = try ProofPool.new(heap);
     defer ProofPool.close(move pool);
     const count = spec.parameter_count;
-    try proof_write::<comptime 1>(&mut tuple, [if count == 0 { "fun () => " } else if count == 1 { "fun " } else { "fun ⟨" }]);
     var cursor = function.params;
     for index in 0..count {
         if cursor == PROOF_NONE { return Result.Err(ProofError.LawSignature); }
@@ -155,16 +158,42 @@ fn proof_external_law(
         }
         try proof_push::<ProofText>(&mut prior, try pool.put(binder));
         if index != 0 {
-            try proof_write::<comptime 1>(&mut tuple, [", "]);
-            try proof_write::<comptime 1>(&mut product, [" × "]);
+            try proof_write::<comptime 1>(&mut args_type_buf, [" × "]);
         }
-        try proof_type_in(&mut product, program, function.source, parameter.ty);
-        try proof_write::<comptime 3>(&mut tuple, ["«", binder, "»"]);
-        try proof_write::<comptime 3>(&mut call, [" «", binder, "»"]);
+        try proof_type_in(&mut args_type_buf, program, function.source, parameter.ty);
+        try proof_write::<comptime 1>(&mut domain_buf, ["("]);
+        try proof_type_in(&mut domain_buf, program, function.source, parameter.ty);
+        try proof_write::<comptime 1>(&mut domain_buf, [") → "]);
+        try proof_write::<comptime 3>(&mut binders_buf, ["«", binder, "» "]);
     }
     if cursor != PROOF_NONE { return Result.Err(ProofError.LawSignature); }
-    if count == 0 { try proof_write::<comptime 1>(&mut product, ["Unit"]); }
-    if count != 0 { try proof_write::<comptime 1>(&mut tuple, [if count == 1 { " => " } else { "⟩ => " }]); }
+    if count == 0 {
+        try proof_write::<comptime 1>(&mut args_type_buf, ["Unit"]);
+    } else if count == 1 {
+        try proof_write::<comptime 1>(&mut args_buf, [" args"]);
+    } else {
+        var tail = try strings.heap(heap, 0).map_err(proof_alloc);
+        defer strings.release(move tail);
+        try proof_write::<comptime 1>(&mut tail, ["args"]);
+        for _ in 1..count {
+            try proof_write::<comptime 3>(&mut args_buf, [" ", try proof_view(&tail), ".1"]);
+            try proof_write::<comptime 1>(&mut tail, [".2"]);
+        }
+        try proof_write::<comptime 2>(&mut args_buf, [" ", try proof_view(&tail)]);
+    }
+    const packaged: Text = if count == 0 { "_args" } else { "args" };
+    const args_type = try proof_view(&args_type_buf);
+    const domain = try proof_view(&domain_buf);
+    const binders = try proof_view(&binders_buf);
+    const args = try proof_view(&args_buf);
+    var pre_lambda_buf = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move pre_lambda_buf);
+    if count != 0 {
+        try proof_write::<comptime 3>(&mut pre_lambda_buf, ["fun ", binders, "=> "]);
+    }
+    const pre_lambda = try proof_view(&pre_lambda_buf);
+    try proof_write::<comptime 8>(&mut precond_buf, ["fun (", packaged, " : ", args_type, ") => _root_.ZeoLaws.law_", id, ".pre", args]);
+    const precondition = try proof_view(&precond_buf);
     const selected = try model_function(model, program, heap, function.id);
     if model_has_borrows(&*model, function.id) &&
         (match model_find_loop(&*model, function.id) { Option.Some(_) => true, Option.None => false } ||
@@ -203,8 +232,12 @@ fn proof_external_law(
         return Result.Err(ProofError.MissingSelfCall);
     }
     const out = &mut (*exported).obligations;
-    const unpack = try proof_view(&tuple);
-    const domain = try proof_view(&product);
+    try proof_write::<comptime 6>(out, ["\ndef ZeoLaws.law_", id, ".pre : ", domain, "Prop :=\n  ", pre_lambda]);
+    try law_clause(out, heap, input, spec.requires, id, ".pre");
+    try proof_write::<comptime 5>(out, ["\ndef ZeoLaws.law_", id, ".post : ", domain, "("]);
+    try proof_type_in(out, program, function.source, function.result);
+    try proof_write::<comptime 3>(out, [") → Prop :=\n  fun ", binders, "result => "]);
+    try law_clause(out, heap, input, spec.ensures, id, ".post");
     if spec.has_loop {
         match found_loop {
             Option.Some(lm) => {
@@ -212,60 +245,42 @@ fn proof_external_law(
                 const ename = (*model).symbols.get(lm.exit_type);
                 const sname = (*model).symbols.get(lm.step);
                 const fname = (*model).symbols.get(lm.finish);
-                try proof_write::<comptime 7>(out, ["\ndef ZeoLaws.law_", id, ".requires : (", domain, ") → Prop :=\n  ", unpack, ""]);
-                try law_clause(out, heap, input, spec.requires, id, ".requires");
-                try proof_write::<comptime 5>(out, ["\ndef ZeoLaws.law_", id, ".ensures : (", domain, ") → ("]);
-                try proof_type_in(out, program, function.source, function.result);
-                try proof_write::<comptime 3>(out, [") → Prop :=\n  ", unpack, "fun result => "]);
-                try law_clause(out, heap, input, spec.ensures, id, ".ensures");
-                try proof_write::<comptime 9>(out, ["\ndef ZeoLaws.law_", id, ".invariant : (", domain, ") → ", hname, " → Prop :=\n  ", unpack, "fun state => "]);
+                try proof_write::<comptime 8>(out, ["\ndef ZeoLaws.law_", id, ".invariant : ", domain, hname, " → Prop :=\n  fun ", binders, "state => "]);
                 try law_clause(out, heap, input, spec.loop_invariant, id, ".invariant");
-                try proof_write::<comptime 9>(out, ["\ndef ZeoLaws.law_", id, ".measure : (", domain, ") → ", hname, " → Nat :=\n  ", unpack, "fun state => "]);
+                try proof_write::<comptime 8>(out, ["\ndef ZeoLaws.law_", id, ".measure : ", domain, hname, " → Nat :=\n  fun ", binders, "state => "]);
                 try law_clause(out, heap, input, spec.loop_measure, id, ".measure");
-                try proof_write::<comptime 9>(out, ["\ndef ZeoLaws.law_", id, ".plan : Zeo.Loop.Plan (", domain, ") ", hname, " ", ename, " ("]);
+                try proof_write::<comptime 9>(out, ["\ndef ZeoLaws.law_", id, ".plan : Zeo.Loop.Plan (", args_type, ") ", hname, " ", ename, " ("]);
                 try proof_type_in(out, program, function.source, function.result);
-                try proof_write::<comptime 9>(out, [") where\n  start := ", unpack, (*model).symbols.get(selected), try proof_view(&call), "\n  step := _root_.", sname, "\n  finish := _root_.", fname, "\n"]);
-                try proof_write::<comptime 11>(out, ["\ndef ZeoLaws.law_", id, ".loopValid : Prop :=\n  Zeo.Loop.Valid _root_.ZeoLaws.law_", id, ".plan ZeoLaws.law_", id, ".requires ZeoLaws.law_", id, ".invariant ZeoLaws.law_", id, ".measure\n"]);
-                try proof_write::<comptime 13>(out, ["\ndef ZeoLaws.law_", id, ".property : Prop :=\n  Zeo.Loop.Satisfies .", mode,
-                    " _root_.ZeoLaws.law_", id, ".plan ZeoLaws.law_", id, ".requires ZeoLaws.law_", id, ".ensures\ndef ZeoLaws.law_", id, ".hasInput : Prop :=\n  "]);
-                if count != 0 { try proof_write::<comptime 1>(out, ["Zeo.Law.HasInput "]); }
-                try proof_write::<comptime 3>(out, ["ZeoLaws.law_", id, if count != 0 { ".requires\n" } else { ".requires ()\n" }]);
+                try proof_write::<comptime 10>(out, [") where\n  start := fun ", packaged, " => _root_.", (*model).symbols.get(selected), args, "\n  step := _root_.", sname, "\n  finish := _root_.", fname, "\n"]);
+                try proof_write::<comptime 19>(out, ["\ndef ZeoLaws.law_", id, ".loopValid : Prop :=\n  Zeo.Loop.Valid _root_.ZeoLaws.law_", id, ".plan (", precondition, ")\n    (fun ", packaged, " state => _root_.ZeoLaws.law_", id, ".invariant", args, " state)\n    (fun ", packaged, " state => _root_.ZeoLaws.law_", id, ".measure", args, " state)\n"]);
+                try proof_write::<comptime 15>(out, ["\ndef ZeoLaws.law_", id, ".property : Prop :=\n  Zeo.Loop.Satisfies .", mode,
+                    " _root_.ZeoLaws.law_", id, ".plan (", precondition, ")\n    (fun ", packaged, " result => _root_.ZeoLaws.law_", id, ".post", args, " result)\n"]);
             },
             Option.None => {},
         }
     } else if spec.has_recursion {
-        try proof_write::<comptime 7>(out, ["\ndef ZeoLaws.law_", id, ".requires : (", domain, ") → Prop :=\n  ", unpack, ""]);
-        try law_clause(out, heap, input, spec.requires, id, ".requires");
-        try proof_write::<comptime 5>(out, ["\ndef ZeoLaws.law_", id, ".ensures : (", domain, ") → ("]);
-        try proof_type_in(out, program, function.source, function.result);
-        try proof_write::<comptime 3>(out, [") → Prop :=\n  ", unpack, "fun result => "]);
-        try law_clause(out, heap, input, spec.ensures, id, ".ensures");
-        try proof_write::<comptime 7>(out, ["\ndef ZeoLaws.law_", id, ".measure : (", domain, ") → Nat :=\n  ", unpack, ""]);
+        try proof_write::<comptime 6>(out, ["\ndef ZeoLaws.law_", id, ".measure : ", domain, "Nat :=\n  ", pre_lambda]);
         try law_clause(out, heap, input, spec.recursion_measure, id, ".measure");
-        try proof_write::<comptime 7>(out, ["\ndef ZeoLaws.law_", id, ".body : (", domain, ") → Zeo.Recursion.Step (", domain, ") ("]);
+        try proof_write::<comptime 9>(out, ["\ndef ZeoLaws.law_", id, ".body (", packaged, " : ", args_type, ") : Zeo.Recursion.Step (", args_type, ") ("]);
         try proof_type_in(out, program, function.source, function.result);
         try proof_write::<comptime 1>(out, [") ("]);
         try proof_type_in(out, program, function.source, function.result);
-        try proof_write::<comptime 5>(out, [") :=\n  ", unpack, (*model).symbols.get(selected), try proof_view(&call), "\n"]);
-        try proof_write::<comptime 9>(out, ["\ndef ZeoLaws.law_", id, ".recursionValid : Prop :=\n  Zeo.Recursion.Valid _root_.ZeoLaws.law_", id, ".body ZeoLaws.law_", id, ".requires ZeoLaws.law_", id, ".measure\n"]);
-        try proof_write::<comptime 13>(out, ["\ndef ZeoLaws.law_", id, ".property : Prop :=\n  Zeo.Recursion.Satisfies .", mode,
-            " _root_.ZeoLaws.law_", id, ".body ZeoLaws.law_", id, ".requires ZeoLaws.law_", id, ".ensures\ndef ZeoLaws.law_", id, ".hasInput : Prop :=\n  "]);
-        if count != 0 { try proof_write::<comptime 1>(out, ["Zeo.Law.HasInput "]); }
-        try proof_write::<comptime 3>(out, ["ZeoLaws.law_", id, if count != 0 { ".requires\n" } else { ".requires ()\n" }]);
+        try proof_write::<comptime 4>(out, [") :=\n  _root_.", (*model).symbols.get(selected), args, "\n"]);
+        try proof_write::<comptime 15>(out, ["\ndef ZeoLaws.law_", id, ".recursionValid : Prop :=\n  Zeo.Recursion.Valid _root_.ZeoLaws.law_", id, ".body (", precondition, ")\n    (fun (", packaged, " : ", args_type, ") => _root_.ZeoLaws.law_", id, ".measure", args, ")\n"]);
+        try proof_write::<comptime 17>(out, ["\ndef ZeoLaws.law_", id, ".property : Prop :=\n  Zeo.Recursion.Satisfies .", mode,
+            " _root_.ZeoLaws.law_", id, ".body (", precondition, ")\n    (fun (", packaged, " : ", args_type, ") result => _root_.ZeoLaws.law_", id, ".post", args, " result)\n"]);
     } else {
-        try proof_write::<comptime 6>(out, ["\ndef ZeoLaws.law_", id, ".run : (", domain, ") → Outcome (", ""]);
+        try proof_write::<comptime 7>(out, ["\ndef ZeoLaws.law_", id, ".run (", packaged, " : ", args_type, ") : Zeo.Outcome ("]);
         try proof_type_in(out, program, function.source, function.result);
-        try proof_write::<comptime 6>(out, [") :=\n  ", unpack, (*model).symbols.get(selected), try proof_view(&call), "\ndef ZeoLaws.law_", id]);
-        try proof_write::<comptime 5>(out, [".requires : (", domain, ") → Prop :=\n  ", unpack, ""]);
-        try law_clause(out, heap, input, spec.requires, id, ".requires");
-        try proof_write::<comptime 5>(out, ["\ndef ZeoLaws.law_", id, ".ensures : (", domain, ") → ("]);
-        try proof_type_in(out, program, function.source, function.result);
-        try proof_write::<comptime 3>(out, [") → Prop :=\n  ", unpack, "fun result => "]);
-        try law_clause(out, heap, input, spec.ensures, id, ".ensures");
-        try proof_write::<comptime 13>(out, ["\ndef ZeoLaws.law_", id, ".property : Prop :=\n  Zeo.Law.Satisfies .", mode,
-            " ZeoLaws.law_", id, ".run ZeoLaws.law_", id, ".requires ZeoLaws.law_", id, ".ensures\ndef ZeoLaws.law_", id, ".hasInput : Prop :=\n  "]);
-        if count != 0 { try proof_write::<comptime 1>(out, ["Zeo.Law.HasInput "]); }
-        try proof_write::<comptime 3>(out, ["ZeoLaws.law_", id, if count != 0 { ".requires\n" } else { ".requires ()\n" }]);
+        try proof_write::<comptime 4>(out, [") :=\n  _root_.", (*model).symbols.get(selected), args, "\n"]);
+        try proof_write::<comptime 17>(out, ["\ndef ZeoLaws.law_", id, ".property : Prop :=\n  Zeo.Law.Satisfies .", mode,
+            " _root_.ZeoLaws.law_", id, ".run (", precondition, ")\n    (fun (", packaged, " : ", args_type, ") result => _root_.ZeoLaws.law_", id, ".post", args, " result)\n"]);
+    }
+    try proof_write::<comptime 3>(out, ["\ndef ZeoLaws.law_", id, ".hasInput : Prop :=\n  "]);
+    if count == 0 {
+        try proof_write::<comptime 3>(out, ["_root_.ZeoLaws.law_", id, ".pre\n"]);
+    } else {
+        try proof_write::<comptime 3>(out, ["Zeo.Law.HasInput (", precondition, ")\n"]);
     }
     try proof_add_root(exported, function.source, function.name);
     return proof_law_record(heap, exported, function, id, mode, Option.None(), spec.has_loop, spec.has_recursion);

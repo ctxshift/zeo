@@ -3,7 +3,7 @@ use core.json;
 use core.string_builder as strings;
 use core.vector as vectors;
 
-derive(Eq) enum ProofModuleMode { Obligations, Translation }
+derive(Eq) enum ProofModuleMode { Obligations, Translation, Backend }
 derive(Eq) enum ProofAuditMode { Check, Suggest, Translation }
 
 const AUDIT_MARKER: Text = "ZEO_VERIFY_AUDIT ";
@@ -31,8 +31,8 @@ fn proof_json_text<'a>(value: &'a json.Value, index: usize, key: bool) -> Result
 }
 
 fn proof_audit_source(out: &mut strings.StringBuilder, pool: &ProofPool, goals: &vectors.Vec<ProofGoal>, first: usize, end: usize, mode: ProofModuleMode) -> Result<void, ProofError> {
-    const proof = if mode == ProofModuleMode.Translation { "EquivalenceProofs" } else { "Proofs" };
-    const obligations = if mode == ProofModuleMode.Translation { "Equivalence" } else { "Obligations" };
+    const proof = if mode == ProofModuleMode.Translation { "EquivalenceProofs" } else if mode == ProofModuleMode.Backend { "BackendProofs" } else { "Proofs" };
+    const obligations = if mode == ProofModuleMode.Translation { "Equivalence" } else if mode == ProofModuleMode.Backend { "Backend" } else { "Obligations" };
     try proof_write::<comptime 3>(out, ["import ", proof, "\n\nopen Lean in\nrun_elab\n  let expected : List (Name × Name) := [\n    "]);
     for index in first..end {
         const entry = *vectors.get::<ProofGoal>(goals, index);
@@ -49,6 +49,10 @@ fn proof_theorem_header(out: &mut strings.StringBuilder, mode: ProofModuleMode) 
         "import Equivalence\n\nset_option autoImplicit false\nset_option maxHeartbeats 2000000\n\n"
     } else { "import Obligations\n\nset_option autoImplicit false\nopen Zeo\n\n" };
     return proof_write::<comptime 1>(out, [header]);
+}
+
+fn proof_theorem_header_suggest(out: &mut strings.StringBuilder) -> Result<void, ProofError> {
+    return proof_write::<comptime 1>(out, ["import Obligations\n\nset_option autoImplicit false\nset_option maxHeartbeats 200000\nopen Zeo\n\n"]);
 }
 
 fn proof_theorem(out: &mut strings.StringBuilder, pool: &ProofPool, goal: ProofGoal, term: Text) -> Result<void, ProofError> {
@@ -77,7 +81,14 @@ fn proof_audit_run(heap: &HeapAllocator, tool: &LeanTool, paths: VerifyLocation,
     if audit_mode != ProofAuditMode.Check {
         match lean_compile(heap, tool, paths.stage, module, source, stages, source_role, &mut output, detail) {
             Result.Ok => {},
-            Result.Err(problem) if audit_mode == ProofAuditMode.Suggest && problem == ProofError.LeanFailure => { strings.clear(detail); return Result.Ok(false); },
+            Result.Err(problem) if audit_mode == ProofAuditMode.Suggest && problem == ProofError.LeanFailure => {
+                const exhausted_recipe = proof_contains(source, SUGGESTION_EXHAUSTED);
+                if !exhausted_recipe || proof_contains(try proof_view(&*detail), SUGGESTION_EXHAUSTED) {
+                    strings.clear(detail);
+                    return Result.Ok(false);
+                }
+                return Result.Err(problem);
+            },
             Result.Err(problem) => { return Result.Err(problem); },
         }
     }

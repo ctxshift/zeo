@@ -6,13 +6,17 @@ use core.vector as vectors;
 use resolver;
 
 fn proof_project(
-    heap: &HeapAllocator, out: &mut strings.StringBuilder, paths: VerifyLocation, program: &ProofProgram, inputs: Text,
+    heap: &HeapAllocator, out: &mut strings.StringBuilder, paths: VerifyLocation, program: &ProofProgram, inputs: Text, portable: bool,
 ) -> Result<void, ProofError> {
     if equals(native_basename(paths.source), "package.toml") {
         const row = proof_row(program, (*program).project_row);
         const project = proof_col(row, 1);
         if equals(project, "") { return Result.Err(ProofError.UnsupportedCheckedproofTargetOrMissingProofInputs); }
-        try proof_write::<comptime 1>(out, [proof_part(project, 0, proof_len(project) - 1)]);
+        if portable {
+            try proof_write_stripped_project(out, proof_part(project, 0, proof_len(project) - 1));
+        } else {
+            try proof_write::<comptime 1>(out, [proof_part(project, 0, proof_len(project) - 1)]);
+        }
         const values = try proof_json(heap, inputs);
         defer json.release(move values);
         const lock = try proof_json_field(&values, proof_json_index(json.root(&values)), "package_lock");
@@ -24,10 +28,34 @@ fn proof_project(
         }
         return proof_write::<comptime 1>(out, ["}"]);
     }
-    return proof_loose_project(heap, out, paths, program);
+    return proof_loose_project(heap, out, paths, program, portable);
 }
 
-fn proof_loose_project(heap: &HeapAllocator, out: &mut strings.StringBuilder, paths: VerifyLocation, program: &ProofProgram) -> Result<void, ProofError> {
+fn proof_write_stripped_project(out: &mut strings.StringBuilder, project: Text) -> Result<void, ProofError> {
+    try proof_write::<comptime 1>(out, ["{"]);
+    var start: usize = 1;
+    const total = proof_len(project);
+    var first = true;
+    while start < total {
+        var end = proof_find(project, b',', start);
+        const entry = proof_part(project, start, end);
+        const skip = core.bytes.starts_with(core.text.bytes(entry), b"\"resolution_sha256\":") ||
+            core.bytes.starts_with(core.text.bytes(entry), b"\"source_snapshot_sha256\":");
+        if !skip && proof_len(entry) != 0 {
+            if !first { try proof_write::<comptime 1>(out, [","]); }
+            first = false;
+            try proof_write::<comptime 1>(out, [entry]);
+        }
+        if end == total { break; }
+        start = end + 1;
+    }
+    return Result.Ok();
+}
+
+fn proof_loose_project(heap: &HeapAllocator, out: &mut strings.StringBuilder, paths: VerifyLocation, program: &ProofProgram, portable: bool) -> Result<void, ProofError> {
+    if portable {
+        return proof_write::<comptime 1>(out, ["{\"root_package\":null,\"lock_sha256\":null,\"packages\":{}}"]);
+    }
     var snapshot = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move snapshot);
     try proof_write::<comptime 1>(&mut snapshot, ["{\"kind\":\"source\",\"path\":"]);

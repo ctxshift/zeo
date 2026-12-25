@@ -113,6 +113,26 @@ fn proof_stage_check(heap: &HeapAllocator, stage: Text, stages: &ProofStages) ->
     return Result.Ok();
 }
 
+fn proof_write_checker_modules(out: &mut strings.StringBuilder, stages: &ProofStages, translation: bool) -> Result<void, ProofError> {
+    try proof_write::<comptime 1>(out, ["{"]);
+    var wrote = false;
+    for index in 0..vectors.len::<ProofStageFile>(&(*stages).files) {
+        const entry = *vectors.get::<ProofStageFile>(&(*stages).files, index);
+        if entry.kind != ProofStageKind.Module { continue; }
+        const name = (*stages).data.get(entry.name);
+        const keep = if translation {
+            equals(name, "EquivalenceAudit.lean")
+        } else {
+            equals(name, "Audit.lean") || equals(name, "Proofs.lean")
+        };
+        if !keep { continue; }
+        if wrote { try proof_write::<comptime 1>(out, [","]); }
+        try proof_named_hash(out, name, (*stages).data.get(entry.data));
+        wrote = true;
+    }
+    return proof_write::<comptime 1>(out, ["}"]);
+}
+
 fn proof_stage_hashes(out: &mut strings.StringBuilder, stages: &ProofStages) -> Result<void, ProofError> {
     for index in 0..vectors.len::<ProofStageFile>(&(*stages).files) {
         const entry = *vectors.get::<ProofStageFile>(&(*stages).files, index);

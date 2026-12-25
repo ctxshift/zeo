@@ -11,7 +11,7 @@ struct ProofGoalSite {
 
 derive(Eq) enum ProofLawMode { Total, Conditional }
 
-struct ExternalProofLaw { id: ProofText, mode: ProofLawMode }
+struct ExternalProofLaw { id: ProofText, mode: ProofLawMode, has_loop_or_rec: bool }
 
 enum ProofGoalOrigin { Source(ProofGoalSite), ExternalLaw(ExternalProofLaw), Translation }
 
@@ -269,8 +269,11 @@ fn proof_law_record(
             ProofLawOrigins { property: ProofGoalOrigin.Source(property), witness: ProofGoalOrigin.Source(witness) }
         },
         Option.None => {
-            const law = ExternalProofLaw { id: try (*exported).pool.put(id),
-                mode: if equals(mode, "total") { ProofLawMode.Total } else { ProofLawMode.Conditional } };
+            const law = ExternalProofLaw {
+                id: try (*exported).pool.put(id),
+                mode: if equals(mode, "total") { ProofLawMode.Total } else { ProofLawMode.Conditional },
+                has_loop_or_rec: has_loop || has_recursion,
+            };
             ProofLawOrigins { property: ProofGoalOrigin.ExternalLaw(law), witness: ProofGoalOrigin.ExternalLaw(law) }
         },
     };

@@ -2274,6 +2274,10 @@ fn flow_loop_join(
                 ((before.live_fields & after.live_fields) != before.live_fields) {
                 return Result.Err(flow_token(s, tree, site, ProblemKind.FlowLoopMove));
             } else {}
+            if !before.initialized && after.initialized && !before.owner && !after.owner &&
+                before.moved == after.moved && before.moved_fields == after.moved_fields && before.live_fields == after.live_fields {
+                continue;
+            }
             return Result.Err(flow_token(s, tree, site, ProblemKind.Unsupported));
         }
     }

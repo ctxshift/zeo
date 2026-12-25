@@ -95,13 +95,26 @@ fn proof_read_file(heap: &HeapAllocator, out: &mut strings.StringBuilder, path: 
 }
 
 fn proof_publish(heap: &HeapAllocator, stage: Text, output: Text, name: Text, data: Text) -> Result<void, ProofError> {
+    return proof_publish_bytes(heap, stage, output, name, core.text.bytes(data));
+}
+
+fn proof_publish_bytes(heap: &HeapAllocator, stage: Text, output: Text, name: Text, data: Slice) -> Result<void, ProofError> {
     var pending_path = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move pending_path);
     var destination = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move destination);
     const pending = try proof_path(&mut pending_path, stage, ".publish");
     const final_path = try proof_path(&mut destination, output, name);
-    try proof_write_file(heap, pending, data);
+    var storage = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(proof_alloc);
+    defer core.mem.release(move storage);
+    const pending_disk = try formatter_disk_path(pending, &mut storage).map_err(proof_format_error);
+    var target = try file.open(pending_disk, file.Mode.Write).map_err(proof_file_error);
+    const written = file.write_all(&mut target, data);
+    const closed = file.close(move target);
+    match written {
+        Result.Ok => { try closed.map_err(proof_file_error); },
+        Result.Err(_) => { _ = closed; return Result.Err(ProofError.File); },
+    }
     var from_storage = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(proof_alloc);
     defer core.mem.release(move from_storage);
     var to_storage = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(proof_alloc);

@@ -18,6 +18,13 @@ fn proof_linear_model(
     out: &mut strings.StringBuilder, program: &ProofProgram, model: &ProofModel,
     heap: &HeapAllocator, function: ProofFunction, name: Text, root: usize, site: usize, predicate: Text,
 ) -> Result<void, ProofError> {
+    if site == PROOF_NONE && !equals(function.kind, "law") {
+        const block = try proof_node(program, root);
+        if equals(block.op, "block") && equals(block.arg(1), "-") && equals(block.arg(2), "-") {
+            return proof_linear_cfg_model(out, program, model, heap, function, name, block);
+        }
+        return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
+    }
     var body = root;
     if !equals(function.kind, "law") {
         const block = try proof_node(program, root);
@@ -26,9 +33,6 @@ fn proof_linear_model(
             return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
         }
         const first = try proof_node(program, block.child(0));
-        if equals(first.op, "if") && site == PROOF_NONE {
-            return proof_linear_early_return(out, program, model, heap, function, name, first);
-        }
         body = try proof_linear_return(first);
     }
     if function.params == PROOF_NONE && site == PROOF_NONE &&
@@ -202,14 +206,13 @@ fn proof_linear_term(
         const checked = model_checked_operator(operator);
         const boolean = equals(operand.ty, "bool");
         if !boolean {
-            const word = if equals(checked, "") {
+            if equals(checked, "") {
                 const spelling = model_word_operator(operator);
                 if equals(spelling, "") { return Result.Err(ProofError.UnsupportedCheckedBinaryOperator); }
-                proof_part(spelling, 1, proof_len(spelling))
+                try proof_write::<comptime 1>(term, [proof_part(spelling, 1, proof_len(spelling))]);
             } else {
-                checked
-            };
-            try proof_write::<comptime 2>(term, ["Zeo.", word]);
+                try proof_write::<comptime 2>(term, ["Zeo.", checked]);
+            }
         }
         try proof_linear_name(term, left);
         const between = if !boolean { " " } else if equals(operator, "==") { " == " } else { " != " };

@@ -1,0 +1,369 @@
+use core;
+use core.buffer as buffers;
+use core.json;
+use core.string_builder as strings;
+use core.vector as vectors;
+use resolver;
+use std.file;
+
+const PROOF_BACKEND_BINARY: Text = "Function.x64.bin";
+const PROOF_BACKEND_MACHINE: Text = "X64Machine";
+const PROOF_BACKEND_OBLIGATIONS: Text = "Backend";
+const PROOF_BACKEND_PROOFS: Text = "BackendProofs";
+const PROOF_BACKEND_MAX_OPS: usize = 64;
+const PROOF_BACKEND_MAX_BYTES: usize = 5 + 5 * 64 + 1;
+const PROOF_BACKEND_PROOF_SOURCE: Text = "import Backend\n\ntheorem ZeoBackend.encoding : ZeoBackend.Encoding := by rfl\n\ntheorem ZeoBackend.preservation : ZeoBackend.Preservation := by\n  intro ecx eax\n  change Zeo.X64.execute ecx ZeoBackend.artifact eax = some (Zeo.X64.eval ecx ZeoBackend.body)\n  rw [show ZeoBackend.artifact = Zeo.X64.compile ZeoBackend.body from ZeoBackend.encoding]\n  exact Zeo.X64.preserves ZeoBackend.body ecx eax\n";
+const PROOF_BACKEND_TRUST: Text = "[\"Final Zeo checked program, fragment admission and literal and byte serialization\",\"Model of x86-64 instruction decoding, effects and leaf return convention\",\"Pinned Lean kernel, libraries, trusted elaboration environment and dependency audit\",\"Exact byte loading, caller and stack setup, processor and execution environment\"]";
+
+resource struct ProofBackend {
+    active: bool,
+    has_supplied: bool,
+    bytes: buffers.ByteBuffer,
+    machine: strings.StringBuilder,
+    obligations: strings.StringBuilder,
+    evidence: strings.StringBuilder,
+    audit_modules: strings.StringBuilder,
+    axiom_rows: strings.StringBuilder,
+    supplied_path: strings.StringBuilder,
+    used_axioms: u8,
+}
+
+fn new_proof_backend(heap: &HeapAllocator) -> Result<ProofBackend, ProofError> {
+    var bytes = try buffers.heap(heap, 0).map_err(proof_alloc);
+    errdefer buffers.release(move bytes);
+    var machine = try strings.heap(heap, 0).map_err(proof_alloc);
+    errdefer strings.release(move machine);
+    var obligations = try strings.heap(heap, 0).map_err(proof_alloc);
+    errdefer strings.release(move obligations);
+    var evidence = try strings.heap(heap, 0).map_err(proof_alloc);
+    errdefer strings.release(move evidence);
+    var audit_modules = try strings.heap(heap, 0).map_err(proof_alloc);
+    errdefer strings.release(move audit_modules);
+    var axiom_rows = try strings.heap(heap, 0).map_err(proof_alloc);
+    errdefer strings.release(move axiom_rows);
+    var supplied_path = try strings.heap(heap, 0).map_err(proof_alloc);
+    return Result.Ok(ProofBackend {
+        active: false,
+        has_supplied: false,
+        bytes: move bytes,
+        machine: move machine,
+        obligations: move obligations,
+        evidence: move evidence,
+        audit_modules: move audit_modules,
+        axiom_rows: move axiom_rows,
+        supplied_path: move supplied_path,
+        used_axioms: 0,
+    });
+}
+
+fn release_proof_backend(value: ProofBackend) -> void {
+    buffers.release(move value.bytes);
+    strings.release(move value.machine);
+    strings.release(move value.obligations);
+    strings.release(move value.evidence);
+    strings.release(move value.audit_modules);
+    strings.release(move value.axiom_rows);
+    strings.release(move value.supplied_path);
+}
+
+fn proof_backend_parse_u32(text: Text) -> Result<u32, ProofError> {
+    const data = core.text.bytes(text);
+    const n = core.mem.len(data);
+    if n == 0 { return Result.Err(ProofError.BackendUnsupported); }
+    var value: u64 = 0;
+    for index in 0..n {
+        const b = data[index];
+        if b < b'0' || b > b'9' { return Result.Err(ProofError.BackendUnsupported); }
+        value = value * 10 + core.num.assert_exact(u64, b - b'0');
+        if value > 4294967295 { return Result.Err(ProofError.BackendUnsupported); }
+    }
+    return Result.Ok(core.num.assert_exact(u32, value));
+}
+
+fn proof_backend_push_byte(out: &mut buffers.ByteBuffer, byte: u8) -> Result<void, ProofError> {
+    const arr: [u8; 1] = [byte];
+    return buffers.append(out, core.mem.slice_from_array(&arr)).map_err(proof_alloc);
+}
+
+fn proof_backend_push_le32(out: &mut buffers.ByteBuffer, value: u32) -> Result<void, ProofError> {
+    const arr: [u8; 4] = [
+        core.num.assert_exact(u8, value & 255),
+        core.num.assert_exact(u8, (value >> 8) & 255),
+        core.num.assert_exact(u8, (value >> 16) & 255),
+        core.num.assert_exact(u8, (value >> 24) & 255),
+    ];
+    return buffers.append(out, core.mem.slice_from_array(&arr)).map_err(proof_alloc);
+}
+
+fn proof_backend_lower_expr(
+    program: &ProofProgram,
+    node_id: usize,
+    param_binding: usize,
+    remaining: usize,
+    bytes: &mut buffers.ByteBuffer,
+    body: &mut strings.StringBuilder,
+) -> Result<void, ProofError> {
+    const expr = try proof_node(program, node_id);
+    if !equals(expr.ty, "u32") { return Result.Err(ProofError.BackendUnsupported); }
+    if equals(expr.op, "local") {
+        if expr.child(0) != param_binding { return Result.Err(ProofError.BackendUnsupported); }
+        try proof_backend_push_byte(bytes, 0x89);
+        try proof_backend_push_byte(bytes, 0xc8);
+        return proof_write::<comptime 1>(body, [".argument"]);
+    }
+    if equals(expr.op, "integer") {
+        const value = try proof_backend_parse_u32(expr.arg(0));
+        try proof_backend_push_byte(bytes, 0xb8);
+        try proof_backend_push_le32(bytes, value);
+        try proof_write::<comptime 1>(body, ["(.literal "]);
+        try proof_nat(body, core.num.assert_exact(usize, value));
+        return proof_write::<comptime 1>(body, [")"]);
+    }
+    if equals(expr.op, "binary") && remaining > 0 {
+        const op = expr.arg(0);
+        const ctor: Text;
+        const opcode: u8;
+        if equals(op, "&") { ctor = "andImm"; opcode = 0x25; }
+        else if equals(op, "|") { ctor = "orImm"; opcode = 0x0d; }
+        else if equals(op, "^") { ctor = "xorImm"; opcode = 0x35; }
+        else { return Result.Err(ProofError.BackendUnsupported); }
+        const rhs_node = try proof_node(program, expr.child(2));
+        if !equals(rhs_node.ty, "u32") || !equals(rhs_node.op, "integer") {
+            return Result.Err(ProofError.BackendUnsupported);
+        }
+        const rhs_val = try proof_backend_parse_u32(rhs_node.arg(0));
+        try proof_write::<comptime 3>(body, ["(.", ctor, " "]);
+        try proof_backend_lower_expr(program, expr.child(1), param_binding, remaining - 1, bytes, body);
+        try proof_backend_push_byte(bytes, opcode);
+        try proof_backend_push_le32(bytes, rhs_val);
+        try proof_write::<comptime 1>(body, [" "]);
+        try proof_nat(body, core.num.assert_exact(usize, rhs_val));
+        return proof_write::<comptime 1>(body, [")"]);
+    }
+    return Result.Err(ProofError.BackendUnsupported);
+}
+
+fn proof_backend_read_artifact(heap: &HeapAllocator, path: Text, out: &mut buffers.ByteBuffer) -> Result<void, ProofError> {
+    buffers.clear(out);
+    var disk_buf = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(proof_alloc);
+    defer core.mem.release(move disk_buf);
+    const disk = try formatter_disk_path(path, &mut disk_buf).map_err(proof_format_error);
+    const meta = try file.metadata(disk).map_err(proof_file_error);
+    if meta.kind != file.EntryKind.File { return Result.Err(ProofError.File); }
+    if meta.size > core.num.assert_exact(u64, PROOF_BACKEND_MAX_BYTES) { return Result.Err(ProofError.BackendUnsupported); }
+    var handle = try file.open(disk, file.Mode.Read).map_err(proof_file_error);
+    defer { _ = file.close(move handle); }
+    var chunk = try core.mem.allocate_heap(heap, 512, 0).map_err(proof_alloc);
+    defer core.mem.release(move chunk);
+    while true {
+        const read = try file.read_some(&mut handle, &mut chunk).map_err(proof_file_error);
+        if read.count > 0 {
+            const slice = core.mem.subslice(core.mem.slice(&chunk), 0, read.count);
+            try buffers.append(out, slice).map_err(proof_alloc);
+            if buffers.len(&*out) > PROOF_BACKEND_MAX_BYTES { return Result.Err(ProofError.BackendUnsupported); }
+        }
+        if read.eof || read.count == 0 { break; }
+    }
+    return Result.Ok();
+}
+
+fn proof_backend_bytes_equal(left: Slice, right: Slice) -> bool {
+    const n = core.mem.len(left);
+    if n != core.mem.len(right) { return false; }
+    for i in 0..n {
+        if left[i] != right[i] { return false; }
+    }
+    return true;
+}
+
+fn proof_backend_hex_digest(bytes: Slice, out: &mut strings.StringBuilder) -> Result<void, ProofError> {
+    const digest = resolver.native_bytes_digest(bytes);
+    return proof_write::<comptime 1>(out, [try core.text.validate(core.mem.slice_from_array(&digest)).map_err(proof_utf8)]);
+}
+
+fn proof_backend_prepare(
+    heap: &HeapAllocator,
+    pool: &ProofPool,
+    opts: VerifyOptions,
+    paths: VerifyLocation,
+    program: &ProofProgram,
+    exported: &ProofExport,
+    backend: &mut ProofBackend,
+) -> Result<void, ProofError> {
+    if vectors.len::<ProofRoot>(&(*exported).roots) != 1 {
+        return Result.Err(ProofError.BackendUnsupported);
+    }
+    const root = *vectors.get::<ProofRoot>(&(*exported).roots, 0);
+    const root_source = (*exported).pool.get(root.source);
+    const root_decl = (*exported).pool.get(root.declaration);
+    var found = empty_proof_text();
+    for index in 0..vectors.len::<ProofText>(&(*program).functions) {
+        const entry = *vectors.get::<ProofText>(&(*program).functions, index);
+        const cand = try proof_function_row(program, entry);
+        if equals(cand.source, root_source) && equals(cand.name, root_decl) {
+            if found.size != 0 { return Result.Err(ProofError.BackendUnsupported); }
+            found = entry;
+        }
+    }
+    if found.size == 0 { return Result.Err(ProofError.BackendUnsupported); }
+    const func = try proof_function_row(program, found);
+    if !equals(func.kind, "zeo") || !equals(func.result, "u32") || func.params == PROOF_NONE {
+        return Result.Err(ProofError.BackendUnsupported);
+    }
+    const param = try proof_node(program, func.params);
+    if param.next != PROOF_NONE || !equals(param.ty, "u32") {
+        return Result.Err(ProofError.BackendUnsupported);
+    }
+    const body_node = try proof_node(program, func.body);
+    if !equals(body_node.op, "block") || !equals(body_node.arg(1), "-") || !equals(body_node.arg(2), "-") || body_node.child(0) == PROOF_NONE {
+        return Result.Err(ProofError.BackendUnsupported);
+    }
+    const stmt = try proof_node(program, body_node.child(0));
+    if stmt.next != PROOF_NONE || !equals(stmt.op, "return") || !equals(stmt.arg(1), "-") || !equals(stmt.arg(2), "-") ||
+        !equals(stmt.arg(3), "normal") || stmt.child(0) == PROOF_NONE {
+        return Result.Err(ProofError.BackendUnsupported);
+    }
+
+    var body_expr = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move body_expr);
+    buffers.clear(&mut (*backend).bytes);
+    try proof_backend_lower_expr(program, stmt.child(0), param.child(0), PROOF_BACKEND_MAX_OPS, &mut (*backend).bytes, &mut body_expr);
+    try proof_backend_push_byte(&mut (*backend).bytes, 0xc3);
+
+    if opts.backend_input.size != 0 {
+        var real_buf = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(proof_alloc);
+        defer core.mem.release(move real_buf);
+        const resolved = try proof_real(pool.get(opts.backend_input), &mut real_buf);
+        strings.clear(&mut (*backend).supplied_path);
+        try proof_write::<comptime 1>(&mut (*backend).supplied_path, [resolved]);
+        (*backend).has_supplied = true;
+        try proof_backend_read_artifact(heap, resolved, &mut (*backend).bytes);
+    }
+
+    var path_buf = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move path_buf);
+    const machine_path = try proof_path(&mut path_buf, paths.semantics, "Zeo/X64.lean");
+    strings.clear(&mut (*backend).machine);
+    try proof_read_file(heap, &mut (*backend).machine, machine_path, PROOF_STREAM_LIMIT);
+
+    strings.clear(&mut (*backend).obligations);
+    try proof_write::<comptime 5>(
+        &mut (*backend).obligations,
+        ["import ", PROOF_BACKEND_MACHINE, "\n\nnamespace ZeoBackend\nopen Zeo.X64\n\ndef body : Expr := ", try proof_view(&body_expr), "\ndef artifact : List Byte := ["],
+    );
+    const raw_bytes = buffers.view(&(*backend).bytes);
+    const byte_count = core.mem.len(raw_bytes);
+    for i in 0..byte_count {
+        if i != 0 { try proof_write::<comptime 1>(&mut (*backend).obligations, [", "]); }
+        try proof_nat(&mut (*backend).obligations, core.num.assert_exact(usize, raw_bytes[i]));
+    }
+    try proof_write::<comptime 1>(
+        &mut (*backend).obligations,
+        ["]\n\ndef Encoding : Prop := artifact = compile body\ndef Preservation : Prop := ∀ ecx eax : Word, execute ecx artifact eax = some (eval ecx body)\n\nend ZeoBackend\n"],
+    );
+
+    var ordinals = try vectors.heap::<IrOrdinal>(heap, 0).map_err(proof_alloc);
+    defer vectors.release::<IrOrdinal>(move ordinals);
+    try ir_ordinals(program, heap, &mut ordinals);
+    const slot = try ir_declaration(&ordinals, func, func.body);
+
+    strings.clear(&mut (*backend).evidence);
+    try proof_write::<comptime 1>(&mut (*backend).evidence, ["{\"schema\":\"zeo-x86-64-leaf-preservation-v1\",\"target\":\"x86-64-long-mode\",\"calling_convention\":\"u32 in ECX, u32 out in EAX, near RET\",\"function\":"]);
+    try proof_named_selector(&mut (*backend).evidence, root_source, root_decl);
+    try proof_write::<comptime 1>(&mut (*backend).evidence, [",\"checked_index\":"]);
+    try proof_nat(&mut (*backend).evidence, slot.index);
+    try proof_write::<comptime 1>(&mut (*backend).evidence, [",\"checked_function_sha256\":"]);
+    try proof_hash_json(&mut (*backend).evidence, proof_row(program, func.row));
+    try proof_write::<comptime 1>(&mut (*backend).evidence, [",\"input_bits\":32,\"artifact_bytes\":"]);
+    try proof_nat(&mut (*backend).evidence, byte_count);
+    try proof_write::<comptime 1>(&mut (*backend).evidence, [",\"artifact_sha256\":{\"Backend.lean\":"]);
+    try proof_hash_json(&mut (*backend).evidence, try proof_view(&(*backend).obligations));
+    try proof_write::<comptime 1>(&mut (*backend).evidence, [",\"BackendProofs.lean\":"]);
+    try proof_hash_json(&mut (*backend).evidence, PROOF_BACKEND_PROOF_SOURCE);
+    try proof_write::<comptime 1>(&mut (*backend).evidence, [",\"Function.x64.bin\":\""]);
+    try proof_backend_hex_digest(raw_bytes, &mut (*backend).evidence);
+    try proof_write::<comptime 1>(&mut (*backend).evidence, ["\",\"X64Machine.lean\":"]);
+    try proof_hash_json(&mut (*backend).evidence, try proof_view(&(*backend).machine));
+    try proof_write::<comptime 3>(&mut (*backend).evidence, ["},\"trusted_boundaries\":", PROOF_BACKEND_TRUST, "}"]);
+    (*backend).active = true;
+    return Result.Ok();
+}
+
+fn proof_backend_check(
+    heap: &HeapAllocator,
+    tool: &LeanTool,
+    paths: VerifyLocation,
+    backend: &mut ProofBackend,
+    stages: &mut ProofStages,
+    detail: &mut strings.StringBuilder,
+) -> Result<void, ProofError> {
+    var out = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move out);
+    try lean_compile(heap, tool, paths.stage, PROOF_BACKEND_MACHINE, try proof_view(&(*backend).machine), stages, ProofStageKind.Input, &mut out, detail);
+    try lean_compile(heap, tool, paths.stage, PROOF_BACKEND_OBLIGATIONS, try proof_view(&(*backend).obligations), stages, ProofStageKind.Input, &mut out, detail);
+    try lean_compile(heap, tool, paths.stage, PROOF_BACKEND_PROOFS, PROOF_BACKEND_PROOF_SOURCE, stages, ProofStageKind.Input, &mut out, detail);
+
+    var audit_pool = try ProofPool.new(heap);
+    defer ProofPool.close(move audit_pool);
+    var goals = try vectors.heap::<ProofGoal>(heap, 0).map_err(proof_alloc);
+    defer vectors.release::<ProofGoal>(move goals);
+    const f0 = try audit_pool.put("BackendProofs.lean");
+    const t0 = try audit_pool.put("ZeoBackend.encoding");
+    const p0 = try audit_pool.put("ZeoBackend.Encoding");
+    const t1 = try audit_pool.put("ZeoBackend.preservation");
+    const p1 = try audit_pool.put("ZeoBackend.Preservation");
+    try proof_push::<ProofGoal>(&mut goals, ProofGoal { file: f0, theorem: t0, proposition: p0, params: PROOF_NONE, witness: false, origin: ProofGoalOrigin.Translation });
+    try proof_push::<ProofGoal>(&mut goals, ProofGoal { file: f0, theorem: t1, proposition: p1, params: PROOF_NONE, witness: false, origin: ProofGoalOrigin.Translation });
+
+    var audit_src = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move audit_src);
+    try proof_write::<comptime 1>(&mut audit_src, ["import Lean\n"]);
+    try proof_audit_source(&mut audit_src, &audit_pool, &goals, 0, 2, ProofModuleMode.Backend);
+    const audit_text = try proof_view(&audit_src);
+    try lean_compile(heap, tool, paths.stage, "BackendAudit", audit_text, stages, ProofStageKind.Input, &mut out, detail);
+    try proof_stage_check(heap, paths.stage, &*stages);
+    const payload = try proof_audit_marker(try proof_view(&out));
+    const parsed = try proof_json(heap, payload);
+    defer json.release(move parsed);
+    strings.clear(&mut (*backend).axiom_rows);
+    (*backend).used_axioms = 0;
+    try proof_audit_rows(&parsed, &audit_pool, &goals, 0, 2, &mut (*backend).axiom_rows, &mut (*backend).used_axioms, detail);
+    strings.clear(&mut (*backend).audit_modules);
+    try proof_write::<comptime 1>(&mut (*backend).audit_modules, ["{"]);
+    try proof_named_hash(&mut (*backend).audit_modules, "BackendAudit.lean", audit_text);
+    try proof_write::<comptime 1>(&mut (*backend).audit_modules, ["}"]);
+    return Result.Ok();
+}
+
+fn proof_backend_revalidate(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, backend: &ProofBackend) -> Result<void, ProofError> {
+    if !(*backend).active || !(*backend).has_supplied || opts.backend_input.size == 0 {
+        return Result.Ok();
+    }
+    var real_buf = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(proof_alloc);
+    defer core.mem.release(move real_buf);
+    const resolved = match proof_real(pool.get(opts.backend_input), &mut real_buf) {
+        Result.Ok(p) => p,
+        Result.Err(_) => return Result.Err(ProofError.BackendChanged),
+    };
+    if !equals(resolved, try proof_view(&(*backend).supplied_path)) {
+        return Result.Err(ProofError.BackendChanged);
+    }
+    var current = try buffers.heap(heap, 0).map_err(proof_alloc);
+    defer buffers.release(move current);
+    match proof_backend_read_artifact(heap, resolved, &mut current) {
+        Result.Ok => {},
+        Result.Err(_) => return Result.Err(ProofError.BackendChanged),
+    }
+    if !proof_backend_bytes_equal(buffers.view(&current), buffers.view(&(*backend).bytes)) {
+        return Result.Err(ProofError.BackendChanged);
+    }
+    return Result.Ok();
+}
+
+fn proof_backend_publish(heap: &HeapAllocator, stage: Text, output: Text, backend: &ProofBackend) -> Result<void, ProofError> {
+    if !(*backend).active { return Result.Ok(); }
+    try proof_publish_bytes(heap, stage, output, PROOF_BACKEND_BINARY, buffers.view(&(*backend).bytes));
+    try proof_publish(heap, stage, output, "X64Machine.lean", try proof_view(&(*backend).machine));
+    try proof_publish(heap, stage, output, "Backend.lean", try proof_view(&(*backend).obligations));
+    return proof_publish(heap, stage, output, "BackendProofs.lean", PROOF_BACKEND_PROOF_SOURCE);
+}

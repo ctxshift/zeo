@@ -175,8 +175,10 @@ fn verify_checked(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, c
     var artifacts = try new_proof_artifacts(heap);
     defer release_proof_artifacts(move artifacts);
     try proof_translation(&mut exported, &mut artifacts, &model, program, heap);
+    var backend = try new_proof_backend(heap);
+    defer release_proof_backend(move backend);
     if opts.prove_backend {
-        try proof_validate_backend(program, &exported);
+        try proof_backend_prepare(heap, pool, opts, paths, program, &exported, &mut backend);
     } else {}
     var c_source = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move c_source);
@@ -185,33 +187,61 @@ fn verify_checked(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, c
     if opts.validate_c {
         try proof_validate_native_c(heap, pool, opts, paths, program, &model, profile, &mut c_source, &mut c_evidence, details);
     } else {}
-    var manifest = try strings.heap(heap, 0).map_err(proof_alloc);
-    defer strings.release(move manifest);
     const exe_digest = proof_col(base, 0);
-    try proof_write::<comptime 3>(&mut manifest, ["{\"zeo_executable_sha256\":\"", exe_digest, "\","]);
-    try proof_manifest(heap, &mut manifest, opts, paths, program, &model, &exported, &artifacts, profile, inputs, comptime_json, try proof_view(&sources), semantics, base, try proof_view(&c_evidence));
-    const manifest_text = try proof_view(&manifest);
-    const hash = resolver.native_text_digest(manifest_text);
+    var portable = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move portable);
+    try proof_write::<comptime 1>(&mut portable, ["{"]);
+    try proof_manifest(heap, &mut portable, opts, paths, program, &model, &exported, &artifacts, profile, inputs, comptime_json, try proof_view(&sources), semantics, base, "", true);
+    try proof_write::<comptime 1>(&mut portable, ["}\n"]);
+    const hash = resolver.native_text_digest(try proof_view(&portable));
     const snapshot = try core.text.validate(core.mem.slice_from_array(&hash)).map_err(proof_utf8);
-    var report = try strings.heap(heap, 0).map_err(proof_alloc);
-    defer strings.release(move report);
-    const state = if opts.action == ProofAction.Export { "exported" } else if opts.action == ProofAction.Check { "verified" } else { "suggested" };
-    try proof_report_inputs(&mut report, opts.action, state, snapshot, manifest_text, semantics);
-    if opts.action == ProofAction.Export {
-        try proof_write::<comptime 1>(&mut report, [",\"lean\":null,\"used_axioms\":null"]);
-    } else {
-        try proof_write::<comptime 3>(&mut report, [",\"zeo_executable_sha256\":\"", exe_digest, "\""]);
-    }
+    var lean_report = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move lean_report);
+    var proofs_json = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move proofs_json);
     var stages = try new_proof_stages(heap);
     defer release_proof_stages(move stages);
     var run = try new_proof_run(heap);
-    defer release_proof_run(move run);
+    defer release_proof_run(heap, move run);
+    var suggest_incomplete = false;
     if opts.action != ProofAction.Export {
-        try proof_with_lean(heap, pool, opts, paths, program, &model, &exported, &artifacts, snapshot, &mut stages, &mut run, &mut report, details, diagnostics, extra);
-        try proof_write::<comptime 1>(&mut report, [",\"artifacts\":{"]);
-        try write_proof_artifact_hashes(&mut report, &model, &exported, &artifacts);
-        if opts.action == ProofAction.Check { try proof_stage_hashes(&mut report, &stages); }
-        try proof_write::<comptime 1>(&mut report, ["}"]);
+        suggest_incomplete = try proof_with_lean(heap, pool, opts, paths, program, &model, &exported, &artifacts, &mut backend, snapshot, &mut stages, &mut run, &mut lean_report, &mut proofs_json, details, diagnostics, extra);
+        try proof_write::<comptime 1>(&mut lean_report, [",\"artifacts\":{"]);
+        try write_proof_artifact_hashes(&mut lean_report, &model, &exported, &artifacts);
+        if opts.action == ProofAction.Check { try proof_stage_hashes(&mut lean_report, &stages); }
+        try proof_write::<comptime 1>(&mut lean_report, ["}"]);
+    }
+    var manifest = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move manifest);
+    try proof_write::<comptime 3>(&mut manifest, ["{\"zeo_executable_sha256\":\"", exe_digest, "\","]);
+    try proof_manifest(heap, &mut manifest, opts, paths, program, &model, &exported, &artifacts, profile, inputs, comptime_json, try proof_view(&sources), semantics, base, try proof_view(&c_evidence), false);
+    if strings.len(&proofs_json) != 0 {
+        try proof_write::<comptime 2>(&mut manifest, [",\"proofs\":", try proof_view(&proofs_json)]);
+    }
+    if opts.action == ProofAction.Check {
+        try proof_write::<comptime 1>(&mut manifest, [",\"checker_modules\":"]);
+        try proof_write_checker_modules(&mut manifest, &stages, false);
+        try proof_write::<comptime 1>(&mut manifest, [",\"translation_checker_modules\":"]);
+        try proof_write_checker_modules(&mut manifest, &stages, true);
+    }
+    if backend.active {
+        try proof_write::<comptime 2>(&mut manifest, [",\"backend_preservation\":", try proof_view(&backend.evidence)]);
+        if opts.action == ProofAction.Check && strings.len(&backend.audit_modules) != 0 {
+            try proof_write::<comptime 2>(&mut manifest, [",\"backend_checker_modules\":", try proof_view(&backend.audit_modules)]);
+        }
+    }
+    try proof_write::<comptime 1>(&mut manifest, ["}\n"]);
+    const manifest_text = try proof_view(&manifest);
+    const manifest_hash = resolver.native_text_digest(manifest_text);
+    const manifest_sha = try core.text.validate(core.mem.slice_from_array(&manifest_hash)).map_err(proof_utf8);
+    var report = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move report);
+    const state = if opts.action == ProofAction.Export { "exported" } else if opts.action == ProofAction.Check { "verified" } else if suggest_incomplete { "incomplete" } else { "candidates" };
+    try proof_report_inputs(&mut report, opts.action, state, manifest_sha, manifest_text, semantics);
+    if opts.action == ProofAction.Export {
+        try proof_write::<comptime 1>(&mut report, [",\"lean\":null,\"used_axioms\":null"]);
+    } else {
+        try proof_write::<comptime 4>(&mut report, [",\"zeo_executable_sha256\":\"", exe_digest, "\"", try proof_view(&lean_report)]);
     }
     if opts.action != ProofAction.Export { try proof_revalidate_tool(heap, pool, opts, &run.tool); }
     try proof_revalidate(heap, pool, opts, comptime_inputs, paths, program, inputs, base, comptime_json, details);
@@ -231,7 +261,13 @@ fn verify_checked(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, c
         const orig_c_hex = try core.text.validate(core.mem.slice_from_array(&orig_c)).map_err(proof_utf8);
         if !equals(try proof_view(&c_now), orig_c_hex) { return Result.Err(ProofError.InputChanged); }
     }
+    if backend.active {
+        try proof_backend_revalidate(heap, pool, opts, &backend);
+    }
     try publish_proof_artifacts(heap, paths.stage, paths.output, &model, &exported, &artifacts);
+    if backend.active {
+        try proof_backend_publish(heap, paths.stage, paths.output, &backend);
+    }
     if opts.validate_c {
         try proof_publish(heap, paths.stage, paths.output, "Emitted.c", try proof_view(&c_source));
     }
@@ -255,6 +291,9 @@ fn verify_checked(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, c
         _ = console.print(": ");
         _ = console.print(paths.output);
         _ = console.println("/manifest.json");
+    }
+    if suggest_incomplete {
+        return Result.Err(ProofError.SuggestIncomplete);
     }
     return Result.Ok();
 }
@@ -514,7 +553,7 @@ fn proof_source_name<'a>(program: &'a ProofProgram, entry: ProofInput<'a>) -> Te
     return if (*program).paired { native_basename(entry.path) } else { entry.logical };
 }
 
-fn proof_manifest(heap: &HeapAllocator, out: &mut strings.StringBuilder, opts: VerifyOptions, paths: VerifyLocation, program: &ProofProgram, model: &ProofModel, exported: &ProofExport, artifacts: &ProofArtifacts, profile: resolver.VerificationProfile, inputs: Text, comptime_json: Text, sources: Text, semantics: Text, base: Text, c_evidence: Text) -> Result<void, ProofError> {
+fn proof_manifest(heap: &HeapAllocator, out: &mut strings.StringBuilder, opts: VerifyOptions, paths: VerifyLocation, program: &ProofProgram, model: &ProofModel, exported: &ProofExport, artifacts: &ProofArtifacts, profile: resolver.VerificationProfile, inputs: Text, comptime_json: Text, sources: Text, semantics: Text, base: Text, c_evidence: Text, portable: bool) -> Result<void, ProofError> {
     try proof_write::<comptime 3>(out, ["\"schema\":\"zeo-lean-export-v2\",\"state\":\"exported\",\"laws\":[", try proof_view(&(*exported).laws), "]"]);
     if opts.contracts {
         try proof_write::<comptime 3>(out, [",\"contracts\":[", try proof_view(&(*exported).contracts), "],\"contract_mode\":"]);
@@ -530,7 +569,7 @@ fn proof_manifest(heap: &HeapAllocator, out: &mut strings.StringBuilder, opts: V
     try proof_write::<comptime 1>(out, [","]);
     try proof_configuration(out, program, paths, opts, profile, comptime_json);
     try proof_write::<comptime 1>(out, [",\"project\":"]);
-    try proof_project(heap, out, paths, program, inputs);
+    try proof_project(heap, out, paths, program, inputs, portable);
     if opts.laws.size != 0 {
         try proof_write::<comptime 3>(out, [",\"laws_sha256\":\"", proof_col(base, 2), "\""]);
     }
@@ -540,10 +579,10 @@ fn proof_manifest(heap: &HeapAllocator, out: &mut strings.StringBuilder, opts: V
     try proof_named_hash(out, "obligations_sha256", try proof_view(&(*exported).obligations));
     try proof_write::<comptime 1>(out, [",\"translation_validation\":"]);
     try proof_translation_manifest(out, artifacts);
-    if !equals(c_evidence, "") {
+    if !portable && !equals(c_evidence, "") {
         try proof_write::<comptime 2>(out, [",\"c_translation_validation\":", c_evidence]);
     }
-    return proof_write::<comptime 1>(out, ["}\n"]);
+    return Result.Ok();
 }
 
 fn proof_report_node_error(

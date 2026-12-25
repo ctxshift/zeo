@@ -558,23 +558,33 @@ static int proof_quote(wchar_t *line, size_t *used, const char *arg) {
 }
 
 static wchar_t *proof_environment(const wchar_t *stage) {
-    wchar_t *source = GetEnvironmentStringsW();
-    if (!source) return NULL;
-    size_t size = 0;
-    for (wchar_t *p = source; *p; p += wcslen(p) + 1) size += wcslen(p) + 1;
-    wchar_t *result = calloc(size + wcslen(stage) + 12, sizeof(*result));
-    if (result) {
-        wchar_t *out = result;
-        for (wchar_t *p = source; *p; p += wcslen(p) + 1) {
-            if (_wcsnicmp(p, L"LEAN", 4) == 0) continue;
-            size_t len = wcslen(p) + 1;
-            memcpy(out, p, len * sizeof(*out));
-            out += len;
-        }
-        wcscpy(out, L"LEAN_PATH=");
-        wcscpy(out + 10, stage);
+    wchar_t sysroot[PATH_CAPACITY];
+    DWORD sysroot_len = GetEnvironmentVariableW(L"SystemRoot", sysroot, PATH_CAPACITY);
+    size_t stage_len = wcslen(stage);
+    size_t total = 7 + 12 + (7 + stage_len + 1) + (4 + stage_len + 1) + (5 + stage_len + 1)
+        + (sysroot_len > 0 && sysroot_len < PATH_CAPACITY ? (11 + sysroot_len + 1) : 0) + 1;
+    wchar_t *result = calloc(total, sizeof(*result));
+    if (!result) return NULL;
+    wchar_t *out = result;
+    const wchar_t *fixed[] = { L"PATH=.", L"LEAN_PATH=." };
+    for (int i = 0; i < 2; ++i) {
+        size_t len = wcslen(fixed[i]) + 1;
+        memcpy(out, fixed[i], len * sizeof(*out));
+        out += len;
     }
-    FreeEnvironmentStringsW(source);
+    const wchar_t *prefixes[] = { L"TMPDIR=", L"TMP=", L"TEMP=" };
+    for (int i = 0; i < 3; ++i) {
+        size_t plen = wcslen(prefixes[i]);
+        memcpy(out, prefixes[i], plen * sizeof(*out));
+        memcpy(out + plen, stage, (stage_len + 1) * sizeof(*out));
+        out += plen + stage_len + 1;
+    }
+    if (sysroot_len > 0 && sysroot_len < PATH_CAPACITY) {
+        memcpy(out, L"SystemRoot=", 11 * sizeof(*out));
+        memcpy(out + 11, sysroot, (sysroot_len + 1) * sizeof(*out));
+        out += 11 + sysroot_len + 1;
+    }
+    *out = L'\0';
     return result;
 }
 #endif
@@ -916,25 +926,34 @@ static NativeProcessOutcome run_redirected(uint8_t *packed, uintptr_t size, uint
         return failed;
     }
     char **environment = environ;
-    char *isolated = NULL;
+    char *lean_env[6];
+    char *tmpdir = NULL, *tmp = NULL, *temp = NULL;
     if (lean) {
-        size_t size = 0, used = 0;
-        while (environ[size]) ++size;
-        environment = calloc(size + 2, sizeof(*environment));
-        isolated = malloc(strlen(cwd) + 11);
-        if (!environment || !isolated) {
-            free(environment);
-            free(isolated);
+        size_t cwd_len = strlen(cwd);
+        tmpdir = malloc(cwd_len + 8);
+        tmp = malloc(cwd_len + 5);
+        temp = malloc(cwd_len + 6);
+        if (!tmpdir || !tmp || !temp) {
+            free(tmpdir);
+            free(tmp);
+            free(temp);
             close(in); close(out); close(err);
             close_capture(capture);
             return failed;
         }
-        for (size_t i = 0; i < size; ++i) {
-            if (strncasecmp(environ[i], "LEAN", 4) != 0) environment[used++] = environ[i];
-        }
-        strcpy(isolated, "LEAN_PATH=");
-        strcpy(isolated + 10, cwd);
-        environment[used] = isolated;
+        memcpy(tmpdir, "TMPDIR=", 7);
+        memcpy(tmpdir + 7, cwd, cwd_len + 1);
+        memcpy(tmp, "TMP=", 4);
+        memcpy(tmp + 4, cwd, cwd_len + 1);
+        memcpy(temp, "TEMP=", 5);
+        memcpy(temp + 5, cwd, cwd_len + 1);
+        lean_env[0] = "PATH=.";
+        lean_env[1] = "LEAN_PATH=.";
+        lean_env[2] = tmpdir;
+        lean_env[3] = tmp;
+        lean_env[4] = temp;
+        lean_env[5] = NULL;
+        environment = lean_env;
     }
     args[3] = args[0];
     pid_t child = fork();
@@ -944,8 +963,9 @@ static NativeProcessOutcome run_redirected(uint8_t *packed, uintptr_t size, uint
         execve(exe, args + 3, environment);
         _exit(127);
     }
-    if (lean) free(environment);
-    free(isolated);
+    free(tmpdir);
+    free(tmp);
+    free(temp);
     close(in); close(out); close(err);
     if (child < 0) {
         close_capture(capture);
@@ -1146,5 +1166,613 @@ uint64_t zdev_file_mtime_ns(uint8_t *path, uintptr_t length) {
     struct stat info;
     if (stat(name, &info) != 0) return 0;
     return (uint64_t)info.st_mtime * 1000000000ULL;
+#endif
+}
+
+#ifndef _WIN32
+#include <dirent.h>
+#include <errno.h>
+#include <pthread.h>
+#endif
+
+static int lean_ascii_lower(int c) {
+    return (c >= 'A' && c <= 'Z') ? c + 32 : c;
+}
+
+static int lean_has_suffix_ci(const char *s, size_t len, const char *suffix) {
+    size_t slen = strlen(suffix);
+    if (len < slen) return 0;
+    const char *p = s + len - slen;
+    for (size_t i = 0; i < slen; ++i) {
+        if (lean_ascii_lower((unsigned char)p[i]) != lean_ascii_lower((unsigned char)suffix[i])) return 0;
+    }
+    return 1;
+}
+
+static int lean_contains_ci(const char *s, size_t len, const char *needle) {
+    size_t nlen = strlen(needle);
+    if (nlen > len) return 0;
+    for (size_t i = 0; i + nlen <= len; ++i) {
+        size_t j = 0;
+        while (j < nlen && lean_ascii_lower((unsigned char)s[i + j]) == lean_ascii_lower((unsigned char)needle[j])) ++j;
+        if (j == nlen) return 1;
+    }
+    return 0;
+}
+
+static int lean_is_shared_name(const char *base) {
+    size_t len = strlen(base);
+    return lean_has_suffix_ci(base, len, ".dll") ||
+           lean_has_suffix_ci(base, len, ".dylib") ||
+           lean_has_suffix_ci(base, len, ".so") ||
+           lean_contains_ci(base, len, ".so.");
+}
+
+static int lean_is_module_name(const char *base) {
+    size_t len = strlen(base);
+    return lean_has_suffix_ci(base, len, ".olean") ||
+           lean_has_suffix_ci(base, len, ".olean.private") ||
+           lean_has_suffix_ci(base, len, ".olean.server") ||
+           lean_has_suffix_ci(base, len, ".ir");
+}
+
+static void lean_hex_digest(const unsigned char digest[32], char hex_out[65]) {
+    static const char hex[] = "0123456789abcdef";
+    for (size_t i = 0; i < 32; ++i) {
+        hex_out[i * 2] = hex[digest[i] >> 4];
+        hex_out[i * 2 + 1] = hex[digest[i] & 15];
+    }
+    hex_out[64] = '\0';
+}
+
+#if !defined(_WIN32) && !defined(__APPLE__)
+typedef struct {
+    uint32_t state[8];
+    uint64_t count;
+    unsigned char buffer[64];
+} LeanSha256Ctx;
+
+static uint32_t lean_rotr32(uint32_t x, unsigned n) {
+    return (x >> n) | (x << (32 - n));
+}
+
+static void lean_sha256_transform(uint32_t state[8], const unsigned char block[64]) {
+    static const uint32_t k[64] = {
+        0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
+        0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
+        0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
+        0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
+        0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
+        0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
+        0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
+        0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u
+    };
+    uint32_t w[64];
+    for (int i = 0; i < 16; ++i) {
+        w[i] = ((uint32_t)block[i * 4] << 24) | ((uint32_t)block[i * 4 + 1] << 16) |
+               ((uint32_t)block[i * 4 + 2] << 8) | (uint32_t)block[i * 4 + 3];
+    }
+    for (int i = 16; i < 64; ++i) {
+        uint32_t s0 = lean_rotr32(w[i - 15], 7) ^ lean_rotr32(w[i - 15], 18) ^ (w[i - 15] >> 3);
+        uint32_t s1 = lean_rotr32(w[i - 2], 17) ^ lean_rotr32(w[i - 2], 19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+    uint32_t a = state[0], b = state[1], c = state[2], d = state[3];
+    uint32_t e = state[4], f = state[5], g = state[6], h = state[7];
+    for (int i = 0; i < 64; ++i) {
+        uint32_t S1 = lean_rotr32(e, 6) ^ lean_rotr32(e, 11) ^ lean_rotr32(e, 25);
+        uint32_t ch = (e & f) ^ ((~e) & g);
+        uint32_t temp1 = h + S1 + ch + k[i] + w[i];
+        uint32_t S0 = lean_rotr32(a, 2) ^ lean_rotr32(a, 13) ^ lean_rotr32(a, 22);
+        uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+        uint32_t temp2 = S0 + maj;
+        h = g; g = f; f = e; e = d + temp1;
+        d = c; c = b; b = a; a = temp1 + temp2;
+    }
+    state[0] += a; state[1] += b; state[2] += c; state[3] += d;
+    state[4] += e; state[5] += f; state[6] += g; state[7] += h;
+}
+
+static void lean_sha256_init(LeanSha256Ctx *ctx) {
+    ctx->state[0] = 0x6a09e667u; ctx->state[1] = 0xbb67ae85u;
+    ctx->state[2] = 0x3c6ef372u; ctx->state[3] = 0xa54ff53au;
+    ctx->state[4] = 0x510e527fu; ctx->state[5] = 0x9b05688cu;
+    ctx->state[6] = 0x1f83d9abu; ctx->state[7] = 0x5be0cd19u;
+    ctx->count = 0;
+}
+
+static void lean_sha256_update(LeanSha256Ctx *ctx, const unsigned char *data, size_t len) {
+    size_t idx = (size_t)(ctx->count & 63u);
+    ctx->count += len;
+    if (idx) {
+        size_t take = 64 - idx;
+        if (len < take) {
+            memcpy(ctx->buffer + idx, data, len);
+            return;
+        }
+        memcpy(ctx->buffer + idx, data, take);
+        lean_sha256_transform(ctx->state, ctx->buffer);
+        data += take;
+        len -= take;
+    }
+    while (len >= 64) {
+        lean_sha256_transform(ctx->state, data);
+        data += 64;
+        len -= 64;
+    }
+    if (len) memcpy(ctx->buffer, data, len);
+}
+
+static void lean_sha256_final(LeanSha256Ctx *ctx, unsigned char out[32]) {
+    uint64_t bits = ctx->count * 8u;
+    size_t idx = (size_t)(ctx->count & 63u);
+    ctx->buffer[idx++] = 0x80;
+    if (idx > 56) {
+        memset(ctx->buffer + idx, 0, 64 - idx);
+        lean_sha256_transform(ctx->state, ctx->buffer);
+        idx = 0;
+    }
+    memset(ctx->buffer + idx, 0, 56 - idx);
+    for (int i = 0; i < 8; ++i) ctx->buffer[56 + i] = (unsigned char)(bits >> (56 - i * 8));
+    lean_sha256_transform(ctx->state, ctx->buffer);
+    for (int i = 0; i < 8; ++i) {
+        out[i * 4] = (unsigned char)(ctx->state[i] >> 24);
+        out[i * 4 + 1] = (unsigned char)(ctx->state[i] >> 16);
+        out[i * 4 + 2] = (unsigned char)(ctx->state[i] >> 8);
+        out[i * 4 + 3] = (unsigned char)ctx->state[i];
+    }
+}
+#endif
+
+typedef struct {
+    char *rel;
+    char *resolved;
+    char hex[65];
+} LeanScanItem;
+
+typedef struct {
+    LeanScanItem *items;
+    size_t count, cap;
+} LeanScanList;
+
+static int lean_scan_push(LeanScanList *list, const char *rel) {
+    if (list->count == list->cap) {
+        size_t ncap = list->cap ? list->cap * 2 : 256;
+        LeanScanItem *nitems = realloc(list->items, ncap * sizeof(*nitems));
+        if (!nitems) return 0;
+        list->items = nitems;
+        list->cap = ncap;
+    }
+    char *copy = malloc(strlen(rel) + 1);
+    if (!copy) return 0;
+    strcpy(copy, rel);
+    list->items[list->count].rel = copy;
+    list->items[list->count].resolved = NULL;
+    list->items[list->count].hex[0] = '\0';
+    list->count += 1;
+    return 1;
+}
+
+static void lean_scan_free(LeanScanList *list) {
+    for (size_t i = 0; i < list->count; ++i) {
+        free(list->items[i].rel);
+        free(list->items[i].resolved);
+    }
+    free(list->items);
+    list->items = NULL;
+    list->count = 0;
+    list->cap = 0;
+}
+
+static int lean_scan_cmp(const void *a, const void *b) {
+    const LeanScanItem *x = (const LeanScanItem *)a;
+    const LeanScanItem *y = (const LeanScanItem *)b;
+    return strcmp(x->rel, y->rel);
+}
+
+static int lean_scan_collect(const char *root, const char *rel, int mode, int depth, LeanScanList *list) {
+    // mode: 0=executables (non-rec), 1=shared libs (non-rec), 2=modules (rec)
+    if (depth > 30) return 0;
+    char dir_utf8[PATH_CAPACITY];
+    int dn = snprintf(dir_utf8, sizeof(dir_utf8), "%s/%s", root, rel);
+    if (dn <= 0 || (size_t)dn >= sizeof(dir_utf8)) return 0;
+#ifdef _WIN32
+    wchar_t wdir[PATH_CAPACITY];
+    if (!windows_path((uint8_t *)dir_utf8, (uintptr_t)dn, wdir)) return 0;
+    DWORD dir_attrs = GetFileAttributesW(wdir);
+    if (dir_attrs == INVALID_FILE_ATTRIBUTES || (dir_attrs & FILE_ATTRIBUTE_REPARSE_POINT) ||
+        !(dir_attrs & FILE_ATTRIBUTE_DIRECTORY)) return 0;
+    wchar_t pattern[PATH_CAPACITY];
+    size_t wlen = wcslen(wdir);
+    if (wlen + 3 >= PATH_CAPACITY) return 0;
+    memcpy(pattern, wdir, wlen * sizeof(wchar_t));
+    if (wlen > 0 && pattern[wlen - 1] != L'\\') pattern[wlen++] = L'\\';
+    pattern[wlen++] = L'*';
+    pattern[wlen] = L'\0';
+    WIN32_FIND_DATAW fd;
+    HANDLE find = FindFirstFileW(pattern, &fd);
+    if (find == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_FILE_NOT_FOUND ? 1 : 0;
+    int ok = 1;
+    do {
+        if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
+        char name[PATH_CAPACITY];
+        int nlen = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, fd.cFileName, -1, name, sizeof(name), NULL, NULL);
+        if (nlen <= 1) { ok = 0; break; }
+        char child[PATH_CAPACITY];
+        int cn = snprintf(child, sizeof(child), "%s/%s", rel, name);
+        if (cn <= 0 || (size_t)cn >= sizeof(child)) { ok = 0; break; }
+        int is_dir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        int is_reparse = (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+        if (is_dir) {
+            if (mode == 2) {
+                if (is_reparse) { ok = 0; break; }
+                if (!lean_scan_collect(root, child, mode, depth + 1, list)) { ok = 0; break; }
+            }
+            continue;
+        }
+        int want = (mode == 0) || lean_is_shared_name(name) || (mode == 2 && lean_is_module_name(name));
+        if (want) {
+            if (is_reparse || (fd.dwFileAttributes & FILE_ATTRIBUTE_DEVICE)) { ok = 0; break; }
+            if (!lean_scan_push(list, child)) { ok = 0; break; }
+        }
+    } while (FindNextFileW(find, &fd));
+    FindClose(find);
+    return ok;
+#else
+    struct stat dst;
+    if (lstat(dir_utf8, &dst) != 0 || !S_ISDIR(dst.st_mode)) return 0;
+    DIR *dir = opendir(dir_utf8);
+    if (!dir) return 0;
+    int ok = 1;
+    struct dirent *ent;
+    while ((ent = readdir(dir)) != NULL) {
+        const char *name = ent->d_name;
+        if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) continue;
+        char child[PATH_CAPACITY], full[PATH_CAPACITY];
+        int cn = snprintf(child, sizeof(child), "%s/%s", rel, name);
+        int fn = snprintf(full, sizeof(full), "%s/%s", root, child);
+        if (cn <= 0 || (size_t)cn >= sizeof(child) || fn <= 0 || (size_t)fn >= sizeof(full)) { ok = 0; break; }
+        struct stat st;
+        if (lstat(full, &st) != 0) { ok = 0; break; }
+        if (S_ISDIR(st.st_mode)) {
+            if (mode == 2 && !lean_scan_collect(root, child, mode, depth + 1, list)) { ok = 0; break; }
+            continue;
+        }
+        if (S_ISLNK(st.st_mode) && mode == 2) {
+            struct stat tst;
+            if (stat(full, &tst) == 0 && S_ISDIR(tst.st_mode)) { ok = 0; break; }
+        }
+        int want = (mode == 0) || lean_is_shared_name(name) || (mode == 2 && lean_is_module_name(name));
+        if (want) {
+            if (!S_ISREG(st.st_mode)) { ok = 0; break; }
+            if (!lean_scan_push(list, child)) { ok = 0; break; }
+        }
+    }
+    closedir(dir);
+    return ok;
+#endif
+}
+
+typedef struct {
+    const char *root;
+    const char *canon_root;
+    size_t canon_root_len;
+    LeanScanItem *items;
+    size_t count;
+#ifdef _WIN32
+    volatile LONG next;
+    volatile LONG failed;
+#else
+    size_t next;
+    int failed;
+#endif
+} LeanHashCtx;
+
+static void lean_hash_worker_run(LeanHashCtx *ctx) {
+    enum { BUF_SZ = 131072 };
+    unsigned char *buf = malloc(BUF_SZ);
+    if (!buf) {
+#ifdef _WIN32
+        InterlockedExchange(&ctx->failed, 1);
+#else
+        __atomic_store_n(&ctx->failed, 1, __ATOMIC_RELEASE);
+#endif
+        return;
+    }
+#ifdef _WIN32
+    BCRYPT_ALG_HANDLE provider = NULL;
+    if (BCryptOpenAlgorithmProvider(&provider, BCRYPT_SHA256_ALGORITHM, NULL, 0) < 0) {
+        free(buf);
+        InterlockedExchange(&ctx->failed, 1);
+        return;
+    }
+#endif
+    for (;;) {
+#ifdef _WIN32
+        if (ctx->failed) break;
+        LONG raw = InterlockedIncrement(&ctx->next) - 1;
+        if (raw < 0 || (size_t)raw >= ctx->count) break;
+        size_t idx = (size_t)raw;
+#else
+        if (__atomic_load_n(&ctx->failed, __ATOMIC_ACQUIRE)) break;
+        size_t idx = __atomic_fetch_add(&ctx->next, 1, __ATOMIC_RELAXED);
+        if (idx >= ctx->count) break;
+#endif
+        LeanScanItem *item = &ctx->items[idx];
+        char full[PATH_CAPACITY];
+        int fn = snprintf(full, sizeof(full), "%s/%s", ctx->root, item->rel);
+        if (fn <= 0 || (size_t)fn >= sizeof(full)) goto fail;
+#ifdef _WIN32
+        wchar_t wfull[PATH_CAPACITY], wresolved[PATH_CAPACITY];
+        if (!windows_path((uint8_t *)full, (uintptr_t)fn, wfull)) goto fail;
+        HANDLE hf = CreateFileW(wfull, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+        if (hf == INVALID_HANDLE_VALUE) goto fail;
+        DWORD rcount = GetFinalPathNameByHandleW(hf, wresolved, PATH_CAPACITY, FILE_NAME_NORMALIZED);
+        if (rcount < 4 || rcount >= PATH_CAPACITY) { CloseHandle(hf); goto fail; }
+        const wchar_t *start = wresolved + 4;
+        if (wcsncmp(wresolved, L"\\\\?\\UNC\\", 8) == 0) {
+            wresolved[6] = L'\\';
+            start = wresolved + 6;
+        }
+        for (wchar_t *p = wresolved; *p; ++p) if (*p == L'\\') *p = L'/';
+        char resolved[PATH_CAPACITY];
+        int rlen = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, start, (int)wcslen(start),
+            resolved, (int)sizeof(resolved) - 1, NULL, NULL);
+        if (rlen <= 0) { CloseHandle(hf); goto fail; }
+        resolved[rlen] = '\0';
+        if ((size_t)rlen < ctx->canon_root_len ||
+            strncmp(resolved, ctx->canon_root, ctx->canon_root_len) != 0) {
+            CloseHandle(hf);
+            goto fail;
+        }
+        BCRYPT_HASH_HANDLE hash = NULL;
+        int ok = 0;
+        unsigned char digest[32];
+        if (BCryptCreateHash(provider, &hash, NULL, 0, NULL, 0, 0) >= 0) {
+            ok = 1;
+            DWORD nread = 0;
+            BOOL rf;
+            while ((rf = ReadFile(hf, buf, BUF_SZ, &nread, NULL)) && nread > 0) {
+                if (BCryptHashData(hash, buf, nread, 0) < 0) { ok = 0; break; }
+            }
+            if (!rf) ok = 0;
+            if (ok && BCryptFinishHash(hash, digest, sizeof(digest), 0) < 0) ok = 0;
+            BCryptDestroyHash(hash);
+        }
+        CloseHandle(hf);
+        if (!ok) goto fail;
+#else
+        char *resolved = realpath(full, NULL);
+        if (!resolved) goto fail;
+        size_t rlen = strlen(resolved);
+        if (rlen < ctx->canon_root_len || strncmp(resolved, ctx->canon_root, ctx->canon_root_len) != 0) {
+            free(resolved);
+            goto fail;
+        }
+        int fd = open(resolved, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) { free(resolved); goto fail; }
+        unsigned char digest[32];
+        int ok = 1;
+#ifdef __APPLE__
+        CC_SHA256_CTX hctx;
+        ok = CC_SHA256_Init(&hctx);
+        for (;;) {
+            ssize_t n = read(fd, buf, BUF_SZ);
+            if (n > 0) { if (!CC_SHA256_Update(&hctx, buf, (CC_LONG)n)) { ok = 0; break; } }
+            else if (n == 0) break;
+            else if (errno != EINTR) { ok = 0; break; }
+        }
+        ok = ok && CC_SHA256_Final(digest, &hctx);
+#else
+        LeanSha256Ctx hctx;
+        lean_sha256_init(&hctx);
+        for (;;) {
+            ssize_t n = read(fd, buf, BUF_SZ);
+            if (n > 0) lean_sha256_update(&hctx, buf, (size_t)n);
+            else if (n == 0) break;
+            else if (errno != EINTR) { ok = 0; break; }
+        }
+        if (ok) lean_sha256_final(&hctx, digest);
+#endif
+        close(fd);
+        if (!ok) { free(resolved); goto fail; }
+#endif
+        item->resolved = malloc(rlen + 1);
+        if (!item->resolved) {
+#ifndef _WIN32
+            free(resolved);
+#endif
+            goto fail;
+        }
+        memcpy(item->resolved, resolved, rlen + 1);
+#ifndef _WIN32
+        free(resolved);
+#endif
+        lean_hex_digest(digest, item->hex);
+        continue;
+    fail:
+#ifdef _WIN32
+        InterlockedExchange(&ctx->failed, 1);
+#else
+        __atomic_store_n(&ctx->failed, 1, __ATOMIC_RELEASE);
+#endif
+        break;
+    }
+#ifdef _WIN32
+    BCryptCloseAlgorithmProvider(provider, 0);
+#endif
+    free(buf);
+}
+
+#ifdef _WIN32
+static DWORD WINAPI lean_hash_thread_proc(LPVOID param) {
+    lean_hash_worker_run((LeanHashCtx *)param);
+    return 0;
+}
+#else
+static void *lean_hash_thread_proc(void *param) {
+    lean_hash_worker_run((LeanHashCtx *)param);
+    return NULL;
+}
+#endif
+
+uint32_t zdev_process_id(void) {
+#ifdef _WIN32
+    return (uint32_t)GetCurrentProcessId();
+#else
+    return (uint32_t)getpid();
+#endif
+}
+
+// Returns 1 on success, 2 if out_cap is too small, 0 on error.
+// Writes little-endian uint64_t[2] = {written_bytes, file_count} to meta_out.
+uint32_t zdev_lean_scan_install(uint8_t *root_ptr, uintptr_t root_len,
+                                uint8_t *out_ptr, uintptr_t out_cap,
+                                uint8_t *meta_out) {
+    if (!root_ptr || !root_len || root_len >= PATH_CAPACITY || !meta_out) return 0;
+    memset(meta_out, 0, 16);
+    char root[PATH_CAPACITY];
+    memcpy(root, root_ptr, root_len);
+    root[root_len] = '\0';
+    for (size_t i = 0; i < root_len; ++i) if (root[i] == '\\') root[i] = '/';
+    while (root_len > 1 && root[root_len - 1] == '/') root[--root_len] = '\0';
+    char init_path[PATH_CAPACITY];
+    int in = snprintf(init_path, sizeof(init_path), "%s/lib/lean/Init.olean", root);
+    if (in <= 0 || (size_t)in >= sizeof(init_path)) return 0;
+    if (zdev_proof_path_kind((uint8_t *)init_path, (uintptr_t)in) != 1) return 0;
+
+    char canon_root[PATH_CAPACITY];
+    uintptr_t crlen = zdev_proof_realpath((uint8_t *)root, root_len, (uint8_t *)canon_root, sizeof(canon_root) - 2);
+    if (crlen == 0) return 0;
+    canon_root[crlen] = '\0';
+    if (canon_root[crlen - 1] != '/') {
+        canon_root[crlen++] = '/';
+        canon_root[crlen] = '\0';
+    }
+
+    LeanScanList list = {0};
+    if (!lean_scan_collect(root, "bin", 0, 0, &list) ||
+        !lean_scan_collect(root, "lib", 1, 0, &list) ||
+        !lean_scan_collect(root, "lib/lean", 2, 0, &list) ||
+        list.count == 0) {
+        lean_scan_free(&list);
+        return 0;
+    }
+    qsort(list.items, list.count, sizeof(*list.items), lean_scan_cmp);
+
+    LeanHashCtx ctx = {0};
+    ctx.root = root;
+    ctx.canon_root = canon_root;
+    ctx.canon_root_len = (size_t)crlen;
+    ctx.items = list.items;
+    ctx.count = list.count;
+
+    int threads = 1;
+    if (list.count > 8) {
+#ifdef _WIN32
+        SYSTEM_INFO si;
+        GetSystemInfo(&si);
+        threads = (int)si.dwNumberOfProcessors;
+#else
+        long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+        threads = cpus > 0 ? (int)cpus : 4;
+#endif
+        if (threads < 1) threads = 1;
+        if (threads > 16) threads = 16;
+        if ((size_t)threads > list.count) threads = (int)list.count;
+    }
+    if (threads <= 1) {
+        lean_hash_worker_run(&ctx);
+    } else {
+#ifdef _WIN32
+        HANDLE handles[16];
+        int spawned = 0;
+        for (int i = 0; i < threads; ++i) {
+            HANDLE h = CreateThread(NULL, 0, lean_hash_thread_proc, &ctx, 0, NULL);
+            if (h) handles[spawned++] = h;
+        }
+        if (spawned == 0) lean_hash_worker_run(&ctx);
+        else {
+            WaitForMultipleObjects((DWORD)spawned, handles, TRUE, INFINITE);
+            for (int i = 0; i < spawned; ++i) CloseHandle(handles[i]);
+        }
+#else
+        pthread_t handles[16];
+        int spawned = 0;
+        for (int i = 0; i < threads; ++i) {
+            if (pthread_create(&handles[spawned], NULL, lean_hash_thread_proc, &ctx) == 0) spawned++;
+        }
+        if (spawned == 0) lean_hash_worker_run(&ctx);
+        else {
+            for (int i = 0; i < spawned; ++i) pthread_join(handles[i], NULL);
+        }
+#endif
+    }
+
+    if (ctx.failed) {
+        lean_scan_free(&list);
+        return 0;
+    }
+
+    size_t needed = 0;
+    for (size_t i = 0; i < list.count; ++i) {
+        needed += strlen(list.items[i].rel) + 1 + strlen(list.items[i].resolved) + 1 + 64 + 1;
+    }
+    if (needed > out_cap) {
+        lean_scan_free(&list);
+        return 2;
+    }
+    size_t pos = 0;
+    for (size_t i = 0; i < list.count; ++i) {
+        size_t rl = strlen(list.items[i].rel);
+        size_t pl = strlen(list.items[i].resolved);
+        memcpy(out_ptr + pos, list.items[i].rel, rl); pos += rl;
+        out_ptr[pos++] = '\t';
+        memcpy(out_ptr + pos, list.items[i].resolved, pl); pos += pl;
+        out_ptr[pos++] = '\t';
+        memcpy(out_ptr + pos, list.items[i].hex, 64); pos += 64;
+        out_ptr[pos++] = '\n';
+    }
+    for (int i = 0; i < 8; ++i) {
+        meta_out[i] = (uint8_t)(((uint64_t)pos >> (i * 8)) & 0xffu);
+        meta_out[8 + i] = (uint8_t)(((uint64_t)list.count >> (i * 8)) & 0xffu);
+    }
+    lean_scan_free(&list);
+    return 1;
+}
+
+uintptr_t zdev_temp_dir(uint8_t *out_ptr, uintptr_t out_cap) {
+    if (!out_ptr || !out_cap) return 0;
+#ifdef _WIN32
+    wchar_t wtmp[PATH_CAPACITY];
+    DWORD n = GetTempPathW(PATH_CAPACITY, wtmp);
+    if (!n || n >= PATH_CAPACITY) return 0;
+    char tmp_utf8[PATH_CAPACITY];
+    int ulen = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wtmp, (int)n, tmp_utf8, sizeof(tmp_utf8) - 1, NULL, NULL);
+    if (ulen <= 0) return 0;
+    tmp_utf8[ulen] = '\0';
+    uintptr_t rlen = zdev_proof_realpath((uint8_t *)tmp_utf8, (uintptr_t)ulen, out_ptr, out_cap);
+    if (rlen == 0) {
+        for (int i = 0; i < ulen; ++i) if (tmp_utf8[i] == '\\') tmp_utf8[i] = '/';
+        while (ulen > 1 && tmp_utf8[ulen - 1] == '/') ulen--;
+        if ((uintptr_t)ulen > out_cap) return 0;
+        memcpy(out_ptr, tmp_utf8, (size_t)ulen);
+        return (uintptr_t)ulen;
+    }
+    while (rlen > 1 && out_ptr[rlen - 1] == '/') rlen--;
+    return rlen;
+#else
+    const char *env = getenv("TMPDIR");
+    const char *src = (env && env[0]) ? env : "/tmp";
+    uintptr_t rlen = zdev_proof_realpath((uint8_t *)src, strlen(src), out_ptr, out_cap);
+    if (rlen == 0) {
+        size_t slen = strlen(src);
+        if (slen > out_cap) return 0;
+        memcpy(out_ptr, src, slen);
+        rlen = (uintptr_t)slen;
+    }
+    while (rlen > 1 && out_ptr[rlen - 1] == '/') rlen--;
+    return rlen;
 #endif
 }

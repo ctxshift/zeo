@@ -208,7 +208,7 @@ fn proof_candidate_digest<'a>(data: &'a json.Value, root: usize, name: Text) -> 
 fn proof_candidate_term(out: &mut strings.StringBuilder, program: &ProofProgram, pool: &ProofPool, goal: ProofGoal, trial: usize, contracts: bool) -> Result<bool, ProofError> {
     match goal.origin {
         ProofGoalOrigin.ExternalLaw(law) => {
-            if goal.witness || trial == 3 { return proof_external_candidate(out, program, pool.get(law.id), law.mode, goal, trial); }
+            return proof_external_candidate(out, program, pool.get(law.id), law.mode, goal, trial);
         },
         _ => {},
     }
@@ -289,7 +289,7 @@ fn proof_legacy_candidates(heap: &HeapAllocator, output: Text, stage: Text) -> R
     if state == PROOF_NONE || manifest == PROOF_NONE || candidates == PROOF_NONE { return Result.Ok(); }
     match json.kind(&parsed, candidates) { json.Kind.Object => {}, _ => { return Result.Err(ProofError.CandidateOwnership); } }
     const status = try proof_json_text(&parsed, state, false);
-    if !equals(status, "suggested") { return Result.Ok(); }
+    if !equals(status, "suggested") && !equals(status, "candidates") && !equals(status, "incomplete") { return Result.Ok(); }
     const expected = try proof_json_text(&parsed, manifest, false);
     if !proof_sha(expected) { return Result.Ok(); }
     strings.clear(&mut data);

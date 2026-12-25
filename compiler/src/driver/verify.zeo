@@ -61,7 +61,7 @@ struct VerifyLocation<'a> {
 fn verify_command(heap: &HeapAllocator, args: Arguments, format: diagnostic.Format) -> Exit {
     return match verify_options(heap, args) {
         Result.Ok => Exit.Success,
-        Result.Err(problem) if problem == ProofError.Reported => Exit.Failure,
+        Result.Err(problem) if problem == ProofError.Reported || problem == ProofError.SuggestIncomplete => Exit.Failure,
         Result.Err(problem) if problem == ProofError.CheckUsage || problem == ProofError.VerifyUsage || problem == ProofError.BackendRequiresCheck || problem == ProofError.CValidationUsage || problem == ProofError.CInputRequiresFlag => {
             _ = error(heap, problem.message(), format);
             Exit.Child(2)
@@ -231,12 +231,13 @@ fn verify_paths(heap: &HeapAllocator, options_pool: &ProofPool, options: VerifyO
     defer strings.release(move extra);
     match verify_attempt(heap, options_pool, options, comptime_inputs, stage, output, &mut details, &mut diagnostics, &mut extra) {
         Result.Ok => { return Result.Ok(); },
+        Result.Err(problem) if problem == ProofError.SuggestIncomplete => { return Result.Err(problem); },
         Result.Err(problem) => {
             const message = try proof_view(&details);
             var failure = try strings.heap(heap, 0).map_err(proof_alloc);
             defer strings.release(move failure);
             try proof_write::<comptime 5>(&mut failure, ["{\"schema\":\"", PROOF_REPORT_SCHEMA,
-                "\",\"command\":\"", proof_action_name(options.action), "\",\"state\":\"failed\",\"used_axioms\":null"]);
+                "\",\"command\":\"", proof_action_name(options.action), "\",\"state\":\"failed\",\"used_axioms\":null,\"backend_theorem_axioms\":null"]);
             if strings.len(&extra) != 0 {
                 try proof_write::<comptime 2>(&mut failure, [",\"suggestions\":", try proof_view(&extra)]);
             } else {}
@@ -255,9 +256,7 @@ fn verify_paths(heap: &HeapAllocator, options_pool: &ProofPool, options: VerifyO
             }
             try proof_write::<comptime 1>(&mut diagnostics, ["}"]);
             const document = try proof_view(&diagnostics);
-            try proof_write::<comptime 2>(&mut failure, [proof_part(document, 0, proof_len(document) - 1), ",\"message\":"]);
-            try proof_escape(&mut failure, if equals(message, "") { problem.message() } else { message }, false);
-            try proof_write::<comptime 1>(&mut failure, ["}}\n"]);
+            try proof_write::<comptime 2>(&mut failure, [document, "}\n"]);
             try proof_publish(heap, stage, output, "report.json", try proof_view(&failure));
             if proof_forward_diagnostic(heap, document, options.json_diagnostics) { return Result.Err(ProofError.Reported); }
             return Result.Err(problem);

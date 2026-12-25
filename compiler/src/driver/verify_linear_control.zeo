@@ -12,14 +12,6 @@ fn proof_linear_helper(out: &mut strings.StringBuilder, name: Text, id: usize) -
     return proof_linear_step(out, name, id);
 }
 
-fn proof_linear_slots(out: &mut strings.StringBuilder, prefix: Text, base: usize, count: usize) -> Result<void, ProofError> {
-    for offset in 0..count {
-        try proof_write::<comptime 2>(out, [" ", prefix]);
-        try proof_nat(out, base + offset);
-    }
-    return Result.Ok();
-}
-
 fn proof_linear_parameter_count(program: &ProofProgram, first: usize) -> Result<usize, ProofError> {
     var count: usize = 0;
     var parameter = first;
@@ -30,95 +22,1106 @@ fn proof_linear_parameter_count(program: &ProofProgram, first: usize) -> Result<
     return Result.Ok(count);
 }
 
-fn proof_linear_early_return(
-    out: &mut strings.StringBuilder, program: &ProofProgram, model: &ProofModel,
-    heap: &HeapAllocator, function: ProofFunction, name: Text, branch: ProofNode,
+// ---------- General scalar continuation-passing emitter (matches src/tools/verification/emit.rs) ----------
+
+struct LinSlot {
+    binding: usize,
+    ty: ProofText,
+    term: ProofText,
+    ready: bool,
+}
+
+struct LinStore {
+    start: usize,
+    len: usize,
+}
+
+struct LinPending {
+    point_id: usize,
+    step_id: usize,
+    has_result: bool,
+    result_id: usize,
+    result_ty: ProofText,
+    slots_start: usize,
+    slots_len: usize,
+    params_start: usize,
+    params_len: usize,
+}
+
+struct LinParamMeta {
+    id: usize,
+    ty: ProofText,
+    is_result: bool,
+}
+
+struct LinDefItem {
+    step_id: usize,
+    text: ProofText,
+    deps_start: usize,
+    deps_len: usize,
+}
+
+struct LinEdge {
+    target_step_id: usize,
+}
+
+enum LinNext {
+    Return,
+    CallPoint(usize, bool, ProofText),
+    BlockLeave(usize, usize, usize),
+    BlockTail(usize, usize, usize, usize),
+    LocalInit(usize, ProofText, usize),
+    Assign(usize, usize),
+    CompoundOld(ProofText, usize, ProofText, usize),
+    Discard(usize),
+    Unary(ProofText, ProofText, usize),
+    BinRight(ProofText, ProofText, ProofText, usize, usize),
+    BinOp(ProofText, ProofText, ProofText, ProofText, usize),
+    ShortRight(bool, usize, ProofText, usize),
+    CallArg(ProofText, usize, ProofText, ProofText, usize),
+    IfCond(usize, usize, ProofText, usize),
+    MatchSubj(usize, ProofText, usize),
+    ArmFall(usize, ProofText, usize, usize, usize, usize),
+}
+
+resource struct LinCtx {
+    pool: ProofPool,
+    slots: vectors.Vec<LinSlot>,
+    pendings: vectors.Vec<LinPending>,
+    params: vectors.Vec<LinParamMeta>,
+    defs: vectors.Vec<LinDefItem>,
+    edges: vectors.Vec<LinEdge>,
+    conts: vectors.Vec<LinNext>,
+    outer_ids: vectors.Vec<usize>,
+    next_id: usize,
+    next_point: usize,
+    ret_ty: ProofText,
+    name: ProofText,
+    dep_cursor: usize,
+}
+
+fn new_lin_ctx(heap: &HeapAllocator, param_count: usize) -> Result<LinCtx, ProofError> {
+    var pool = try ProofPool.new(heap);
+    errdefer ProofPool.close(move pool);
+    var slots = try vectors.heap::<LinSlot>(heap, 0).map_err(proof_alloc);
+    errdefer vectors.release::<LinSlot>(move slots);
+    var pendings = try vectors.heap::<LinPending>(heap, 0).map_err(proof_alloc);
+    errdefer vectors.release::<LinPending>(move pendings);
+    var params = try vectors.heap::<LinParamMeta>(heap, 0).map_err(proof_alloc);
+    errdefer vectors.release::<LinParamMeta>(move params);
+    var defs = try vectors.heap::<LinDefItem>(heap, 0).map_err(proof_alloc);
+    errdefer vectors.release::<LinDefItem>(move defs);
+    var edges = try vectors.heap::<LinEdge>(heap, 0).map_err(proof_alloc);
+    errdefer vectors.release::<LinEdge>(move edges);
+    var conts = try vectors.heap::<LinNext>(heap, 0).map_err(proof_alloc);
+    errdefer vectors.release::<LinNext>(move conts);
+    var outer_ids = try vectors.heap::<usize>(heap, 0).map_err(proof_alloc);
+    return Result.Ok(LinCtx {
+        pool: move pool,
+        slots: move slots,
+        pendings: move pendings,
+        params: move params,
+        defs: move defs,
+        edges: move edges,
+        conts: move conts,
+        outer_ids: move outer_ids,
+        next_id: param_count,
+        next_point: 0,
+        ret_ty: empty_proof_text(),
+        name: empty_proof_text(),
+        dep_cursor: 0,
+    });
+}
+
+fn release_lin_ctx(ctx: LinCtx) -> void {
+    ProofPool.close(move ctx.pool);
+    vectors.release::<LinSlot>(move ctx.slots);
+    vectors.release::<LinPending>(move ctx.pendings);
+    vectors.release::<LinParamMeta>(move ctx.params);
+    vectors.release::<LinDefItem>(move ctx.defs);
+    vectors.release::<LinEdge>(move ctx.edges);
+    vectors.release::<LinNext>(move ctx.conts);
+    vectors.release::<usize>(move ctx.outer_ids);
+}
+
+fn lin_alloc_id(ctx: &mut LinCtx) -> Result<usize, ProofError> {
+    if (*ctx).next_id >= MODEL_TEMPORARY_LIMIT {
+        return Result.Err(ProofError.CheckedScalarModelExceedsExpansionLimit);
+    }
+    const id = (*ctx).next_id;
+    (*ctx).next_id += 1;
+    return Result.Ok(id);
+}
+
+fn lin_new_point(ctx: &mut LinCtx) -> usize {
+    const pid = (*ctx).next_point;
+    (*ctx).next_point += 1;
+    return pid;
+}
+
+fn lin_push_cont(ctx: &mut LinCtx, next: LinNext) -> Result<usize, ProofError> {
+    const idx = vectors.len::<LinNext>(&(*ctx).conts);
+    try proof_push::<LinNext>(&mut (*ctx).conts, next);
+    return Result.Ok(idx);
+}
+
+fn lin_scalar_type_text(program: &ProofProgram, heap: &HeapAllocator, ty: Text, ctx: &mut LinCtx) -> Result<ProofText, ProofError> {
+    if !equals(ty, "bool") && !equals(ty, "void") && !proof_is_scalar_ty(program, ty) {
+        return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
+    }
+    var buf = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move buf);
+    try proof_qualified_type(&mut buf, program, ty);
+    return (*ctx).pool.put(try proof_view(&buf));
+}
+
+fn lin_store_clone(ctx: &mut LinCtx, store: LinStore) -> Result<LinStore, ProofError> {
+    const start = vectors.len::<LinSlot>(&(*ctx).slots);
+    for i in 0..store.len {
+        const s = *vectors.get::<LinSlot>(&(*ctx).slots, store.start + i);
+        try proof_push::<LinSlot>(&mut (*ctx).slots, s);
+    }
+    return Result.Ok(LinStore { start, len: store.len });
+}
+
+fn lin_store_insert_sorted(ctx: &mut LinCtx, store: LinStore, slot: LinSlot) -> Result<LinStore, ProofError> {
+    const start = vectors.len::<LinSlot>(&(*ctx).slots);
+    var inserted = false;
+    var out_len: usize = 0;
+    for i in 0..store.len {
+        const cur = *vectors.get::<LinSlot>(&(*ctx).slots, store.start + i);
+        if !inserted && cur.binding == slot.binding {
+            try proof_push::<LinSlot>(&mut (*ctx).slots, slot);
+            out_len += 1;
+            inserted = true;
+        } else {
+            if !inserted && cur.binding > slot.binding {
+                try proof_push::<LinSlot>(&mut (*ctx).slots, slot);
+                out_len += 1;
+                inserted = true;
+            }
+            try proof_push::<LinSlot>(&mut (*ctx).slots, cur);
+            out_len += 1;
+        }
+    }
+    if !inserted {
+        try proof_push::<LinSlot>(&mut (*ctx).slots, slot);
+        out_len += 1;
+    }
+    return Result.Ok(LinStore { start, len: out_len });
+}
+
+fn lin_store_find(ctx: &LinCtx, store: LinStore, binding: usize) -> Option<LinSlot> {
+    for i in 0..store.len {
+        const s = *vectors.get::<LinSlot>(&(*ctx).slots, store.start + i);
+        if s.binding == binding { return Option.Some(s); }
+    }
+    return Option.None();
+}
+
+fn lin_store_retain(ctx: &mut LinCtx, store: LinStore, outer_start: usize, outer_len: usize) -> Result<LinStore, ProofError> {
+    const start = vectors.len::<LinSlot>(&(*ctx).slots);
+    var out_len: usize = 0;
+    for i in 0..store.len {
+        const s = *vectors.get::<LinSlot>(&(*ctx).slots, store.start + i);
+        var keep = false;
+        for j in 0..outer_len {
+            if *vectors.get::<usize>(&(*ctx).outer_ids, outer_start + j) == s.binding {
+                keep = true;
+                break;
+            }
+        }
+        if keep {
+            try proof_push::<LinSlot>(&mut (*ctx).slots, s);
+            out_len += 1;
+        }
+    }
+    return Result.Ok(LinStore { start, len: out_len });
+}
+
+fn lin_indent_lines(heap: &HeapAllocator, text: Text, out: &mut strings.StringBuilder) -> Result<void, ProofError> {
+    const size = proof_len(text);
+    var start: usize = 0;
+    while start < size {
+        const end = proof_find(text, b'\n', start);
+        const line = proof_part(text, start, end);
+        if proof_len(line) != 0 {
+            try proof_write::<comptime 2>(out, ["  ", line]);
+        }
+        if end < size {
+            try proof_write::<comptime 1>(out, ["\n"]);
+        }
+        start = end + 1;
+    }
+    return Result.Ok();
+}
+
+fn lin_branch_text(heap: &HeapAllocator, cond: Text, yes: Text, no: Text, out: &mut strings.StringBuilder) -> Result<void, ProofError> {
+    try proof_write::<comptime 3>(out, ["if ", cond, " then\n"]);
+    try lin_indent_lines(heap, yes, out);
+    if !proof_has_suffix(yes, "\n") { try proof_write::<comptime 1>(out, ["\n"]); }
+    try proof_write::<comptime 1>(out, ["else\n"]);
+    try lin_indent_lines(heap, no, out);
+    if !proof_has_suffix(no, "\n") { try proof_write::<comptime 1>(out, ["\n"]); }
+    return Result.Ok();
+}
+
+fn lin_same_ready_paths(ctx: &LinCtx, p: LinPending, store: LinStore) -> bool {
+    if p.slots_len != store.len { return false; }
+    for i in 0..store.len {
+        const s = *vectors.get::<LinSlot>(&(*ctx).slots, store.start + i);
+        const ps = *vectors.get::<LinSlot>(&(*ctx).slots, p.slots_start + i);
+        if ps.binding != s.binding || ps.ready != s.ready { return false; }
+    }
+    return true;
+}
+
+fn lin_cont_call(
+    ctx: &mut LinCtx, heap: &HeapAllocator, point_id: usize, store: LinStore,
+    has_val: bool, val_ty: ProofText, val_term: Text, out: &mut strings.StringBuilder,
 ) -> Result<void, ProofError> {
-    if branch.next == PROOF_NONE || branch.child(2) != PROOF_NONE {
-        return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
+    var found_idx = PROOF_NONE;
+    for i in 0..vectors.len::<LinPending>(&(*ctx).pendings) {
+        const p = *vectors.get::<LinPending>(&(*ctx).pendings, i);
+        if p.point_id == point_id && lin_same_ready_paths(&*ctx, p, store) {
+            found_idx = i;
+            break;
+        }
     }
-    const taken = try proof_node(program, branch.child(1));
-    if !equals(taken.op, "block") || taken.child(0) == PROOF_NONE ||
-        !equals(taken.arg(1), "-") || !equals(taken.arg(2), "-") {
-        return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
+    const step_id: usize;
+    if found_idx != PROOF_NONE {
+        step_id = (*vectors.get::<LinPending>(&(*ctx).pendings, found_idx)).step_id;
+    } else {
+        step_id = try lin_alloc_id(ctx);
+        const params_start = vectors.len::<LinParamMeta>(&(*ctx).params);
+        var params_len: usize = 0;
+        var result_id: usize = 0;
+        if has_val {
+            result_id = try lin_alloc_id(ctx);
+            try proof_push::<LinParamMeta>(&mut (*ctx).params, LinParamMeta { id: result_id, ty: val_ty, is_result: true });
+            params_len += 1;
+        }
+        const slots_start = vectors.len::<LinSlot>(&(*ctx).slots);
+        var slots_len: usize = 0;
+        for i in 0..store.len {
+            const s = *vectors.get::<LinSlot>(&(*ctx).slots, store.start + i);
+            if !s.ready {
+                try proof_push::<LinSlot>(&mut (*ctx).slots, LinSlot { binding: s.binding, ty: s.ty, term: empty_proof_text(), ready: false });
+                slots_len += 1;
+                continue;
+            }
+            const sid = try lin_alloc_id(ctx);
+            var sname = try strings.heap(heap, 0).map_err(proof_alloc);
+            defer strings.release(move sname);
+            try proof_write::<comptime 1>(&mut sname, ["_slot"]);
+            try proof_nat(&mut sname, sid);
+            const term_id = try (*ctx).pool.put(try proof_view(&sname));
+            try proof_push::<LinSlot>(&mut (*ctx).slots, LinSlot { binding: s.binding, ty: s.ty, term: term_id, ready: true });
+            try proof_push::<LinParamMeta>(&mut (*ctx).params, LinParamMeta { id: sid, ty: s.ty, is_result: false });
+            slots_len += 1;
+            params_len += 1;
+        }
+        try proof_push::<LinPending>(&mut (*ctx).pendings, LinPending {
+            point_id, step_id, has_result: has_val, result_id, result_ty: val_ty,
+            slots_start, slots_len, params_start, params_len,
+        });
     }
-    const take_result = try proof_linear_return(try proof_node(program, taken.child(0)));
-    const skip_result = try proof_linear_return(try proof_node(program, branch.next));
-    const count = try proof_linear_parameter_count(program, function.params);
-    const entry = count;
-    const entry_slots = entry + 1;
-    var state = LinearProof {
-        parameters: function.params, next: entry_slots + count, indent: 2,
-        slot_base: Option.Some(entry_slots), site: PROOF_NONE, predicate: "", unmet_indent: Option.None(),
-    };
-    var body = try strings.heap(heap, 0).map_err(proof_alloc);
-    defer strings.release(move body);
-    const condition = try proof_linear_value(&mut body, program, model, heap, &mut state, branch.child(0), 0);
-    const branch_indent = state.indent;
-    try proof_linear_indent(&mut body, branch_indent);
-    try proof_write::<comptime 1>(&mut body, ["if "]);
-    try proof_linear_name(&mut body, condition);
-    try proof_write::<comptime 1>(&mut body, [" then\n"]);
-    state.indent = branch_indent + 2;
-    const accepted = try proof_linear_value(&mut body, program, model, heap, &mut state, take_result, 0);
-    try proof_linear_indent(&mut body, state.indent);
-    try proof_write::<comptime 1>(&mut body, [".ok "]);
-    try proof_linear_name(&mut body, accepted);
-    try proof_write::<comptime 1>(&mut body, ["\n"]);
-
-    const join = state.next;
-    const join_result = join + 1;
-    const join_slots = join_result + 1;
-    try proof_linear_indent(&mut body, branch_indent);
-    try proof_write::<comptime 1>(&mut body, ["else\n"]);
-    try proof_linear_indent(&mut body, branch_indent + 2);
-    try proof_linear_step(&mut body, name, join);
-    try proof_write::<comptime 1>(&mut body, [" ()"]);
-    try proof_linear_slots(&mut body, "_slot", entry_slots, count);
-    try proof_write::<comptime 1>(&mut body, ["\n"]);
-
-    const next = join_slots + count;
-    const next_slots = next + 1;
-    state.next = next_slots + count;
-    state.indent = 2;
-    state.slot_base = Option.Some(next_slots);
-    try proof_linear_helper(out, name, next);
-    if count == 0 { try proof_write::<comptime 1>(out, [" (_ : Unit)"]); }
-    _ = try proof_linear_parameters(out, program, function.params, "_slot", next_slots);
-    try proof_linear_result_type(out, program, function.result, LinearResult.Outcome);
-    const result = try proof_linear_value(out, program, model, heap, &mut state, skip_result, 0);
-    try proof_linear_indent(out, state.indent);
-    try proof_write::<comptime 1>(out, [".ok "]);
-    try proof_linear_name(out, result);
-    try proof_write::<comptime 1>(out, ["\n"]);
-
-    try proof_linear_helper(out, name, join);
-    try proof_write::<comptime 1>(out, [" (_result"]);
-    try proof_nat(out, join_result);
-    try proof_write::<comptime 1>(out, [" : Unit)"]);
-    _ = try proof_linear_parameters(out, program, function.params, "_slot", join_slots);
-    try proof_linear_result_type(out, program, function.result, LinearResult.Outcome);
-    try proof_linear_indent(out, 2);
-    try proof_linear_step(out, name, next);
-    if count == 0 { try proof_write::<comptime 1>(out, [" ()"]); }
-    try proof_linear_slots(out, "_slot", join_slots, count);
-    try proof_write::<comptime 1>(out, ["\n"]);
-
-    try proof_linear_helper(out, name, entry);
-    if count == 0 { try proof_write::<comptime 1>(out, [" (_ : Unit)"]); }
-    _ = try proof_linear_parameters(out, program, function.params, "_slot", entry_slots);
-    try proof_linear_result_type(out, program, function.result, LinearResult.Outcome);
-    try proof_write::<comptime 1>(out, [try proof_view(&body)]);
-
-    try proof_write::<comptime 2>(out, ["\n@[zeo_model_unfold] def ", name]);
-    _ = try proof_linear_parameters(out, program, function.params, "_arg", 0);
-    try proof_linear_result_type(out, program, function.result, LinearResult.Outcome);
-    try proof_linear_indent(out, 2);
-    try proof_linear_step(out, name, entry);
-    if count == 0 { try proof_write::<comptime 1>(out, [" ()"]); }
-    try proof_linear_slots(out, "_arg", 0, count);
+    try proof_push::<LinEdge>(&mut (*ctx).edges, LinEdge { target_step_id: step_id });
+    try proof_linear_step(out, (*ctx).pool.get((*ctx).name), step_id);
+    var arg_count: usize = 0;
+    if has_val {
+        try proof_write::<comptime 2>(out, [" ", val_term]);
+        arg_count += 1;
+    }
+    for i in 0..store.len {
+        const s = *vectors.get::<LinSlot>(&(*ctx).slots, store.start + i);
+        if !s.ready { continue; }
+        try proof_write::<comptime 2>(out, [" ", (*ctx).pool.get(s.term)]);
+        arg_count += 1;
+    }
+    if arg_count == 0 {
+        try proof_write::<comptime 1>(out, [" ()"]);
+    }
     return proof_write::<comptime 1>(out, ["\n"]);
 }
+
+fn lin_define_step(ctx: &mut LinCtx, heap: &HeapAllocator, p: LinPending, body: Text, deps_start: usize, deps_len: usize) -> Result<void, ProofError> {
+    var def_buf = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move def_buf);
+    try proof_linear_helper(&mut def_buf, (*ctx).pool.get((*ctx).name), p.step_id);
+    if p.params_len == 0 {
+        try proof_write::<comptime 1>(&mut def_buf, [" (_ : Unit)"]);
+    } else {
+        for i in 0..p.params_len {
+            const pm = *vectors.get::<LinParamMeta>(&(*ctx).params, p.params_start + i);
+            try proof_write::<comptime 1>(&mut def_buf, [if pm.is_result { " (_result" } else { " (_slot" }]);
+            try proof_nat(&mut def_buf, pm.id);
+            try proof_write::<comptime 3>(&mut def_buf, [" : ", (*ctx).pool.get(pm.ty), ")"]);
+        }
+    }
+    try proof_write::<comptime 3>(&mut def_buf, [" : Zeo.Outcome ", (*ctx).pool.get((*ctx).ret_ty), " :=\n"]);
+    try lin_indent_lines(heap, body, &mut def_buf);
+    if !proof_has_suffix(body, "\n") { try proof_write::<comptime 1>(&mut def_buf, ["\n"]); }
+    const saved = try (*ctx).pool.put(try proof_view(&def_buf));
+    return proof_push::<LinDefItem>(&mut (*ctx).defs, LinDefItem { step_id: p.step_id, text: saved, deps_start, deps_len });
+}
+
+fn lin_cont_lower(
+    ctx: &mut LinCtx, program: &ProofProgram, model: &ProofModel, heap: &HeapAllocator,
+    point_id: usize, next: usize,
+) -> Result<void, ProofError> {
+    var matched = try vectors.heap::<LinPending>(heap, 0).map_err(proof_alloc);
+    defer vectors.release::<LinPending>(move matched);
+    for i in 0..vectors.len::<LinPending>(&(*ctx).pendings) {
+        const p = *vectors.get::<LinPending>(&(*ctx).pendings, i);
+        if p.point_id == point_id {
+            try proof_push::<LinPending>(&mut matched, p);
+        }
+    }
+    const count = vectors.len::<LinPending>(&matched);
+    if count == 0 { return Result.Ok(); }
+    if count == 1 {
+        const p = *vectors.get::<LinPending>(&matched, 0);
+        var val_buf = try strings.heap(heap, 0).map_err(proof_alloc);
+        defer strings.release(move val_buf);
+        if p.has_result {
+            try proof_write::<comptime 1>(&mut val_buf, ["_result"]);
+            try proof_nat(&mut val_buf, p.result_id);
+        } else {
+            try proof_write::<comptime 1>(&mut val_buf, ["()"]);
+        }
+        const saved_edges = vectors.len::<LinEdge>(&(*ctx).edges);
+        var body_buf = try strings.heap(heap, 0).map_err(proof_alloc);
+        defer strings.release(move body_buf);
+        const st = LinStore { start: p.slots_start, len: p.slots_len };
+        try lin_continue(ctx, program, model, heap, st, try proof_view(&val_buf), next, &mut body_buf, 0);
+        const end_edges = vectors.len::<LinEdge>(&(*ctx).edges);
+        return lin_define_step(ctx, heap, p, try proof_view(&body_buf), saved_edges, end_edges - saved_edges);
+    }
+    // Multiple distinct ready-slot sets: intersect ready bindings and forward each entry to a shared point.
+    const shared_pid = lin_new_point(ctx);
+    const first = *vectors.get::<LinPending>(&matched, 0);
+    for i in 0..count {
+        const p = *vectors.get::<LinPending>(&matched, i);
+        const common_start = vectors.len::<LinSlot>(&(*ctx).slots);
+        var common_len: usize = 0;
+        for j in 0..p.slots_len {
+            const s = *vectors.get::<LinSlot>(&(*ctx).slots, p.slots_start + j);
+            var in_all = true;
+            var ready_all = s.ready;
+            for k in 0..count {
+                const pk = *vectors.get::<LinPending>(&matched, k);
+                var has = false;
+                for m in 0..pk.slots_len {
+                    const other = *vectors.get::<LinSlot>(&(*ctx).slots, pk.slots_start + m);
+                    if other.binding == s.binding {
+                        has = true;
+                        if !other.ready { ready_all = false; }
+                        break;
+                    }
+                }
+                if !has { in_all = false; break; }
+            }
+            if in_all {
+                try proof_push::<LinSlot>(&mut (*ctx).slots, if ready_all { s } else { LinSlot { binding: s.binding, ty: s.ty, term: empty_proof_text(), ready: false } });
+                common_len += 1;
+            }
+        }
+        var val_buf = try strings.heap(heap, 0).map_err(proof_alloc);
+        defer strings.release(move val_buf);
+        if p.has_result {
+            try proof_write::<comptime 1>(&mut val_buf, ["_result"]);
+            try proof_nat(&mut val_buf, p.result_id);
+        }
+        const saved_edges = vectors.len::<LinEdge>(&(*ctx).edges);
+        var call_buf = try strings.heap(heap, 0).map_err(proof_alloc);
+        defer strings.release(move call_buf);
+        try lin_cont_call(ctx, heap, shared_pid, LinStore { start: common_start, len: common_len }, p.has_result, first.result_ty, try proof_view(&val_buf), &mut call_buf);
+        const end_edges = vectors.len::<LinEdge>(&(*ctx).edges);
+        try lin_define_step(ctx, heap, p, try proof_view(&call_buf), saved_edges, end_edges - saved_edges);
+    }
+    return lin_cont_lower(ctx, program, model, heap, shared_pid, next);
+}
+
+fn lin_pure(
+    ctx: &mut LinCtx, program: &ProofProgram, model: &ProofModel, heap: &HeapAllocator,
+    store: LinStore, ty_text: ProofText, term: Text, next: usize, out: &mut strings.StringBuilder, depth: usize,
+) -> Result<void, ProofError> {
+    const id = try lin_alloc_id(ctx);
+    var vbuf = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move vbuf);
+    try proof_write::<comptime 1>(&mut vbuf, ["_value"]);
+    try proof_nat(&mut vbuf, id);
+    const vname = try proof_view(&vbuf);
+    try proof_write::<comptime 7>(out, ["let ", vname, " : ", (*ctx).pool.get(ty_text), " := ", term, "\n"]);
+    return lin_continue(ctx, program, model, heap, store, vname, next, out, depth + 1);
+}
+
+fn lin_fallible(
+    ctx: &mut LinCtx, program: &ProofProgram, model: &ProofModel, heap: &HeapAllocator,
+    store: LinStore, term: Text, next: usize, out: &mut strings.StringBuilder, depth: usize,
+) -> Result<void, ProofError> {
+    const id = try lin_alloc_id(ctx);
+    var vbuf = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move vbuf);
+    try proof_write::<comptime 1>(&mut vbuf, ["_value"]);
+    try proof_nat(&mut vbuf, id);
+    const vname = try proof_view(&vbuf);
+    try proof_write::<comptime 5>(out, ["Zeo.Outcome.bind (", term, ") fun ", vname, " =>\n"]);
+    var inner = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move inner);
+    try lin_continue(ctx, program, model, heap, store, vname, next, &mut inner, depth + 1);
+    return lin_indent_lines(heap, try proof_view(&inner), out);
+}
+
+fn lin_apply_binary(
+    ctx: &mut LinCtx, program: &ProofProgram, model: &ProofModel, heap: &HeapAllocator,
+    store: LinStore, op_id: ProofText, lhs_ty_id: ProofText, res_ty: ProofText, lhs_val_id: ProofText, rhs_val: Text,
+    next: usize, out: &mut strings.StringBuilder, depth: usize,
+) -> Result<void, ProofError> {
+    const op = (*ctx).pool.get(op_id);
+    const lhs_ty = (*ctx).pool.get(lhs_ty_id);
+    const lhs_val = (*ctx).pool.get(lhs_val_id);
+    const checked = model_checked_operator(op);
+    var term = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move term);
+    if equals(lhs_ty, "bool") && (equals(op, "==") || equals(op, "!=")) {
+        try proof_write::<comptime 3>(&mut term, [lhs_val, if equals(op, "==") { " == " } else { " != " }, rhs_val]);
+        return lin_pure(ctx, program, model, heap, store, res_ty, try proof_view(&term), next, out, depth);
+    }
+    if !equals(checked, "") {
+        try proof_write::<comptime 5>(&mut term, ["Zeo.", checked, lhs_val, " ", rhs_val]);
+        return lin_fallible(ctx, program, model, heap, store, try proof_view(&term), next, out, depth);
+    }
+    const word = model_word_operator(op);
+    if equals(word, "") { return Result.Err(ProofError.UnsupportedCheckedBinaryOperator); }
+    try proof_write::<comptime 4>(&mut term, [proof_part(word, 1, proof_len(word)), lhs_val, " ", rhs_val]);
+    return lin_pure(ctx, program, model, heap, store, res_ty, try proof_view(&term), next, out, depth);
+}
+
+fn lin_continue(
+    ctx: &mut LinCtx, program: &ProofProgram, model: &ProofModel, heap: &HeapAllocator,
+    store: LinStore, val: Text, next: usize, out: &mut strings.StringBuilder, depth: usize,
+) -> Result<void, ProofError> {
+    if depth > MODEL_DEPTH_LIMIT { return Result.Err(ProofError.CheckedScalarModelExceedsExpansionLimit); }
+    const k = *vectors.get::<LinNext>(&(*ctx).conts, next);
+    match k {
+        LinNext.Return => {
+            return proof_write::<comptime 3>(out, [".ok ", val, "\n"]);
+        },
+        LinNext.CallPoint(pid, has_val, val_ty) => {
+            return lin_cont_call(ctx, heap, pid, store, has_val, val_ty, val, out);
+        },
+        LinNext.BlockLeave(outer_start, outer_len, after) => {
+            const retained = try lin_store_retain(ctx, store, outer_start, outer_len);
+            return lin_continue(ctx, program, model, heap, retained, val, after, out, depth + 1);
+        },
+        LinNext.BlockTail(tail_expr, outer_start, outer_len, after) => {
+            const leave = try lin_push_cont(ctx, LinNext.BlockLeave(outer_start, outer_len, after));
+            if tail_expr != PROOF_NONE {
+                return lin_expr(ctx, program, model, heap, store, tail_expr, leave, out, depth + 1);
+            }
+            return lin_continue(ctx, program, model, heap, store, "()", leave, out, depth + 1);
+        },
+        LinNext.LocalInit(binding, ty, after) => {
+            const term_id = try (*ctx).pool.put(val);
+            const updated = try lin_store_insert_sorted(ctx, store, LinSlot { binding, ty, term: term_id, ready: true });
+            return lin_continue(ctx, program, model, heap, updated, "()", after, out, depth + 1);
+        },
+        LinNext.Assign(binding, after) => {
+            const existing = match lin_store_find(&*ctx, store, binding) {
+                Option.Some(s) => s,
+                Option.None => return Result.Err(ProofError.ReadBeforeInitializationInCheckedScalarModel),
+            };
+            const term_id = try (*ctx).pool.put(val);
+            const updated = try lin_store_insert_sorted(ctx, store, LinSlot { binding, ty: existing.ty, term: term_id, ready: true });
+            return lin_continue(ctx, program, model, heap, updated, "()", after, out, depth + 1);
+        },
+        LinNext.CompoundOld(op_id, binding, lhs_ty_id, after) => {
+            const existing = match lin_store_find(&*ctx, store, binding) {
+                Option.Some(s) if s.ready => s,
+                _ => return Result.Err(ProofError.ReadBeforeInitializationInCheckedScalarModel),
+            };
+            const old_id = try lin_alloc_id(ctx);
+            var old_vbuf = try strings.heap(heap, 0).map_err(proof_alloc);
+            defer strings.release(move old_vbuf);
+            try proof_write::<comptime 1>(&mut old_vbuf, ["_value"]);
+            try proof_nat(&mut old_vbuf, old_id);
+            const old_vname = try proof_view(&old_vbuf);
+            try proof_write::<comptime 7>(out, ["let ", old_vname, " : ", (*ctx).pool.get(existing.ty), " := (", (*ctx).pool.get(existing.term), ")\n"]);
+            const old_val_id = try (*ctx).pool.put(old_vname);
+            const assign_k = try lin_push_cont(ctx, LinNext.Assign(binding, after));
+            return lin_apply_binary(ctx, program, model, heap, store, op_id, lhs_ty_id, existing.ty, old_val_id, val, assign_k, out, depth + 1);
+        },
+        LinNext.Discard(after) => {
+            return lin_continue(ctx, program, model, heap, store, "()", after, out, depth + 1);
+        },
+        LinNext.Unary(op_id, res_ty, after) => {
+            const operator = (*ctx).pool.get(op_id);
+            var term = try strings.heap(heap, 0).map_err(proof_alloc);
+            defer strings.release(move term);
+            if equals(operator, "-") {
+                try proof_write::<comptime 2>(&mut term, ["Zeo.Word.neg .trap ", val]);
+                return lin_fallible(ctx, program, model, heap, store, try proof_view(&term), after, out, depth + 1);
+            }
+            if equals(operator, "!") {
+                try proof_write::<comptime 2>(&mut term, ["!", val]);
+            } else if equals(operator, "~") {
+                try proof_write::<comptime 2>(&mut term, ["Zeo.Word.bitNot ", val]);
+            } else {
+                return Result.Err(ProofError.UnsupportedCheckedUnaryOperator);
+            }
+            return lin_pure(ctx, program, model, heap, store, res_ty, try proof_view(&term), after, out, depth + 1);
+        },
+        LinNext.BinRight(op_id, lhs_ty_id, res_ty, rhs_node, after) => {
+            const lhs_val_id = try (*ctx).pool.put(val);
+            const k2 = try lin_push_cont(ctx, LinNext.BinOp(op_id, lhs_ty_id, res_ty, lhs_val_id, after));
+            return lin_expr(ctx, program, model, heap, store, rhs_node, k2, out, depth + 1);
+        },
+        LinNext.BinOp(op_id, lhs_ty_id, res_ty, lhs_val_id, after) => {
+            return lin_apply_binary(ctx, program, model, heap, store, op_id, lhs_ty_id, res_ty, lhs_val_id, val, after, out, depth + 1);
+        },
+        LinNext.ShortRight(is_and, rhs_node, res_ty, after) => {
+            const join_pid = lin_new_point(ctx);
+            const call_k = try lin_push_cont(ctx, LinNext.CallPoint(join_pid, true, res_ty));
+            var rhs_buf = try strings.heap(heap, 0).map_err(proof_alloc);
+            defer strings.release(move rhs_buf);
+            const rhs_store = try lin_store_clone(ctx, store);
+            try lin_expr(ctx, program, model, heap, rhs_store, rhs_node, call_k, &mut rhs_buf, depth + 1);
+            var short_buf = try strings.heap(heap, 0).map_err(proof_alloc);
+            defer strings.release(move short_buf);
+            try lin_continue(ctx, program, model, heap, store, if is_and { "false" } else { "true" }, call_k, &mut short_buf, depth + 1);
+            const yes_text = if is_and { try proof_view(&rhs_buf) } else { try proof_view(&short_buf) };
+            const no_text = if is_and { try proof_view(&short_buf) } else { try proof_view(&rhs_buf) };
+            try lin_branch_text(heap, val, yes_text, no_text, out);
+            return lin_cont_lower(ctx, program, model, heap, join_pid, after);
+        },
+        LinNext.CallArg(callee_sym, rest_args, acc_args, res_ty, after) => {
+            var joined = try strings.heap(heap, 0).map_err(proof_alloc);
+            defer strings.release(move joined);
+            if acc_args.size == 0 {
+                try proof_write::<comptime 1>(&mut joined, [val]);
+            } else {
+                try proof_write::<comptime 3>(&mut joined, [(*ctx).pool.get(acc_args), " ", val]);
+            }
+            const next_acc = try (*ctx).pool.put(try proof_view(&joined));
+            if rest_args != PROOF_NONE {
+                const rn = try proof_node(program, rest_args);
+                const k2 = try lin_push_cont(ctx, LinNext.CallArg(callee_sym, rn.next, next_acc, res_ty, after));
+                return lin_expr(ctx, program, model, heap, store, rest_args, k2, out, depth + 1);
+            }
+            var call_term = try strings.heap(heap, 0).map_err(proof_alloc);
+            defer strings.release(move call_term);
+            try proof_write::<comptime 3>(&mut call_term, [(*ctx).pool.get(callee_sym), " ", (*ctx).pool.get(next_acc)]);
+            return lin_fallible(ctx, program, model, heap, store, try proof_view(&call_term), after, out, depth + 1);
+        },
+        LinNext.IfCond(yes_node, no_node, res_ty, after) => {
+            const join_pid = lin_new_point(ctx);
+            const call_k = try lin_push_cont(ctx, LinNext.CallPoint(join_pid, true, res_ty));
+            var yes_buf = try strings.heap(heap, 0).map_err(proof_alloc);
+            defer strings.release(move yes_buf);
+            var no_buf = try strings.heap(heap, 0).map_err(proof_alloc);
+            defer strings.release(move no_buf);
+            const yes_store = try lin_store_clone(ctx, store);
+            try lin_block_node(ctx, program, model, heap, yes_store, yes_node, call_k, &mut yes_buf, depth + 1);
+            if no_node != PROOF_NONE {
+                try lin_block_node(ctx, program, model, heap, store, no_node, call_k, &mut no_buf, depth + 1);
+            } else {
+                try lin_continue(ctx, program, model, heap, store, "()", call_k, &mut no_buf, depth + 1);
+            }
+            try lin_branch_text(heap, val, try proof_view(&yes_buf), try proof_view(&no_buf), out);
+            return lin_cont_lower(ctx, program, model, heap, join_pid, after);
+        },
+        LinNext.MatchSubj(first_arm, res_ty, after) => {
+            var arms = try vectors.heap::<usize>(heap, 0).map_err(proof_alloc);
+            defer vectors.release::<usize>(move arms);
+            var cur = first_arm;
+            while cur != PROOF_NONE {
+                const anode = try proof_node(program, cur);
+                if !equals(anode.op, "arm") || anode.child(2) != PROOF_NONE {
+                    return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
+                }
+                const sel = anode.arg(0);
+                if !equals(sel, "any") && !equals(sel, "integer") {
+                    return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
+                }
+                try proof_push::<usize>(&mut arms, cur);
+                cur = anode.next;
+            }
+            const acount = vectors.len::<usize>(&arms);
+            if acount == 0 { return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage); }
+            const join_pid = lin_new_point(ctx);
+            const join_k = try lin_push_cont(ctx, LinNext.CallPoint(join_pid, true, res_ty));
+            var arm_pids = try vectors.heap::<usize>(heap, 0).map_err(proof_alloc);
+            defer vectors.release::<usize>(move arm_pids);
+            var arm_i: usize = 0;
+            while arm_i < acount {
+                try proof_push::<usize>(&mut arm_pids, lin_new_point(ctx));
+                arm_i += 1;
+            }
+            const subj_id = try (*ctx).pool.put(val);
+            try lin_cont_call(ctx, heap, *vectors.get::<usize>(&arm_pids, 0), store, false, empty_proof_text(), "", out);
+            arm_i = 0;
+            while arm_i < acount {
+                const next_arm_pid = if arm_i + 1 < acount { *vectors.get::<usize>(&arm_pids, arm_i + 1) } else { PROOF_NONE };
+                try lin_lower_arm(ctx, program, model, heap, *vectors.get::<usize>(&arm_pids, arm_i), *vectors.get::<usize>(&arms, arm_i), subj_id, next_arm_pid, join_k, depth + 1);
+                arm_i += 1;
+            }
+            return lin_cont_lower(ctx, program, model, heap, join_pid, after);
+        },
+        LinNext.ArmFall(body_node, subj_id, next_arm_pid, join_k, is_lit, lit_id) => {
+            if next_arm_pid == PROOF_NONE {
+                return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
+            }
+            const fall_k = try lin_push_cont(ctx, LinNext.CallPoint(next_arm_pid, false, empty_proof_text()));
+            var yes_buf = try strings.heap(heap, 0).map_err(proof_alloc);
+            defer strings.release(move yes_buf);
+            var no_buf = try strings.heap(heap, 0).map_err(proof_alloc);
+            defer strings.release(move no_buf);
+            const yes_store = try lin_store_clone(ctx, store);
+            try lin_block_node(ctx, program, model, heap, yes_store, body_node, join_k, &mut yes_buf, depth + 1);
+            try lin_continue(ctx, program, model, heap, store, "()", fall_k, &mut no_buf, depth + 1);
+            return lin_branch_text(heap, val, try proof_view(&yes_buf), try proof_view(&no_buf), out);
+        },
+    }
+}
+
+fn lin_lower_arm(
+    ctx: &mut LinCtx, program: &ProofProgram, model: &ProofModel, heap: &HeapAllocator,
+    pid: usize, arm_id: usize, subj_id: ProofText, next_arm_pid: usize, join_k: usize, depth: usize,
+) -> Result<void, ProofError> {
+    var matched = try vectors.heap::<LinPending>(heap, 0).map_err(proof_alloc);
+    defer vectors.release::<LinPending>(move matched);
+    for i in 0..vectors.len::<LinPending>(&(*ctx).pendings) {
+        const p = *vectors.get::<LinPending>(&(*ctx).pendings, i);
+        if p.point_id == pid { try proof_push::<LinPending>(&mut matched, p); }
+    }
+    const count = vectors.len::<LinPending>(&matched);
+    if count == 0 { return Result.Ok(); }
+    if count > 1 {
+        const shared_pid = lin_new_point(ctx);
+        for i in 0..count {
+            const p = *vectors.get::<LinPending>(&matched, i);
+            const common_start = vectors.len::<LinSlot>(&(*ctx).slots);
+            var common_len: usize = 0;
+            for j in 0..p.slots_len {
+                const s = *vectors.get::<LinSlot>(&(*ctx).slots, p.slots_start + j);
+                var in_all = true;
+                var ready_all = s.ready;
+                for k in 0..count {
+                    const pk = *vectors.get::<LinPending>(&matched, k);
+                    var has = false;
+                    for m in 0..pk.slots_len {
+                        const other = *vectors.get::<LinSlot>(&(*ctx).slots, pk.slots_start + m);
+                        if other.binding == s.binding {
+                            has = true;
+                            if !other.ready { ready_all = false; }
+                            break;
+                        }
+                    }
+                    if !has { in_all = false; break; }
+                }
+                if in_all {
+                    try proof_push::<LinSlot>(&mut (*ctx).slots, if ready_all { s } else { LinSlot { binding: s.binding, ty: s.ty, term: empty_proof_text(), ready: false } });
+                    common_len += 1;
+                }
+            }
+            const saved_edges = vectors.len::<LinEdge>(&(*ctx).edges);
+            var call_buf = try strings.heap(heap, 0).map_err(proof_alloc);
+            defer strings.release(move call_buf);
+            try lin_cont_call(ctx, heap, shared_pid, LinStore { start: common_start, len: common_len }, false, empty_proof_text(), "", &mut call_buf);
+            const end_edges = vectors.len::<LinEdge>(&(*ctx).edges);
+            try lin_define_step(ctx, heap, p, try proof_view(&call_buf), saved_edges, end_edges - saved_edges);
+        }
+        return lin_lower_arm(ctx, program, model, heap, shared_pid, arm_id, subj_id, next_arm_pid, join_k, depth);
+    }
+    const p = *vectors.get::<LinPending>(&matched, 0);
+    const arm = try proof_node(program, arm_id);
+    const guard = arm.child(3);
+    const body = arm.child(4);
+    const saved_edges = vectors.len::<LinEdge>(&(*ctx).edges);
+    var body_buf = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move body_buf);
+    const st = LinStore { start: p.slots_start, len: p.slots_len };
+    if equals(arm.arg(0), "integer") {
+        if next_arm_pid == PROOF_NONE { return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage); }
+        var lit_cond = try strings.heap(heap, 0).map_err(proof_alloc);
+        defer strings.release(move lit_cond);
+        try proof_write::<comptime 5>(&mut lit_cond, ["Zeo.Word.eq ", (*ctx).pool.get(subj_id), " (Zeo.Word.ofInt _ (", arm.arg(1), "))"]);
+        var yes_buf = try strings.heap(heap, 0).map_err(proof_alloc);
+        defer strings.release(move yes_buf);
+        var no_buf = try strings.heap(heap, 0).map_err(proof_alloc);
+        defer strings.release(move no_buf);
+        if guard != PROOF_NONE {
+            const g_k = try lin_push_cont(ctx, LinNext.ArmFall(body, subj_id, next_arm_pid, join_k, 0, 0));
+            const g_store = try lin_store_clone(ctx, st);
+            try lin_expr(ctx, program, model, heap, g_store, guard, g_k, &mut yes_buf, depth + 1);
+        } else {
+            const b_store = try lin_store_clone(ctx, st);
+            try lin_block_node(ctx, program, model, heap, b_store, body, join_k, &mut yes_buf, depth + 1);
+        }
+        try lin_cont_call(ctx, heap, next_arm_pid, st, false, empty_proof_text(), "", &mut no_buf);
+        try lin_branch_text(heap, try proof_view(&lit_cond), try proof_view(&yes_buf), try proof_view(&no_buf), &mut body_buf);
+    } else if guard != PROOF_NONE {
+        const g_k = try lin_push_cont(ctx, LinNext.ArmFall(body, subj_id, next_arm_pid, join_k, 0, 0));
+        try lin_expr(ctx, program, model, heap, st, guard, g_k, &mut body_buf, depth + 1);
+    } else {
+        try lin_block_node(ctx, program, model, heap, st, body, join_k, &mut body_buf, depth + 1);
+    }
+    const end_edges = vectors.len::<LinEdge>(&(*ctx).edges);
+    return lin_define_step(ctx, heap, p, try proof_view(&body_buf), saved_edges, end_edges - saved_edges);
+}
+
+fn lin_block_node(
+    ctx: &mut LinCtx, program: &ProofProgram, model: &ProofModel, heap: &HeapAllocator,
+    store: LinStore, node_id: usize, next: usize, out: &mut strings.StringBuilder, depth: usize,
+) -> Result<void, ProofError> {
+    const node = try proof_node(program, node_id);
+    if !equals(node.op, "block") {
+        return lin_expr(ctx, program, model, heap, store, node_id, next, out, depth + 1);
+    }
+    if !equals(node.arg(1), "-") || !equals(node.arg(2), "-") {
+        return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
+    }
+    const outer_start = vectors.len::<usize>(&(*ctx).outer_ids);
+    for i in 0..store.len {
+        const s = *vectors.get::<LinSlot>(&(*ctx).slots, store.start + i);
+        try proof_push::<usize>(&mut (*ctx).outer_ids, s.binding);
+    }
+    const outer_len = store.len;
+    var stmts = try vectors.heap::<usize>(heap, 0).map_err(proof_alloc);
+    defer vectors.release::<usize>(move stmts);
+    var tail_expr = PROOF_NONE;
+    var cur = node.child(0);
+    while cur != PROOF_NONE {
+        const sn = try proof_node(program, cur);
+        if equals(sn.op, "tail") {
+            tail_expr = sn.child(0);
+            break;
+        }
+        try proof_push::<usize>(&mut stmts, cur);
+        if equals(sn.op, "return") { break; }
+        cur = sn.next;
+    }
+    const tail_k = try lin_push_cont(ctx, LinNext.BlockTail(tail_expr, outer_start, outer_len, next));
+    return lin_statements(ctx, program, model, heap, store, &stmts, tail_k, out, depth + 1);
+}
+
+fn lin_statements(
+    ctx: &mut LinCtx, program: &ProofProgram, model: &ProofModel, heap: &HeapAllocator,
+    store: LinStore, stmts: &vectors.Vec<usize>, next: usize, out: &mut strings.StringBuilder, depth: usize,
+) -> Result<void, ProofError> {
+    const count = vectors.len::<usize>(stmts);
+    if count == 0 {
+        return lin_continue(ctx, program, model, heap, store, "()", next, out, depth + 1);
+    }
+    if count == 1 {
+        return lin_stmt(ctx, program, model, heap, store, *vectors.get::<usize>(stmts, 0), next, out, depth + 1);
+    }
+    var pids = try vectors.heap::<usize>(heap, 0).map_err(proof_alloc);
+    defer vectors.release::<usize>(move pids);
+    for _ in 0..count {
+        try proof_push::<usize>(&mut pids, lin_new_point(ctx));
+    }
+    try lin_cont_call(ctx, heap, *vectors.get::<usize>(&pids, 0), store, false, empty_proof_text(), "", out);
+    for i in 0..count {
+        const after_k = if i + 1 < count {
+            try lin_push_cont(ctx, LinNext.CallPoint(*vectors.get::<usize>(&pids, i + 1), false, empty_proof_text()))
+        } else {
+            next
+        };
+        const pid = *vectors.get::<usize>(&pids, i);
+        var matched = try vectors.heap::<LinPending>(heap, 0).map_err(proof_alloc);
+        defer vectors.release::<LinPending>(move matched);
+        for j in 0..vectors.len::<LinPending>(&(*ctx).pendings) {
+            const p = *vectors.get::<LinPending>(&(*ctx).pendings, j);
+            if p.point_id == pid { try proof_push::<LinPending>(&mut matched, p); }
+        }
+        const mcount = vectors.len::<LinPending>(&matched);
+        if mcount == 0 { continue; }
+        if mcount > 1 {
+            // Intersect ready sets across predecessors, forwarding to a shared stmt point.
+            const shared_pid = lin_new_point(ctx);
+            for j in 0..mcount {
+                const p = *vectors.get::<LinPending>(&matched, j);
+                const cstart = vectors.len::<LinSlot>(&(*ctx).slots);
+                var clen: usize = 0;
+                for m in 0..p.slots_len {
+                    const s = *vectors.get::<LinSlot>(&(*ctx).slots, p.slots_start + m);
+                    var in_all = true;
+                    var ready_all = s.ready;
+                    for q in 0..mcount {
+                        const pq = *vectors.get::<LinPending>(&matched, q);
+                        var has = false;
+                        for r in 0..pq.slots_len {
+                            const other = *vectors.get::<LinSlot>(&(*ctx).slots, pq.slots_start + r);
+                            if other.binding == s.binding {
+                                has = true;
+                                if !other.ready { ready_all = false; }
+                                break;
+                            }
+                        }
+                        if !has { in_all = false; break; }
+                    }
+                    if in_all {
+                        try proof_push::<LinSlot>(&mut (*ctx).slots, if ready_all { s } else { LinSlot { binding: s.binding, ty: s.ty, term: empty_proof_text(), ready: false } });
+                        clen += 1;
+                    }
+                }
+                const saved_e = vectors.len::<LinEdge>(&(*ctx).edges);
+                var cbuf = try strings.heap(heap, 0).map_err(proof_alloc);
+                defer strings.release(move cbuf);
+                try lin_cont_call(ctx, heap, shared_pid, LinStore { start: cstart, len: clen }, false, empty_proof_text(), "", &mut cbuf);
+                const edge_count = vectors.len::<LinEdge>(&(*ctx).edges) - saved_e;
+                try lin_define_step(ctx, heap, p, try proof_view(&cbuf), saved_e, edge_count);
+            }
+            var smatched = try vectors.heap::<LinPending>(heap, 0).map_err(proof_alloc);
+            defer vectors.release::<LinPending>(move smatched);
+            for j in 0..vectors.len::<LinPending>(&(*ctx).pendings) {
+                const p = *vectors.get::<LinPending>(&(*ctx).pendings, j);
+                if p.point_id == shared_pid { try proof_push::<LinPending>(&mut smatched, p); }
+            }
+            const sp = *vectors.get::<LinPending>(&smatched, 0);
+            const saved_e = vectors.len::<LinEdge>(&(*ctx).edges);
+            var sbuf = try strings.heap(heap, 0).map_err(proof_alloc);
+            defer strings.release(move sbuf);
+            try lin_stmt(ctx, program, model, heap, LinStore { start: sp.slots_start, len: sp.slots_len }, *vectors.get::<usize>(stmts, i), after_k, &mut sbuf, depth + 1);
+            const edge_count = vectors.len::<LinEdge>(&(*ctx).edges) - saved_e;
+            try lin_define_step(ctx, heap, sp, try proof_view(&sbuf), saved_e, edge_count);
+        } else {
+            const p = *vectors.get::<LinPending>(&matched, 0);
+            const saved_e = vectors.len::<LinEdge>(&(*ctx).edges);
+            var sbuf = try strings.heap(heap, 0).map_err(proof_alloc);
+            defer strings.release(move sbuf);
+            try lin_stmt(ctx, program, model, heap, LinStore { start: p.slots_start, len: p.slots_len }, *vectors.get::<usize>(stmts, i), after_k, &mut sbuf, depth + 1);
+            const edge_count = vectors.len::<LinEdge>(&(*ctx).edges) - saved_e;
+            try lin_define_step(ctx, heap, p, try proof_view(&sbuf), saved_e, edge_count);
+        }
+    }
+    return Result.Ok();
+}
+
+fn lin_stmt(
+    ctx: &mut LinCtx, program: &ProofProgram, model: &ProofModel, heap: &HeapAllocator,
+    store: LinStore, stmt_id: usize, next: usize, out: &mut strings.StringBuilder, depth: usize,
+) -> Result<void, ProofError> {
+    const node = try proof_node(program, stmt_id);
+    const op = node.op;
+    if equals(op, "declare") {
+        const binding = node.child(0);
+        const init = node.child(1);
+        const ty = try lin_scalar_type_text(program, heap, node.ty, ctx);
+        if init == PROOF_NONE {
+            const updated = try lin_store_insert_sorted(ctx, store, LinSlot { binding, ty, term: empty_proof_text(), ready: false });
+            return lin_continue(ctx, program, model, heap, updated, "()", next, out, depth + 1);
+        }
+        const k = try lin_push_cont(ctx, LinNext.LocalInit(binding, ty, next));
+        return lin_expr(ctx, program, model, heap, store, init, k, out, depth + 1);
+    }
+    if equals(op, "evaluate") || equals(op, "discard") {
+        const k = try lin_push_cont(ctx, LinNext.Discard(next));
+        return lin_expr(ctx, program, model, heap, store, node.child(0), k, out, depth + 1);
+    }
+    if equals(op, "return") && equals(node.arg(1), "-") && equals(node.arg(2), "-") && equals(node.arg(3), "normal") {
+        if node.child(0) == PROOF_NONE {
+            return proof_write::<comptime 1>(out, [".ok ()\n"]);
+        }
+        const ret_k = try lin_push_cont(ctx, LinNext.Return());
+        return lin_expr(ctx, program, model, heap, store, node.child(0), ret_k, out, depth + 1);
+    }
+    if equals(op, "block") {
+        const k = try lin_push_cont(ctx, LinNext.Discard(next));
+        return lin_block_node(ctx, program, model, heap, store, stmt_id, k, out, depth + 1);
+    }
+    if equals(op, "if") || equals(op, "match") || equals(op, "assign") || equals(op, "compound-assign") {
+        const k = try lin_push_cont(ctx, LinNext.Discard(next));
+        return lin_expr(ctx, program, model, heap, store, stmt_id, k, out, depth + 1);
+    }
+    return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
+}
+
+fn lin_expr(
+    ctx: &mut LinCtx, program: &ProofProgram, model: &ProofModel, heap: &HeapAllocator,
+    store: LinStore, node_id: usize, next: usize, out: &mut strings.StringBuilder, depth: usize,
+) -> Result<void, ProofError> {
+    if depth > MODEL_DEPTH_LIMIT { return Result.Err(ProofError.CheckedScalarModelExceedsExpansionLimit); }
+    const node = try proof_node(program, node_id);
+    const op = node.op;
+    if equals(op, "void") {
+        return lin_continue(ctx, program, model, heap, store, "()", next, out, depth + 1);
+    }
+    if equals(op, "boolean") {
+        const ty = try (*ctx).pool.put("Bool");
+        return lin_pure(ctx, program, model, heap, store, ty, node.arg(0), next, out, depth + 1);
+    }
+    if equals(op, "integer") {
+        const ty = try lin_scalar_type_text(program, heap, node.ty, ctx);
+        const width = try proof_width(program, node.ty);
+        const sign = if core.text.bytes(node.ty)[0] == b'i' { "i" } else { "u" };
+        var lit = try strings.heap(heap, 0).map_err(proof_alloc);
+        defer strings.release(move lit);
+        try proof_write::<comptime 7>(&mut lit, ["(Zeo.Word.ofInt (Zeo.IntType.", sign, " ", width, ") (", node.arg(0), "))"]);
+        return lin_pure(ctx, program, model, heap, store, ty, try proof_view(&lit), next, out, depth + 1);
+    }
+    if equals(op, "local") {
+        const slot = match lin_store_find(&*ctx, store, node.child(0)) {
+            Option.Some(s) if s.ready => s,
+            _ => return Result.Err(ProofError.ReadBeforeInitializationInCheckedScalarModel),
+        };
+        var term = try strings.heap(heap, 0).map_err(proof_alloc);
+        defer strings.release(move term);
+        try proof_write::<comptime 3>(&mut term, ["(", (*ctx).pool.get(slot.term), ")"]);
+        return lin_pure(ctx, program, model, heap, store, slot.ty, try proof_view(&term), next, out, depth + 1);
+    }
+    if equals(op, "discard") {
+        const k = try lin_push_cont(ctx, LinNext.Discard(next));
+        return lin_expr(ctx, program, model, heap, store, node.child(0), k, out, depth + 1);
+    }
+    if equals(op, "assign") {
+        const place = try proof_node(program, node.child(0));
+        if !equals(place.op, "local") { return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage); }
+        const k = try lin_push_cont(ctx, LinNext.Assign(place.child(0), next));
+        return lin_expr(ctx, program, model, heap, store, node.child(1), k, out, depth + 1);
+    }
+    if equals(op, "compound-assign") {
+        const place = try proof_node(program, node.child(1));
+        if !equals(place.op, "local") { return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage); }
+        const op_id = try (*ctx).pool.put(node.arg(0));
+        const lty_id = try (*ctx).pool.put(place.ty);
+        const k = try lin_push_cont(ctx, LinNext.CompoundOld(op_id, place.child(0), lty_id, next));
+        return lin_expr(ctx, program, model, heap, store, node.child(2), k, out, depth + 1);
+    }
+    if equals(op, "unary") {
+        const res_ty = try lin_scalar_type_text(program, heap, node.ty, ctx);
+        const op_id = try (*ctx).pool.put(node.arg(0));
+        const k = try lin_push_cont(ctx, LinNext.Unary(op_id, res_ty, next));
+        return lin_expr(ctx, program, model, heap, store, node.child(1), k, out, depth + 1);
+    }
+    if equals(op, "binary") {
+        const bop = node.arg(0);
+        const res_ty = try lin_scalar_type_text(program, heap, node.ty, ctx);
+        if equals(bop, "&&") || equals(bop, "||") {
+            const k = try lin_push_cont(ctx, LinNext.ShortRight(equals(bop, "&&"), node.child(2), res_ty, next));
+            return lin_expr(ctx, program, model, heap, store, node.child(1), k, out, depth + 1);
+        }
+        const left = try proof_node(program, node.child(1));
+        const op_id = try (*ctx).pool.put(bop);
+        const lty_id = try (*ctx).pool.put(left.ty);
+        const k = try lin_push_cont(ctx, LinNext.BinRight(op_id, lty_id, res_ty, node.child(2), next));
+        return lin_expr(ctx, program, model, heap, store, node.child(1), k, out, depth + 1);
+    }
+    if equals(op, "call") && equals(node.arg(1), "") {
+        const callee = try proof_linear_callee(program, model, node.child(0));
+        const callee_id = try (*ctx).pool.put(callee);
+        const res_ty = try lin_scalar_type_text(program, heap, node.ty, ctx);
+        const first_arg = node.child(2);
+        if first_arg == PROOF_NONE {
+            var call_term = try strings.heap(heap, 0).map_err(proof_alloc);
+            defer strings.release(move call_term);
+            try proof_write::<comptime 2>(&mut call_term, [callee, " "]);
+            return lin_fallible(ctx, program, model, heap, store, try proof_view(&call_term), next, out, depth + 1);
+        }
+        const fn_node = try proof_node(program, first_arg);
+        const k = try lin_push_cont(ctx, LinNext.CallArg(callee_id, fn_node.next, empty_proof_text(), res_ty, next));
+        return lin_expr(ctx, program, model, heap, store, first_arg, k, out, depth + 1);
+    }
+    if equals(op, "if") {
+        const res_ty = try lin_scalar_type_text(program, heap, node.ty, ctx);
+        const k = try lin_push_cont(ctx, LinNext.IfCond(node.child(1), node.child(2), res_ty, next));
+        return lin_expr(ctx, program, model, heap, store, node.child(0), k, out, depth + 1);
+    }
+    if equals(op, "match") {
+        const res_ty = try lin_scalar_type_text(program, heap, node.ty, ctx);
+        const k = try lin_push_cont(ctx, LinNext.MatchSubj(node.child(1), res_ty, next));
+        return lin_expr(ctx, program, model, heap, store, node.child(0), k, out, depth + 1);
+    }
+    if equals(op, "block") {
+        return lin_block_node(ctx, program, model, heap, store, node_id, next, out, depth + 1);
+    }
+    return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
+}
+
+fn lin_emit_def_topo(ctx: &LinCtx, idx: usize, state: &mut vectors.Vec<u8>, out: &mut strings.StringBuilder) -> Result<void, ProofError> {
+    if *vectors.get::<u8>(&*state, idx) != 0 { return Result.Ok(); }
+    *vectors.get_mut::<u8>(state, idx) = 1;
+    const item = *vectors.get::<LinDefItem>(&(*ctx).defs, idx);
+    for e in 0..item.deps_len {
+        const target_step = (*vectors.get::<LinEdge>(&(*ctx).edges, item.deps_start + e)).target_step_id;
+        for j in 0..vectors.len::<LinDefItem>(&(*ctx).defs) {
+            if (*vectors.get::<LinDefItem>(&(*ctx).defs, j)).step_id == target_step {
+                try lin_emit_def_topo(ctx, j, state, out);
+                break;
+            }
+        }
+    }
+    *vectors.get_mut::<u8>(state, idx) = 2;
+    return proof_write::<comptime 1>(out, [(*ctx).pool.get(item.text)]);
+}
+
+fn proof_linear_cfg_model(
+    out: &mut strings.StringBuilder, program: &ProofProgram, model: &ProofModel,
+    heap: &HeapAllocator, function: ProofFunction, name: Text, block: ProofNode,
+) -> Result<void, ProofError> {
+    if !equals(function.result, "bool") && !equals(function.result, "void") && !proof_is_scalar_ty(program, function.result) {
+        return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
+    }
+    const pcount = try proof_linear_parameter_count(program, function.params);
+    var ret_buf = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move ret_buf);
+    try proof_qualified_type(&mut ret_buf, program, function.result);
+    var ctx = try new_lin_ctx(heap, pcount);
+    defer release_lin_ctx(move ctx);
+    ctx.name = try ctx.pool.put(name);
+    ctx.ret_ty = try ctx.pool.put(try proof_view(&ret_buf));
+    var param_hdr = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move param_hdr);
+    var init_slots = LinStore { start: 0, len: 0 };
+    var p = function.params;
+    var p_idx: usize = 0;
+    while p != PROOF_NONE {
+        const pn = try proof_node(program, p);
+        const pty = try lin_scalar_type_text(program, heap, pn.ty, &mut ctx);
+        try proof_write::<comptime 1>(&mut param_hdr, [" (_arg"]);
+        try proof_nat(&mut param_hdr, p_idx);
+        try proof_write::<comptime 3>(&mut param_hdr, [" : ", ctx.pool.get(pty), ")"]);
+        var aname = try strings.heap(heap, 0).map_err(proof_alloc);
+        defer strings.release(move aname);
+        try proof_write::<comptime 1>(&mut aname, ["_arg"]);
+        try proof_nat(&mut aname, p_idx);
+        const term_id = try ctx.pool.put(try proof_view(&aname));
+        init_slots = try lin_store_insert_sorted(&mut ctx, init_slots, LinSlot { binding: pn.child(0), ty: pty, term: term_id, ready: true });
+        p_idx += 1;
+        p = pn.next;
+    }
+    var stmts = try vectors.heap::<usize>(heap, 0).map_err(proof_alloc);
+    defer vectors.release::<usize>(move stmts);
+    var cur = block.child(0);
+    while cur != PROOF_NONE {
+        const sn = try proof_node(program, cur);
+        try proof_push::<usize>(&mut stmts, cur);
+        if equals(sn.op, "return") { break; }
+        cur = sn.next;
+    }
+    const ret_k = try lin_push_cont(&mut ctx, LinNext.Return());
+    var entry_body = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move entry_body);
+    try lin_statements(&mut ctx, program, model, heap, init_slots, &stmts, ret_k, &mut entry_body, 0);
+    const dcount = vectors.len::<LinDefItem>(&ctx.defs);
+    if dcount != 0 {
+        var visited = try vectors.heap::<u8>(heap, dcount).map_err(proof_alloc);
+        defer vectors.release::<u8>(move visited);
+        for _ in 0..dcount { try proof_push::<u8>(&mut visited, 0); }
+        for i in 0..dcount {
+            try lin_emit_def_topo(&ctx, i, &mut visited, out);
+        }
+    }
+    try proof_write::<comptime 6>(out, ["\n@[zeo_model_unfold] def ", name, try proof_view(&param_hdr), " : Zeo.Outcome ", try proof_view(&ret_buf), " :=\n"]);
+    try lin_indent_lines(heap, try proof_view(&entry_body), out);
+    if !proof_has_suffix(try proof_view(&entry_body), "\n") { try proof_write::<comptime 1>(out, ["\n"]); }
+    return Result.Ok();
+}
+
+// ---------- Legacy 0-param short-circuit chain helper ----------
 
 struct LinearChainBody {
     helper: usize,
