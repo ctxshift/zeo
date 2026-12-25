@@ -341,6 +341,10 @@ pub struct Unit {
     #[cfg(feature = "host")]
     #[serde(skip)]
     pub(crate) grouped_callee_starts: std::collections::BTreeMap<usize, usize>,
+    /// Source extents keyed by declaration name or implementation receiver offset.
+    #[cfg(feature = "host")]
+    #[serde(skip)]
+    pub(crate) declaration_ranges: std::collections::BTreeMap<usize, std::ops::Range<usize>>,
     pub tests: Vec<NamedTest>,
     pub laws: Vec<LawDeclaration>,
     pub constants: Vec<Constant>,

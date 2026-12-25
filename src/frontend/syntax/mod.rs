@@ -42,6 +42,8 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
         allow_struct_literal: true,
         #[cfg(feature = "host")]
         grouped_callee_starts: std::collections::BTreeMap::new(),
+        #[cfg(feature = "host")]
+        declaration_ranges: std::collections::BTreeMap::new(),
     };
     let mut functions = Vec::new();
     let mut tests = Vec::new();
@@ -135,6 +137,7 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                         kind: ExpressionKind::Name,
                     }),
                 ));
+                parser.record_declaration(start, label.offset);
                 tests.push(NamedTest {
                     name,
                     offset: label.offset,
@@ -207,6 +210,7 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                 parser.expect("=")?;
                 let value = parser.expression(0)?;
                 parser.expect(";")?;
+                parser.record_declaration(start, name.offset);
                 constants.push(Constant {
                     name,
                     visibility,
@@ -255,6 +259,7 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                     methods: Vec::new(),
                     generator: None,
                 });
+                parser.record_declaration(start, name.offset);
                 statics.push(Static {
                     name,
                     mutable,
@@ -266,7 +271,9 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
             if parser.at("schema") || parser.at("comptime") {
                 let schema = parser.take().text == "schema";
                 if !schema && parser.at("fn") {
-                    functions.push(parser.function(visibility, false, true)?);
+                    let function = parser.function(visibility, false, true)?;
+                    parser.record_declaration(start, function.name.offset);
+                    functions.push(function);
                     return Ok(());
                 }
                 if !schema {
@@ -276,6 +283,7 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                 parser.expect("=")?;
                 let expression = parser.expression(0)?;
                 parser.expect(";")?;
+                parser.record_declaration(start, name.offset);
                 let generator = Generator {
                     name,
                     visibility,
@@ -321,6 +329,7 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                     ));
                 }
                 function.boundary = Some(boundary);
+                parser.record_declaration(start, function.name.offset);
                 functions.push(function);
                 return Ok(());
             }
@@ -483,6 +492,7 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                         "derive cannot be used on resource structs; write an explicit impl instead",
                     ));
                 }
+                parser.record_declaration(start, name.offset);
                 records.push(Record {
                     local,
                     representation,
@@ -534,6 +544,7 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                     }
                 }
                 parser.expect("}")?;
+                parser.record_declaration(start, name.offset);
                 enumerations.push(Enumeration {
                     derives,
                     name,
@@ -558,10 +569,15 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                 let mut types = Vec::new();
                 let mut constants = Vec::new();
                 while !parser.at("}") {
+                    let member_start = parser.index;
                     if parser.at("type") {
-                        types.push(parser.associated_type(true)?);
+                        let member = parser.associated_type(true)?;
+                        parser.record_declaration(member_start, member.name.offset);
+                        types.push(member);
                     } else if parser.at("const") {
-                        constants.push(parser.associated_constant(true)?);
+                        let member = parser.associated_constant(true)?;
+                        parser.record_declaration(member_start, member.name.offset);
+                        constants.push(member);
                     } else {
                         let method = parser.function(Visibility::Public, true, false)?;
                         if method.inline && method.signature_only {
@@ -570,10 +586,12 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                                 "inline requires a function body",
                             ));
                         }
+                        parser.record_declaration(member_start, method.name.offset);
                         methods.push(method);
                     }
                 }
                 parser.expect("}")?;
+                parser.record_declaration(start, name.offset);
                 interfaces.push(Interface {
                     name,
                     visibility,
@@ -590,6 +608,7 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                 }
                 parser.take();
                 let (lifetimes, generics) = parser.generic_parameters()?;
+                let mut receiver_start = parser.index;
                 let first = parser.type_expr()?;
                 let (interface, ty) = if parser.at("for") {
                     if !matches!(first.kind, TypeKind::Name) {
@@ -599,15 +618,18 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                         ));
                     }
                     parser.take();
+                    receiver_start = parser.index;
                     (Some(first.token), parser.type_expr()?)
                 } else {
                     (None, first)
                 };
+                parser.record_declaration(receiver_start, ty.token.offset);
                 parser.expect("{")?;
                 let mut methods = Vec::new();
                 let mut types = Vec::new();
                 let mut constants = Vec::new();
                 while !parser.at("}") {
+                    let member_start = parser.index;
                     if parser.at("type") {
                         if interface.is_none() {
                             return Err(Diagnostic::new(
@@ -615,7 +637,9 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                                 "associated types require an interface implementation",
                             ));
                         }
-                        types.push(parser.associated_type(false)?);
+                        let member = parser.associated_type(false)?;
+                        parser.record_declaration(member_start, member.name.offset);
+                        types.push(member);
                     } else if parser.at("const") {
                         if interface.is_none() {
                             return Err(Diagnostic::new(
@@ -623,7 +647,9 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                                 "associated constants require an interface implementation",
                             ));
                         }
-                        constants.push(parser.associated_constant(false)?);
+                        let member = parser.associated_constant(false)?;
+                        parser.record_declaration(member_start, member.name.offset);
+                        constants.push(member);
                     } else {
                         let method_visibility = if parser.at("pub") {
                             parser.take();
@@ -652,6 +678,7 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                         }
                         let method = parser.function(method_visibility, false, false)?;
                         reject_non_plain_contracts(&method)?;
+                        parser.record_declaration(member_start, method.name.offset);
                         methods.push(method);
                     }
                 }
@@ -666,7 +693,9 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
                     constants,
                 });
             } else {
-                functions.push(parser.function(visibility, false, false)?);
+                let function = parser.function(visibility, false, false)?;
+                parser.record_declaration(start, function.name.offset);
+                functions.push(function);
             }
             Ok(())
         })();
@@ -699,6 +728,8 @@ pub(crate) fn parse_recover(source: &str) -> (Unit, Vec<Diagnostic>) {
         Unit {
             #[cfg(feature = "host")]
             grouped_callee_starts: parser.grouped_callee_starts,
+            #[cfg(feature = "host")]
+            declaration_ranges: parser.declaration_ranges,
             tests,
             laws,
             constants,

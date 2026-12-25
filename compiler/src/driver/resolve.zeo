@@ -271,27 +271,44 @@ fn package_command_at(
 }
 
 fn check_package_targets(
-    heap: &HeapAllocator, format: diagnostic.Format, request: resolver.Request,
+    heap: &HeapAllocator,
+    format: diagnostic.Format,
+    request: resolver.Request,
     inspection: checker.Inspection,
     graph: &mut strings.StringBuilder,
 ) -> Exit {
-    return check_package_targets_with(heap, format, request, inspection, graph, false, Option.None(), Option.None());
+    const options = default_graph_target_options();
+    return check_package_targets_with(heap, format, request, inspection, graph, options);
 }
 
 fn check_package_targets_with(
     heap: &HeapAllocator, format: diagnostic.Format, request: resolver.Request,
     inspection: checker.Inspection,
     graph: &mut strings.StringBuilder,
-    single_threaded: bool,
-    atomics: Option<bool>,
-    native_target: Option<checker.Target>,
+    options: GraphTargetOptions,
 ) -> Exit {
     const production = match resolver.analyze_program(request, format, heap) {
         Result.Ok(value) => move value,
         Result.Err(problem) => return resolution_error(heap, problem, format),
     };
     defer resolver.release_program(move production);
-    const validated = check_selected_program_with(&production, heap, format, inspection, graph, single_threaded, atomics, native_target);
+    match options.platform {
+        Option.Some(platform) => {
+            if !equals(production.selected_platform(), platform) {
+                return error(heap, "--platform conflicts with the selected manifest target", format);
+            }
+        },
+        Option.None => {
+        },
+    }
+    const validated = check_selected_program_with(
+        &production,
+        heap,
+        format,
+        inspection,
+        graph,
+        options,
+    );
     if validated.status() != 0 {
         return validated;
     }
@@ -307,13 +324,13 @@ fn check_package_targets_with(
             Result.Err(problem) => return resolution_error(heap, problem, format),
         };
         defer resolver.release_program(move tests);
-        const selected = if inspection == checker.Inspection.Graph && tests.graph_has_tests() {
+        const selected = if inspection.enabled() && tests.graph_has_tests() {
             strings.clear(graph);
-            checker.Inspection.Graph
+            inspection
         } else {
             checker.Inspection.Disabled
         };
-        const checked = check_selected_program_with(&tests, heap, format, selected, graph, single_threaded, atomics, native_target);
+        const checked = check_selected_program_with(&tests, heap, format, selected, graph, options);
         if checked.status() != 0 {
             return checked;
         }
@@ -325,30 +342,45 @@ fn check_selected_program(
     program: &resolver.Program, heap: &HeapAllocator, format: diagnostic.Format,
     inspection: checker.Inspection, graph: &mut strings.StringBuilder,
 ) -> Exit {
-    return check_selected_program_with(program, heap, format, inspection, graph, false, Option.None(), Option.None());
+    const options = default_graph_target_options();
+    return check_selected_program_with(program, heap, format, inspection, graph, options);
 }
 
 fn check_selected_program_with(
     program: &resolver.Program, heap: &HeapAllocator, format: diagnostic.Format,
     inspection: checker.Inspection, graph: &mut strings.StringBuilder,
-    single_threaded: bool, atomics: Option<bool>, native_target: Option<checker.Target>,
+    options: GraphTargetOptions,
 ) -> Exit {
-    if inspection == checker.Inspection.Disabled {
-        return check_package_graph_with(program, heap, format, single_threaded, atomics, native_target);
+    if inspection.is_graph() {
+        return match checker.inspect_program(program, heap, format, checker.host_target(), inspection, graph) {
+            Result.Ok(accepted) => if accepted { Exit.Success } else { Exit.Failure },
+            Result.Err(problem) => error(heap, problem.kind.message(), format),
+        };
     }
-    return match checker.inspect_program(program, heap, format, graph) {
-        Result.Ok(accepted) => if accepted { Exit.Success } else { Exit.Failure },
-        Result.Err(problem) => error(heap, problem.kind.message(), format),
-    };
+    return check_package_graph_observed(program, heap, format, options, inspection, graph);
 }
 
 fn check_package_graph(program: &resolver.Program, heap: &HeapAllocator, format: diagnostic.Format) -> Exit {
-    return check_package_graph_with(program, heap, format, false, Option.None(), Option.None());
+    const options = default_graph_target_options();
+    var unused = match strings.heap(heap, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return error(heap, "could not allocate checker output", format),
+    };
+    defer strings.release(move unused);
+    return check_package_graph_observed(
+        program,
+        heap,
+        format,
+        options,
+        checker.Inspection.Disabled,
+        &mut unused,
+    );
 }
 
-fn check_package_graph_with(
+fn check_package_graph_observed(
     program: &resolver.Program, heap: &HeapAllocator, format: diagnostic.Format,
-    single_threaded: bool, atomics: Option<bool>, native_target: Option<checker.Target>,
+    options: GraphTargetOptions,
+    inspection: checker.Inspection, graph: &mut strings.StringBuilder,
 ) -> Exit {
     const platform = program.selected_platform();
     var target = if equals(platform, "wasm32-wasip3") {
@@ -360,7 +392,7 @@ fn check_package_graph_with(
     } else {
         checker.host_target()
     };
-    match native_target {
+    match options.native_target {
         Option.Some(nt) => {
             if target.architecture == checker.Architecture.Wasm {
                 return error(heap, "--native-target conflicts with the selected WASM platform", format);
@@ -370,21 +402,21 @@ fn check_package_graph_with(
         Option.None => {},
     }
     if program.selected_single_threaded() {
-        match atomics {
+        match options.atomics {
             Option.Some(enabled) if enabled => return error(heap, "single-threaded target cannot be combined with --target-atomics 32", format),
             _ => {},
         }
         target.single_threaded = true;
         target.atomic32 = false;
-    } else if single_threaded {
-        match atomics {
+    } else if options.single_threaded {
+        match options.atomics {
             Option.Some(enabled) if enabled => return error(heap, "--single-threaded cannot be combined with --target-atomics 32", format),
             _ => {},
         }
         target.single_threaded = true;
         target.atomic32 = false;
     } else {
-        match atomics {
+        match options.atomics {
             Option.Some(enabled) => {
                 if enabled && target.architecture == checker.Architecture.Wasm {
                     return error(heap, "WASM target does not offer shared 32-bit atomics", format);
@@ -404,7 +436,12 @@ fn check_package_graph_with(
         },
         Option.None => {},
     }
-    return match checker.check_program_for_target(program, heap, format, checker.Mode.Check, Option.None(), target) {
+    const checked = if inspection.enabled() {
+        checker.inspect_program(program, heap, format, target, inspection, graph)
+    } else {
+        checker.check_program_for_target(program, heap, format, checker.Mode.Check, Option.None(), target)
+    };
+    return match checked {
         Result.Ok(accepted) => if accepted { Exit.Success } else { Exit.Failure },
         Result.Err(problem) => error(heap, problem.kind.message(), format),
     };

@@ -72,24 +72,33 @@ fn check_command(heap: &HeapAllocator, original: Arguments, scratch: &mut Buffer
     return match arguments.graph_index {
         Option.Some(_) => {
             if !begin_check_graph(&mut out) { return error(heap, "could not allocate inspection graph", format); }
-            const result = check_loose_graph_input(heap, arguments, path_index, path, scratch, checker.Inspection.Graph, &mut out);
+            const result = check_loose_graph_input(
+                heap,
+                arguments,
+                path_index,
+                path,
+                scratch,
+                Option.None(),
+                checker.Inspection.Graph,
+                &mut out,
+            );
             if result.status() != 0 { return result; }
             report_check_graph(heap, format, &mut out)
         },
-        Option.None => check_loose_graph_input(heap, arguments, path_index, path, scratch, checker.Inspection.Disabled, &mut out),
+        Option.None => check_loose_graph_input(heap, arguments, path_index, path, scratch, Option.None(), checker.Inspection.Disabled, &mut out),
     };
 }
 
 fn check_loose_graph_input(
     heap: &HeapAllocator, arguments: Arguments, path_index: Option<usize>, path: Text,
-    scratch: &mut Buffer, inspection: checker.Inspection, graph: &mut strings.StringBuilder,
+    scratch: &mut Buffer, target: Option<checker.Target>, inspection: checker.Inspection, graph: &mut strings.StringBuilder,
 ) -> Exit {
     const dirname = match file.metadata(path) {
         Result.Ok(metadata) => metadata.kind == file.EntryKind.Directory,
         Result.Err(_) => false,
     };
     if dirname {
-        return check_loose_graph_directory(heap, arguments, path_index, path, scratch, inspection, graph);
+        return check_loose_graph_directory(heap, arguments, path_index, path, scratch, target, inspection, graph);
     }
     if is_standalone_paired_law_file(heap, path) {
         diagnostic.report(heap, diagnostic.on_path(path, "verify a paired law file through its implementation or package target"), arguments.format);
@@ -99,7 +108,7 @@ fn check_loose_graph_input(
         diagnostic.report(heap, diagnostic.on_path(path, "expected a source file, directory, or package manifest"), arguments.format);
         return Exit.Failure;
     }
-    return check_loose_path(heap, arguments, path_index, path, scratch, inspection, graph);
+    return check_loose_path(heap, arguments, path_index, path, scratch, target, inspection, graph);
 }
 
 fn loose_dir_has_module(
@@ -196,7 +205,7 @@ fn loose_file_has_local_import(
 
 fn check_loose_path(
     heap: &HeapAllocator, arguments: Arguments, path_index: Option<usize>, path: Text,
-    scratch: &mut Buffer, inspection: checker.Inspection, graph: &mut strings.StringBuilder,
+    scratch: &mut Buffer, target: Option<checker.Target>, inspection: checker.Inspection, graph: &mut strings.StringBuilder,
 ) -> Exit {
     var local_dir = match strings.heap(heap, 0) {
         Result.Ok(value) => move value,
@@ -205,7 +214,7 @@ fn check_loose_path(
     defer strings.release(move local_dir);
     if loose_file_local_dir(heap, path, &mut local_dir) {
         match strings.view(&local_dir) {
-            Result.Ok(parent) => return check_loose_graph_directory(heap, arguments, path_index, parent, scratch, inspection, graph),
+            Result.Ok(parent) => return check_loose_graph_directory(heap, arguments, path_index, parent, scratch, target, inspection, graph),
             Result.Err(_) => {},
         }
     } else {}
@@ -226,13 +235,13 @@ fn check_loose_path(
     };
     return check_source_with_graph(
         heap, input, arguments.format, checker.Mode.Check, arguments, path_index,
-        scratch, Option.None(), Option.None(), inspection, graph,
+        scratch, Option.None(), target, inspection, graph,
     );
 }
 
 fn check_loose_graph_directory(
     heap: &HeapAllocator, arguments: Arguments, path_index: Option<usize>, path: Text,
-    scratch: &mut Buffer, inspection: checker.Inspection, graph: &mut strings.StringBuilder,
+    scratch: &mut Buffer, target: Option<checker.Target>, inspection: checker.Inspection, graph: &mut strings.StringBuilder,
 ) -> Exit {
     const program = match resolver.resolve_check_directory(path, arguments.format, heap) {
         Result.Ok(value) => move value,
@@ -255,8 +264,12 @@ fn check_loose_graph_directory(
             return error(heap, message, arguments.format);
         },
     };
+    const selected = match target {
+        Option.Some(value) => value,
+        Option.None => options.target,
+    };
     return match checker.check_directory_program(
-        &program, heap, arguments.format, options.target, options.limits, move inputs, inspection, graph,
+        &program, heap, arguments.format, selected, options.limits, move inputs, inspection, graph,
     ) {
         Result.Ok(accepted) => if accepted { Exit.Success } else { Exit.Failure },
         Result.Err(problem) => error(heap, problem.kind.message(), arguments.format),
@@ -299,37 +312,79 @@ fn check_selected_targets_with(
         Option.Some(_) => checker.Inspection.Graph,
         Option.None => checker.Inspection.Disabled,
     };
-    const inspect = inspection == checker.Inspection.Graph;
+    const inspect = inspection.is_graph();
     var out = match strings.heap(heap, 0) {
         Result.Ok(value) => move value,
         Result.Err(_) => return error(heap, "could not allocate inspection graph", format),
     };
     defer strings.release(move out);
     if inspect && !begin_check_graph(&mut out) { return error(heap, "could not allocate inspection graph", format); }
-    const result = if equals(request.target, "") {
-        check_manifest_graph_targets(heap, format, request, inspection, &mut out, single_threaded, atomics, native_target)
-    } else {
-        check_one_graph_target(heap, format, request, inspection, &mut out, single_threaded, atomics, native_target)
+    const options = GraphTargetOptions {
+        single_threaded,
+        atomics,
+        native_target,
+        platform: Option.None(),
     };
+    const result = check_graph_targets(heap, format, request, inspection, &mut out, options);
     if result.status() != 0 || !inspect { return result; }
     return report_check_graph(heap, format, &mut out);
 }
 
+struct GraphTargetOptions<'a> {
+    single_threaded: bool,
+    atomics: Option<bool>,
+    native_target: Option<checker.Target>,
+    platform: Option<Text<'a>>,
+}
+
+fn default_graph_target_options() -> GraphTargetOptions<'static> {
+    return GraphTargetOptions {
+        single_threaded: false,
+        atomics: Option.None(),
+        native_target: Option.None(),
+        platform: Option.None(),
+    };
+}
+
+fn check_graph_targets(
+    heap: &HeapAllocator,
+    format: diagnostic.Format,
+    request: resolver.Request,
+    inspection: checker.Inspection,
+    out: &mut strings.StringBuilder,
+    options: GraphTargetOptions,
+) -> Exit {
+    if equals(request.target, "") {
+        return check_manifest_graph_targets(heap, format, request, inspection, out, options);
+    }
+    return check_one_graph_target(heap, format, request, inspection, out, options);
+}
+
 fn check_one_graph_target(
     heap: &HeapAllocator, format: diagnostic.Format, request: resolver.Request, inspection: checker.Inspection, out: &mut strings.StringBuilder,
-    single_threaded: bool, atomics: Option<bool>, native_target: Option<checker.Target>,
+    options: GraphTargetOptions,
 ) -> Exit {
     var selected = match strings.heap(heap, 0) {
         Result.Ok(value) => move value,
         Result.Err(_) => return error(heap, "could not allocate target inspection graph", format),
     };
     defer strings.release(move selected);
-    const result = check_package_targets_with(heap, format, request, inspection, &mut selected, single_threaded, atomics, native_target);
-    if result.status() != 0 || inspection == checker.Inspection.Disabled { return result; }
+    const result = check_package_targets_with(heap, format, request, inspection, &mut selected, options);
+    if result.status() != 0 || !inspection.enabled() {
+        return result;
+    }
     const text = match strings.view(&selected) {
         Result.Ok(value) => value,
         Result.Err(_) => return error(heap, "could not render target inspection graph", format),
     };
+    if !inspection.is_graph() {
+        if equals(text, "") {
+            return Exit.Success;
+        }
+        if query_writes_json(inspection) && !query_separator(out) {
+            return error(heap, "could not allocate inspection graph", format);
+        }
+    }
     return match strings.append(out, text) {
         Result.Ok => Exit.Success,
         Result.Err(_) => error(heap, "could not allocate inspection graph", format),
@@ -338,7 +393,7 @@ fn check_one_graph_target(
 
 fn check_manifest_graph_targets(
     heap: &HeapAllocator, format: diagnostic.Format, request: resolver.Request, inspection: checker.Inspection, out: &mut strings.StringBuilder,
-    single_threaded: bool, atomics: Option<bool>, native_target: Option<checker.Target>,
+    options: GraphTargetOptions,
 ) -> Exit {
     const buffer = match source.load(request.manifest, heap) {
         Result.Ok(value) => move value,
@@ -378,7 +433,7 @@ fn check_manifest_graph_targets(
             Result.Ok(value) => value,
             Result.Err(_) => return resolution_error(heap, resolver.Error.Manifest, format),
         };
-        if inspection == checker.Inspection.Graph && i != 0 {
+        if inspection.is_graph() && i != 0 {
             match strings.append(out, ",") {
                 Result.Ok => {},
                 Result.Err(_) => return error(heap, "could not allocate inspection graph", format),
@@ -386,7 +441,7 @@ fn check_manifest_graph_targets(
         }
         const result = check_one_graph_target(heap, format, resolver.Request {
             manifest: request.manifest, target, cache: request.cache, mode: request.mode, lock: request.lock,
-        }, inspection, &mut *out, single_threaded, atomics, native_target);
+        }, inspection, &mut *out, options);
         if result.status() != 0 { return result; }
     }
     return Exit.Success;

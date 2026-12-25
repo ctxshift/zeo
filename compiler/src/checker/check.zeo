@@ -208,7 +208,7 @@ fn run_check_body(
     // Loose generic declarations have no concrete ABI until a caller supplies
     // their type arguments. Reuse the package instance walk for code generation.
     const specialize = mode == Mode.Checked && tree.file_count() == 0 && requires_generic_expansion(s, tree);
-    (*state).inspect_graph = inspection == Inspection.Graph;
+    (*state).inspect_graph = inspection.enabled();
     (*state).record_evidence = package_inventory || closed || specialize;
     const root = tree.len() - 1;
     match constant_problem(s, tree, root, &mut *state) {
@@ -505,8 +505,12 @@ fn run_check_body(
             return Result.Ok(false);
         },
     }
-    if (*state).inspect_graph {
-        try write_check_graph(input, tree, &*state, heap, graph);
+    match inspection {
+        Inspection.Disabled => {
+        },
+        Inspection.Graph => try write_check_graph(input, tree, &*state, heap, graph),
+        Inspection.Map(options) => try write_code_query(input, tree, &*state, heap, Query.Map(options), graph),
+        Inspection.Show(options) => try write_code_query(input, tree, &*state, heap, Query.Show(options), graph),
     }
     if proof_mode(mode) {
         match collect_checked_layouts(s, tree, &mut *state) {

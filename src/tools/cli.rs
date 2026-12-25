@@ -8,6 +8,7 @@ mod verify;
 use crate::{
     diagnostics::{Failure, Format},
     metrics,
+    source_tools::query,
 };
 use std::ffi::OsString;
 
@@ -27,13 +28,18 @@ pub(crate) fn main() {
         Format::Human.write_stderr(&failure);
         std::process::exit(1);
     });
-    if !matches!(command, Some("guide" | "explain")) && args.iter().any(|arg| arg == "--timings") {
+    if !matches!(command, Some("guide" | "explain" | "map" | "show"))
+        && args.iter().any(|arg| arg == "--timings")
+    {
         metrics::enable();
     }
     let result = match command {
         Some("verify") => verify::run(&args[1..], format),
         Some("guide") => guide::run(&args[1..]),
         Some("explain") => explain::run(&args[1..]),
+        Some(command @ ("map" | "show")) => {
+            query::run(command, &args[1..], format, || spec::command_help(command))
+        }
         _ => driver::run(args, format),
     };
     metrics::finish(if result.is_ok() {
@@ -48,7 +54,7 @@ pub(crate) fn main() {
 }
 
 fn diagnostic_format(args: &[OsString]) -> Result<Format, Failure> {
-    if let Some(command @ ("check" | "lint" | "build" | "emit-c" | "verify")) =
+    if let Some(command @ ("check" | "lint" | "build" | "emit-c" | "verify" | "map" | "show")) =
         args.first().and_then(|arg| arg.to_str())
     {
         let mut explicit = None;
@@ -71,7 +77,9 @@ fn diagnostic_format(args: &[OsString]) -> Result<Format, Failure> {
                 }
                 continue;
             }
-            let value = if option == "--diagnostic-format" && command == "verify" {
+            let value = if option == "--diagnostic-format"
+                && matches!(command, "verify" | "map" | "show")
+            {
                 options
                     .next()
                     .and_then(|arg| arg.to_str())
@@ -113,6 +121,7 @@ fn option_takes_value(command: &str, flag: &str) -> bool {
                 | "--package-cache"
         ),
         "verify" => verify::option_takes_value(flag),
+        "map" | "show" => query::option_takes_value(command, flag),
         _ => flag == "-o" || args::build_option_takes_value(flag),
     }
 }

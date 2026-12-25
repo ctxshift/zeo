@@ -4,12 +4,25 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 mod graph;
+pub(super) mod query;
 
 pub(crate) fn run(
     command: &str,
     args: &[OsString],
     format: diagnostics::Format,
 ) -> Result<(), diagnostics::Failure> {
+    if let Some(inspection) = run_checked(command, args, format, None)? {
+        inspection.write(std::io::stdout().lock())?;
+    }
+    Ok(())
+}
+
+fn run_checked<'a>(
+    command: &str,
+    args: &[OsString],
+    format: diagnostics::Format,
+    query: Option<&'a query::Request<'a>>,
+) -> Result<Option<graph::Inspection<'a>>, diagnostics::Failure> {
     let mut source = None;
     let mut target = None;
     let mut locked = false;
@@ -18,6 +31,8 @@ pub(crate) fn run(
     let mut single_threaded = false;
     let mut package_cache = None;
     let mut platform = None;
+    let mut explicit_pointer_bits = false;
+    let mut explicit_atomics = false;
     let mut settings = comptime::config::Settings::default();
     let mut index = 0;
     while index < args.len() {
@@ -26,6 +41,8 @@ pub(crate) fn run(
             && index + 1 < args.len()
         {
             settings.option(flag, &args[index + 1])?;
+            explicit_pointer_bits |= flag == "--target-pointer-bits";
+            explicit_atomics |= flag == "--target-atomics";
             index += 1;
         } else if args[index] == "--platform" && index + 1 < args.len() {
             index += 1;
@@ -66,8 +83,6 @@ pub(crate) fn run(
         }
         index += 1;
     }
-    let explicit_pointer_bits = args.iter().any(|arg| arg == "--target-pointer-bits");
-    let explicit_atomics = args.iter().any(|arg| arg == "--target-atomics");
     if single_threaded {
         if explicit_atomics && settings.atomic32 {
             return Err("--single-threaded cannot be combined with --target-atomics 32".into());
@@ -85,8 +100,8 @@ pub(crate) fn run(
     let source = source.as_path();
     let mut warnings = diagnostics::Failure::default();
     let mut seen = BTreeSet::new();
-    let mut inspection = emit_graph
-        .then(|| graph::Inspection::new(source))
+    let mut inspection = (emit_graph || query.is_some())
+        .then(|| graph::Inspection::new(source, query))
         .transpose()?;
     if source
         .extension()
@@ -187,10 +202,7 @@ pub(crate) fn run(
         }
         format.write_stderr(&warnings);
     }
-    if let Some(inspection) = inspection {
-        inspection.write(std::io::stdout().lock())?;
-    }
-    Ok(())
+    Ok(inspection)
 }
 
 fn has_named_tests_without_main(project: &project::Project) -> bool {

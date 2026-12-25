@@ -1,0 +1,493 @@
+use checker;
+use core;
+use core.bytes;
+use core.string_builder as strings;
+use diagnostic;
+use resolver;
+use std.console;
+
+struct QueryArguments {
+    map: checker.MapQuery,
+    help: bool,
+    body: bool,
+    callers: bool,
+    callees: bool,
+    locked: bool,
+    single_threaded: bool,
+    first: Option<usize>,
+    second: Option<usize>,
+    symbol: Option<usize>,
+    target: Option<usize>,
+    platform: Option<usize>,
+    platform_target: checker.Target,
+    cache: Option<usize>,
+    native_target: Option<checker.Target>,
+}
+
+fn query_value_option(command: Text, option: Text) -> bool {
+    return equals(option, "--format") || equals(option, "--target") || equals(option, "--native-target") || equals(option, "--platform") || equals(option, "--package-cache") ||(equals(command, "map") && equals(option, "--kind")) ||(equals(command, "show") && equals(option, "--symbol"));
+}
+
+fn query_error_parts<comptime N: usize>(
+    heap: &HeapAllocator,
+    parts: [Text; N],
+    format: diagnostic.Format,
+) -> Exit {
+    var buffer = match strings.heap(heap, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return error(heap, "could not allocate query diagnostic", format),
+    };
+    defer strings.release(move buffer);
+    const text = match native_join::<comptime N>(&mut buffer, parts) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return error(heap, "could not render query diagnostic", format),
+    };
+    return error(heap, text, format);
+}
+
+fn query_format(value: Text) -> Option<checker.QueryFormat> {
+    if equals(value, "human") {
+        return Option.Some(checker.QueryFormat.Human);
+    }
+    if equals(value, "json") {
+        return Option.Some(checker.QueryFormat.Json);
+    }
+    return Option.None();
+}
+
+fn query_select_kinds<'a>(map: &mut checker.MapQuery, value: Text<'a>) -> Option<Text<'a>> {
+    const data = core.text.bytes(value);
+    const size = core.mem.len(data);
+    var start: usize = 0;
+    for i in 0..size {
+        if data[i] == b',' {
+            const kind = native_part(value, start, i);
+            if !map.select_kind(kind) {
+                return Option.Some(kind);
+            }
+            start = i + 1;
+        }
+    }
+    const kind = native_part(value, start, size);
+    return if map.select_kind(kind) {
+        Option.None()
+    } else {
+        Option.Some(kind)
+    };
+}
+
+fn query_target_option(
+    parsed: &mut QueryArguments,
+    flag: Text,
+    index: usize,
+    value: Text,
+    details: &mut strings.StringBuilder,
+) -> Result<void, Text<'static>> {
+    if equals(flag, "--platform") {
+        (*parsed).platform_target = try parse_check_target(flag, value, details);
+        (*parsed).platform = Option.Some(index);
+        return Result.Ok();
+    }
+    match (*parsed).native_target {
+        Option.Some(_) => return Result.Err("duplicate --native-target"),
+        Option.None => {
+        },
+    }
+    const target = try parse_check_target(flag, value, details);
+    (*parsed).native_target = Option.Some(target);
+    return Result.Ok();
+}
+
+fn code_query_command(
+    heap: &HeapAllocator,
+    command: Text,
+    arguments: Arguments,
+    scratch: &mut Buffer,
+) -> Exit {
+    const format = arguments.format;
+    const is_map = equals(command, "map");
+    var values = match core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return error(heap, "could not allocate option buffer", format),
+    };
+    defer core.mem.release(move values);
+    var details = match strings.heap(heap, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return error(heap, "could not allocate option diagnostic storage", format),
+    };
+    defer strings.release(move details);
+    var parsed = QueryArguments {
+        map: checker.MapQuery {
+            format: checker.QueryFormat.Human,
+            public_only: false,
+            signatures: false,
+            kinds: [false; checker.QUERY_KIND_COUNT],
+        },
+        help: false,
+        body: false,
+        callers: false,
+        callees: false,
+        locked: false,
+        single_threaded: false,
+        first: Option.None(),
+        second: Option.None(),
+        symbol: Option.None(),
+        target: Option.None(),
+        platform: Option.None(),
+        platform_target: checker.host_target(),
+        cache: Option.None(),
+        native_target: Option.None(),
+    };
+    var format_seen = false;
+    var target_error: Option<Text<'static>> = Option.None();
+    var index: usize = 2;
+    while index < arguments.count {
+        const flag = match arguments.read(index, scratch) {
+            Result.Ok(value) => value,
+            Result.Err(problem) => return error(heap, argument_message(problem), format),
+        };
+        const value_index = index + 1;
+        index += 1;
+        const separate = query_value_option(command, flag);
+        const inline_format = bytes.starts_with(core.text.bytes(flag), b"--format=");
+        if separate || inline_format {
+            const value = if separate {
+                if value_index == arguments.count {
+                    return error(heap, "missing option value", format);
+                }
+                index += 1;
+                match arguments.read(value_index, &mut values) {
+                    Result.Ok(text) => text,
+                    Result.Err(problem) => return error(heap, argument_message(problem), format),
+                }
+            } else {
+                native_part(flag, core.mem.len(b"--format="), native_length(flag))
+            };
+            if separate && equals(value, "") {
+                return error(heap, "missing option value", format);
+            }
+            if inline_format || equals(flag, "--format") {
+                if format_seen {
+                    return error(heap, "--format may only be specified once", format);
+                }
+                parsed.map.format = match query_format(value) {
+                    Option.Some(selected) => selected,
+                    Option.None => return error(heap, "expected query format human or json", format),
+                };
+                format_seen = true;
+            } else if equals(flag, "--kind") {
+                match query_select_kinds(&mut parsed.map, value) {
+                    Option.Some(kind) => {
+                        const parts = ["unknown declaration kind '", kind, "'"];
+                        return query_error_parts::<comptime 3>(heap, parts, format);
+                    },
+                    Option.None => {
+                    },
+                }
+            } else if equals(flag, "--symbol") {
+                match parsed.symbol {
+                    Option.Some(_) => return error(heap, "--symbol may only be specified once", format),
+                    Option.None => parsed.symbol = Option.Some(value_index),
+                }
+            } else if equals(flag, "--target") {
+                parsed.target = Option.Some(value_index);
+            } else if equals(flag, "--package-cache") {
+                parsed.cache = Option.Some(value_index);
+            } else {
+                // Keep the first checker option error until help and usage are decided.
+                match target_error {
+                    Option.Some(_) => {
+                    },
+                    Option.None => match query_target_option(&mut parsed, flag, value_index, value, &mut details) {
+                        Result.Ok => {
+                        },
+                        Result.Err(message) => target_error = Option.Some(message),
+                    },
+                }
+            }
+        } else if help_flag(flag) {
+            parsed.help = true;
+        } else if equals(flag, "--locked") {
+            parsed.locked = true;
+        } else if equals(flag, "--single-threaded") {
+            parsed.single_threaded = true;
+        } else if is_map && equals(flag, "--pub") {
+            parsed.map.public_only = true;
+        } else if is_map && equals(flag, "--sig") {
+            parsed.map.signatures = true;
+        } else if !is_map && equals(flag, "--body") {
+            parsed.body = true;
+        } else if !is_map && equals(flag, "--callers") {
+            parsed.callers = true;
+        } else if !is_map && equals(flag, "--callees") {
+            parsed.callees = true;
+        } else if bytes.starts_with(core.text.bytes(flag), b"-") {
+            const parts = ["unknown ", command, " option '", flag, "'"];
+            return query_error_parts::<comptime 5>(heap, parts, format);
+        } else {
+            match parsed.first {
+                Option.None => parsed.first = Option.Some(index - 1),
+                Option.Some(_) => match parsed.second {
+                    Option.None => parsed.second = Option.Some(index - 1),
+                    Option.Some(_) => return error(heap, "too many positional arguments", format),
+                },
+            }
+        }
+    }
+    if parsed.help {
+        match arguments.diagnostics {
+            Option.Some(_) => return error(heap, "--diagnostic-format is not supported with help", format),
+            Option.None => {
+            },
+        }
+        return match command_help(command) {
+            Option.Some(spec) => print_cli_help(heap, spec),
+            Option.None => unknown_command(heap, command, format),
+        };
+    }
+    const validation_error: Option<Text> = match target_error {
+        Option.Some(message) => {
+            const detail = match strings.view(&details) {
+                Result.Ok(text) => if equals(text, "") {
+                    message
+                } else {
+                    text
+                },
+                Result.Err(_) => message,
+            };
+            Option.Some(detail)
+        },
+        Option.None => Option.None(),
+    };
+    return run_code_query(heap, is_map, arguments, parsed, validation_error, scratch);
+}
+
+fn query_writes_json(inspection: checker.Inspection) -> bool {
+    const format = match inspection {
+        checker.Inspection.Map(options) => options.format,
+        checker.Inspection.Show(options) => options.format,
+        checker.Inspection.Disabled => return false,
+        checker.Inspection.Graph => return false,
+    };
+    return match format {
+        checker.QueryFormat.Human => false,
+        checker.QueryFormat.Json => true,
+    };
+}
+
+fn query_separator(out: &mut strings.StringBuilder) -> bool {
+    const starts_list = match strings.view(&*out) {
+        Result.Ok(text) => bytes.ends_with(core.text.bytes(text), b"["),
+        Result.Err(_) => return false,
+    };
+    if starts_list {
+        return true;
+    }
+    return match strings.append(out, ",") {
+        Result.Ok => true,
+        Result.Err(_) => false,
+    };
+}
+
+fn run_code_query(
+    heap: &HeapAllocator,
+    is_map: bool,
+    arguments: Arguments,
+    parsed: QueryArguments,
+    validation_error: Option<Text>,
+    scratch: &mut Buffer,
+) -> Exit {
+    const format = arguments.format;
+    var path_index = parsed.first;
+    var symbol_index = parsed.symbol;
+    match parsed.second {
+        Option.Some(index) => {
+            if is_map {
+                return error(heap, "too many positional arguments", format);
+            }
+            match symbol_index {
+                Option.Some(_) => return error(heap, "too many positional arguments", format),
+                Option.None => symbol_index = Option.Some(index),
+            }
+        },
+        Option.None => {
+            match symbol_index {
+                Option.Some(_) => {
+                },
+                Option.None => {
+                    if !is_map {
+                        symbol_index = parsed.first;
+                        path_index = Option.None();
+                    }
+                },
+            }
+        },
+    }
+    var symbol_data = match core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return error(heap, "could not allocate symbol argument", format),
+    };
+    defer core.mem.release(move symbol_data);
+    const symbol = match symbol_index {
+        Option.Some(index) => match arguments.read(index, &mut symbol_data) {
+            Result.Ok(value) => value,
+            Result.Err(problem) => return error(heap, argument_message(problem), format),
+        },
+        Option.None => {
+            if !is_map {
+                return error(heap, "expected a symbol; run 'zeo show --help' for usage", format);
+            }
+            ""
+        },
+    };
+    match validation_error {
+        Option.Some(message) => return error(heap, message, format),
+        Option.None => {
+        },
+    }
+    const inspection = if is_map {
+        checker.Inspection.Map(parsed.map)
+    } else {
+        checker.Inspection.Show(checker.ShowQuery {
+            format: parsed.map.format,
+            symbol,
+            body: parsed.body,
+            callers: parsed.callers,
+            callees: parsed.callees,
+        })
+    };
+    var path_data = match core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return error(heap, "could not allocate query path", format),
+    };
+    defer core.mem.release(move path_data);
+    const input = match optional_argument(arguments, path_index, &mut path_data) {
+        Result.Ok(value) => value,
+        Result.Err(problem) => return error(heap, argument_message(problem), format),
+    };
+    const path = if equals(input, "") {
+        "package.toml"
+    } else {
+        input
+    };
+    var out = match strings.heap(heap, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return error(heap, "could not allocate code query", format),
+    };
+    defer strings.release(move out);
+    const json = query_writes_json(inspection);
+    if json {
+        match checker.begin_query_report(&mut out, inspection) {
+            Result.Ok => {
+            },
+            Result.Err(_) => return error(heap, "could not render code query", format),
+        }
+    }
+    const start = strings.len(&out);
+    const status = check_code_query(heap, arguments, path, parsed, inspection, &mut out, scratch);
+    if status.status() != 0 {
+        return status;
+    }
+    if !is_map && strings.len(&out) == start {
+        const parts = ["symbol '", symbol, "' not found; run 'zeo map' to list declarations"];
+        return query_error_parts::<comptime 3>(heap, parts, format);
+    }
+    if json {
+        match strings.append(&mut out, "]}\n") {
+            Result.Ok => {
+            },
+            Result.Err(_) => return error(heap, "could not render code query", format),
+        }
+    }
+    const text = match strings.view(&out) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return error(heap, "could not render code query", format),
+    };
+    return match console.print(text) {
+        Result.Ok => Exit.Success,
+        Result.Err(_) => error(heap, "could not write code query", format),
+    };
+}
+
+fn check_code_query(
+    heap: &HeapAllocator,
+    arguments: Arguments,
+    path: Text,
+    parsed: QueryArguments,
+    inspection: checker.Inspection,
+    out: &mut strings.StringBuilder,
+    scratch: &mut Buffer,
+) -> Exit {
+    const format = arguments.format;
+    var target_data = match core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return error(heap, "could not allocate target argument", format),
+    };
+    defer core.mem.release(move target_data);
+    const target = match optional_argument(arguments, parsed.target, &mut target_data) {
+        Result.Ok(value) => value,
+        Result.Err(problem) => return error(heap, argument_message(problem), format),
+    };
+    if !bytes.ends_with(core.text.bytes(path), b".toml") {
+        const platform = parsed.platform_target;
+        if !equals(target, "") || parsed.locked {
+            return error(heap, "--locked and --target require a TOML manifest", format);
+        }
+        if platform.platform == checker.Platform.Wasi {
+            const message = "WASI components require a manifest target with a pinned WIT world";
+            return error(heap, message, format);
+        }
+        var selected = match parsed.native_target {
+            Option.Some(value) => {
+                if platform.architecture == checker.Architecture.Wasm {
+                    return error(heap, "--native-target conflicts with the selected WASM platform", format);
+                }
+                value
+            },
+            Option.None => platform,
+        };
+        if parsed.single_threaded {
+            selected.single_threaded = true;
+            selected.atomic32 = false;
+        }
+        const argv = no_options(format);
+        const source: Option<usize> = Option.None();
+        const target = Option.Some(selected);
+        return check_loose_graph_input(heap, argv, source, path, scratch, target, inspection, out);
+    }
+    var platform_data = match core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return error(heap, "could not allocate platform argument", format),
+    };
+    defer core.mem.release(move platform_data);
+    const platform_name = match optional_argument(arguments, parsed.platform, &mut platform_data) {
+        Result.Ok(value) => value,
+        Result.Err(problem) => return error(heap, argument_message(problem), format),
+    };
+    const cache = match optional_argument(arguments, parsed.cache, scratch) {
+        Result.Ok(value) => value,
+        Result.Err(problem) => return error(heap, argument_message(problem), format),
+    };
+    const request = resolver.Request {
+        manifest: path,
+        target,
+        cache,
+        mode: resolver.Mode.Check,
+        lock: if parsed.locked {
+            resolver.LockPolicy.Required
+        } else {
+            resolver.LockPolicy.IfPresent
+        },
+    };
+    const options = GraphTargetOptions {
+        single_threaded: parsed.single_threaded,
+        atomics: Option.None(),
+        native_target: parsed.native_target,
+        platform: if equals(platform_name, "") {
+            Option.None()
+        } else {
+            Option.Some(platform_name)
+        },
+    };
+    return check_graph_targets(heap, format, request, inspection, out, options);
+}

@@ -12,9 +12,21 @@ pub(super) struct Parser {
     pub(super) allow_struct_literal: bool,
     #[cfg(feature = "host")]
     pub(super) grouped_callee_starts: std::collections::BTreeMap<usize, usize>,
+    #[cfg(feature = "host")]
+    pub(super) declaration_ranges: std::collections::BTreeMap<usize, std::ops::Range<usize>>,
 }
 
 impl Parser {
+    pub(super) fn record_declaration(&mut self, start: usize, name: usize) {
+        #[cfg(feature = "host")]
+        self.declaration_ranges.insert(
+            name,
+            self.tokens[start].offset..self.tokens[self.index - 1].end,
+        );
+        #[cfg(not(feature = "host"))]
+        let _ = (start, name);
+    }
+
     fn with_struct_literals<T>(
         &mut self,
         allow: bool,

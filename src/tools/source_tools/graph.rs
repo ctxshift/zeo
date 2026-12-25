@@ -1,5 +1,6 @@
 mod calls;
 
+use super::query::{self, Request};
 use crate::{
     diagnostics::Failure,
     project::{Project, Source, lexical_key},
@@ -15,13 +16,14 @@ pub(super) fn observe(project: &mut Project) {
     project.call_targets = Some(Arc::new(Mutex::new(BTreeMap::new())));
 }
 
-pub(super) struct Inspection {
+pub(super) struct Inspection<'a> {
     root: PathBuf,
-    targets: Vec<Target>,
+    pub(super) targets: Vec<Target>,
+    query: Option<&'a Request<'a>>,
 }
 
-impl Inspection {
-    pub(super) fn new(input: &Path) -> Result<Self, Failure> {
+impl<'a> Inspection<'a> {
+    pub(super) fn new(input: &Path, query: Option<&'a Request<'a>>) -> Result<Self, Failure> {
         let root = if input.is_dir() {
             input
         } else {
@@ -33,6 +35,7 @@ impl Inspection {
         Ok(Self {
             root: absolute_path(root)?,
             targets: Vec::new(),
+            query,
         })
     }
 
@@ -102,7 +105,7 @@ impl Inspection {
                     ));
                 });
             }
-            for decl in declarations_in(&source.unit) {
+            for decl in declarations_in(source) {
                 let span = location.as_ref().map(|location| location.token(decl.token));
                 let boundary = decl.function.and_then(|function| function.boundary);
                 let boundary = boundary.map(|boundary| match boundary {
@@ -128,6 +131,9 @@ impl Inspection {
                     );
                 }
                 if let Some(span) = span {
+                    let details = self.query.and_then(|request| {
+                        query::Details::new(request, source, location.as_ref()?, &decl)
+                    });
                     symbols.push(Symbol {
                         span,
                         module: source.module.clone(),
@@ -135,6 +141,7 @@ impl Inspection {
                         kind: decl.kind,
                         boundary,
                         link_name,
+                        details,
                     });
                 }
             }
@@ -147,9 +154,9 @@ impl Inspection {
         let targets = project
             .call_targets
             .as_ref()
-            .unwrap()
+            .ok_or("checked graph observation was not initialized")?
             .lock()
-            .expect("call targets lock poisoned");
+            .map_err(|_| "call targets lock poisoned")?;
         let mut calls: Vec<_> = sites
             .into_iter()
             .map(|(key, mut call)| {
@@ -167,7 +174,24 @@ impl Inspection {
             })
             .collect();
         imports.sort_unstable();
-        symbols.sort_unstable();
+        symbols.sort_unstable_by(|a, b| {
+            (
+                &a.span,
+                &a.module,
+                &a.name,
+                a.kind,
+                a.boundary,
+                &a.link_name,
+            )
+                .cmp(&(
+                    &b.span,
+                    &b.module,
+                    &b.name,
+                    b.kind,
+                    b.boundary,
+                    &b.link_name,
+                ))
+        });
         calls.sort_unstable();
         self.targets.push(Target {
             name: name.map(str::to_owned),
@@ -219,20 +243,20 @@ fn absolute_path(path: &Path) -> Result<PathBuf, Failure> {
 }
 
 #[derive(Serialize)]
-struct Target {
-    name: Option<String>,
-    entry: String,
-    modules: Vec<Module>,
+pub(super) struct Target {
+    pub(super) name: Option<String>,
+    pub(super) entry: String,
+    pub(super) modules: Vec<Module>,
     imports: Vec<Import>,
-    symbols: Vec<Symbol>,
-    calls: Vec<Call>,
+    pub(super) symbols: Vec<Symbol>,
+    pub(super) calls: Vec<Call>,
 }
 
 #[derive(Serialize)]
-struct Module {
-    id: String,
-    path: String,
-    files: BTreeSet<String>,
+pub(super) struct Module {
+    pub(super) id: String,
+    pub(super) path: String,
+    pub(super) files: BTreeSet<String>,
 }
 
 #[derive(Serialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -245,45 +269,47 @@ struct Import {
     target: Option<String>,
 }
 
-#[derive(Serialize, PartialEq, Eq, PartialOrd, Ord)]
-struct Symbol {
-    span: Span,
-    module: String,
-    name: String,
-    kind: &'static str,
-    boundary: Option<&'static str>,
-    link_name: Option<String>,
+#[derive(Serialize)]
+pub(super) struct Symbol {
+    pub(super) span: Span,
+    pub(super) module: String,
+    pub(super) name: String,
+    pub(super) kind: &'static str,
+    pub(super) boundary: Option<&'static str>,
+    pub(super) link_name: Option<String>,
+    #[serde(skip)]
+    pub(super) details: Option<query::Details>,
 }
 
 #[derive(Serialize, PartialEq, Eq, PartialOrd, Ord)]
-struct Call {
-    span: Span,
-    module: String,
-    caller: Span,
-    callee: String,
-    target: Option<Destination>,
-    candidates: BTreeSet<Destination>,
+pub(super) struct Call {
+    pub(super) span: Span,
+    pub(super) module: String,
+    pub(super) caller: Span,
+    pub(super) callee: String,
+    pub(super) target: Option<Destination>,
+    pub(super) candidates: BTreeSet<Destination>,
 }
 
 #[derive(Serialize, Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct Destination {
-    module: String,
-    name: String,
-    boundary: Option<&'static str>,
-    link_name: Option<String>,
-    span: Option<Span>,
+pub(super) struct Destination {
+    pub(super) module: String,
+    pub(super) name: String,
+    pub(super) boundary: Option<&'static str>,
+    pub(super) link_name: Option<String>,
+    pub(super) span: Option<Span>,
 }
 
-#[derive(Serialize, Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct Span {
-    file: String,
-    line: usize,
-    column: usize,
-    end_line: usize,
-    end_column: usize,
+#[derive(Serialize, Clone, Hash, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Span {
+    pub(super) file: String,
+    pub(super) line: usize,
+    pub(super) column: usize,
+    pub(super) end_line: usize,
+    pub(super) end_column: usize,
 }
 
-struct Locations {
+pub(super) struct Locations {
     path: String,
     line_starts: Vec<usize>,
 }
@@ -306,7 +332,7 @@ impl Locations {
         (line, offset - self.line_starts[line - 1] + 1)
     }
 
-    fn span(&self, start: usize, end: usize) -> Span {
+    pub(super) fn span(&self, start: usize, end: usize) -> Span {
         let (line, column) = self.point(start);
         let (end_line, end_column) = self.point(end);
         Span {
@@ -376,78 +402,138 @@ fn collect_imports(
     Ok(())
 }
 
-struct Declaration<'a> {
-    token: &'a Token,
-    name: &'a str,
+pub(super) struct Declaration<'a> {
+    pub(super) token: &'a Token,
+    pub(super) name: &'a str,
     kind: &'static str,
     function: Option<&'a syntax::Function>,
+    pub(super) visibility: syntax::Visibility,
+    pub(super) owner: Option<&'a str>,
 }
 
-fn declarations_in(unit: &syntax::Unit) -> impl Iterator<Item = Declaration<'_>> {
-    fn named<'a>(token: &'a Token, kind: &'static str) -> Declaration<'a> {
+fn declarations_in(source: &Source) -> impl Iterator<Item = Declaration<'_>> {
+    use syntax::Visibility::Module;
+
+    fn named<'a>(
+        token: &'a Token,
+        kind: &'static str,
+        visibility: syntax::Visibility,
+    ) -> Declaration<'a> {
         Declaration {
             token,
             name: &token.text,
             kind,
+            visibility,
+            owner: None,
             function: None,
         }
     }
+
     fn function<'a>(function: &'a syntax::Function, kind: &'static str) -> Declaration<'a> {
         Declaration {
             function: Some(function),
-            ..named(&function.name, kind)
+            ..named(&function.name, kind, function.visibility)
         }
     }
+
+    fn members<'a>(
+        owner: &'a str,
+        types: &'a [syntax::AssociatedType],
+        constants: &'a [syntax::AssociatedConstant],
+        visibility: syntax::Visibility,
+    ) -> impl Iterator<Item = Declaration<'a>> {
+        types
+            .iter()
+            .map(move |item| Declaration {
+                owner: Some(owner),
+                ..named(&item.name, "associated_type", visibility)
+            })
+            .chain(constants.iter().map(move |item| Declaration {
+                owner: Some(owner),
+                ..named(&item.name, "associated_constant", visibility)
+            }))
+    }
+
+    let unit = &source.unit;
     unit.functions
         .iter()
         .filter(|f| !f.name.text.starts_with('$'))
         .map(|f| function(f, "function"))
         .chain(unit.tests.iter().map(|test| Declaration {
             name: &test.name,
-            ..named(&test.function.name, "test")
+            ..named(&test.function.name, "test", Module)
         }))
-        .chain(unit.constants.iter().map(|x| named(&x.name, "constant")))
-        .chain(unit.statics.iter().map(|x| named(&x.name, "static")))
-        .chain(unit.records.iter().map(|x| named(&x.name, "record")))
-        .chain(unit.enumerations.iter().map(|x| named(&x.name, "enum")))
-        .chain(unit.schemas.iter().map(|x| named(&x.name, "schema")))
+        .chain(
+            unit.constants
+                .iter()
+                .map(|x| named(&x.name, "constant", x.visibility)),
+        )
+        .chain(
+            unit.statics
+                .iter()
+                .map(|x| named(&x.name, "static", x.visibility)),
+        )
+        .chain(
+            unit.records
+                .iter()
+                .map(|x| named(&x.name, "record", x.visibility)),
+        )
+        .chain(
+            unit.enumerations
+                .iter()
+                .map(|x| named(&x.name, "enum", x.visibility)),
+        )
+        .chain(
+            unit.schemas
+                .iter()
+                .map(|x| named(&x.name, "schema", x.visibility)),
+        )
         .chain(
             unit.generated_records
                 .iter()
-                .map(|x| named(&x.name, "record")),
+                .map(|x| named(&x.name, "record", x.visibility)),
         )
         .chain(unit.interfaces.iter().flat_map(|interface| {
-            std::iter::once(named(&interface.name, "interface"))
-                .chain(interface.methods.iter().map(|f| function(f, "method")))
-                .chain(
-                    interface
-                        .types
-                        .iter()
-                        .map(|x| named(&x.name, "associated_type")),
-                )
-                .chain(
-                    interface
-                        .constants
-                        .iter()
-                        .map(|x| named(&x.name, "associated_constant")),
-                )
+            let owner = &interface.name.text;
+            std::iter::once(named(&interface.name, "interface", interface.visibility))
+                .chain(interface.methods.iter().map(|f| Declaration {
+                    owner: Some(owner),
+                    visibility: interface.visibility,
+                    ..function(f, "method")
+                }))
+                .chain(members(
+                    owner,
+                    &interface.types,
+                    &interface.constants,
+                    interface.visibility,
+                ))
         }))
         .chain(unit.implementations.iter().flat_map(|implementation| {
+            let ty = &implementation.ty;
+            let owner = match ty.kind {
+                syntax::TypeKind::Array(..)
+                | syntax::TypeKind::Tuple(_)
+                | syntax::TypeKind::Reference { .. } => unit
+                    .declaration_ranges
+                    .get(&ty.token.offset)
+                    .and_then(|range| source.text.get(range.clone()))
+                    .unwrap_or(&ty.token.text),
+                syntax::TypeKind::Name
+                | syntax::TypeKind::Applied(_)
+                | syntax::TypeKind::Resolved(_) => &ty.token.text,
+            };
             implementation
                 .methods
                 .iter()
-                .map(|f| function(f, "method"))
-                .chain(
-                    implementation
-                        .types
-                        .iter()
-                        .map(|x| named(&x.name, "associated_type")),
-                )
-                .chain(
-                    implementation
-                        .constants
-                        .iter()
-                        .map(|x| named(&x.name, "associated_constant")),
-                )
+                .map(|f| Declaration {
+                    owner: Some(owner),
+                    ..function(f, "method")
+                })
+                .chain(members(
+                    owner,
+                    &implementation.types,
+                    &implementation.constants,
+                    Module,
+                ))
         }))
 }

@@ -68,7 +68,7 @@ fn verify_spec() -> CommandSpec<'static> {
 }
 
 // Match the commands in the top-level help and guide index.
-const COMMAND_COUNT: usize = 18;
+const COMMAND_COUNT: usize = 20;
 
 fn command_specs() ->[CommandSpec<'static>; COMMAND_COUNT] {
     const COMMAND_SPECS = [
@@ -86,6 +86,22 @@ fn command_specs() ->[CommandSpec<'static>; COMMAND_COUNT] {
             summary: "Typecheck source or package targets without native compilation",
             usage: "zeo check [SOURCE_OR_MANIFEST] [--target NAME] [--native-target ARCH-OS] [--platform PLATFORM] [--package-cache DIR] [--locked] [--emit-graph=json] [--diagnostic-format=human|compact|json]",
             help_body: "Typecheck without invoking the native C compiler or writing an executable. Without a source, use package.toml in the current directory. A manifest checks all targets unless --target selects one. --emit-graph=json writes a JSON graph of modules, imports, declarations, and calls to stdout after successful checking.",
+            category: "development",
+        },
+        CommandSpec {
+            name: "map",
+            summary_usage: "map [SOURCE]",
+            summary: "List checked declarations",
+            usage: "zeo map [SOURCE_OR_MANIFEST] [OPTIONS]",
+            help_body: "List declarations from a source file, directory, or package manifest. The default source is package.toml. Use --pub for public declarations, --kind to filter by declaration kind, and --sig to display signatures.\n\nOptions: --pub, --kind KIND (repeatable, accepts comma-separated kinds), --sig, --target NAME, --native-target ARCH-OS, --platform PLATFORM, --package-cache DIR, --locked, --single-threaded, --format=human|json, --diagnostic-format=human|compact|json.",
+            category: "development",
+        },
+        CommandSpec {
+            name: "show",
+            summary_usage: "show [SOURCE] SYMBOL",
+            summary: "Inspect a checked declaration",
+            usage: "zeo show [SOURCE_OR_MANIFEST] <SYMBOL> [OPTIONS]",
+            help_body: "Find a declaration by name, Type.member, or module-qualified name. The default source is package.toml. Use --symbol NAME to supply the name explicitly.\n\nOptions: --symbol NAME, --body, --callers, --callees, --target NAME, --native-target ARCH-OS, --platform PLATFORM, --package-cache DIR, --locked, --single-threaded, --format=human|json, --diagnostic-format=human|compact|json.",
             category: "development",
         },
         CommandSpec {

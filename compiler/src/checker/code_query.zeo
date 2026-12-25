@@ -1,0 +1,851 @@
+use core;
+use core.ascii;
+use core.string_builder as strings;
+use core.vector as vectors;
+use lexer;
+use parser;
+use resolver;
+
+/// Wire schema shared by the map and show reports.
+pub const QUERY_SCHEMA_VERSION: usize = 1;
+
+/// Number of supported map kind names and slots in the kind filter.
+pub const QUERY_KIND_COUNT: usize = 11;
+
+/// Names accepted by --kind, indexed by the map filter.
+fn query_kind_name(index: usize) -> Text<'static> {
+    const names: [Text<'static>; QUERY_KIND_COUNT] = [
+        "function",
+        "method",
+        "record",
+        "enum",
+        "interface",
+        "schema",
+        "constant",
+        "static",
+        "test",
+        "associated_type",
+        "associated_constant",
+    ];
+    return names[index];
+}
+
+pub enum QueryFormat { Human, Json }
+
+pub struct MapQuery {
+    pub format: QueryFormat,
+    pub public_only: bool,
+    pub signatures: bool,
+    pub kinds: [bool; QUERY_KIND_COUNT],
+}
+
+impl MapQuery {
+    pub fn select_kind(self: &mut Self, name: Text) -> bool {
+        for i in 0..QUERY_KIND_COUNT {
+            if same(query_kind_name(i), name) {
+                (*self).kinds[i] = true;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    fn includes_kind(self: Self, name: Text) -> bool {
+        var any = false;
+        for i in 0..QUERY_KIND_COUNT {
+            if self.kinds[i] {
+                if same(query_kind_name(i), name) {
+                    return true;
+                }
+                any = true;
+            }
+        }
+        return !any;
+    }
+}
+
+pub struct ShowQuery<'a> {
+    pub format: QueryFormat,
+    pub symbol: Text<'a>,
+    pub body: bool,
+    pub callers: bool,
+    pub callees: bool,
+}
+
+enum Query<'a> { Map(MapQuery), Show(ShowQuery<'a>) }
+
+/// Starts the JSON envelope for the selected query.
+pub fn begin_query_report(
+    out: &mut strings.StringBuilder,
+    inspection: Inspection,
+) -> Result<void, Problem> {
+    try graph_coordinate(out, "{\"schema_version\":", QUERY_SCHEMA_VERSION);
+    return match inspection {
+        Inspection.Map(_) => add(out, ",\"targets\":["),
+        Inspection.Show(options) => {
+            try add(out, ",\"query\":");
+            try graph_string(out, options.symbol);
+            add(out, ",\"matches\":[")
+        },
+        Inspection.Disabled => Result.Ok(),
+        Inspection.Graph => Result.Ok(),
+    };
+}
+
+fn query_module_path<'a>(cx: CheckInput<'a>, module: usize) -> Text<'a> {
+    return match cx.program {
+        Option.Some(program) => program.graph_module(module).path,
+        Option.None => "",
+    };
+}
+
+fn query_name<'a>(cx: CheckInput<'a>, tree: &parser.Tree, node: usize) -> Text<'a> {
+    const s = cx.text();
+    const name = graph_declaration_name(s, tree, node);
+    return node_text(s, tree, name);
+}
+
+fn query_owner<'a>(
+    cx: CheckInput<'a>,
+    tree: &parser.Tree,
+    node: usize,
+    container: usize,
+) -> Text<'a> {
+    if container == node {
+        return "";
+    }
+    const s = cx.text();
+    if tree.node(container).kind == parser.Kind.Interface {
+        return query_name(cx, tree, container);
+    }
+    const ty = implementation_type(s, tree, container);
+    const kind = tree.node(ty).kind;
+    if kind != parser.Kind.TypeName && kind != parser.Kind.TypeApplied {
+        return node_text(s, tree, ty);
+    }
+    var name = first_child(s, tree, ty);
+    if name == ty {
+        return node_text(s, tree, ty);
+    }
+    while name != ty {
+        if tree.node(name).kind == parser.Kind.Name {
+            return node_text(s, tree, name);
+        }
+        name = next_child(s, tree, ty, name);
+    }
+    return node_text(s, tree, ty);
+}
+
+fn query_qualified(
+    out: &mut strings.StringBuilder,
+    owner: Text,
+    name: Text,
+) -> Result<void, Problem> {
+    if !same(owner, "") {
+        try query_normalized(out, owner);
+        try add(out, ".");
+    }
+    return add(out, name);
+}
+
+fn query_matches(symbol: Text, name: Text, qualified: Text, module: Text) -> bool {
+    if same(symbol, name) || same(symbol, qualified) {
+        return true;
+    }
+    const prefix = length(module);
+    return prefix != 0 && length(symbol) > prefix && core.text.bytes(symbol)[prefix] == b'.' && same(fragment(symbol, 0, prefix), module) && same(fragment(symbol, prefix + 1, length(symbol)), qualified);
+}
+
+fn query_kind(tree: &parser.Tree, row: GraphRow) -> Text<'static> {
+    const kind = tree.node(row.node).kind;
+    if kind == parser.Kind.AssociatedType {
+        return "associated_type";
+    }
+    if kind == parser.Kind.AssociatedConstant {
+        return "associated_constant";
+    }
+    return match graph_symbol_kind(kind, row.node, row.owner) {
+        Option.Some(name) => name,
+        Option.None => "",
+    };
+}
+
+fn query_visibility(declaration: Text) -> Text<'static> {
+    var scanner = lexer.Scanner.new(declaration);
+    return match scanner.next() {
+        lexer.Item.Token(token) => if same(fragment(declaration, token.span.start, token.span.end), "pub") {
+            "pub"
+        } else {
+            "private"
+        },
+        lexer.Item.Error(_) => "private",
+    };
+}
+
+fn query_header<'a>(declaration: Text<'a>) -> Text<'a> {
+    var scanner = lexer.Scanner.new(declaration);
+    var depth: usize = 0;
+    while true {
+        match scanner.next() {
+            lexer.Item.Token(token) => {
+                if token.kind == lexer.Kind.Eof {
+                    return declaration;
+                }
+                const spelling = fragment(declaration, token.span.start, token.span.end);
+                if depth == 0 &&(same(spelling, "{") || same(spelling, "=") || same(spelling, ";")) {
+                    return fragment(declaration, 0, token.span.start);
+                }
+                if same(spelling, "(") || same(spelling, "[") {
+                    depth += 1;
+                } else if same(spelling, ")") || same(spelling, "]") {
+                    depth -= 1;
+                } else {}
+            },
+            lexer.Item.Error(_) => return declaration,
+        }
+    }
+    return declaration;
+}
+
+fn query_normalized_gap(out: &mut strings.StringBuilder, gap: Text) -> Result<void, Problem> {
+    const data = core.text.bytes(gap);
+    var start: usize = 0;
+    while start < length(gap) {
+        const whitespace = ascii.is_whitespace(data[start]);
+        var end = start + 1;
+        while end < length(gap) && ascii.is_whitespace(data[end]) == whitespace {
+            end += 1;
+        }
+        if !whitespace {
+            try add(out, fragment(gap, start, end));
+        } else if strings.len(&*out) != 0 {
+            try add(out, " ");
+        }
+        start = end;
+    }
+    return Result.Ok();
+}
+
+fn query_normalized(out: &mut strings.StringBuilder, spelling: Text) -> Result<void, Problem> {
+    const data = core.text.bytes(spelling);
+    var limit = length(spelling);
+    while limit != 0 && ascii.is_whitespace(data[limit - 1]) {
+        limit -= 1;
+    }
+    const text = fragment(spelling, 0, limit);
+    var scanner = lexer.Scanner.new(text);
+    var end: usize = 0;
+    while true {
+        match scanner.next() {
+            lexer.Item.Token(token) => {
+                try query_normalized_gap(out, fragment(text, end, token.span.start));
+                if token.kind == lexer.Kind.Eof {
+                    return Result.Ok();
+                }
+                // Literal spellings retain their original whitespace and escapes.
+                try add(out, fragment(text, token.span.start, token.span.end));
+                end = token.span.end;
+            },
+            lexer.Item.Error(_) => return add(out, fragment(text, end, limit)),
+        }
+    }
+    return Result.Ok();
+}
+
+fn query_line(file: GraphSource, offset: usize) -> usize {
+    const data = core.text.bytes(file.text);
+    var line: usize = 1;
+    for i in file.offset..offset {
+        if data[i - file.offset] == b'\n' {
+            line += 1;
+        }
+    }
+    return line;
+}
+
+fn query_location(
+    out: &mut strings.StringBuilder,
+    file: GraphSource,
+    offset: usize,
+) -> Result<void, Problem> {
+    try add(out, file.path);
+    return graph_coordinate(out, ":", query_line(file, offset));
+}
+
+fn query_module_files(
+    cx: CheckInput,
+    tree: &parser.Tree,
+    module: usize,
+    files: &vectors.Vec<usize>,
+) -> bool {
+    for i in 0..vectors.len::<usize>(files) {
+        const index = *vectors.get::<usize>(files, i);
+        match graph_source(cx, tree, index) {
+            Option.Some(file) => {
+                if file.module == module {
+                    return true;
+                }
+            },
+            Option.None => {
+            },
+        }
+    }
+    return false;
+}
+
+fn query_order_modules(cx: CheckInput, modules: &mut vectors.Vec<usize>) -> void {
+    for i in 1..vectors.len::<usize>(&*modules) {
+        const module = *vectors.get::<usize>(&*modules, i);
+        const path = query_module_path(cx, module);
+        var pos = i;
+        while pos > 0 {
+            const previous = *vectors.get::<usize>(&*modules, pos - 1);
+            if core.text.compare(query_module_path(cx, previous), path) <= 0 {
+                break;
+            }
+            *vectors.get_mut::<usize>(modules, pos) = previous;
+            pos -= 1;
+        }
+        *vectors.get_mut::<usize>(modules, pos) = module;
+    }
+}
+
+fn query_module_header(
+    out: &mut strings.StringBuilder,
+    cx: CheckInput,
+    tree: &parser.Tree,
+    module: usize,
+    files: &vectors.Vec<usize>,
+) -> Result<void, Problem> {
+    try add(out, "module ");
+    try add(out, query_module_path(cx, module));
+    try add(out, " (");
+    var first = true;
+    for i in 0..vectors.len::<usize>(files) {
+        match graph_source(cx, tree, *vectors.get::<usize>(files, i)) {
+            Option.Some(file) => {
+                if file.module != module {
+                    continue;
+                }
+                if !first {
+                    try add(out, ", ");
+                }
+                first = false;
+                try add(out, file.path);
+            },
+            Option.None => {
+            },
+        }
+    }
+    return add(out, ")\n");
+}
+
+fn query_target_name<'a>(cx: CheckInput<'a>) -> Option<Text<'a>> {
+    return match cx.program {
+        Option.Some(program) => program.graph_name(),
+        Option.None => Option.None(),
+    };
+}
+
+fn query_map_start(
+    out: &mut strings.StringBuilder,
+    cx: CheckInput,
+    tree: &parser.Tree,
+    modules: &vectors.Vec<usize>,
+    files: &vectors.Vec<usize>,
+    scratch: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    try add(out, "{\"name\":");
+    try graph_optional_string(out, query_target_name(cx));
+    try add(out, ",\"entry\":");
+    match cx.program {
+        Option.Some(program) => match program.graph_entry() {
+            Option.Some(entry) => try graph_module_id(out, cx, entry, scratch),
+            Option.None => try add(out, "null"),
+        },
+        Option.None => try graph_module_id(out, cx, 0, scratch),
+    }
+    try add(out, ",\"modules\":[");
+    var first = true;
+    for i in 0..vectors.len::<usize>(modules) {
+        const module = *vectors.get::<usize>(modules, i);
+        if !query_module_files(cx, tree, module, files) {
+            continue;
+        }
+        if !first {
+            try add(out, ",");
+        }
+        first = false;
+        try graph_write_module(out, cx, tree, module, files, scratch);
+    }
+    return add(out, "],\"symbols\":[");
+}
+
+struct QueryRow<'a> {
+    row: GraphRow,
+    file: GraphSource<'a>,
+    name: Text<'a>,
+    qualified: Text<'a>,
+    kind: Text<'static>,
+    visibility: Text<'static>,
+    signature: Text<'a>,
+    body: Text<'a>,
+}
+
+fn query_json_symbol(
+    out: &mut strings.StringBuilder,
+    cx: CheckInput,
+    tree: &parser.Tree,
+    item: QueryRow,
+    scratch: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    try graph_symbol_fields(out, cx, tree, item.row, item.name, scratch);
+    try add(out, ",\"qualified_name\":");
+    try graph_string(out, item.qualified);
+    try add(out, ",\"kind\":");
+    try graph_string(out, item.kind);
+    try add(out, ",\"visibility\":");
+    try graph_string(out, item.visibility);
+    try add(out, ",\"signature\":");
+    return graph_string(out, item.signature);
+}
+
+fn query_human_symbol(out: &mut strings.StringBuilder, item: QueryRow) -> Result<void, Problem> {
+    try add(out, item.visibility);
+    try add(out, " ");
+    try add(out, item.kind);
+    try add(out, " ");
+    return add(out, item.qualified);
+}
+
+fn query_map_symbol(
+    out: &mut strings.StringBuilder,
+    cx: CheckInput,
+    tree: &parser.Tree,
+    item: QueryRow,
+    options: MapQuery,
+    scratch: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    match options.format {
+        QueryFormat.Human => {
+            try add(out, "  ");
+            try query_location(out, item.file, item.row.span.start);
+            try add(out, "  ");
+            try query_human_symbol(out, item);
+            if options.signatures {
+                try add(out, "  | ");
+                try add(out, item.signature);
+            }
+            return add(out, "\n");
+        },
+        QueryFormat.Json => {
+            try add(out, "{");
+            try query_json_symbol(out, cx, tree, item, scratch);
+            return add(out, "}");
+        },
+    }
+}
+
+fn query_show_start(
+    out: &mut strings.StringBuilder,
+    cx: CheckInput,
+    tree: &parser.Tree,
+    item: QueryRow,
+    options: ShowQuery,
+    scratch: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    const span = tree.node(item.row.node).span;
+    match options.format {
+        QueryFormat.Human => {
+            try query_human_symbol(out, item);
+            try add(out, "\nmodule: ");
+            try add(out, query_module_path(cx, item.file.module));
+            try add(out, "\nlocation: ");
+            try query_location(out, item.file, span.start);
+            try graph_coordinate(out, "-", query_line(item.file, span.end));
+            try add(out, "\nsignature: ");
+            try add(out, item.signature);
+            match graph_boundary(cx, tree, item.row.node) {
+                Option.Some(boundary) => {
+                    try add(out, "\nboundary: ");
+                    try add(out, boundary);
+                    try add(out, " (");
+                    try add(out, item.name);
+                    try add(out, ")");
+                },
+                Option.None => {
+                },
+            }
+            if options.body {
+                try add(out, "\nbody:\n");
+                try add(out, item.body);
+            }
+            return add(out, "\n");
+        },
+        QueryFormat.Json => {
+            try add(out, "{\"target\":");
+            try graph_optional_string(out, query_target_name(cx));
+            try add(out, ",");
+            try query_json_symbol(out, cx, tree, item, scratch);
+            try add(out, ",\"decl_span\":");
+            try graph_span(out, cx, tree, item.row.node, span);
+            try add(out, ",\"body\":");
+            return graph_optional_string(out, if options.body {
+                Option.Some(item.body)
+            } else {
+                Option.None()
+            });
+        },
+    }
+}
+
+fn query_caller(
+    out: &mut strings.StringBuilder,
+    cx: CheckInput,
+    tree: &parser.Tree,
+    heap: &HeapAllocator,
+    call: GraphRow,
+    format: QueryFormat,
+    scratch: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    const file = match graph_source(cx, tree, graph_file_index(tree, call.node)) {
+        Option.Some(value) => value,
+        Option.None => return Result.Ok(),
+    };
+    const container = method_container(cx.text(), tree, call.owner);
+    const owner = query_owner(cx, tree, call.owner, container);
+    const raw = query_name(cx, tree, call.owner);
+    var decoded = try core.mem.allocate_heap(heap, length(raw), 0).map_err(storage);
+    defer core.mem.release(move decoded);
+    const name = if tree.node(call.owner).kind == parser.Kind.Test {
+        try test_name(raw, &mut decoded)
+    } else {
+        raw
+    };
+
+    match format {
+        QueryFormat.Human => {
+            try add(out, "  ");
+            try query_location(out, file, call.span.start);
+            try add(out, "  ");
+            try query_qualified(out, owner, name);
+            return add(out, "\n");
+        },
+        QueryFormat.Json => {
+            try add(out, "{\"module\":");
+            try graph_module_id(out, cx, file.module, scratch);
+            try add(out, ",\"caller\":");
+            strings.clear(scratch);
+            try query_qualified(scratch, owner, name);
+            try graph_string(out, try strings.view(&*scratch).map_err(package_text_storage));
+            try add(out, ",\"callee\":");
+            try graph_callee(out, cx, tree, call.node, scratch);
+            try add(out, ",\"span\":");
+            try graph_span(out, cx, tree, call.node, call.span);
+            return add(out, "}");
+        },
+    }
+}
+
+fn query_callee(
+    out: &mut strings.StringBuilder,
+    cx: CheckInput,
+    tree: &parser.Tree,
+    call: GraphRow,
+    target: usize,
+    format: QueryFormat,
+    scratch: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    match format {
+        QueryFormat.Human => {
+            const file = match graph_source(cx, tree, graph_file_index(tree, call.node)) {
+                Option.Some(value) => value,
+                Option.None => return Result.Ok(),
+            };
+            try add(out, "  ");
+            try query_location(out, file, call.span.start);
+            try add(out, "  ");
+            if tree.node(target).kind == parser.Kind.ForeignSelection {
+                strings.clear(scratch);
+                try graph_append_header_id(scratch, cx, tree, graph_foreign_owner(cx, tree, target));
+                try add(out, try strings.view(&*scratch).map_err(package_text_storage));
+                try add(out, ".");
+            } else {
+                const module = query_module_path(cx, graph_source_module(cx, tree, target));
+                if !same(module, "") {
+                    try add(out, module);
+                    try add(out, ".");
+                }
+            }
+            try add(out, graph_destination_name(cx, tree, target));
+            return add(out, "\n");
+        },
+        QueryFormat.Json => {
+            try graph_write_destination_fields(out, cx, tree, target, scratch);
+            try add(out, ",\"call_span\":");
+            try graph_span(out, cx, tree, call.node, call.span);
+            return add(out, "}");
+        },
+    }
+}
+
+fn query_callers(
+    out: &mut strings.StringBuilder,
+    cx: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    heap: &HeapAllocator,
+    calls: &vectors.Vec<GraphRow>,
+    declaration: usize,
+    options: ShowQuery,
+    candidates: &mut vectors.Vec<usize>,
+    scratch: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    match options.format {
+        QueryFormat.Human => {
+            if options.callers {
+                try add(out, "callers:\n");
+            }
+        },
+        QueryFormat.Json => try add(out, ",\"callers\":["),
+    }
+    var first = true;
+    if options.callers {
+        for i in 0..vectors.len::<GraphRow>(calls) {
+            const call = *vectors.get::<GraphRow>(calls, i);
+            try graph_candidates(cx, tree, state, call.node, candidates);
+            for index in 0..vectors.len::<usize>(&*candidates) {
+                if *vectors.get::<usize>(&*candidates, index) != declaration {
+                    continue;
+                }
+                if !first {
+                    match options.format {
+                        QueryFormat.Human => {
+                        },
+                        QueryFormat.Json => try add(out, ","),
+                    }
+                }
+                first = false;
+                try query_caller(out, cx, tree, heap, call, options.format, scratch);
+                break;
+            }
+        }
+    }
+    return match options.format {
+        QueryFormat.Human => Result.Ok(),
+        QueryFormat.Json => add(out, "]"),
+    };
+}
+
+fn query_callees(
+    out: &mut strings.StringBuilder,
+    cx: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    calls: &vectors.Vec<GraphRow>,
+    declaration: usize,
+    options: ShowQuery,
+    candidates: &mut vectors.Vec<usize>,
+    scratch: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    match options.format {
+        QueryFormat.Human => {
+            if options.callees {
+                try add(out, "callees:\n");
+            }
+        },
+        QueryFormat.Json => try add(out, ",\"callees\":["),
+    }
+    var first = true;
+    if options.callees {
+        for i in 0..vectors.len::<GraphRow>(calls) {
+            const call = *vectors.get::<GraphRow>(calls, i);
+            if call.owner != declaration {
+                continue;
+            }
+            try graph_candidates(cx, tree, state, call.node, candidates);
+            for index in 0..vectors.len::<usize>(&*candidates) {
+                if !first {
+                    match options.format {
+                        QueryFormat.Human => {
+                        },
+                        QueryFormat.Json => try add(out, ","),
+                    }
+                }
+                first = false;
+                try query_callee(
+                    out,
+                    cx,
+                    tree,
+                    call,
+                    *vectors.get::<usize>(&*candidates, index),
+                    options.format,
+                    scratch,
+                );
+            }
+        }
+    }
+    return match options.format {
+        QueryFormat.Human => Result.Ok(),
+        QueryFormat.Json => add(out, "]}"),
+    };
+}
+
+fn query_render_row(
+    out: &mut strings.StringBuilder,
+    cx: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    heap: &HeapAllocator,
+    calls: &vectors.Vec<GraphRow>,
+    row: GraphRow,
+    file: GraphSource,
+    query: Query,
+    first: &mut bool,
+    candidates: &mut vectors.Vec<usize>,
+    scratch: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    const raw = query_name(cx, tree, row.node);
+    const kind = query_kind(tree, row);
+    const body = node_text(cx.text(), tree, row.node);
+    const visibility_source = if tree.node(row.owner).kind == parser.Kind.Interface {
+        node_text(cx.text(), tree, row.owner)
+    } else {
+        body
+    };
+    const visibility = query_visibility(visibility_source);
+    match query {
+        Query.Map(options) => {
+            if !options.includes_kind(kind) ||(options.public_only && !same(visibility, "pub")) {
+                return Result.Ok();
+            }
+        },
+        Query.Show(_) => {
+        },
+    }
+    var decoded = try core.mem.allocate_heap(heap, length(raw), 0).map_err(storage);
+    defer core.mem.release(move decoded);
+    const name = if tree.node(row.node).kind == parser.Kind.Test {
+        try test_name(raw, &mut decoded)
+    } else {
+        raw
+    };
+    var qualified_buffer = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move qualified_buffer);
+    try query_qualified(&mut qualified_buffer, query_owner(cx, tree, row.node, row.owner), name);
+    const qualified = try strings.view(&qualified_buffer).map_err(package_text_storage);
+    const format = match query {
+        Query.Map(options) => options.format,
+        Query.Show(options) => {
+            if !query_matches(options.symbol, name, qualified, query_module_path(cx, file.module)) {
+                return Result.Ok();
+            }
+            options.format
+        },
+    };
+    var signature_buffer = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move signature_buffer);
+    try query_normalized(&mut signature_buffer, query_header(body));
+    const signature = try strings.view(&signature_buffer).map_err(package_text_storage);
+    const item = QueryRow { row, file, name, qualified, kind, visibility, signature, body };
+    if !*first {
+        match format {
+            QueryFormat.Human => {
+            },
+            QueryFormat.Json => try add(out, ","),
+        }
+    }
+    *first = false;
+    return match query {
+        Query.Map(options) => query_map_symbol(out, cx, tree, item, options, scratch),
+        Query.Show(options) => {
+            try query_show_start(out, cx, tree, item, options, scratch);
+            try query_callers(out, cx, tree, state, heap, calls, row.node, options, candidates, scratch);
+            query_callees(out, cx, tree, state, calls, row.node, options, candidates, scratch)
+        },
+    };
+}
+
+fn write_code_query(
+    cx: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    heap: &HeapAllocator,
+    query: Query,
+    out: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
+    var modules = try vectors.heap::<usize>(heap, 0).map_err(storage);
+    defer vectors.release::<usize>(move modules);
+    var files = try vectors.heap::<usize>(heap, 0).map_err(storage);
+    defer vectors.release::<usize>(move files);
+    try graph_order(cx, tree, &mut modules, &mut files);
+    query_order_modules(cx, &mut modules);
+
+    var imports = try vectors.heap::<usize>(heap, 0).map_err(storage);
+    defer vectors.release::<usize>(move imports);
+    var symbols = try vectors.heap::<GraphRow>(heap, 0).map_err(storage);
+    defer vectors.release::<GraphRow>(move symbols);
+    var calls = try vectors.heap::<GraphRow>(heap, 0).map_err(storage);
+    defer vectors.release::<GraphRow>(move calls);
+    try graph_rows(cx, tree, &files, &mut imports, &mut symbols, &mut calls, GraphRowsMode.Query);
+    var scratch = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move scratch);
+    var candidates = try vectors.heap::<usize>(heap, 0).map_err(storage);
+    defer vectors.release::<usize>(move candidates);
+    const map_json = match query {
+        Query.Map(options) => match options.format {
+            QueryFormat.Human => false,
+            QueryFormat.Json => true,
+        },
+        Query.Show(_) => false,
+    };
+    if map_json {
+        try query_map_start(out, cx, tree, &modules, &files, &mut scratch);
+    }
+    var first = true;
+    for mi in 0..vectors.len::<usize>(&modules) {
+        const module = *vectors.get::<usize>(&modules, mi);
+        if !query_module_files(cx, tree, module, &files) {
+            continue;
+        }
+        match query {
+            Query.Map(options) => match options.format {
+                QueryFormat.Human => try query_module_header(out, cx, tree, module, &files),
+                QueryFormat.Json => {
+                },
+            },
+            Query.Show(_) => {
+            },
+        }
+        for si in 0..vectors.len::<GraphRow>(&symbols) {
+            const row = *vectors.get::<GraphRow>(&symbols, si);
+            match graph_source(cx, tree, graph_file_index(tree, row.node)) {
+                Option.Some(file) => {
+                    if file.module == module {
+                        try query_render_row(
+                            out,
+                            cx,
+                            tree,
+                            state,
+                            heap,
+                            &calls,
+                            row,
+                            file,
+                            query,
+                            &mut first,
+                            &mut candidates,
+                            &mut scratch,
+                        );
+                    }
+                },
+                Option.None => {
+                },
+            }
+        }
+    }
+    return if map_json {
+        add(out, "]}")
+    } else {
+        Result.Ok()
+    };
+}

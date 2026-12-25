@@ -1,7 +1,11 @@
 mod common;
 
 fn run(args: &[&str]) -> std::process::Output {
-    common::zeo_bin().args(args).output().unwrap()
+    common::zeo_bin()
+        .env_remove("ZEO_OUTPUT")
+        .args(args)
+        .output()
+        .unwrap()
 }
 
 #[test]
@@ -60,6 +64,8 @@ fn gives_command_options_and_identifies_unknown_commands() {
     for (command, expected) in [
         ("init", "empty"),
         ("check", "native C compiler"),
+        ("map", "zeo map [SOURCE_OR_MANIFEST] [OPTIONS]"),
+        ("show", "zeo show [SOURCE_OR_MANIFEST] <SYMBOL> [OPTIONS]"),
         ("lint", "--deny-warnings"),
         ("fmt", "--check"),
         ("test", "test_*"),
@@ -105,6 +111,35 @@ fn explain_help_accepts_both_spellings_and_rejects_diagnostic_format() {
         let output = run(args);
         assert_eq!(output.status.code(), Some(2), "{args:?}");
         assert!(output.stdout.is_empty(), "{args:?}");
+    }
+}
+
+#[test]
+fn code_query_help_rejects_explicit_diagnostic_formats() {
+    for command in ["map", "show"] {
+        let long = run(&[command, "--help"]);
+        let short = run(&[command, "-h"]);
+        assert!(long.status.success(), "{command}: {long:?}");
+        assert_eq!(short.status, long.status);
+        assert_eq!(short.stdout, long.stdout);
+        assert!(
+            long.stderr.is_empty() && short.stderr.is_empty(),
+            "{command}"
+        );
+        for args in [
+            &[command, "--help", "--diagnostic-format=json"][..],
+            &[command, "--diagnostic-format=compact", "-h"],
+            &[command, "-h", "--diagnostic-format", "human"],
+        ] {
+            let output = run(args);
+            assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+            assert!(output.stdout.is_empty(), "{args:?}");
+            let error = String::from_utf8(output.stderr).unwrap();
+            assert!(
+                error.contains("--diagnostic-format is not supported with help"),
+                "{error}"
+            );
+        }
     }
 }
 
@@ -167,6 +202,7 @@ fn verification_help_only_advertises_supported_options() {
     {
         let out_dir = format!("out-{index}");
         let probe = common::zeo_bin()
+            .env_remove("ZEO_OUTPUT")
             .current_dir(&ws.0)
             .args([
                 "verify",
@@ -214,6 +250,7 @@ fn wasm_subcommand_help_matches_command_help() {
 fn wasm_doctor_explains_a_missing_explicit_installation() {
     let missing = std::env::temp_dir().join(format!("zeo-missing-wasm-{}", std::process::id()));
     let output = common::zeo_bin()
+        .env_remove("ZEO_OUTPUT")
         .args(["doctor", "wasm"])
         .env("ZEO_WASM_TOOLCHAIN_DIR", missing)
         .output()

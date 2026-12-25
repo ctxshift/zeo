@@ -8,22 +8,73 @@ use parser;
 use resolver;
 use source;
 
-pub derive(Eq) enum Inspection { Disabled, Graph }
+pub enum Inspection<'a> {
+    Disabled,
+    Graph,
+    Map(MapQuery),
+    Show(ShowQuery<'a>),
+}
+
+impl Inspection {
+    pub fn enabled(self: Self) -> bool {
+        return match self {
+            Inspection.Disabled => false,
+            Inspection.Graph => true,
+            Inspection.Map(_) => true,
+            Inspection.Show(_) => true,
+        };
+    }
+
+    pub fn is_graph(self: Self) -> bool {
+        return match self {
+            Inspection.Graph => true,
+            Inspection.Disabled => false,
+            Inspection.Map(_) => false,
+            Inspection.Show(_) => false,
+        };
+    }
+}
 
 pub fn inspect_source(
-    input: source.View, tree: &parser.Tree, heap: &HeapAllocator, format: diagnostic.Format,
-    target: Target, limits: Limits, inputs: ComptimeInputs, graph: &mut strings.StringBuilder,
+    input: source.View,
+    tree: &parser.Tree,
+    heap: &HeapAllocator,
+    format: diagnostic.Format,
+    target: Target,
+    limits: Limits,
+    inputs: ComptimeInputs,
+    inspection: Inspection,
+    graph: &mut strings.StringBuilder,
 ) -> Result<bool, Problem> {
     return check_input(
-        CheckInput { view: input, program: Option.None(), output: Option.None(), analysis: false, selected_tests: Option.None() },
-        tree, heap, Mode.Check, format, target, limits, move inputs, Inspection.Graph, graph,
+        CheckInput {
+            view: input,
+            program: Option.None(),
+            output: Option.None(),
+            analysis: false,
+            selected_tests: Option.None(),
+        },
+        tree,
+        heap,
+        Mode.Check,
+        format,
+        target,
+        limits,
+        move inputs,
+        inspection,
+        graph,
     );
 }
 
 pub fn inspect_program(
-    program: &resolver.Program, heap: &HeapAllocator, format: diagnostic.Format, graph: &mut strings.StringBuilder,
+    program: &resolver.Program,
+    heap: &HeapAllocator,
+    format: diagnostic.Format,
+    target: Target,
+    inspection: Inspection,
+    graph: &mut strings.StringBuilder,
 ) -> Result<bool, Problem> {
-    return check_loaded_program(program, heap, format, Mode.Check, Option.None(), host_target(), Inspection.Graph, graph);
+    return check_loaded_program(program, heap, format, Mode.Check, Option.None(), target, inspection, graph);
 }
 
 struct GraphSource<'a> {
@@ -97,7 +148,15 @@ fn write_check_graph(
     defer vectors.release::<GraphRow>(move symbols);
     var calls = try vectors.heap::<GraphRow>(heap, 0).map_err(storage);
     defer vectors.release::<GraphRow>(move calls);
-    try graph_rows(input, tree, &files, &mut imports, &mut symbols, &mut calls);
+    try graph_rows(
+        input,
+        tree,
+        &files,
+        &mut imports,
+        &mut symbols,
+        &mut calls,
+        GraphRowsMode.Graph,
+    );
     var scratch = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move scratch);
     try add(out, "{\"name\":");
@@ -307,9 +366,11 @@ struct GraphRow {
     span: lexer.Span,
 }
 
+derive(Eq) enum GraphRowsMode { Graph, Query }
+
 fn graph_rows(
     cx: CheckInput, tree: &parser.Tree, files: &vectors.Vec<usize>, imports: &mut vectors.Vec<usize>,
-    symbols: &mut vectors.Vec<GraphRow>, calls: &mut vectors.Vec<GraphRow>,
+    symbols: &mut vectors.Vec<GraphRow>, calls: &mut vectors.Vec<GraphRow>, mode: GraphRowsMode,
 ) -> Result<void, Problem> {
     const s = cx.text();
     const root = tree.len() - 1;
@@ -323,12 +384,12 @@ fn graph_rows(
                 if kind == parser.Kind.Import || kind == parser.Kind.CImport || kind == parser.Kind.CppImport {
                     try push::<usize>(imports, item);
                 } else {
-                    try graph_declaration(cx, tree, item, item, call_start, symbols, calls);
+                    try graph_declaration(cx, tree, item, item, call_start, symbols, calls, mode);
                 }
                 if kind == parser.Kind.Implementation || kind == parser.Kind.Interface {
                     var member = first_child(s, tree, item);
                     while member != item {
-                        try graph_declaration(cx, tree, member, item, call_start, symbols, calls);
+                        try graph_declaration(cx, tree, member, item, call_start, symbols, calls, mode);
                         member = next_child(s, tree, item, member);
                     }
                 }
@@ -358,7 +419,7 @@ fn graph_symbol_kind(kind: parser.Kind, item: usize, container: usize) -> Option
 
 fn graph_declaration(
     cx: CheckInput, tree: &parser.Tree, item: usize, container: usize, call_start: usize,
-    symbols: &mut vectors.Vec<GraphRow>, calls: &mut vectors.Vec<GraphRow>,
+    symbols: &mut vectors.Vec<GraphRow>, calls: &mut vectors.Vec<GraphRow>, mode: GraphRowsMode,
 ) -> Result<void, Problem> {
     const s = cx.text();
     const kind = node_kind(s, tree, item);
@@ -374,7 +435,8 @@ fn graph_declaration(
     const body = if kind == parser.Kind.Function || kind == parser.Kind.Test {
         child_kind(s, tree, item, parser.Kind.Block)
     } else if kind == parser.Kind.Constant || kind == parser.Kind.AssociatedConstant ||
-        kind == parser.Kind.Schema || kind == parser.Kind.GeneratedRecord {
+        kind == parser.Kind.Schema || kind == parser.Kind.GeneratedRecord ||
+        (mode == GraphRowsMode.Query && kind == parser.Kind.Static) {
         item
     } else {
         return Result.Ok();
@@ -532,6 +594,17 @@ fn graph_foreign_owner(cx: CheckInput, tree: &parser.Tree, selection: usize) -> 
 fn graph_write_destination(
     out: &mut strings.StringBuilder, cx: CheckInput, tree: &parser.Tree, node: usize, scratch: &mut strings.StringBuilder,
 ) -> Result<void, Problem> {
+    try graph_write_destination_fields(out, cx, tree, node, scratch);
+    return add(out, "}");
+}
+
+fn graph_write_destination_fields(
+    out: &mut strings.StringBuilder,
+    cx: CheckInput,
+    tree: &parser.Tree,
+    node: usize,
+    scratch: &mut strings.StringBuilder,
+) -> Result<void, Problem> {
     try add(out, "{");
     if tree.node(node).kind == parser.Kind.ForeignSelection {
         try add(out, "\"module\":");
@@ -545,7 +618,7 @@ fn graph_write_destination(
         const span = tree.node(name_node(cx.text(), tree, node)).span;
         try graph_symbol_fields(out, cx, tree, GraphRow { node, owner: node, span }, graph_destination_name(cx, tree, node), scratch);
     }
-    return add(out, "}");
+    return Result.Ok();
 }
 
 fn graph_dotted(s: Text, tree: &parser.Tree, node: usize) -> bool {

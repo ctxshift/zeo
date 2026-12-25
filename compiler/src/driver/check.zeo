@@ -68,8 +68,8 @@ fn check_source_with_graph(
     match options {
         Result.Ok(value) => {
             const selected = match target { Option.Some(explicit) => explicit, Option.None => value.target };
-            const result = if inspection == checker.Inspection.Graph {
-                checker.inspect_source(input, &tree, heap, format, selected, value.limits, move inputs, graph)
+            const result = if inspection.enabled() {
+                checker.inspect_source(input, &tree, heap, format, selected, value.limits, move inputs, inspection, graph)
             } else {
                 checker.check(input, &tree, heap, value.mode, format, selected, value.limits, move inputs, output)
             };

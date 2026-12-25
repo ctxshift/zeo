@@ -194,7 +194,12 @@ fn command_arguments(
         if equals(command, "run") && equals(option, "--") {
             break;
         }
-        if argument_takes_value(option) {
+        const query = equals(command, "map") || equals(command, "show");
+        if query && query_value_option(command, option) {
+            index += 2;
+            continue;
+        }
+        if !query && argument_takes_value(option) {
             if index + 1 == count {
                 result.missing_value = true;
                 break;
@@ -356,6 +361,9 @@ fn run(heap: &HeapAllocator, count: usize) -> Exit {
         if help_flag(command) || equals(command, "help") {
             return print_top_help(heap);
         }
+    }
+    if equals(command, "map") || equals(command, "show") {
+        return code_query_command(heap, command, arguments, &mut scratch);
     }
     if count == 3 {
         match argument(2, &mut scratch) {

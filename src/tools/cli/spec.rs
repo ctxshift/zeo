@@ -34,6 +34,22 @@ pub(crate) const COMMAND_SPECS: &[CommandSpec] = &[
         category: "development",
     },
     CommandSpec {
+        name: "map",
+        summary_usage: "map [SOURCE]",
+        summary: "List checked declarations",
+        usage: "zeo map [SOURCE_OR_MANIFEST] [OPTIONS]",
+        help_body: "List declarations from a source file, directory, or package manifest. The default source is package.toml. Use --pub for public declarations, --kind to filter by declaration kind, and --sig to display signatures.\n\nOptions: --pub, --kind KIND (repeatable, accepts comma-separated kinds), --sig, --target NAME, --native-target ARCH-OS, --platform PLATFORM, --package-cache DIR, --locked, --single-threaded, --format=human|json, --diagnostic-format=human|compact|json.",
+        category: "development",
+    },
+    CommandSpec {
+        name: "show",
+        summary_usage: "show [SOURCE] SYMBOL",
+        summary: "Inspect a checked declaration",
+        usage: "zeo show [SOURCE_OR_MANIFEST] <SYMBOL> [OPTIONS]",
+        help_body: "Find a declaration by name, Type.member, or module-qualified name. The default source is package.toml. Use --symbol NAME to supply the name explicitly.\n\nOptions: --symbol NAME, --body, --callers, --callees, --target NAME, --native-target ARCH-OS, --platform PLATFORM, --package-cache DIR, --locked, --single-threaded, --format=human|json, --diagnostic-format=human|compact|json.",
+        category: "development",
+    },
+    CommandSpec {
         name: "lint",
         summary_usage: "lint [SOURCE]",
         summary: "Check source and report style warnings",
