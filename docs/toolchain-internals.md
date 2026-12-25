@@ -230,60 +230,8 @@ a missing SDK directory, then check the C reference when its SDK is available.
 The scan covers every subslice of a six-byte input, including empty slices, a
 zero byte, a high-bit byte, and a missing key.
 
-### Verify the Typhon embedding target
-
-With a sibling `typhon-zeo` checkout, its locked packages installed, the Wasm
-SDK configured, and Node on the path, run these commands from the Zeo root.
-Use the Zeo executable built from the checkout under test for both builds.
-
-```sh
-zeo build ../typhon-zeo/package.toml --locked --target wasm32 --profile shipping --backend c -o build/typhon-c.wasm
-zeo build ../typhon-zeo/package.toml --locked --target wasm32 --profile shipping --backend direct-wasm -o build/typhon-direct.wasm
-node scripts/dev.ts verify typhon-wasm build/typhon-c.wasm build/typhon-direct.wasm
-```
-
-The check compares the Typhon exports and host imports and calls the public term, scheduler,
-messaging, trust and garbage collection functions. The collector must update a
-live root, copy the referenced cons cell and report the dead words. The target
-supplies its clock through `env.typhon_host_monotonic_ns`. These calls exercise
-the embedding ABI. Measuring bytecode execution requires a Typhon workload
-entry point and a separate timing harness.
-
-Typhon revision `56cc511` also exposes a `wasm32-fib` target. Its direct module
-executed the original `bench_fib.beam` under Wasmtime 51 with Cranelift,
-returning 46368 for Fibonacci(24) and −1 for truncated input. A local workload
-target using the same VM loaded the original `estone_lists.beam`, dispatched
-`estone_lists:run/0` and returned 0. The harness rejected invalid BEAM magic
-and checked the result after every VM reset. A host that also runs Clang-built
-modules should set `__stack_pointer` only when the module exports it.
-
-### Typhon HTTP reactor spike
-
-The canonical Elixir HTTP benchmark opens Typhon's TCP reactor port. The
-reactor owns the listener, delivers incoming bytes to a BEAM process and
-sends that process's response. To run this workload on freestanding Wasm,
-the spike connected the reactor to core-module imports for open, bind,
-listen, accept, receive, send, poll, close and idle wait. The wait covers
-the VM's socket interests and the next guest timer deadline. The host
-supplied module bytes separately when the VM requested an Elixir dependency.
-The HTTP parser, route selection, response generation and scheduler ran in
-the direct Wasm guest under Cranelift.
-
-With a loopback socket adapter, the guest passed the benchmark's response
-checks for 80,000 timed requests. This run used one scheduler, four client
-connections and both serial and depth-16 pipelined requests. The host mapped
-the guest's wildcard bind to loopback and checked the requested port.
-These imports are an experimental interface. The compiler and build SDK
-have no dependency on the host implementation.
-
-An independent [WASI TCP control](../benchmarks/fixtures/wasi-tcp/README.md)
-exercises the standard socket and poll interfaces on Wasmtime.
-The [Typhon benchmark and replay instructions](../benchmarks/typhon-http/README.md)
-exercise the full guest through either an in-process WASI component or a
-separate WASI adapter process. In-process hosting uses a single Cranelift
-engine and independent stores for Typhon and the trusted component. The
-benchmark compares both transports using the same component binary and
-offers a separate process-tree idle CPU measurement.
+The [WASI TCP control](../benchmarks/fixtures/wasi-tcp/README.md) exercises
+the standard socket and poll interfaces on Wasmtime.
 
 ### Spike measurements
 

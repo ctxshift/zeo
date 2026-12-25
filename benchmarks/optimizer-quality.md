@@ -48,7 +48,7 @@ platform container and runtime support. The generated C, all four Wasm modules
 and the native library remain available for inspection.
 
 Use this as a quick code-generation check. It exercises one scalar kernel.
-Drawing conclusions about Typhon requires a workload with representative
+Drawing conclusions about a full VM or server workload requires representative
 dispatch, memory accesses, and calls across its C/C++ interface.
 
 ### First measurements

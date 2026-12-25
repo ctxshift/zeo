@@ -1,6 +1,6 @@
 # WASI socket and readiness control
 
-Typhon's HTTP reactor needs a listening TCP socket, readiness notifications,
+An asynchronous WASI HTTP reactor needs a listening TCP socket, readiness notifications,
 and byte streams. This independent Rust guest exercises those services through
 WASI 0.2, including a denied bind. Run from the Zeo root with Wasmtime, Python,
 and the Rust `wasm32-wasip2` target installed.

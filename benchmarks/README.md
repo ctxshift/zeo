@@ -19,7 +19,7 @@ For a custom WIT export and equivalent C binding comparison, use the
 For a matched WASI HTTP service and concurrent request comparison, use the
 [HTTP service benchmark](wasi-http-service.md).
   A separate [TCP readiness probe](fixtures/wasi-tcp/README.md) exercises
-  the socket operations needed by Typhon's HTTP reactor.
+  the socket operations needed by an asynchronous WASI HTTP reactor.
 The [WASI preview release budget](wasi-release-budget.md) checks these three
 reports against measured two-host limits.
 

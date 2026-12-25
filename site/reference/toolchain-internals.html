@@ -261,51 +261,8 @@ interpreter. They exercise the direct builder with an empty tool search path and
 a missing SDK directory, then check the C reference when its SDK is available.
 The scan covers every subslice of a six-byte input, including empty slices, a
 zero byte, a high-bit byte, and a missing key.</p>
-<h3 id="verify-the-typhon-embedding-target">Verify the Typhon embedding target</h3>
-<p>With a sibling <code>typhon-zeo</code> checkout, its locked packages installed, the Wasm
-SDK configured, and Node on the path, run these commands from the Zeo root.
-Use the Zeo executable built from the checkout under test for both builds.</p>
-<pre><code class="language-sh"><span class="tok-function">zeo</span> <span class="tok-string">build</span> <span class="tok-string">../typhon-zeo/package.toml</span> <span class="tok-string">-</span><span class="tok-string">-locked</span> <span class="tok-string">-</span><span class="tok-string">-target</span> <span class="tok-string">wasm32</span> <span class="tok-string">-</span><span class="tok-string">-profile</span> <span class="tok-string">shipping</span> <span class="tok-string">-</span><span class="tok-string">-backend</span> <span class="tok-string">c</span> <span class="tok-string">-</span><span class="tok-string">o</span> <span class="tok-string">build/typhon-c.wasm</span>
-<span class="tok-function">zeo</span> <span class="tok-string">build</span> <span class="tok-string">../typhon-zeo/package.toml</span> <span class="tok-string">-</span><span class="tok-string">-locked</span> <span class="tok-string">-</span><span class="tok-string">-target</span> <span class="tok-string">wasm32</span> <span class="tok-string">-</span><span class="tok-string">-profile</span> <span class="tok-string">shipping</span> <span class="tok-string">-</span><span class="tok-string">-backend</span> <span class="tok-string">direct-wasm</span> <span class="tok-string">-</span><span class="tok-string">o</span> <span class="tok-string">build/typhon-direct.wasm</span>
-<span class="tok-function">node</span> <span class="tok-string">scripts/dev.ts</span> <span class="tok-string">verify</span> <span class="tok-string">typhon-wasm</span> <span class="tok-string">build/typhon-c.wasm</span> <span class="tok-string">build/typhon-direct.wasm</span>
-</code></pre>
-<p>The check compares the Typhon exports and host imports and calls the public term, scheduler,
-messaging, trust and garbage collection functions. The collector must update a
-live root, copy the referenced cons cell and report the dead words. The target
-supplies its clock through <code>env.typhon_host_monotonic_ns</code>. These calls exercise
-the embedding ABI. Measuring bytecode execution requires a Typhon workload
-entry point and a separate timing harness.</p>
-<p>Typhon revision <code>56cc511</code> also exposes a <code>wasm32-fib</code> target. Its direct module
-executed the original <code>bench_fib.beam</code> under Wasmtime 51 with Cranelift,
-returning 46368 for Fibonacci(24) and −1 for truncated input. A local workload
-target using the same VM loaded the original <code>estone_lists.beam</code>, dispatched
-<code>estone_lists:run/0</code> and returned 0. The harness rejected invalid BEAM magic
-and checked the result after every VM reset. A host that also runs Clang-built
-modules should set <code>__stack_pointer</code> only when the module exports it.</p>
-<h3 id="typhon-http-reactor-spike">Typhon HTTP reactor spike</h3>
-<p>The canonical Elixir HTTP benchmark opens Typhon's TCP reactor port. The
-reactor owns the listener, delivers incoming bytes to a BEAM process and
-sends that process's response. To run this workload on freestanding Wasm,
-the spike connected the reactor to core-module imports for open, bind,
-listen, accept, receive, send, poll, close and idle wait. The wait covers
-the VM's socket interests and the next guest timer deadline. The host
-supplied module bytes separately when the VM requested an Elixir dependency.
-The HTTP parser, route selection, response generation and scheduler ran in
-the direct Wasm guest under Cranelift.</p>
-<p>With a loopback socket adapter, the guest passed the benchmark's response
-checks for 80,000 timed requests. This run used one scheduler, four client
-connections and both serial and depth-16 pipelined requests. The host mapped
-the guest's wildcard bind to loopback and checked the requested port.
-These imports are an experimental interface. The compiler and build SDK
-have no dependency on the host implementation.</p>
-<p>An independent <span>WASI TCP control — <code>benchmarks/fixtures/wasi-tcp/README.md</code></span>
-exercises the standard socket and poll interfaces on Wasmtime.
-The <span>Typhon benchmark and replay instructions — <code>benchmarks/typhon-http/README.md</code></span>
-exercise the full guest through either an in-process WASI component or a
-separate WASI adapter process. In-process hosting uses a single Cranelift
-engine and independent stores for Typhon and the trusted component. The
-benchmark compares both transports using the same component binary and
-offers a separate process-tree idle CPU measurement.</p>
+<p>The <span>WASI TCP control — <code>benchmarks/fixtures/wasi-tcp/README.md</code></span> exercises
+the standard socket and poll interfaces on Wasmtime.</p>
 <h3 id="spike-measurements">Spike measurements</h3>
 <p>Run the comparison with the pinned SDK installed for the C reference.</p>
 <pre><code class="language-sh"><span class="tok-function">mise</span> <span class="tok-string">run</span> <span class="tok-string">bench</span> <span class="tok-string">-</span><span class="tok-string">-</span> <span class="tok-string">-</span><span class="tok-string">-direct-wasm</span> <span class="tok-string">-</span><span class="tok-string">-output</span> <span class="tok-string">build/direct-wasm-report</span> <span class="tok-string">-</span><span class="tok-string">-notes</span> <span class="tok-string">"</span><span class="tok-string">Describe host load</span><span class="tok-string">"</span>
