@@ -646,7 +646,7 @@ fn collect_list_tests_dir(
         };
         if equals(name, ".") || equals(name, "..") { continue; } else {}
         strings.clear(&mut child_abs);
-        const next_abs = try native_join::<comptime 3>(&mut child_abs, [abs_root, "\\", name]);
+        const next_abs = try native_join::<comptime 3>(&mut child_abs, [abs_root, "/", name]);
         strings.clear(&mut child_rel);
         const next_rel = if equals(rel_prefix, "") {
             try native_join::<comptime 1>(&mut child_rel, [name])
@@ -692,7 +692,7 @@ fn native_list_manifest_tests(
     const src_root = try strings.view(&src_root_buf).map_err(native_text);
     var root_dir_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move root_dir_buf);
-    const root_dir = try native_join::<comptime 3>(&mut root_dir_buf, [dir, "\\", src_root]);
+    const root_dir = try native_join::<comptime 3>(&mut root_dir_buf, [dir, "/", src_root]);
     var pool = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move pool);
     var spans = try vectors.heap::<ListedSpan>(heap, 0).map_err(native_alloc);
@@ -703,7 +703,7 @@ fn native_list_manifest_tests(
         if !explicit_manifest && equals(target, "") {
             var sibling_buf = try strings.heap(heap, 0).map_err(native_alloc);
             defer strings.release(move sibling_buf);
-            const sibling = try native_join::<comptime 2>(&mut sibling_buf, [dir, "\\tests\\package.toml"]);
+            const sibling = try native_join::<comptime 2>(&mut sibling_buf, [dir, "/tests/package.toml"]);
             if native_exists(sibling) {
                 return native_list_manifest_tests(heap, sibling, true, target, filter, format);
             } else {}

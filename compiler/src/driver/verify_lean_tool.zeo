@@ -148,11 +148,7 @@ fn lean_snapshot(
     strings.clear(out_snap_dir);
     const orig_root = try lean_root(exe);
     const sep = comptime if core.comptime.is_windows() { ";" } else { ":" };
-    const need_snap = comptime if core.comptime.is_windows() {
-        file_count <= 64 || proof_contains(orig_root, sep)
-    } else {
-        proof_contains(orig_root, sep)
-    };
+    const need_snap = file_count <= 64 || proof_contains(orig_root, sep);
     if !need_snap {
         return proof_write::<comptime 1>(out_run_exe, [exe]);
     }

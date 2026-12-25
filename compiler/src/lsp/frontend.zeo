@@ -333,7 +333,7 @@ fn all_overlays<'a>(heap: &'a HeapAllocator, state: &Server) -> Result<resolver.
 fn program_contains_path(program: &resolver.Program, path: Text) -> bool {
     for idx in 0..program.source_count() {
         match program.source_file(idx).physical_path {
-            Option.Some(value) if resolver.same_source_path(value, path) => return true,
+            Option.Some(value) if resolver.same_source_path_or_canonical(value, path) => return true,
             _ => {},
         }
     }
@@ -343,7 +343,7 @@ fn program_contains_path(program: &resolver.Program, path: Text) -> bool {
 fn program_file_index(program: &resolver.Program, path: Text) -> usize {
     for idx in 0..program.source_count() {
         match program.source_file(idx).physical_path {
-            Option.Some(value) if resolver.same_source_path(value, path) => return idx,
+            Option.Some(value) if resolver.same_source_path_or_canonical(value, path) => return idx,
             _ => {},
         }
     }
@@ -554,6 +554,77 @@ fn load_program_for_doc_mode<'a>(
     return Result.Ok(Option.None());
 }
 
+fn rewrite_client_uris_macos(
+    heap: &HeapAllocator,
+    state: &Server,
+    output: &mut strings.StringBuilder,
+) -> Result<void, Failure> {
+    comptime if core.comptime.is_macos() {
+        var has_var = false;
+        var has_tmp = false;
+        for idx in 0..vectors.len::<Document>(&(*state).documents) {
+            const doc = *vectors.get::<Document>(&(*state).documents, idx);
+            if !doc.open { continue; }
+            const doc_path = match stored(&(*state).documents_text, doc.path) {
+                Result.Ok(value) => value,
+                Result.Err(_) => continue,
+            };
+            const dbytes = core.text.bytes(doc_path);
+            if core.bytes.starts_with(dbytes, b"/var/") { has_var = true; }
+            if core.bytes.starts_with(dbytes, b"/tmp/") { has_tmp = true; }
+        }
+        if !has_var && !has_tmp {
+            return Result.Ok();
+        }
+        const text = try strings.view(&*output).map_err(invalid);
+        const bytes = core.text.bytes(text);
+        const total = core.mem.len(bytes);
+        const var_old = b"\"file:///private/var/";
+        const tmp_old = b"\"file:///private/tmp/";
+        var found = false;
+        var scan: usize = 0;
+        while scan < total {
+            const rem = core.mem.subslice(bytes, scan, total - scan);
+            if (has_var && core.bytes.starts_with(rem, var_old)) || (has_tmp && core.bytes.starts_with(rem, tmp_old)) {
+                found = true;
+                break;
+            }
+            scan += 1;
+        }
+        if !found {
+            return Result.Ok();
+        }
+        var rewritten = try strings.heap(heap, 0).map_err(storage);
+        defer strings.release(move rewritten);
+        var pos: usize = 0;
+        var seg_start: usize = 0;
+        while pos < total {
+            const rem = core.mem.subslice(bytes, pos, total - pos);
+            if has_var && core.bytes.starts_with(rem, var_old) {
+                try append(&mut rewritten, try part(text, seg_start, pos));
+                try append(&mut rewritten, "\"file:///var/");
+                pos += core.mem.len(var_old);
+                seg_start = pos;
+                continue;
+            }
+            if has_tmp && core.bytes.starts_with(rem, tmp_old) {
+                try append(&mut rewritten, try part(text, seg_start, pos));
+                try append(&mut rewritten, "\"file:///tmp/");
+                pos += core.mem.len(tmp_old);
+                seg_start = pos;
+                continue;
+            }
+            pos += 1;
+        }
+        if seg_start < total {
+            try append(&mut rewritten, try part(text, seg_start, total));
+        }
+        strings.clear(output);
+        try append(output, try strings.view(&rewritten).map_err(invalid));
+    }
+    return Result.Ok();
+}
+
 fn editor_feature(
     heap: &HeapAllocator,
     state: &Server,
@@ -563,7 +634,9 @@ fn editor_feature(
 ) -> Result<void, Failure> {
     const doc = *vectors.get::<Document>(&(*state).documents, job.doc);
     var handled = try run_editor_query(heap, state, doc, kind, job.offset, output);
-    if !handled && kind == checker.EditorQueryKind.Definition {
+    if handled && kind == checker.EditorQueryKind.Definition {
+        try rewrite_client_uris_macos(heap, state, output);
+    } else if !handled && kind == checker.EditorQueryKind.Definition {
         try loose_definition(heap, state, doc, job.offset, output);
         return Result.Ok();
     } else if !handled {
@@ -922,7 +995,7 @@ fn workspace_symbols(heap: &HeapAllocator, state: &Server, query: Text, output: 
                         match file.physical_path {
                             Option.Some(fpath) => {
                                 strings.clear(&mut uri_buf);
-                                try write_file_uri(&mut uri_buf, fpath);
+                                try write_file_uri(&mut uri_buf, client_display_path(state, fpath));
                                 const quoted_uri = try strings.view(&uri_buf).map_err(invalid);
                                 const raw_uri = try part(quoted_uri, 1, length(quoted_uri) - 1);
                                 try append_workspace_file_symbols(heap, raw_uri, file.text, query, &mut seen, output, &mut first);
@@ -1400,6 +1473,36 @@ fn write_zero_diagnostic(output: &mut strings.StringBuilder, message: Text) -> R
     return append(output, ",\"relatedInformation\":[]}");
 }
 
+fn client_display_path<'a>(state: &Server, path: Text<'a>) -> Text<'a> {
+    comptime if core.comptime.is_macos() {
+        const bytes = core.text.bytes(path);
+        var need_prefix: Text = "";
+        if core.bytes.starts_with(bytes, b"/private/var/") {
+            need_prefix = "/var/";
+        } else if core.bytes.starts_with(bytes, b"/private/tmp/") {
+            need_prefix = "/tmp/";
+        } else {
+            return path;
+        }
+        const prefix_bytes = core.text.bytes(need_prefix);
+        for idx in 0..vectors.len::<Document>(&(*state).documents) {
+            const doc = *vectors.get::<Document>(&(*state).documents, idx);
+            if !doc.open { continue; }
+            const doc_path = match stored(&(*state).documents_text, doc.path) {
+                Result.Ok(value) => value,
+                Result.Err(_) => continue,
+            };
+            if core.bytes.starts_with(core.text.bytes(doc_path), prefix_bytes) {
+                return match part(path, 8, length(path)) {
+                    Result.Ok(stripped) => stripped,
+                    Result.Err(_) => path,
+                };
+            }
+        }
+    }
+    return path;
+}
+
 fn resolve_diagnostic_uri_and_text(
     heap: &HeapAllocator,
     state: &Server,
@@ -1422,7 +1525,7 @@ fn resolve_diagnostic_uri_and_text(
         Option.Some(program) => {
             const fidx = program_file_index(program, path);
             if fidx < program.source_count() {
-                try write_file_uri(uri_out, path);
+                try write_file_uri(uri_out, client_display_path(state, path));
                 const quoted = try strings.view(&*uri_out).map_err(invalid);
                 const raw = try part(quoted, 1, length(quoted) - 1);
                 var tmp = try strings.heap(heap, 0).map_err(storage);
@@ -1447,7 +1550,7 @@ fn resolve_diagnostic_uri_and_text(
     };
     var tmp = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move tmp);
-    try write_file_uri(&mut tmp, path);
+    try write_file_uri(&mut tmp, client_display_path(state, path));
     const quoted = try strings.view(&tmp).map_err(invalid);
     try append(uri_out, try part(quoted, 1, length(quoted) - 1));
     try append(disk_out, view.text());
@@ -1739,7 +1842,7 @@ fn related_location(heap: &HeapAllocator, state: &Server, path: Text, span: lexe
         Result.Err(_) => return Result.Ok(false),
     };
     try append(output, "{\"uri\":");
-    try write_file_uri(output, path);
+    try write_file_uri(output, client_display_path(state, path));
     try append(output, ",\"range\":");
     try write_range(output, view.text(), span);
     try append(output, "}");
@@ -2128,7 +2231,7 @@ fn references_feature(heap: &HeapAllocator, state: &Server, job: Job, output: &m
                         const open_doc = *vectors.get::<Document>(&(*state).documents, didx);
                         try quote(output, try stored(&(*state).documents_text, open_doc.uri));
                     },
-                    Option.None => try write_file_uri(output, fpath),
+                    Option.None => try write_file_uri(output, client_display_path(state, fpath)),
                 }
                 try append(output, ",\"range\":");
                 try write_range(output, src.text, lexer.Span { start: occ.start, end: occ.end });
@@ -2571,7 +2674,7 @@ fn write_versioned_rename_edits(
                         try strings.append_i64(output, open_doc.version).map_err(format_error);
                     },
                     Option.None => {
-                        try write_file_uri(output, fpath);
+                        try write_file_uri(output, client_display_path(state, fpath));
                         try append(output, ",\"version\":null");
                     },
                 }

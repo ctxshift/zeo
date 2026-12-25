@@ -1165,7 +1165,11 @@ uint64_t zdev_file_mtime_ns(uint8_t *path, uintptr_t length) {
     if (!format_path(path, length, name)) return 0;
     struct stat info;
     if (stat(name, &info) != 0) return 0;
-    return (uint64_t)info.st_mtime * 1000000000ULL;
+#if defined(__APPLE__)
+    return (uint64_t)info.st_mtimespec.tv_sec * 1000000000ULL + (uint64_t)info.st_mtimespec.tv_nsec;
+#else
+    return (uint64_t)info.st_mtim.tv_sec * 1000000000ULL + (uint64_t)info.st_mtim.tv_nsec;
+#endif
 #endif
 }
 
@@ -1774,5 +1778,55 @@ uintptr_t zdev_temp_dir(uint8_t *out_ptr, uintptr_t out_cap) {
     }
     while (rlen > 1 && out_ptr[rlen - 1] == '/') rlen--;
     return rlen;
+#endif
+}
+
+#ifndef _WIN32
+uint32_t zdev_set_env(const uint8_t *name, uintptr_t name_len, const uint8_t *value, uintptr_t value_len) {
+    if (!name || name_len == 0 || name_len > 255 ||
+        memchr(name, 0, name_len) != NULL || memchr(name, '=', name_len) != NULL) {
+        return 0u;
+    }
+    if (value_len > 0 && (!value || memchr(value, 0, value_len) != NULL)) {
+        return 0u;
+    }
+    char cname[256];
+    memcpy(cname, name, name_len);
+    cname[name_len] = '\0';
+    if (value_len == 0) {
+        return setenv(cname, "", 1) == 0 ? 1u : 0u;
+    }
+    if (value_len == SIZE_MAX) {
+        return 0u;
+    }
+    char *cvalue = (char *)malloc(value_len + 1);
+    if (!cvalue) {
+        return 0u;
+    }
+    memcpy(cvalue, value, value_len);
+    cvalue[value_len] = '\0';
+    int ok = setenv(cname, cvalue, 1) == 0;
+    free(cvalue);
+    return ok ? 1u : 0u;
+}
+#endif
+
+uint32_t zdev_copy_mode(const uint8_t *src, uintptr_t src_len, const uint8_t *dst, uintptr_t dst_len) {
+#ifdef _WIN32
+    (void)src; (void)src_len; (void)dst; (void)dst_len;
+    return 1u;
+#else
+    if (!src || !dst || src_len == 0 || src_len >= PATH_CAPACITY || dst_len == 0 || dst_len >= PATH_CAPACITY ||
+        memchr(src, 0, src_len) != NULL || memchr(dst, 0, dst_len) != NULL) {
+        return 0u;
+    }
+    char csrc[PATH_CAPACITY], cdst[PATH_CAPACITY];
+    memcpy(csrc, src, src_len);
+    csrc[src_len] = '\0';
+    memcpy(cdst, dst, dst_len);
+    cdst[dst_len] = '\0';
+    struct stat st;
+    if (stat(csrc, &st) != 0) return 0u;
+    return chmod(cdst, st.st_mode & 0777) == 0 ? 1u : 0u;
 #endif
 }

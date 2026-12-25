@@ -1,89 +1,1644 @@
 use core;
+use core.buffer as buffers;
+use core.bytes;
 use core.string_builder as strings;
+use core.vector as vectors;
+use diagnostic;
 use resolver;
 use std.console;
 use std.file;
 use std.process;
+use std.time;
 
 struct PosixBuild<'a> {
     request: BuildRequest<'a>,
+    format: diagnostic.Format,
     stage: Text<'a>,
+    canon_stage: Text<'a>,
+    checkout_root: Text<'a>,
+    canon_checkout_root: Text<'a>,
+    canon_cache: Text<'a>,
     runtime: Text<'a>,
     compiler: Text<'a>,
+    cpp_compiler: Text<'a>,
+    is_clang: bool,
+    is_gcc: bool,
+    effective_lto: resolver.VerificationLto,
+    floating: bool,
+    cache: NativeCache<'a>,
+    use_cache: bool,
+    reuse_disabled: bool,
+    had_prior: bool,
+    force_recompile: bool,
+    env_inc_c: Text<'a>,
+    env_inc_cpp: Text<'a>,
     inputs: Option<&'a resolver.NativeInputs>,
+}
+
+struct PosixLinkState {
+    manifest: strings.StringBuilder,
+    compiled: usize,
+    reused: usize,
+    native_source_objects_compiled: usize,
+    native_source_objects_reused: usize,
+    cpp_adapter_objects_compiled: usize,
+    cpp_adapter_objects_reused: usize,
+    cpp_source_objects_compiled: usize,
+    cpp_source_objects_reused: usize,
+    object_integrity_ns: u64,
+    has_object_integrity: bool,
+    native_dependency_validation_ns: u64,
+    has_native_dependency_validation: bool,
+    generated_c_probe_ns: u64,
+    has_generated_c_probe: bool,
+    observation_load_ns: u64,
+    has_observation_load: bool,
+    native_compile_ns: u64,
+    has_native_compile: bool,
+    observation_loads: usize,
+    observation_files: usize,
+    observation_bytes: u64,
+    object_observation_loads: usize,
+    generated_c_probes: usize,
+    generated_c_files: usize,
+    generated_c_bytes: u64,
+    integrity_checks: usize,
+    integrity_content_files: usize,
+    integrity_content_bytes: u64,
+    integrity_sidecar_files: usize,
+    integrity_sidecar_bytes: u64,
+    reused_object_digests: usize,
+    static_dependency_captures: usize,
+    static_dependency_validations: usize,
+}
+
+fn posix_new_link_state(heap: &HeapAllocator) -> Result<PosixLinkState, NativeError> {
+    const manifest = try strings.heap(heap, 0).map_err(native_alloc);
+    return Result.Ok(PosixLinkState {
+        manifest: move manifest,
+        compiled: 0,
+        reused: 0,
+        native_source_objects_compiled: 0,
+        native_source_objects_reused: 0,
+        cpp_adapter_objects_compiled: 0,
+        cpp_adapter_objects_reused: 0,
+        cpp_source_objects_compiled: 0,
+        cpp_source_objects_reused: 0,
+        object_integrity_ns: 0,
+        has_object_integrity: false,
+        native_dependency_validation_ns: 0,
+        has_native_dependency_validation: false,
+        generated_c_probe_ns: 0,
+        has_generated_c_probe: false,
+        observation_load_ns: 0,
+        has_observation_load: false,
+        native_compile_ns: 0,
+        has_native_compile: false,
+        observation_loads: 0,
+        observation_files: 0,
+        observation_bytes: 0,
+        object_observation_loads: 0,
+        generated_c_probes: 0,
+        generated_c_files: 0,
+        generated_c_bytes: 0,
+        integrity_checks: 0,
+        integrity_content_files: 0,
+        integrity_content_bytes: 0,
+        integrity_sidecar_files: 0,
+        integrity_sidecar_bytes: 0,
+        reused_object_digests: 0,
+        static_dependency_captures: 0,
+        static_dependency_validations: 0,
+    });
+}
+
+fn posix_contains_ci(haystack: Text, needle: Text) -> bool {
+    const hb = core.text.bytes(haystack);
+    const nb = core.text.bytes(needle);
+    const hlen = core.mem.len(hb);
+    const nlen = core.mem.len(nb);
+    if nlen == 0 { return true; }
+    if hlen < nlen { return false; }
+    const limit = hlen - nlen + 1;
+    for i in 0..limit {
+        var matched = true;
+        for j in 0..nlen {
+            if native_ascii_lower(hb[i + j]) != native_ascii_lower(nb[j]) {
+                matched = false;
+                break;
+            }
+        }
+        if matched { return true; }
+    }
+    return false;
+}
+
+fn posix_driver_family(version_text: Text) -> u8 {
+    if posix_contains_ci(version_text, "clang") {
+        return 1;
+    }
+    if posix_contains_ci(version_text, "gcc") || posix_contains_ci(version_text, "free software foundation") {
+        return 2;
+    }
+    return 0;
+}
+
+fn posix_tool_version(heap: &HeapAllocator, tool: Text, out: &mut strings.StringBuilder) -> Result<u8, NativeError> {
+    var cmd = try process.Command.new(tool).map_err(native_process_error);
+    defer process.Command.close(move cmd);
+    try cmd.arg("--version").map_err(native_process_error);
+    var captured = try buffers.heap(heap, 0).map_err(native_alloc);
+    defer buffers.release(move captured);
+    const rc = native_link_wait(&cmd, &mut captured, false);
+    match rc {
+        Result.Ok(code) if code == 0 => {
+            match core.text.validate(buffers.view(&captured)) {
+                Result.Ok(text) => {
+                    const line = match native_line(text, 0) {
+                        Option.Some(v) => native_trim_ascii(v),
+                        Option.None => "",
+                    };
+                    try strings.append(out, line).map_err(native_alloc);
+                    return Result.Ok(posix_driver_family(text));
+                },
+                Result.Err(_) => {},
+            }
+        },
+        _ => {},
+    }
+    return Result.Ok(0);
+}
+
+fn posix_probe_lld(heap: &HeapAllocator, tool: Text) -> Result<bool, NativeError> {
+    var cmd = try process.Command.new(tool).map_err(native_process_error);
+    defer process.Command.close(move cmd);
+    try cmd.arg("-fuse-ld=lld").map_err(native_process_error);
+    try cmd.arg("-Wl,--version").map_err(native_process_error);
+    var captured = try buffers.heap(heap, 0).map_err(native_alloc);
+    defer buffers.release(move captured);
+    const rc = native_link_wait(&cmd, &mut captured, false);
+    match rc {
+        Result.Ok(code) if code == 0 => {
+            match core.text.validate(buffers.view(&captured)) {
+                Result.Ok(text) => return Result.Ok(posix_contains_ci(text, "lld")),
+                Result.Err(_) => {},
+            }
+        },
+        _ => {},
+    }
+    return Result.Ok(false);
+}
+
+fn posix_resolve_sibling_cpp(
+    compiler: Text,
+    cc_family: u8,
+    search: Text,
+    scratch: &mut strings.StringBuilder,
+    out: &mut strings.StringBuilder,
+) -> Result<Text<'static>, NativeError> {
+    const want: Text = if cc_family == 1 {
+        "clang++"
+    } else if cc_family == 2 {
+        "g++"
+    } else {
+        "c++"
+    };
+    if native_has_sep(compiler) {
+        const parent = native_parent_dir(compiler);
+        if native_length(parent) != 0 {
+            const candidate = try native_join::<comptime 3>(scratch, [parent, "/", want]);
+            if native_exists(candidate) {
+                strings.clear(out);
+                try strings.append(out, candidate).map_err(native_alloc);
+                return Result.Ok("");
+            }
+        }
+    }
+    if native_resolve_cc(want, search, scratch, out) {
+        return Result.Ok("");
+    }
+    return Result.Ok(want);
+}
+
+fn posix_canon_dir(heap: &HeapAllocator, path: Text, out: &mut strings.StringBuilder) -> Result<void, NativeError> {
+    strings.clear(out);
+    if native_length(path) == 0 {
+        return Result.Ok();
+    }
+    var spell = try native_buffer(heap);
+    defer core.mem.release(move spell);
+    const canon = match resolver.directory_identity(path, &mut spell) {
+        Result.Ok(v) if native_length(v) != 0 => v,
+        _ => path,
+    };
+    return strings.append(out, canon).map_err(native_alloc);
+}
+
+fn posix_strip_prefix<'a>(path: Text<'a>, prefix: Text) -> Option<Text<'a>> {
+    const plen = native_length(prefix);
+    if plen == 0 {
+        return Option.None();
+    }
+    const pbytes = core.text.bytes(path);
+    const rbytes = core.text.bytes(prefix);
+    const total = core.mem.len(pbytes);
+    if total <= plen || !bytes.starts_with(pbytes, rbytes) {
+        return Option.None();
+    }
+    if rbytes[plen - 1] == b'/' {
+        return Option.Some(native_part(path, plen, total));
+    }
+    if pbytes[plen] != b'/' {
+        return Option.None();
+    }
+    return Option.Some(native_part(path, plen + 1, total));
+}
+
+fn posix_label_for_native<'a>(source: Text<'a>, checkout_root: Text, canon_checkout_root: Text) -> Text<'a> {
+    match posix_strip_prefix(source, checkout_root) {
+        Option.Some(rel) => return rel,
+        Option.None => {},
+    }
+    match posix_strip_prefix(source, canon_checkout_root) {
+        Option.Some(rel) => return rel,
+        Option.None => {},
+    }
+    return native_basename(source);
+}
+
+fn posix_detect_floating(heap: &HeapAllocator, stage: Text, units: &NativeUnitList, fast_float: bool) -> Result<bool, NativeError> {
+    if fast_float {
+        return Result.Ok(true);
+    }
+    var path_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move path_buf);
+    var raw = try buffers.heap(heap, 0).map_err(native_alloc);
+    defer buffers.release(move raw);
+    const count = unit_list_count(units);
+    for i in 0..count {
+        const path = try native_join::<comptime 3>(&mut path_buf, [stage, "/", unit_list_filename(units, i)]);
+        buffers.clear(&mut raw);
+        match native_read_text_file(heap, path, &mut raw) {
+            Result.Ok => {
+                match core.text.validate(buffers.view(&raw)) {
+                    Result.Ok(text) => {
+                        if native_text_contains(text, "#define ZDEV_FLOAT ") || native_text_contains(text, "zeo_float_environment(") {
+                            return Result.Ok(true);
+                        }
+                    },
+                    Result.Err(_) => {},
+                }
+            },
+            Result.Err(_) => {},
+        }
+    }
+    return Result.Ok(false);
+}
+
+fn posix_append_dir_listing(
+    heap: &HeapAllocator,
+    dir_path: Text,
+    payload: &mut strings.StringBuilder,
+) -> Result<void, NativeError> {
+    try strings.append(payload, "dir:").map_err(native_alloc);
+    try strings.append(payload, dir_path).map_err(native_alloc);
+    try strings.append(payload, "\n").map_err(native_alloc);
+    const lookup = if native_length(dir_path) == 0 { "." } else { dir_path };
+    var entry = try native_buffer(heap);
+    defer core.mem.release(move entry);
+    var pool = try buffers.heap(heap, 0).map_err(native_alloc);
+    defer buffers.release(move pool);
+    var spans = try vectors.heap::<NameSpan>(heap, 0).map_err(native_alloc);
+    defer vectors.release::<NameSpan>(move spans);
+    match file.open_directory(lookup) {
+        Result.Ok(d) => {
+            var dir = move d;
+            defer file.close_directory(move dir);
+            while true {
+                const name = match file.next_entry(&mut dir, &mut entry) {
+                    Result.Ok(maybe) => match maybe {
+                        Option.Some(v) => v,
+                        Option.None => break,
+                    },
+                    Result.Err(_) => break,
+                };
+                if equals(name, ".") || equals(name, "..") { continue; }
+                try manifest_push_span(&mut pool, &mut spans, name);
+            }
+        },
+        Result.Err(_) => {},
+    }
+    const n = vectors.len::<NameSpan>(&spans);
+    var i: usize = 1;
+    while i < n {
+        const key = *vectors.get::<NameSpan>(&spans, i);
+        const key_text = manifest_span_text(&pool, key);
+        var j = i;
+        while j > 0 {
+            const prev = *vectors.get::<NameSpan>(&spans, j - 1);
+            if core.text.compare(manifest_span_text(&pool, prev), key_text) <= 0 {
+                break;
+            }
+            *vectors.get_mut::<NameSpan>(&mut spans, j) = prev;
+            j -= 1;
+        }
+        *vectors.get_mut::<NameSpan>(&mut spans, j) = key;
+        i += 1;
+    }
+    for k in 0..n {
+        const sp = *vectors.get::<NameSpan>(&spans, k);
+        try strings.append(payload, manifest_span_text(&pool, sp)).map_err(native_alloc);
+        try strings.append(payload, "\n").map_err(native_alloc);
+    }
+    return Result.Ok();
+}
+
+fn posix_append_env_var_dirs(
+    heap: &HeapAllocator,
+    name: Text,
+    environment: &mut Buffer,
+    payload: &mut strings.StringBuilder,
+) -> Result<void, NativeError> {
+    match process.environment(name, environment) {
+        Result.Ok(maybe) => match maybe {
+            Option.Some(value) => {
+                try strings.append(payload, "env:").map_err(native_alloc);
+                try strings.append(payload, name).map_err(native_alloc);
+                try strings.append(payload, "\n").map_err(native_alloc);
+                const vbytes = core.text.bytes(value);
+                const vlen = core.mem.len(vbytes);
+                var start: usize = 0;
+                while start <= vlen {
+                    var end = start;
+                    while end < vlen && vbytes[end] != b':' {
+                        end += 1;
+                    }
+                    // Preserve leading/trailing spaces verbatim (e.g. "early ").
+                    const seg = native_part(value, start, end);
+                    try posix_append_dir_listing(heap, seg, payload);
+                    if end == vlen {
+                        break;
+                    }
+                    start = end + 1;
+                }
+            },
+            Option.None => {},
+        },
+        Result.Err(_) => {},
+    }
+    return Result.Ok();
+}
+
+fn posix_env_include_dirs_digest(
+    heap: &HeapAllocator,
+    environment: &mut Buffer,
+    cpp_unit: bool,
+    out: &mut strings.StringBuilder,
+) -> Result<void, NativeError> {
+    var payload = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move payload);
+    try posix_append_env_var_dirs(heap, "CPATH", environment, &mut payload);
+    try posix_append_env_var_dirs(heap, if cpp_unit { "CPLUS_INCLUDE_PATH" } else { "C_INCLUDE_PATH" }, environment, &mut payload);
+    const sum = resolver.native_text_digest(try strings.view(&payload).map_err(native_text));
+    strings.clear(out);
+    return strings.append(out, try native_digest_text(&sum)).map_err(native_alloc);
+}
+
+fn posix_build_identity(
+    heap: &HeapAllocator,
+    request: BuildRequest,
+    compiler: Text,
+    cpp_compiler: Text,
+    use_cpp: bool,
+    effective_lto: resolver.VerificationLto,
+    floating: bool,
+    environment: &mut Buffer,
+    identity: &mut strings.StringBuilder,
+    cc_version_out: &mut strings.StringBuilder,
+    cc_family_out: &mut u8,
+    cxx_family_out: &mut u8,
+) -> Result<void, NativeError> {
+    try strings.append(identity, "posix-v2-").map_err(native_alloc);
+    try strings.append(identity, native_profile_tag(request.profile)).map_err(native_alloc);
+    try strings.append(identity, "-").map_err(native_alloc);
+    try strings.append(identity, native_kind_tag(request.kind)).map_err(native_alloc);
+    try strings.append(identity, if floating { "-float-on" } else { "-float-off" }).map_err(native_alloc);
+    try strings.append(identity, if request.fast_float { "-fast-" } else { "-strict-" }).map_err(native_alloc);
+    try strings.append(identity, if request.checks { "checks-on-" } else { "checks-off-" }).map_err(native_alloc);
+    try strings.append(identity, if request.debug_info { "dbg-on\n" } else { "dbg-off\n" }).map_err(native_alloc);
+    try strings.append(identity, "lto:").map_err(native_alloc);
+    try strings.append(identity, native_lto_tag(effective_lto)).map_err(native_alloc);
+    try strings.append(identity, "\n").map_err(native_alloc);
+    if request.kind == NativeKind.Shared {
+        try strings.append(identity, "flags:-fPIC -fvisibility=hidden\n").map_err(native_alloc);
+    }
+    comptime if core.comptime.is_linux() {
+        try strings.append(identity, "os:linux:-D_DEFAULT_SOURCE\n").map_err(native_alloc);
+    } else if core.comptime.is_macos() {
+        try strings.append(identity, "os:macos:-D_DARWIN_C_SOURCE\n").map_err(native_alloc);
+        match process.environment("SDKROOT", environment) {
+            Result.Ok(maybe) => match maybe {
+                Option.Some(v) => {
+                    try strings.append(identity, "sdkroot:").map_err(native_alloc);
+                    try strings.append(identity, v).map_err(native_alloc);
+                    try strings.append(identity, "\n").map_err(native_alloc);
+                },
+                Option.None => {},
+            },
+            Result.Err(_) => {},
+        }
+        match process.environment("DEVELOPER_DIR", environment) {
+            Result.Ok(maybe) => match maybe {
+                Option.Some(v) => {
+                    try strings.append(identity, "devdir:").map_err(native_alloc);
+                    try strings.append(identity, v).map_err(native_alloc);
+                    try strings.append(identity, "\n").map_err(native_alloc);
+                },
+                Option.None => {},
+            },
+            Result.Err(_) => {},
+        }
+    }
+    strings.clear(cc_version_out);
+    const cc_fam = try posix_tool_version(heap, compiler, cc_version_out);
+    *cc_family_out = cc_fam;
+    try strings.append(identity, "cc:").map_err(native_alloc);
+    try strings.append(identity, compiler).map_err(native_alloc);
+    try strings.append(identity, ":").map_err(native_alloc);
+    try strings.append(identity, try strings.view(&*cc_version_out).map_err(native_text)).map_err(native_alloc);
+    try strings.append(identity, "\n").map_err(native_alloc);
+    *cxx_family_out = 0;
+    if use_cpp {
+        var cxx_ver = try strings.heap(heap, 0).map_err(native_alloc);
+        defer strings.release(move cxx_ver);
+        const cxx_fam = try posix_tool_version(heap, cpp_compiler, &mut cxx_ver);
+        *cxx_family_out = cxx_fam;
+        try strings.append(identity, "cxx:").map_err(native_alloc);
+        try strings.append(identity, cpp_compiler).map_err(native_alloc);
+        try strings.append(identity, ":").map_err(native_alloc);
+        try strings.append(identity, try strings.view(&cxx_ver).map_err(native_text)).map_err(native_alloc);
+        try strings.append(identity, "\n").map_err(native_alloc);
+    }
+    return Result.Ok();
+}
+
+fn posix_unit_path<'a>(stage: Text, source: Text, out: &'a mut strings.StringBuilder) -> Result<Text<'a>, NativeError> {
+    if bytes.starts_with(core.text.bytes(source), b"/") {
+        return native_join::<comptime 1>(out, [source]);
+    }
+    return native_join::<comptime 3>(out, [stage, "/", source]);
+}
+
+fn posix_unit_bucket(owner: Option<usize>, cpp_unit: bool, is_header_adapter: bool) -> Text<'static> {
+    if is_header_adapter {
+        return if cpp_unit { "/cpp-objects/" } else { "/objects/" };
+    }
+    return match owner {
+        Option.Some(_) => if cpp_unit { "/cpp-source-objects/" } else { "/native-objects/" },
+        Option.None => "/objects/",
+    };
+}
+
+fn posix_file_has_incbin(heap: &HeapAllocator, path: Text) -> bool {
+    if native_file_size(path) > 1024 * 1024 {
+        return false;
+    }
+    var raw = match buffers.heap(heap, 0) {
+        Result.Ok(v) => move v,
+        Result.Err(_) => return false,
+    };
+    defer buffers.release(move raw);
+    match native_read_text_file(heap, path, &mut raw) {
+        Result.Ok => {},
+        Result.Err(_) => return false,
+    }
+    const text = match core.text.validate(buffers.view(&raw)) {
+        Result.Ok(v) => v,
+        Result.Err(_) => return false,
+    };
+    return native_text_contains(text, ".incbin");
+}
+
+fn posix_bucket_ext(bucket: Text) -> Text<'static> {
+    return if equals(bucket, "/native-objects/") { ".o" } else { ".obj" };
+}
+
+fn posix_file_is_checkout_specific(heap: &HeapAllocator, path: Text) -> bool {
+    if native_file_size(path) > 1024 * 1024 {
+        return false;
+    }
+    var raw = match buffers.heap(heap, 0) {
+        Result.Ok(v) => move v,
+        Result.Err(_) => return false,
+    };
+    defer buffers.release(move raw);
+    match native_read_text_file(heap, path, &mut raw) {
+        Result.Ok => {},
+        Result.Err(_) => return false,
+    }
+    const text = match core.text.validate(buffers.view(&raw)) {
+        Result.Ok(v) => v,
+        Result.Err(_) => return false,
+    };
+    if native_text_contains(text, "__FILE__")
+        || native_text_contains(text, "__BASE_FILE__")
+        || native_text_contains(text, "__builtin_FILE") {
+        return true;
+    }
+    const data = core.text.bytes(text);
+    const len = core.mem.len(data);
+    var start: usize = 0;
+    while start < len {
+        var end = start;
+        while end < len && data[end] != b'\n' {
+            end += 1;
+        }
+        const line = native_trim_ascii(native_part(text, start, end));
+        start = end + 1;
+        const lb = core.text.bytes(line);
+        const ll = core.mem.len(lb);
+        if ll == 0 || lb[0] != b'#' {
+            continue;
+        }
+        var p: usize = 1;
+        while p < ll && (lb[p] == b' ' || lb[p] == b'\t') {
+            p += 1;
+        }
+        if !bytes.starts_with(core.mem.subslice(lb, p, ll - p), b"include") {
+            continue;
+        }
+        p += 7;
+        if p >= ll || (lb[p] != b' ' && lb[p] != b'\t') {
+            continue;
+        }
+        while p < ll && (lb[p] == b' ' || lb[p] == b'\t') {
+            p += 1;
+        }
+        if p < ll && lb[p] != b'"' && lb[p] != b'<' {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn posix_validate_depfile(
+    heap: &HeapAllocator,
+    checkout_root: Text,
+    expected_incdirs: Text,
+    expected_envinc: Text,
+    deps_path: Text,
+    bytes_buf: &mut Buffer,
+) -> Result<bool, NativeError> {
+    if !native_exists(deps_path) {
+        return Result.Ok(false);
+    }
+    var raw = try buffers.heap(heap, 0).map_err(native_alloc);
+    defer buffers.release(move raw);
+    match native_read_text_file(heap, deps_path, &mut raw) {
+        Result.Ok => {},
+        Result.Err(_) => return Result.Ok(false),
+    }
+    const text = match core.text.validate(buffers.view(&raw)) {
+        Result.Ok(v) => v,
+        Result.Err(_) => return Result.Ok(false),
+    };
+    const data = core.text.bytes(text);
+    const len = core.mem.len(data);
+    var start: usize = 0;
+    var header_idx: usize = 0;
+    var joined = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move joined);
+    while start < len {
+        var end = start;
+        while end < len && data[end] != b'\n' {
+            end += 1;
+        }
+        const line = native_trim_ascii(native_part(text, start, end));
+        start = end + 1;
+        if header_idx == 0 {
+            if !equals(line, "deps-v2") {
+                return Result.Ok(false);
+            }
+            header_idx = 1;
+            continue;
+        }
+        if header_idx == 1 {
+            if !bytes.starts_with(core.text.bytes(line), b"incdirs\t") {
+                return Result.Ok(false);
+            }
+            const stored = native_part(line, 8, native_length(line));
+            if !equals(stored, expected_incdirs) {
+                return Result.Ok(false);
+            }
+            header_idx = 2;
+            continue;
+        }
+        if header_idx == 2 {
+            if !bytes.starts_with(core.text.bytes(line), b"envinc\t") {
+                return Result.Ok(false);
+            }
+            const stored = native_part(line, 7, native_length(line));
+            if !equals(stored, expected_envinc) {
+                return Result.Ok(false);
+            }
+            header_idx = 3;
+            continue;
+        }
+        if header_idx == 3 {
+            if !bytes.starts_with(core.text.bytes(line), b"checkout\t") {
+                return Result.Ok(false);
+            }
+            const stored = native_part(line, 9, native_length(line));
+            if !equals(stored, "-") && !equals(stored, checkout_root) {
+                return Result.Ok(false);
+            }
+            header_idx = 4;
+            continue;
+        }
+        const lbytes = core.text.bytes(line);
+        const llen = core.mem.len(lbytes);
+        if llen == 0 {
+            continue;
+        }
+        // Format: (rel|abs)\t<64-hex>\t<path>
+        if llen < 70 || lbytes[3] != b'\t' || lbytes[68] != b'\t' {
+            return Result.Ok(false);
+        }
+        const tag = native_part(line, 0, 3);
+        const expected = native_part(line, 4, 68);
+        const raw_path = native_part(line, 69, llen);
+        const dep_path = if equals(tag, "rel") {
+            if native_length(checkout_root) == 0 {
+                return Result.Ok(false);
+            }
+            try native_join::<comptime 3>(&mut joined, [checkout_root, "/", raw_path])
+        } else if equals(tag, "abs") {
+            raw_path
+        } else {
+            return Result.Ok(false);
+        };
+        if !native_exists(dep_path) {
+            return Result.Ok(false);
+        }
+        const observed = match native_digest(dep_path, bytes_buf) {
+            Result.Ok(sum) => sum,
+            Result.Err(_) => return Result.Ok(false),
+        };
+        if !equals(expected, try native_digest_text(&observed)) {
+            return Result.Ok(false);
+        }
+    }
+    return Result.Ok(header_idx == 4);
+}
+
+fn posix_emit_dep_entry(
+    heap: &HeapAllocator,
+    stage: Text,
+    canon_stage: Text,
+    checkout_root: Text,
+    canon_checkout_root: Text,
+    dep_raw: Text,
+    abs_buf: &mut strings.StringBuilder,
+    seen: &mut strings.StringBuilder,
+    out: &mut strings.StringBuilder,
+    bytes_buf: &mut Buffer,
+    uncacheable_out: &mut bool,
+    checkout_specific_out: &mut bool,
+) -> Result<void, NativeError> {
+    if native_length(dep_raw) == 0 {
+        return Result.Ok();
+    }
+    strings.clear(abs_buf);
+    const resolved = try native_absolute(abs_buf, stage, dep_raw);
+    match posix_strip_prefix(resolved, stage) {
+        Option.Some(_) => return Result.Ok(),
+        Option.None => {},
+    }
+    match posix_strip_prefix(resolved, canon_stage) {
+        Option.Some(_) => return Result.Ok(),
+        Option.None => {},
+    }
+    if !native_exists(resolved) {
+        return Result.Ok();
+    }
+    const seen_view = try strings.view(&*seen).map_err(native_text);
+    if native_seen_line(seen_view, resolved) {
+        return Result.Ok();
+    }
+    if posix_file_has_incbin(heap, resolved) {
+        *uncacheable_out = true;
+        return Result.Ok();
+    }
+    if !*checkout_specific_out && posix_file_is_checkout_specific(heap, resolved) {
+        *checkout_specific_out = true;
+    }
+    try strings.append(seen, resolved).map_err(native_alloc);
+    try strings.append(seen, "\n").map_err(native_alloc);
+    const sum = try native_digest(resolved, bytes_buf);
+    match posix_strip_prefix(resolved, checkout_root) {
+        Option.Some(rel) => {
+            try strings.append(out, "rel\t").map_err(native_alloc);
+            try strings.append(out, try native_digest_text(&sum)).map_err(native_alloc);
+            try strings.append(out, "\t").map_err(native_alloc);
+            try strings.append(out, rel).map_err(native_alloc);
+            return strings.append(out, "\n").map_err(native_alloc);
+        },
+        Option.None => {},
+    }
+    match posix_strip_prefix(resolved, canon_checkout_root) {
+        Option.Some(rel) => {
+            try strings.append(out, "rel\t").map_err(native_alloc);
+            try strings.append(out, try native_digest_text(&sum)).map_err(native_alloc);
+            try strings.append(out, "\t").map_err(native_alloc);
+            try strings.append(out, rel).map_err(native_alloc);
+            return strings.append(out, "\n").map_err(native_alloc);
+        },
+        Option.None => {},
+    }
+    try strings.append(out, "abs\t").map_err(native_alloc);
+    try strings.append(out, try native_digest_text(&sum)).map_err(native_alloc);
+    try strings.append(out, "\t").map_err(native_alloc);
+    try strings.append(out, resolved).map_err(native_alloc);
+    return strings.append(out, "\n").map_err(native_alloc);
+}
+
+fn posix_record_depfile(
+    heap: &HeapAllocator,
+    stage: Text,
+    canon_stage: Text,
+    checkout_root: Text,
+    canon_checkout_root: Text,
+    base_dir: Text,
+    expected_incdirs: Text,
+    expected_envinc: Text,
+    raw_depfile: Text,
+    deps_path: Text,
+    stage_base: Text,
+    bytes_buf: &mut Buffer,
+    uncacheable_out: &mut bool,
+    checkout_specific_out: &mut bool,
+) -> Result<void, NativeError> {
+    var raw = try buffers.heap(heap, 0).map_err(native_alloc);
+    defer buffers.release(move raw);
+    try native_read_text_file(heap, raw_depfile, &mut raw);
+    const data = buffers.view(&raw);
+    const len = core.mem.len(data);
+    var pos: usize = 0;
+    while pos < len {
+        if data[pos] == b'\\' && pos + 1 < len {
+            pos += 2;
+            continue;
+        }
+        if data[pos] == b':' {
+            pos += 1;
+            break;
+        }
+        pos += 1;
+    }
+    var token = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move token);
+    var abs_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move abs_buf);
+    var seen = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move seen);
+    var entries = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move entries);
+    while pos <= len && !*uncacheable_out {
+        if pos < len && (data[pos] == b' ' || data[pos] == b'\t' || data[pos] == b'\r' || data[pos] == b'\n') {
+            if strings.len(&token) != 0 {
+                const dep_raw = try strings.view(&token).map_err(native_text);
+                var dep_abs_buf = try strings.heap(heap, 0).map_err(native_alloc);
+                defer strings.release(move dep_abs_buf);
+                const dep_resolved = try native_absolute(&mut dep_abs_buf, base_dir, dep_raw);
+                try posix_emit_dep_entry(heap, stage, canon_stage, checkout_root, canon_checkout_root, dep_resolved, &mut abs_buf, &mut seen, &mut entries, bytes_buf, uncacheable_out, checkout_specific_out);
+                strings.clear(&mut token);
+            }
+            pos += 1;
+            continue;
+        }
+        if pos == len {
+            if strings.len(&token) != 0 {
+                const dep_raw = try strings.view(&token).map_err(native_text);
+                var dep_abs_buf = try strings.heap(heap, 0).map_err(native_alloc);
+                defer strings.release(move dep_abs_buf);
+                const dep_resolved = try native_absolute(&mut dep_abs_buf, base_dir, dep_raw);
+                try posix_emit_dep_entry(heap, stage, canon_stage, checkout_root, canon_checkout_root, dep_resolved, &mut abs_buf, &mut seen, &mut entries, bytes_buf, uncacheable_out, checkout_specific_out);
+                strings.clear(&mut token);
+            }
+            break;
+        }
+        if data[pos] == b'\\' && pos + 1 < len {
+            const next = data[pos + 1];
+            if next == b'\n' || (next == b'\r' && pos + 2 < len && data[pos + 2] == b'\n') {
+                pos += if next == b'\n' { 2 } else { 3 };
+                if strings.len(&token) != 0 {
+                    const dep_raw = try strings.view(&token).map_err(native_text);
+                    var dep_abs_buf = try strings.heap(heap, 0).map_err(native_alloc);
+                    defer strings.release(move dep_abs_buf);
+                    const dep_resolved = try native_absolute(&mut dep_abs_buf, base_dir, dep_raw);
+                    try posix_emit_dep_entry(heap, stage, canon_stage, checkout_root, canon_checkout_root, dep_resolved, &mut abs_buf, &mut seen, &mut entries, bytes_buf, uncacheable_out, checkout_specific_out);
+                    strings.clear(&mut token);
+                }
+                continue;
+            }
+            if next == b' ' || next == b'\t' || next == b'#' || next == b'\\' || next == b':' {
+                const slice = core.mem.subslice(data, pos + 1, 1);
+                match core.text.validate(slice) {
+                    Result.Ok(ch) => { try strings.append(&mut token, ch).map_err(native_alloc); },
+                    Result.Err(_) => {},
+                }
+                pos += 2;
+                continue;
+            }
+        }
+        if data[pos] == b'$' && pos + 1 < len && data[pos + 1] == b'$' {
+            try strings.append(&mut token, "$").map_err(native_alloc);
+            pos += 2;
+            continue;
+        }
+        const slice = core.mem.subslice(data, pos, 1);
+        match core.text.validate(slice) {
+            Result.Ok(ch) => { try strings.append(&mut token, ch).map_err(native_alloc); },
+            Result.Err(_) => {
+                var ch_end = pos + 1;
+                while ch_end < len && (data[ch_end] & 0xc0) == 0x80 {
+                    ch_end += 1;
+                }
+                const utf = core.mem.subslice(data, pos, ch_end - pos);
+                match core.text.validate(utf) {
+                    Result.Ok(s) => { try strings.append(&mut token, s).map_err(native_alloc); },
+                    Result.Err(_) => {},
+                }
+                pos = ch_end;
+                continue;
+            },
+        }
+        pos += 1;
+    }
+    if *uncacheable_out {
+        return Result.Ok();
+    }
+    var out = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move out);
+    try strings.append(&mut out, "deps-v2\nincdirs\t").map_err(native_alloc);
+    try strings.append(&mut out, expected_incdirs).map_err(native_alloc);
+    try strings.append(&mut out, "\nenvinc\t").map_err(native_alloc);
+    try strings.append(&mut out, expected_envinc).map_err(native_alloc);
+    try strings.append(&mut out, "\ncheckout\t").map_err(native_alloc);
+    try strings.append(&mut out, if *checkout_specific_out { checkout_root } else { "-" }).map_err(native_alloc);
+    try strings.append(&mut out, "\n").map_err(native_alloc);
+    try strings.append(&mut out, try strings.view(&entries).map_err(native_text)).map_err(native_alloc);
+    const body = try strings.view(&out).map_err(native_text);
+    return manifest_write_atomic(heap, deps_path, stage_base, body);
+}
+
+fn posix_write_object_record_ext(
+    heap: &HeapAllocator, cache_dir: Text, bucket: Text, ext: Text, stage_base: Text, key: Text, object: Text, bytes: &mut Buffer,
+) -> Result<void, NativeError> {
+    const hash = try native_digest(object, bytes);
+    const hash_text = try native_digest_text(&hash);
+    var obj_path_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move obj_path_buf);
+    var sha_path_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move sha_path_buf);
+    var tmp_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move tmp_buf);
+    const obj_path = try native_join::<comptime 4>(&mut obj_path_buf, [cache_dir, bucket, key, ext]);
+    const obj_tmp = try native_atomic_tmp_path(&mut tmp_buf, obj_path, stage_base);
+    {
+        defer { _ = file.remove_file(obj_tmp); }
+        try native_copy_file(heap, object, obj_tmp);
+        try file.rename(obj_tmp, obj_path).map_err(native_file_error);
+    }
+    var meta = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move meta);
+    try strings.append(&mut meta, key).map_err(native_alloc);
+    try strings.append(&mut meta, "\n").map_err(native_alloc);
+    try strings.append(&mut meta, hash_text).map_err(native_alloc);
+    try strings.append(&mut meta, "\n").map_err(native_alloc);
+    const sha_path = try native_join::<comptime 4>(&mut sha_path_buf, [cache_dir, bucket, key, ".sha256"]);
+    return manifest_write_atomic(heap, sha_path, stage_base, try strings.view(&meta).map_err(native_text));
+}
+
+fn posix_materialize_debug_object(
+    heap: &HeapAllocator, cache_dir: Text, canon_cache: Text, stage_base: Text, key: Text, bytes: &mut Buffer,
+    out: &mut strings.StringBuilder,
+) -> Result<Text<'static>, NativeError> {
+    var src_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move src_buf);
+    var tmp_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move tmp_buf);
+    const src_path = try native_join::<comptime 4>(&mut src_buf, [cache_dir, "/objects/", key, ".obj"]);
+    const dst_path = try native_join::<comptime 4>(out, [canon_cache, "/debug-objects/", key, ".o"]);
+    var needs_copy = !native_exists(dst_path);
+    if !needs_copy {
+        const src_sum = try native_digest(src_path, bytes);
+        const dst_sum = match native_digest(dst_path, bytes) {
+            Result.Ok(sum) => sum,
+            Result.Err(_) => [0; 64],
+        };
+        needs_copy = !equals(try native_digest_text(&src_sum), try native_digest_text(&dst_sum));
+    }
+    if needs_copy {
+        const dst_tmp = try native_atomic_tmp_path(&mut tmp_buf, dst_path, stage_base);
+        defer { _ = file.remove_file(dst_tmp); }
+        try native_copy_file(heap, src_path, dst_tmp);
+        try file.rename(dst_tmp, dst_path).map_err(native_file_error);
+    }
+    return Result.Ok("");
+}
+
+fn posix_read_object_cache(
+    heap: &HeapAllocator,
+    cache_dir: Text,
+    bucket: Text,
+    ext: Text,
+    checkout_root: Text,
+    expected_incdirs: Text,
+    expected_envinc: Text,
+    key: Text,
+    object_abs: Text,
+    copy_out: bool,
+    bytes_buf: &mut Buffer,
+    deps_size_out: &mut u64,
+) -> Result<bool, NativeError> {
+    var obj_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move obj_buf);
+    var sha_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move sha_buf);
+    var deps_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move deps_buf);
+    const obj_path = try native_join::<comptime 4>(&mut obj_buf, [cache_dir, bucket, key, ext]);
+    const sha_path = try native_join::<comptime 4>(&mut sha_buf, [cache_dir, bucket, key, ".sha256"]);
+    const deps_path = try native_join::<comptime 4>(&mut deps_buf, [cache_dir, "/deps/", key, ".deps"]);
+    if !native_exists(obj_path) || !native_exists(sha_path) {
+        return Result.Ok(false);
+    }
+    *deps_size_out = native_file_size(deps_path);
+    if !(try posix_validate_depfile(heap, checkout_root, expected_incdirs, expected_envinc, deps_path, bytes_buf)) {
+        return Result.Ok(false);
+    }
+    var raw = try buffers.heap(heap, 0).map_err(native_alloc);
+    defer buffers.release(move raw);
+    match native_read_text_file(heap, sha_path, &mut raw) {
+        Result.Ok => {},
+        Result.Err(_) => return Result.Ok(false),
+    }
+    const text = match core.text.validate(buffers.view(&raw)) {
+        Result.Ok(v) => native_trim_ascii(v),
+        Result.Err(_) => return Result.Ok(false),
+    };
+    const saved_key = match native_line(text, 0) {
+        Option.Some(v) => native_trim_ascii(v),
+        Option.None => return Result.Ok(false),
+    };
+    const expected_sha = match native_line(text, 1) {
+        Option.Some(v) => native_trim_ascii(v),
+        Option.None => return Result.Ok(false),
+    };
+    if !equals(saved_key, key) || native_length(expected_sha) != 64 {
+        return Result.Ok(false);
+    }
+    const actual = match native_digest(obj_path, bytes_buf) {
+        Result.Ok(sum) => sum,
+        Result.Err(_) => return Result.Ok(false),
+    };
+    if !equals(try native_digest_text(&actual), expected_sha) {
+        return Result.Ok(false);
+    }
+    if copy_out {
+        try native_copy_file(heap, obj_path, object_abs);
+    }
+    return Result.Ok(true);
+}
+
+fn posix_write_object_cache(
+    heap: &HeapAllocator,
+    cache_dir: Text,
+    bucket: Text,
+    ext: Text,
+    stage: Text,
+    canon_stage: Text,
+    checkout_root: Text,
+    canon_checkout_root: Text,
+    base_dir: Text,
+    expected_incdirs: Text,
+    expected_envinc: Text,
+    stage_base: Text,
+    key: Text,
+    object_abs: Text,
+    raw_depfile: Text,
+    bytes_buf: &mut Buffer,
+    uncacheable_out: &mut bool,
+    checkout_specific_out: &mut bool,
+) -> Result<void, NativeError> {
+    var deps_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move deps_buf);
+    const deps_path = try native_join::<comptime 4>(&mut deps_buf, [cache_dir, "/deps/", key, ".deps"]);
+    try posix_record_depfile(heap, stage, canon_stage, checkout_root, canon_checkout_root, base_dir, expected_incdirs, expected_envinc, raw_depfile, deps_path, stage_base, bytes_buf, uncacheable_out, checkout_specific_out);
+    if *uncacheable_out {
+        return Result.Ok();
+    }
+    return posix_write_object_record_ext(heap, cache_dir, bucket, ext, stage_base, key, object_abs, bytes_buf);
+}
+
+fn posix_read_link_cache(
+    heap: &HeapAllocator,
+    cache_dir: Text,
+    debug_cache_dir: Text,
+    key: Text,
+    image: Text,
+    format: diagnostic.Format,
+    explain: bool,
+    bytes_buf: &mut Buffer,
+) -> Result<bool, NativeError> {
+    var bin_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move bin_buf);
+    var sha_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move sha_buf);
+    const bin_path = try native_join::<comptime 4>(&mut bin_buf, [cache_dir, "/links/", key, ".bin"]);
+    const sha_path = try native_join::<comptime 4>(&mut sha_buf, [cache_dir, "/links/", key, ".sha"]);
+    if !native_exists(bin_path) || !native_exists(sha_path) {
+        return Result.Ok(false);
+    }
+    var raw = try buffers.heap(heap, 0).map_err(native_alloc);
+    defer buffers.release(move raw);
+    match native_read_text_file(heap, sha_path, &mut raw) {
+        Result.Ok => {},
+        Result.Err(_) => return Result.Ok(false),
+    }
+    const text = match core.text.validate(buffers.view(&raw)) {
+        Result.Ok(v) => native_trim_ascii(v),
+        Result.Err(_) => return Result.Ok(false),
+    };
+    const saved_key = match native_line(text, 0) {
+        Option.Some(v) => native_trim_ascii(v),
+        Option.None => return Result.Ok(false),
+    };
+    const expected_sha = match native_line(text, 1) {
+        Option.Some(v) => native_trim_ascii(v),
+        Option.None => return Result.Ok(false),
+    };
+    const saved_cache = match native_line(text, 2) {
+        Option.Some(v) => native_trim_ascii(v),
+        Option.None => "",
+    };
+    if !equals(saved_key, key) || native_length(expected_sha) != 64 {
+        return Result.Ok(false);
+    }
+    if !equals(saved_cache, debug_cache_dir) {
+        if explain {
+            native_explain_println(format, "link: debug directory changed");
+        }
+        return Result.Ok(false);
+    }
+    const actual = match native_digest(bin_path, bytes_buf) {
+        Result.Ok(sum) => sum,
+        Result.Err(_) => return Result.Ok(false),
+    };
+    if !equals(try native_digest_text(&actual), expected_sha) {
+        return Result.Ok(false);
+    }
+    try native_copy_file(heap, bin_path, image);
+    return Result.Ok(true);
+}
+
+fn posix_write_link_cache(
+    heap: &HeapAllocator,
+    cache_dir: Text,
+    debug_cache_dir: Text,
+    stage_base: Text,
+    key: Text,
+    image: Text,
+    bytes_buf: &mut Buffer,
+) -> Result<void, NativeError> {
+    const hash = try native_digest(image, bytes_buf);
+    const hash_text = try native_digest_text(&hash);
+    var bin_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move bin_buf);
+    var sha_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move sha_buf);
+    var tmp_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move tmp_buf);
+    const bin_path = try native_join::<comptime 4>(&mut bin_buf, [cache_dir, "/links/", key, ".bin"]);
+    const bin_tmp = try native_atomic_tmp_path(&mut tmp_buf, bin_path, stage_base);
+    {
+        defer { _ = file.remove_file(bin_tmp); }
+        try native_copy_file(heap, image, bin_tmp);
+        try file.rename(bin_tmp, bin_path).map_err(native_file_error);
+    }
+    var meta = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move meta);
+    try strings.append(&mut meta, key).map_err(native_alloc);
+    try strings.append(&mut meta, "\n").map_err(native_alloc);
+    try strings.append(&mut meta, hash_text).map_err(native_alloc);
+    try strings.append(&mut meta, "\n").map_err(native_alloc);
+    try strings.append(&mut meta, debug_cache_dir).map_err(native_alloc);
+    try strings.append(&mut meta, "\n").map_err(native_alloc);
+    const sha_path = try native_join::<comptime 4>(&mut sha_buf, [cache_dir, "/links/", key, ".sha"]);
+    return manifest_write_atomic(heap, sha_path, stage_base, try strings.view(&meta).map_err(native_text));
 }
 
 fn native_link_posix(
     heap: &HeapAllocator,
     request: BuildRequest,
+    format: diagnostic.Format,
+    program: Option<&resolver.Program>,
     stage: Text,
     runtime: Text,
     inputs: Option<&resolver.NativeInputs>,
+    units: &NativeUnitList,
+    cache: Text,
+    image: Text,
+    output: Text,
+    check_reused: bool,
+    force_recompile: bool,
+    timings: &mut NativeTimings,
 ) -> Result<void, NativeError> {
     var environment = try native_buffer(heap);
     defer core.mem.release(move environment);
+    var path_env_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move path_env_buf);
+    match process.environment("PATH", &mut environment) {
+        Result.Ok(maybe) => match maybe {
+            Option.Some(v) => { try strings.append(&mut path_env_buf, v).map_err(native_alloc); },
+            Option.None => {},
+        },
+        Result.Err(_) => {},
+    }
+    const search = try strings.view(&path_env_buf).map_err(native_text);
+    var cwd_buf = try native_buffer(heap);
+    defer core.mem.release(move cwd_buf);
+    const cwd = try process.current_directory(&mut cwd_buf).map_err(native_process_error);
+    var req_abs_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move req_abs_buf);
+    const req_abs = try native_absolute(&mut req_abs_buf, cwd, request.path);
+    var checkout_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move checkout_buf);
+    const checkout_raw = if native_is_directory(req_abs) {
+        req_abs
+    } else {
+        native_parent_dir(req_abs)
+    };
+    try strings.append(&mut checkout_buf, checkout_raw).map_err(native_alloc);
+    const checkout_root = try strings.view(&checkout_buf).map_err(native_text);
+    var canon_checkout_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move canon_checkout_buf);
+    try posix_canon_dir(heap, checkout_root, &mut canon_checkout_buf);
+    const canon_checkout_root = try strings.view(&canon_checkout_buf).map_err(native_text);
+    var canon_stage_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move canon_stage_buf);
+    try posix_canon_dir(heap, stage, &mut canon_stage_buf);
+    const canon_stage = try strings.view(&canon_stage_buf).map_err(native_text);
+
+    var cc_scratch = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move cc_scratch);
+    var cc_resolved = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move cc_resolved);
     const selected = try process.environment("CC", &mut environment).map_err(native_process_error);
     const compiler = match selected {
-        Option.Some(value) => if native_length(value) == 0 {
-            "cc"
-        } else {
-            value
+        Option.Some(value) => {
+            if native_length(value) == 0 {
+                return Result.Err(NativeError.EmptyCompiler);
+            }
+            if !native_resolve_cc(value, search, &mut cc_scratch, &mut cc_resolved) {
+                var missing = try strings.heap(heap, 0).map_err(native_alloc);
+                defer strings.release(move missing);
+                try strings.append(&mut missing, "error: cannot run C compiler '").map_err(native_alloc);
+                try strings.append(&mut missing, value).map_err(native_alloc);
+                try strings.append(&mut missing, "' from CC: executable not found").map_err(native_alloc);
+                _ = console.eprintln(try strings.view(&missing).map_err(native_text));
+                return Result.Err(NativeError.Reported);
+            }
+            try strings.view(&cc_resolved).map_err(native_text)
         },
         Option.None => "cc",
     };
-    const build = PosixBuild { request, stage, runtime, compiler, inputs };
+    const floating = try posix_detect_floating(heap, stage, units, request.fast_float);
+    var cc_version = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move cc_version);
+    var cc_family: u8 = 0;
+    var cxx_family: u8 = 0;
+    // Probe CC family first so sibling C++ driver selection matches CC when CXX is unset.
+    cc_family = try posix_tool_version(heap, compiler, &mut cc_version);
+
     var cpp_data = try native_buffer(heap);
     defer core.mem.release(move cpp_data);
+    var cpp_scratch = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move cpp_scratch);
+    var cpp_resolved = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move cpp_resolved);
     const cpp_sources = match inputs {
         Option.Some(assets) => has_cpp_native_inputs(assets),
         Option.None => false,
     };
-    const linker = if cpp_sources || try has_cpp_header_units(heap, stage) {
-        try posix_cpp_compiler(&mut cpp_data)
+    const use_cpp = cpp_sources || try has_cpp_header_units(heap, stage);
+    var cpp_compiler: Text = "";
+    if use_cpp {
+        const explicit_cxx = try process.environment("CXX", &mut cpp_data).map_err(native_process_error);
+        cpp_compiler = match explicit_cxx {
+            Option.Some(v) if native_length(v) != 0 => v,
+            _ => {
+                const fallback = try posix_resolve_sibling_cpp(compiler, cc_family, search, &mut cpp_scratch, &mut cpp_resolved);
+                if native_length(fallback) != 0 { fallback } else { try strings.view(&cpp_resolved).map_err(native_text) }
+            },
+        };
+    }
+    const linker = if use_cpp { cpp_compiler } else { compiler };
+    const use_cache = request.cache && !equals(cache, "");
+    var canon_cache_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move canon_cache_buf);
+    var deps_dir_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move deps_dir_buf);
+    if use_cache {
+        try posix_canon_dir(heap, cache, &mut canon_cache_buf);
+        const deps_dir = try native_join::<comptime 2>(&mut deps_dir_buf, [cache, "/deps"]);
+        _ = file.create_directory_all(deps_dir);
+        comptime if core.comptime.is_macos() {
+            const dbg_dir = try native_join::<comptime 2>(&mut deps_dir_buf, [cache, "/debug-objects"]);
+            _ = file.create_directory_all(dbg_dir);
+        }
+    }
+    const canon_cache = try strings.view(&canon_cache_buf).map_err(native_text);
+    const debug_cache_dir = if native_length(canon_cache) != 0 { canon_cache } else { cache };
+    const effective_lto = if request.lto_set {
+        request.lto
+    } else if request.profile == BuildProfile.Shipping {
+        resolver.VerificationLto.Auto
     } else {
-        compiler
+        resolver.VerificationLto.Off
+    };
+    var identity = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move identity);
+    try posix_build_identity(
+        heap, request, compiler, cpp_compiler, use_cpp, effective_lto, floating, &mut environment,
+        &mut identity, &mut cc_version, &mut cc_family, &mut cxx_family,
+    );
+    if use_cpp && effective_lto != resolver.VerificationLto.Off && cc_family != 0 && cxx_family != 0 && cc_family != cxx_family {
+        var mismatch = try strings.heap(heap, 0).map_err(native_alloc);
+        defer strings.release(move mismatch);
+        try strings.append(&mut mismatch, "error: C++ linker '").map_err(native_alloc);
+        try strings.append(&mut mismatch, cpp_compiler).map_err(native_alloc);
+        try strings.append(&mut mismatch, "' does not match C compiler '").map_err(native_alloc);
+        try strings.append(&mut mismatch, compiler).map_err(native_alloc);
+        try strings.append(&mut mismatch, "' with LTO enabled; set CXX to a matching C++ driver or disable LTO with --lto off").map_err(native_alloc);
+        _ = console.eprintln(try strings.view(&mismatch).map_err(native_text));
+        return Result.Err(NativeError.Reported);
+    }
+    const is_clang = cc_family == 1;
+    const is_gcc = cc_family == 2;
+    const reuse_disabled = !is_clang && !is_gcc;
+    var use_lld = request.linker == resolver.VerificationLinker.Lld && request.kind != NativeKind.Static && (is_clang || is_gcc);
+    comptime if core.comptime.is_linux() {
+        if !use_lld && request.linker == resolver.VerificationLinker.Auto && request.kind != NativeKind.Static && is_clang && effective_lto != resolver.VerificationLto.Off {
+            use_lld = try posix_probe_lld(heap, linker);
+        }
+    }
+    var env_inc_c_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move env_inc_c_buf);
+    var env_inc_cpp_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move env_inc_cpp_buf);
+    if use_cache && !reuse_disabled {
+        try posix_env_include_dirs_digest(heap, &mut environment, false, &mut env_inc_c_buf);
+        try posix_env_include_dirs_digest(heap, &mut environment, true, &mut env_inc_cpp_buf);
+    }
+    var explain_state = ExplainState { cold: true, kind_changed: false, profile_changed: false };
+    if use_cache && request.explain {
+        explain_state = native_read_explain_state(heap, cache, request.kind, request.profile, request.checks, request.fast_float);
+    }
+    const build = PosixBuild {
+        request,
+        format,
+        stage,
+        canon_stage,
+        checkout_root,
+        canon_checkout_root,
+        canon_cache,
+        runtime,
+        compiler,
+        cpp_compiler,
+        is_clang,
+        is_gcc,
+        effective_lto,
+        floating,
+        cache: NativeCache {
+            directory: cache,
+            identity: try strings.view(&identity).map_err(native_text),
+            explain: request.explain,
+            kind_changed: explain_state.kind_changed,
+            profile_changed: explain_state.profile_changed,
+        },
+        use_cache,
+        reuse_disabled,
+        had_prior: !explain_state.cold,
+        force_recompile,
+        env_inc_c: try strings.view(&env_inc_c_buf).map_err(native_text),
+        env_inc_cpp: try strings.view(&env_inc_cpp_buf).map_err(native_text),
+        inputs,
     };
     if request.explain {
-        _ = console.eprintln("native POSIX build: compiling without an object cache");
+        const profile_name = native_profile_tag(request.profile);
+        const opt = if request.profile == BuildProfile.Debug { "none" } else { "enabled" };
+        const dbg = if request.debug_info { "true" } else { "false" };
+        const xunit = if request.profile == BuildProfile.Shipping { "allowed" } else { "explicit" };
+        const checks_s = if request.checks { "on" } else { "off" };
+        const float_s = if request.fast_float { "fast" } else { "strict" };
+        native_explain_print(format, "profile: ");
+        native_explain_print(format, profile_name);
+        native_explain_print(format, "; optimization=");
+        native_explain_print(format, opt);
+        native_explain_print(format, ", debug-info=");
+        native_explain_print(format, dbg);
+        native_explain_print(format, ", cross-unit=");
+        native_explain_print(format, xunit);
+        native_explain_print(format, ", lto=");
+        native_explain_print(format, native_lto_tag(effective_lto));
+        native_explain_print(format, if use_lld { ", linker=lld, incremental-link=false, runtime-checks=" } else { ", linker=system, incremental-link=false, runtime-checks=" });
+        native_explain_print(format, checks_s);
+        native_explain_print(format, ", float-mode=");
+        native_explain_println(format, float_s);
     }
-    var link = try process.Command.new(linker).map_err(native_process_error);
+    var state = try posix_new_link_state(heap);
+    defer strings.release(move state.manifest);
+    var link = try process.Command.new(if request.kind == NativeKind.Static { "ar" } else { linker }).map_err(native_process_error);
     defer process.Command.close(move link);
     try link.working_directory(stage).map_err(native_process_error);
-    try posix_units(heap, build, &mut link);
-    if request.fast_float {
-        try link.arg("-ffast-math").map_err(native_process_error);
+    var install_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move install_buf);
+    if request.kind == NativeKind.Static {
+        try link.arg("rcs").map_err(native_process_error);
+        try link.arg(image).map_err(native_process_error);
+    } else if request.kind == NativeKind.Shared {
+        comptime if core.comptime.is_macos() {
+            try link.arg("-dynamiclib").map_err(native_process_error);
+            try link.arg("-Wl,-undefined,error").map_err(native_process_error);
+            try link.arg("-Xlinker").map_err(native_process_error);
+            try link.arg("-install_name").map_err(native_process_error);
+            try link.arg("-Xlinker").map_err(native_process_error);
+            try link.arg(try native_join::<comptime 2>(&mut install_buf, ["@loader_path/", native_basename(output)])).map_err(native_process_error);
+        } else if core.comptime.is_linux() {
+            try link.arg("-shared").map_err(native_process_error);
+            try link.arg("-Wl,-z,defs").map_err(native_process_error);
+        }
     }
-    try link.arg("-pthread").map_err(native_process_error);
-    try link.arg("-lm").map_err(native_process_error);
-    comptime if core.comptime.is_linux() {
-        try link.arg("-ldl").map_err(native_process_error);
-        try link.arg("-lrt").map_err(native_process_error);
+    const compile_start = time.now().ticks_ns;
+    try posix_units(heap, build, units, &mut link, &mut state);
+    var link_key_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move link_key_buf);
+    try strings.append(&mut link_key_buf, build.cache.identity).map_err(native_alloc);
+    try strings.append(&mut link_key_buf, if use_lld { "linker:lld\n" } else { "linker:system\n" }).map_err(native_alloc);
+    if request.kind == NativeKind.Shared {
+        try strings.append(&mut link_key_buf, "output:").map_err(native_alloc);
+        try strings.append(&mut link_key_buf, native_basename(output)).map_err(native_alloc);
+        try strings.append(&mut link_key_buf, "\n").map_err(native_alloc);
     }
-    try link.arg("-o").map_err(native_process_error);
-    try link.arg("image").map_err(native_process_error);
-    if try native_tool_wait(&link, NativeToolOutput.Diagnostics) != 0 {
-        return Result.Err(NativeError.Link);
+    try strings.append(&mut link_key_buf, try strings.view(&state.manifest).map_err(native_text)).map_err(native_alloc);
+    var bytes_buf = try core.mem.allocate_heap(heap, 32 * 1024, 0).map_err(native_alloc);
+    defer core.mem.release(move bytes_buf);
+    try posix_explicit_inputs(heap, request, cwd, &mut link, &mut link_key_buf, &mut bytes_buf);
+    var used_thinlto_cache = false;
+    var thinlto_opt_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move thinlto_opt_buf);
+    if request.kind != NativeKind.Static {
+        match inputs {
+            Option.Some(assets) => {
+                var asset: usize = 0;
+                while asset < assets.count() {
+                    if assets.kind(asset) == resolver.NativeKind.Library {
+                        const lib_path = assets.path(asset);
+                        try link.arg(lib_path).map_err(native_process_error);
+                        try strings.append(&mut link_key_buf, "lib:").map_err(native_alloc);
+                        try strings.append(&mut link_key_buf, lib_path).map_err(native_alloc);
+                        if use_cache && native_exists(lib_path) {
+                            const sum = try native_digest(lib_path, &mut bytes_buf);
+                            try strings.append(&mut link_key_buf, ":").map_err(native_alloc);
+                            try strings.append(&mut link_key_buf, try native_digest_text(&sum)).map_err(native_alloc);
+                        }
+                        try strings.append(&mut link_key_buf, "\n").map_err(native_alloc);
+                    }
+                    asset += 1;
+                }
+            },
+            Option.None => {},
+        }
+        if floating && request.fast_float {
+            try link.arg("-ffast-math").map_err(native_process_error);
+        }
+        if use_lld {
+            try link.arg("-fuse-ld=lld").map_err(native_process_error);
+        }
+        if effective_lto == resolver.VerificationLto.Thin {
+            if is_clang {
+                try link.arg("-flto=thin").map_err(native_process_error);
+                if use_lld && use_cache {
+                    var thinlto_dir_buf = try strings.heap(heap, 0).map_err(native_alloc);
+                    defer strings.release(move thinlto_dir_buf);
+                    const thinlto_dir = try native_join::<comptime 2>(&mut thinlto_dir_buf, [cache, "/thinlto"]);
+                    _ = file.create_directory_all(thinlto_dir);
+                    const thinlto_prefix: Text = comptime if core.comptime.is_macos() {
+                        "-Wl,-cache_path_lto,"
+                    } else {
+                        "-Wl,--thinlto-cache-dir="
+                    };
+                    try link.arg(try native_join::<comptime 2>(&mut thinlto_opt_buf, [thinlto_prefix, thinlto_dir])).map_err(native_process_error);
+                    used_thinlto_cache = true;
+                }
+            } else {
+                try link.arg("-flto=auto").map_err(native_process_error);
+            }
+        } else if effective_lto == resolver.VerificationLto.Auto {
+            try link.arg("-flto").map_err(native_process_error);
+        }
+        try link.arg("-pthread").map_err(native_process_error);
+        if floating {
+            try link.arg("-lm").map_err(native_process_error);
+        }
+        comptime if core.comptime.is_linux() {
+            try link.arg("-ldl").map_err(native_process_error);
+            try link.arg("-lrt").map_err(native_process_error);
+        }
+        try link.arg("-o").map_err(native_process_error);
+        try link.arg(image).map_err(native_process_error);
+    }
+    const compile_end = time.now().ticks_ns;
+    (*timings).compile_ns = compile_end - compile_start;
+    (*timings).has_compile = true;
+    (*timings).objects_compiled = state.compiled;
+    (*timings).objects_reused = state.reused;
+    (*timings).native_source_objects_compiled = state.native_source_objects_compiled;
+    (*timings).native_source_objects_reused = state.native_source_objects_reused;
+    (*timings).cpp_adapter_objects_compiled = state.cpp_adapter_objects_compiled;
+    (*timings).cpp_adapter_objects_reused = state.cpp_adapter_objects_reused;
+    (*timings).cpp_source_objects_compiled = state.cpp_source_objects_compiled;
+    (*timings).cpp_source_objects_reused = state.cpp_source_objects_reused;
+    (*timings).object_integrity_ns += state.object_integrity_ns;
+    if state.has_object_integrity { (*timings).has_object_integrity = true; }
+    (*timings).native_dependency_validation_ns += state.native_dependency_validation_ns;
+    if state.has_native_dependency_validation { (*timings).has_native_dependency_validation = true; }
+    (*timings).generated_c_probe_ns += state.generated_c_probe_ns;
+    if state.has_generated_c_probe { (*timings).has_generated_c_probe = true; }
+    (*timings).observation_load_ns += state.observation_load_ns;
+    if state.has_observation_load { (*timings).has_observation_load = true; }
+    (*timings).native_compile_ns += state.native_compile_ns;
+    if state.has_native_compile { (*timings).has_native_compile = true; }
+    (*timings).observation_loads += state.observation_loads;
+    (*timings).observation_files += state.observation_files;
+    (*timings).observation_bytes += state.observation_bytes;
+    (*timings).object_observation_loads += state.object_observation_loads;
+    (*timings).generated_c_probes += state.generated_c_probes;
+    (*timings).generated_c_files += state.generated_c_files;
+    (*timings).generated_c_bytes += state.generated_c_bytes;
+    (*timings).integrity_checks += state.integrity_checks;
+    (*timings).integrity_content_files += state.integrity_content_files;
+    (*timings).integrity_content_bytes += state.integrity_content_bytes;
+    (*timings).integrity_sidecar_files += state.integrity_sidecar_files;
+    (*timings).integrity_sidecar_bytes += state.integrity_sidecar_bytes;
+    (*timings).reused_object_digests += state.reused_object_digests;
+    (*timings).static_dependency_captures += state.static_dependency_captures;
+    (*timings).static_dependency_validations += state.static_dependency_validations;
+    var link_reused = false;
+    var link_key_data: [u8; 64] = [0; 64];
+    if reuse_disabled {
+        const ld_start = time.now().ticks_ns;
+        (*timings).observation_loads += 1;
+        (*timings).link_input_files += 1;
+        (*timings).link_input_bytes += core.num.assert_exact(u64, strings.len(&state.manifest));
+        (*timings).link_input_digest_ns += time.now().ticks_ns - ld_start;
+        (*timings).has_link_input_digest = true;
+    } else if use_cache && !force_recompile {
+        link_key_data = resolver.native_text_digest(try strings.view(&link_key_buf).map_err(native_text));
+        const link_key = try native_digest_text(&link_key_data);
+        link_reused = match posix_read_link_cache(heap, cache, debug_cache_dir, link_key, image, format, request.explain, &mut bytes_buf) {
+            Result.Ok(hit) => hit,
+            Result.Err(_) => false,
+        };
+    }
+    const link_start = time.now().ticks_ns;
+    if !link_reused {
+        var captured = try buffers.heap(heap, 0).map_err(native_alloc);
+        defer buffers.release(move captured);
+        if try native_link_wait(&link, &mut captured, true) != 0 {
+            return Result.Err(try native_link_failure(heap, request.path, program, format, buffers.view(&captured)));
+        }
+        if use_lld {
+            (*timings).fast_linker_links = 1;
+        }
+        if used_thinlto_cache {
+            (*timings).thinlto_links = 1;
+        }
+        if use_cache && !reuse_disabled && !force_recompile {
+            link_key_data = resolver.native_text_digest(try strings.view(&link_key_buf).map_err(native_text));
+            const link_key = try native_digest_text(&link_key_data);
+            _ = posix_write_link_cache(heap, cache, debug_cache_dir, native_basename(stage), link_key, image, &mut bytes_buf);
+        }
+    }
+    (*timings).link_ns = time.now().ticks_ns - link_start;
+    (*timings).has_link = true;
+    (*timings).link_reused = link_reused;
+    (*timings).has_link_counts = true;
+    if use_cache {
+        _ = native_write_explain_state(heap, cache, native_basename(stage), request.kind, request.profile, request.checks, request.fast_float);
+    }
+    if request.explain {
+        if link_reused {
+            native_explain_println(format, "link: reused; object/toolchain inputs and executable integrity match");
+        } else {
+            if explain_state.kind_changed {
+                native_explain_println(format, "link: artifact kind changed");
+            }
+            native_explain_println(format, "link: linked; link inputs changed or cached image missing/invalid");
+        }
+        const link_desc = if link_reused {
+            "reused"
+        } else if explain_state.cold {
+            "linked (cold cache)"
+        } else if explain_state.kind_changed {
+            "linked (artifact kind changed)"
+        } else if explain_state.profile_changed {
+            "linked (profile changed)"
+        } else if state.compiled > 0 || state.native_source_objects_compiled > 0 {
+            "linked (objects changed)"
+        } else {
+            "linked (inputs changed)"
+        };
+        var summary = try strings.heap(heap, 0).map_err(native_alloc);
+        defer strings.release(move summary);
+        try strings.append(&mut summary, if check_reused { "summary: check reused; C " } else { "summary: check checked; C " }).map_err(native_alloc);
+        try strings.append_usize(&mut summary, (*timings).c_units_reused).map_err(native_format_error);
+        try strings.append(&mut summary, " reused, ").map_err(native_alloc);
+        try strings.append_usize(&mut summary, (*timings).c_units_emitted).map_err(native_format_error);
+        try strings.append(&mut summary, " generated; objects ").map_err(native_alloc);
+        try strings.append_usize(&mut summary, state.reused).map_err(native_format_error);
+        try strings.append(&mut summary, " reused, ").map_err(native_alloc);
+        try strings.append_usize(&mut summary, state.compiled).map_err(native_format_error);
+        try strings.append(&mut summary, " compiled; link ").map_err(native_alloc);
+        try strings.append(&mut summary, link_desc).map_err(native_alloc);
+        native_explain_println(format, try strings.view(&summary).map_err(native_text));
+        const shown_output = if native_length(request.output) != 0 { request.output } else { output };
+        native_explain_print(format, "artifacts: output ");
+        native_explain_print(format, shown_output);
+        native_explain_print(format, "; cache ");
+        native_explain_println(format, cache);
     }
     return Result.Ok();
 }
 
-fn posix_units(heap: &HeapAllocator, build: PosixBuild, link: &mut process.Command) -> Result<void, NativeError> {
-    try posix_unit(heap, build, link, "zeo_entry.c", 0, Option.None());
-    var name = try strings.heap(heap, 0).map_err(native_alloc);
-    defer strings.release(move name);
-    var scratch = try strings.heap(heap, 0).map_err(native_alloc);
-    defer strings.release(move scratch);
-    var index: usize = 0;
-    while true {
-        const source = try native_index(&mut name, "zeo_unit_", index, ".c");
-        const path = try native_join:: <comptime 3>(&mut scratch, [build.stage, "/", source]);
-        if !native_exists(path) {
-            break;
-        }
-        index += 1;
-        try posix_unit(heap, build, &mut *link, source, index, Option.None());
+fn posix_explicit_inputs(
+    heap: &HeapAllocator,
+    request: BuildRequest,
+    cwd: Text,
+    link: &mut process.Command,
+    link_key_buf: &mut strings.StringBuilder,
+    bytes_buf: &mut Buffer,
+) -> Result<void, NativeError> {
+    if request.link_inputs == 0 {
+        return Result.Ok();
     }
-    index = try posix_header_units(heap, build, link, index);
+    var input = try native_buffer(heap);
+    defer core.mem.release(move input);
+    var abs_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move abs_buf);
+    var cursor: usize = 2;
+    while try cross_next_link(request, &mut cursor, &mut input) {
+        const original = try request.arguments.read(cursor - 1, &mut input).map_err(native_argument_error);
+        const object = core.bytes.ends_with(core.text.bytes(original), b".obj") ||
+            core.bytes.ends_with(core.text.bytes(original), b".o");
+        if request.kind == NativeKind.Static && !object {
+            return Result.Err(NativeError.ObjectInput);
+        }
+        strings.clear(&mut abs_buf);
+        const resolved = try native_absolute(&mut abs_buf, cwd, original);
+        try link.arg(resolved).map_err(native_process_error);
+        try strings.append(link_key_buf, "input:").map_err(native_alloc);
+        try strings.append(link_key_buf, resolved).map_err(native_alloc);
+        if native_exists(resolved) {
+            const sum = try native_digest(resolved, bytes_buf);
+            try strings.append(link_key_buf, ":").map_err(native_alloc);
+            try strings.append(link_key_buf, try native_digest_text(&sum)).map_err(native_alloc);
+            comptime if core.comptime.is_macos() {
+                try strings.append(link_key_buf, ":mtime:").map_err(native_alloc);
+                try strings.append_u64(link_key_buf, codec_file_mtime_ns(resolved)).map_err(native_format_error);
+            }
+        }
+        try strings.append(link_key_buf, "\n").map_err(native_alloc);
+    }
+    return Result.Ok();
+}
+
+fn posix_units(
+    heap: &HeapAllocator,
+    build: PosixBuild,
+    units: &NativeUnitList,
+    link: &mut process.Command,
+    state: &mut PosixLinkState,
+) -> Result<void, NativeError> {
+    const count = unit_list_count(units);
+    var index: usize = 0;
+    for i in 0..count {
+        try posix_unit(heap, build, &mut *link, unit_list_filename(units, i), unit_list_label(units, i), index, Option.None(), false, state);
+        index += 1;
+    }
+    index = try posix_header_units(heap, build, link, index, state);
     const assets = match build.inputs {
         Option.Some(value) => value,
         Option.None => return Result.Ok(),
@@ -91,12 +1646,9 @@ fn posix_units(heap: &HeapAllocator, build: PosixBuild, link: &mut process.Comma
     for asset in 0..assets.count() {
         if assets.kind(asset) == resolver.NativeKind.Source {
             index += 1;
-            try posix_unit(heap, build, &mut *link, assets.path(asset), index, Option.Some(assets.owner(asset)));
-        }
-    }
-    for asset in 0..assets.count() {
-        if assets.kind(asset) == resolver.NativeKind.Library {
-            try link.arg(assets.path(asset)).map_err(native_process_error);
+            const path = assets.path(asset);
+            const label = posix_label_for_native(path, build.checkout_root, build.canon_checkout_root);
+            try posix_unit(heap, build, &mut *link, path, label, index, Option.Some(assets.owner(asset)), false, state);
         }
     }
     return Result.Ok();
@@ -107,18 +1659,191 @@ fn posix_unit(
     build: PosixBuild,
     link: &mut process.Command,
     source: Text,
+    label: Text,
     index: usize,
     owner: Option<usize>,
+    is_header_adapter: bool,
+    state: &mut PosixLinkState,
 ) -> Result<void, NativeError> {
     const cpp_unit = native_cpp_unit(source);
-    var cpp_data = try native_buffer(heap);
-    defer core.mem.release(move cpp_data);
-    const compiler = if cpp_unit { try posix_cpp_compiler(&mut cpp_data) } else { build.compiler };
+    const std_flag = if cpp_unit { native_standard_for(build.inputs, owner).clang_flag() } else { "-std=c11" };
+    const bucket = posix_unit_bucket(owner, cpp_unit, is_header_adapter);
+    const ext = posix_bucket_ext(bucket);
+    const is_native_source = !is_header_adapter && match owner { Option.Some(_) => true, Option.None => false };
+    const is_abs_source = bytes.starts_with(core.text.bytes(source), b"/");
+    var scratch = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move scratch);
+    var src_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move src_buf);
+    var obj_name_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move obj_name_buf);
+    var obj_abs_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move obj_abs_buf);
+    var cache_obj_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move cache_obj_buf);
+    var dbg_obj_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move dbg_obj_buf);
+    var dep_tmp_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move dep_tmp_buf);
+    var key_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move key_buf);
+    var inc_dig_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move inc_dig_buf);
+    var bytes_buf = try core.mem.allocate_heap(heap, 32 * 1024, 0).map_err(native_alloc);
+    defer core.mem.release(move bytes_buf);
+    const object = try native_index(&mut obj_name_buf, "object-", index, ".o");
+    const object_abs = try native_join::<comptime 3>(&mut obj_abs_buf, [build.stage, "/", object]);
+    const src_abs = try posix_unit_path(build.stage, source, &mut src_buf);
+    const base_dir = if is_abs_source { native_parent_dir(src_abs) } else { build.stage };
+    var uncacheable = posix_file_has_incbin(heap, src_abs);
+    var checkout_specific = posix_file_is_checkout_specific(heap, src_abs);
+    var expected_incdirs: Text = "-";
+    const expected_envinc: Text = if cpp_unit {
+        if native_length(build.env_inc_cpp) != 0 { build.env_inc_cpp } else { "-" }
+    } else {
+        if native_length(build.env_inc_c) != 0 { build.env_inc_c } else { "-" }
+    };
+    var key_data: [u8; 64] = [0; 64];
+    if build.use_cache && !build.reuse_disabled {
+        const src_sum = try native_digest(src_abs, &mut bytes_buf);
+        try strings.append(&mut key_buf, build.cache.identity).map_err(native_alloc);
+        try strings.append(&mut key_buf, "bucket:").map_err(native_alloc);
+        try strings.append(&mut key_buf, bucket).map_err(native_alloc);
+        try strings.append(&mut key_buf, "\nlabel:").map_err(native_alloc);
+        try strings.append(&mut key_buf, label).map_err(native_alloc);
+        try strings.append(&mut key_buf, "\nstd:").map_err(native_alloc);
+        try strings.append(&mut key_buf, std_flag).map_err(native_alloc);
+        try strings.append(&mut key_buf, "\nsrc:").map_err(native_alloc);
+        try strings.append(&mut key_buf, try native_digest_text(&src_sum)).map_err(native_alloc);
+        try strings.append(&mut key_buf, if cpp_unit { "\ncpp\n" } else { "\nc\n" }).map_err(native_alloc);
+        match build.inputs {
+            Option.Some(assets) => match owner {
+                Option.Some(pkg) => {
+                    var def_tmp = try strings.heap(heap, 0).map_err(native_alloc);
+                    defer strings.release(move def_tmp);
+                    var def_dig = try strings.heap(heap, 0).map_err(native_alloc);
+                    defer strings.release(move def_dig);
+                    try native_defines_digest(assets, pkg, cpp_unit, &mut def_tmp, &mut def_dig);
+                    try strings.append(&mut key_buf, "def:").map_err(native_alloc);
+                    try strings.append(&mut key_buf, try strings.view(&def_dig).map_err(native_text)).map_err(native_alloc);
+                    try strings.append(&mut key_buf, "\n").map_err(native_alloc);
+                    try native_include_dirs_digest(heap, assets, pkg, cpp_unit, &mut inc_dig_buf);
+                    expected_incdirs = try strings.view(&inc_dig_buf).map_err(native_text);
+                },
+                Option.None => {},
+            },
+            Option.None => {},
+        }
+        key_data = resolver.native_text_digest(try strings.view(&key_buf).map_err(native_text));
+    }
+    const key = try native_digest_text(&key_data);
+    const cache_obj_canon = if build.use_cache && !build.reuse_disabled {
+        try native_join::<comptime 4>(&mut cache_obj_buf, [build.canon_cache, bucket, key, ext])
+    } else {
+        ""
+    };
+    const is_zeo_unit = !is_native_source && !is_header_adapter;
+    const is_macos_dbg = core.comptime.is_macos() && build.request.debug_info && build.use_cache && !build.reuse_disabled && !build.force_recompile && !uncacheable;
+    const use_debug_copy = is_macos_dbg && is_zeo_unit;
+    const use_direct_native_oso = is_macos_dbg && equals(bucket, "/native-objects/");
+    const use_persistent_oso = use_debug_copy || use_direct_native_oso;
+    if build.use_cache && !build.reuse_disabled && !build.force_recompile && !uncacheable {
+        const int_start = time.now().ticks_ns;
+        var deps_size: u64 = 0;
+        const hit = match posix_read_object_cache(heap, build.cache.directory, bucket, ext, build.checkout_root, expected_incdirs, expected_envinc, key, object_abs, !use_persistent_oso, &mut bytes_buf, &mut deps_size) {
+            Result.Ok(value) => value,
+            Result.Err(_) => false,
+        };
+        if hit {
+            (*state).object_integrity_ns += time.now().ticks_ns - int_start;
+            (*state).has_object_integrity = true;
+            (*state).integrity_checks += 1;
+            (*state).integrity_content_files += 1;
+            (*state).integrity_sidecar_files += 1;
+            (*state).reused_object_digests += 1;
+            const obj_cache_path = try native_join::<comptime 4>(&mut scratch, [build.cache.directory, bucket, key, ext]);
+            (*state).integrity_content_bytes += native_file_size(obj_cache_path);
+            const sha_cache_path = try native_join::<comptime 4>(&mut scratch, [build.cache.directory, bucket, key, ".sha256"]);
+            (*state).integrity_sidecar_bytes += native_file_size(sha_cache_path);
+            const obs_start = time.now().ticks_ns;
+            (*state).observation_loads += 1;
+            (*state).observation_files += 1;
+            (*state).observation_bytes += deps_size;
+            (*state).observation_load_ns += time.now().ticks_ns - obs_start;
+            (*state).has_observation_load = true;
+            (*state).native_dependency_validation_ns += 0;
+            (*state).has_native_dependency_validation = true;
+            (*state).static_dependency_validations += 1;
+            if is_native_source {
+                (*state).native_source_objects_reused += 1;
+                if cpp_unit { (*state).cpp_source_objects_reused += 1; }
+            } else {
+                native_cache_report(build.format, build.cache, true, label);
+                (*state).reused += 1;
+            }
+            var linked_obj = object_abs;
+            var link_arg = object;
+            if use_debug_copy {
+                _ = try posix_materialize_debug_object(heap, build.cache.directory, build.canon_cache, native_basename(build.stage), key, &mut bytes_buf, &mut dbg_obj_buf);
+                linked_obj = try strings.view(&dbg_obj_buf).map_err(native_text);
+                link_arg = linked_obj;
+            } else if use_direct_native_oso {
+                linked_obj = cache_obj_canon;
+                link_arg = cache_obj_canon;
+            }
+            const obj_sum = try native_digest(linked_obj, &mut bytes_buf);
+            try strings.append(&mut (*state).manifest, label).map_err(native_alloc);
+            try strings.append(&mut (*state).manifest, ":").map_err(native_alloc);
+            try strings.append(&mut (*state).manifest, try native_digest_text(&obj_sum)).map_err(native_alloc);
+            comptime if core.comptime.is_macos() {
+                if use_persistent_oso {
+                    try strings.append(&mut (*state).manifest, ":mtime:").map_err(native_alloc);
+                    try strings.append_u64(&mut (*state).manifest, codec_file_mtime_ns(linked_obj)).map_err(native_format_error);
+                }
+            }
+            try strings.append(&mut (*state).manifest, "\n").map_err(native_alloc);
+            return link.arg(link_arg).map_err(native_process_error);
+        }
+    }
+    if build.reuse_disabled {
+        const gp_start = time.now().ticks_ns;
+        (*state).generated_c_probes += 1;
+        (*state).generated_c_files += 1;
+        (*state).generated_c_bytes += native_file_size(src_abs);
+        (*state).generated_c_probe_ns += time.now().ticks_ns - gp_start;
+        (*state).has_generated_c_probe = true;
+        (*state).object_observation_loads += 1;
+        (*state).observation_loads += 1;
+    } else if build.use_cache && build.had_prior {
+        (*state).static_dependency_validations += 1;
+        (*state).has_native_dependency_validation = true;
+    }
+    if is_native_source {
+        (*state).native_source_objects_compiled += 1;
+        if cpp_unit { (*state).cpp_source_objects_compiled += 1; }
+    } else {
+        native_cache_report(build.format, build.cache, false, label);
+        (*state).compiled += 1;
+    }
+    const compiler = if cpp_unit { build.cpp_compiler } else { build.compiler };
     var command = try process.Command.new(compiler).map_err(native_process_error);
     defer process.Command.close(move command);
-    try command.working_directory(build.stage).map_err(native_process_error);
-    try command.arg(if cpp_unit { native_standard_for(build.inputs, owner).clang_flag() } else { "-std=c11" }).map_err(native_process_error);
+    try command.working_directory(base_dir).map_err(native_process_error);
+    try command.arg(std_flag).map_err(native_process_error);
     try command.arg("-pthread").map_err(native_process_error);
+    if build.request.debug_info {
+        try command.arg("-g").map_err(native_process_error);
+        if native_length(build.checkout_root) != 0 {
+            try command.arg(try native_join::<comptime 3>(&mut scratch, ["-fdebug-prefix-map=", build.checkout_root, "=."])).map_err(native_process_error);
+            if !equals(build.canon_checkout_root, build.checkout_root) && native_length(build.canon_checkout_root) != 0 {
+                try command.arg(try native_join::<comptime 3>(&mut scratch, ["-fdebug-prefix-map=", build.canon_checkout_root, "=."])).map_err(native_process_error);
+            }
+        }
+    }
+    if build.request.kind == NativeKind.Shared {
+        try command.arg("-fPIC").map_err(native_process_error);
+        try command.arg("-fvisibility=hidden").map_err(native_process_error);
+    }
     comptime if core.comptime.is_linux() {
         try command.arg("-D_DEFAULT_SOURCE").map_err(native_process_error);
     } else if core.comptime.is_macos() {
@@ -129,17 +1854,34 @@ fn posix_unit(
     } else {
         "-O2"
     }).map_err(native_process_error);
-    if build.request.fast_float {
-        try command.arg("-ffast-math").map_err(native_process_error);
+    const unit_lto = if build.is_clang && build.request.kind == NativeKind.Static {
+        resolver.VerificationLto.Off
     } else {
-        try command.arg("-ffp-contract=off").map_err(native_process_error);
-        try command.arg("-frounding-math").map_err(native_process_error);
-        if !cpp_unit { try command.arg("-fexcess-precision=standard").map_err(native_process_error); }
+        build.effective_lto
+    };
+    if unit_lto == resolver.VerificationLto.Thin {
+        try command.arg(if build.is_clang { "-flto=thin" } else { "-flto=auto" }).map_err(native_process_error);
+    } else if unit_lto == resolver.VerificationLto.Auto {
+        try command.arg("-flto").map_err(native_process_error);
     }
-    var scratch = try strings.heap(heap, 0).map_err(native_alloc);
-    defer strings.release(move scratch);
-    try command.arg(try native_join:: <comptime 3>(&mut scratch, ["-I", build.runtime, "/compiler/src/native"])).map_err(native_process_error);
-    try command.arg(try native_join:: <comptime 3>(&mut scratch, ["-I", build.runtime, "/src/codegen/runtime"])).map_err(native_process_error);
+    if unit_lto != resolver.VerificationLto.Off && !build.is_clang && build.request.kind == NativeKind.Static {
+        try command.arg("-ffat-lto-objects").map_err(native_process_error);
+    }
+    if build.floating {
+        if build.request.fast_float {
+            try command.arg("-ffast-math").map_err(native_process_error);
+            try command.arg("-fno-finite-math-only").map_err(native_process_error);
+            try command.arg("-ffp-contract=fast").map_err(native_process_error);
+        } else {
+            try command.arg("-ffp-contract=off").map_err(native_process_error);
+            try command.arg("-frounding-math").map_err(native_process_error);
+            if !cpp_unit && build.is_gcc {
+                try command.arg("-fexcess-precision=standard").map_err(native_process_error);
+            }
+        }
+    }
+    try command.arg(try native_join::<comptime 3>(&mut scratch, ["-I", build.runtime, "/compiler/src/native"])).map_err(native_process_error);
+    try command.arg(try native_join::<comptime 3>(&mut scratch, ["-I", build.runtime, "/src/codegen/runtime"])).map_err(native_process_error);
     match build.inputs {
         Option.Some(assets) => {
             try posix_includes(assets, &mut command, &mut scratch, cpp_unit, owner);
@@ -147,15 +1889,71 @@ fn posix_unit(
         },
         Option.None => {},
     }
-    const object = try native_index(&mut scratch, "object-", index, ".o");
-    try command.arg("-c").map_err(native_process_error);
-    try command.arg(source).map_err(native_process_error);
-    try command.arg("-o").map_err(native_process_error);
-    try command.arg(object).map_err(native_process_error);
-    if try native_tool_wait(&command, NativeToolOutput.Diagnostics) != 0 {
-        return Result.Err(NativeError.Compile);
+    const raw_depfile = try native_join::<comptime 3>(&mut dep_tmp_buf, [build.stage, "/", try native_index(&mut scratch, "object-", index, ".d")]);
+    if build.use_cache && !build.reuse_disabled && !build.force_recompile {
+        try command.arg("-MMD").map_err(native_process_error);
+        try command.arg("-MF").map_err(native_process_error);
+        try command.arg(raw_depfile).map_err(native_process_error);
     }
-    return link.arg(object).map_err(native_process_error);
+    try command.arg("-c").map_err(native_process_error);
+    try command.arg(if is_abs_source { src_abs } else { source }).map_err(native_process_error);
+    try command.arg("-o").map_err(native_process_error);
+    try command.arg(if is_abs_source { object_abs } else { object }).map_err(native_process_error);
+    const nc_start = time.now().ticks_ns;
+    const rc = try native_tool_wait(&command, NativeToolOutput.Diagnostics);
+    if rc != 0 {
+        strings.clear(&mut scratch);
+        if rc >= 0 {
+            try strings.append(&mut scratch, "error: C compiler failed with exit code ").map_err(native_alloc);
+            try strings.append_usize(&mut scratch, core.num.assert_exact(usize, rc)).map_err(native_test_format_error);
+        } else {
+            try strings.append(&mut scratch, "error: C compiler failed").map_err(native_alloc);
+        }
+        _ = console.eprintln(try strings.view(&scratch).map_err(native_text));
+        return Result.Err(NativeError.Reported);
+    }
+    (*state).native_compile_ns += time.now().ticks_ns - nc_start;
+    (*state).has_native_compile = true;
+    var cached_ok = false;
+    if build.use_cache && !build.reuse_disabled && !build.force_recompile && !uncacheable {
+        match posix_write_object_cache(
+            heap, build.cache.directory, bucket, ext, build.stage, build.canon_stage,
+            build.checkout_root, build.canon_checkout_root, base_dir, expected_incdirs, expected_envinc,
+            native_basename(build.stage), key, object_abs, raw_depfile, &mut bytes_buf, &mut uncacheable, &mut checkout_specific,
+        ) {
+            Result.Ok => {
+                if !uncacheable {
+                    cached_ok = true;
+                    (*state).static_dependency_captures += 1;
+                    (*state).static_dependency_validations += 1;
+                    (*state).has_native_dependency_validation = true;
+                }
+            },
+            Result.Err(_) => {},
+        }
+    }
+    var linked_obj = object_abs;
+    var link_arg = if is_abs_source { object_abs } else { object };
+    if cached_ok && use_debug_copy {
+        _ = try posix_materialize_debug_object(heap, build.cache.directory, build.canon_cache, native_basename(build.stage), key, &mut bytes_buf, &mut dbg_obj_buf);
+        linked_obj = try strings.view(&dbg_obj_buf).map_err(native_text);
+        link_arg = linked_obj;
+    } else if cached_ok && use_direct_native_oso {
+        linked_obj = cache_obj_canon;
+        link_arg = cache_obj_canon;
+    }
+    const obj_sum = try native_digest(linked_obj, &mut bytes_buf);
+    try strings.append(&mut (*state).manifest, label).map_err(native_alloc);
+    try strings.append(&mut (*state).manifest, ":").map_err(native_alloc);
+    try strings.append(&mut (*state).manifest, try native_digest_text(&obj_sum)).map_err(native_alloc);
+    comptime if core.comptime.is_macos() {
+        if cached_ok && use_persistent_oso {
+            try strings.append(&mut (*state).manifest, ":mtime:").map_err(native_alloc);
+            try strings.append_u64(&mut (*state).manifest, codec_file_mtime_ns(linked_obj)).map_err(native_format_error);
+        }
+    }
+    try strings.append(&mut (*state).manifest, "\n").map_err(native_alloc);
+    return link.arg(link_arg).map_err(native_process_error);
 }
 
 fn posix_includes(
@@ -167,7 +1965,7 @@ fn posix_includes(
 ) -> Result<void, NativeError> {
     for index in 0..assets.count() {
         if native_include_matches(assets, index, cpp_unit, owner) {
-            const path = try native_join:: <comptime 2>(&mut *scratch, ["-I", assets.path(index)]);
+            const path = try native_join::<comptime 2>(&mut *scratch, ["-I", assets.path(index)]);
             try command.arg(path).map_err(native_process_error);
         }
     }
@@ -188,7 +1986,7 @@ fn posix_publish(
     }
     var scratch = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move scratch);
-    const publication = try native_join:: <comptime 2>(&mut scratch, [stage, "/publish"]);
+    const publication = try native_join::<comptime 2>(&mut scratch, [stage, "/publish"]);
     const image_bytes = core.text.bytes(image);
     const publication_bytes = core.text.bytes(publication);
     var linked: u32 = 0;

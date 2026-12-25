@@ -89,22 +89,18 @@ fn portable_path<'a>(
     path: Text<'a>,
     output: &'a mut strings.StringBuilder,
 ) -> Result<Text<'a>, Error> {
-    comptime if core.comptime.is_windows() {
-        strings.clear(&mut *output);
-        var start: usize = 0;
-        const bytes = core.text.bytes(path);
-        for index in 0..length(path) {
-            if bytes[index] == b'\\' {
-                try strings.append(&mut *output, fragment(path, start, index - start)).map_err(storage);
-                try strings.append(&mut *output, "/").map_err(storage);
-                start = index + 1;
-            }
+    strings.clear(&mut *output);
+    var start: usize = 0;
+    const bytes = core.text.bytes(path);
+    for index in 0..length(path) {
+        if bytes[index] == b'\\' {
+            try strings.append(&mut *output, fragment(path, start, index - start)).map_err(storage);
+            try strings.append(&mut *output, "/").map_err(storage);
+            start = index + 1;
         }
-        try strings.append(&mut *output, fragment(path, start, length(path) - start)).map_err(storage);
-        return strings.view(&*output).map_err(text_error);
-    } else {
-        return Result.Ok(path);
     }
+    try strings.append(&mut *output, fragment(path, start, length(path) - start)).map_err(storage);
+    return strings.view(&*output).map_err(text_error);
 }
 
 fn next_component(path: Text, start: usize) -> usize {

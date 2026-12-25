@@ -52,7 +52,9 @@
 #if defined(_MSC_VER) && defined(_M_ARM64EC)
 #include <intrin.h>
 #endif
+#if !defined(_M_ARM64EC) && !defined(__arm64ec__)
 #include "byte_vectors.h"
+#endif
 #if (defined(_M_X64) || defined(__SSE2__)) && !defined(_M_ARM64EC) && !defined(__arm64ec__)
 #include <emmintrin.h>
 #endif
@@ -112,8 +114,18 @@ static inline void zdev_bound_wide(zeo_wide index, uintptr_t length, const char 
 #define zeo_bounds_failure(file, line) ((void)0)
 #endif
 
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noreturn))
+#elif defined(_MSC_VER)
+__declspec(noreturn)
+#endif
 static inline void zdev_unreachable(void) {
     zeo_runtime_panic("Zeo panic: unreachable match\n", NULL, 0);
+#if defined(__GNUC__) || defined(__clang__)
+    __builtin_unreachable();
+#elif defined(_MSC_VER)
+    __assume(0);
+#endif
 }
 
 static inline bool zdev_ascii(zeo_slice text) {

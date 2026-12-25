@@ -602,13 +602,10 @@ fn collect_header(
         }
     }
     const stored_path = try store_header_text(&mut (*state).headers, path);
-    const cpp_c_adapter = comptime if core.comptime.is_windows() {
-        const native: u32;
-        unsafe { native = zdev_foreign_c_adapter_cpp(header.handle); }
-        native != 0
-    } else {
-        false
-    };
+    const native_cpp_c: u32;
+    // SAFETY: header.handle is live for this synchronous query.
+    unsafe { native_cpp_c = zdev_foreign_c_adapter_cpp(header.handle); }
+    const cpp_c_adapter = native_cpp_c != 0;
     const first = vectors.len::<HeaderBinding>(&(*state).headers.functions);
     const record_start = vectors.len::<HeaderRecord>(&(*state).headers.records);
     if language == HeaderLanguage.Cpp {

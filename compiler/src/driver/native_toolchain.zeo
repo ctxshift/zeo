@@ -512,26 +512,53 @@ fn native_link_wait(
 
 fn native_undefined_symbol<'a>(line: Text<'a>) -> Text<'a> {
     const bytes = core.text.bytes(line);
-    for offset in 0..core.mem.len(bytes) {
-        const suffix = native_part(line, offset, core.mem.len(bytes));
-        const remaining = core.text.bytes(suffix);
-        const marker = if core.bytes.starts_with(remaining, b"LNK2019: unresolved external symbol ") {
-            "LNK2019: unresolved external symbol "
+    const total = core.mem.len(bytes);
+    const trimmed = native_trim_ascii(line);
+    const tbytes = core.text.bytes(trimmed);
+    const tlen = core.mem.len(tbytes);
+    if tlen >= 20 && tbytes[0] == b'"' {
+        const needle = b"\", referenced from:";
+        const nlen = core.mem.len(needle);
+        var pos: usize = 1;
+        while pos + nlen <= tlen {
+            if core.bytes.starts_with(core.mem.subslice(tbytes, pos, tlen - pos), needle) {
+                const start: usize = if tbytes[1] == b'_' && pos > 2 { 2 } else { 1 };
+                return native_part(trimmed, start, pos);
+            }
+            pos += 1;
+        }
+    }
+    for offset in 0..total {
+        const remaining = core.mem.subslice(bytes, offset, total - offset);
+        var marker: Text = "";
+        var quote_end = false;
+        if core.bytes.starts_with(remaining, b"LNK2019: unresolved external symbol ") {
+            marker = "LNK2019: unresolved external symbol ";
         } else if core.bytes.starts_with(remaining, b"LNK2001: unresolved external symbol ") {
-            "LNK2001: unresolved external symbol "
+            marker = "LNK2001: unresolved external symbol ";
         } else if core.bytes.starts_with(remaining, b"undefined symbol: ") {
-            "undefined symbol: "
+            marker = "undefined symbol: ";
+        } else if core.bytes.starts_with(remaining, b"undefined reference to `") {
+            marker = "undefined reference to `";
+            quote_end = true;
+        } else if core.bytes.starts_with(remaining, b"undefined reference to '") {
+            marker = "undefined reference to '";
+            quote_end = true;
         } else {
             continue;
-        };
+        }
         var start = offset + native_length(marker);
-        if core.bytes.starts_with(core.mem.subslice(bytes, start, core.mem.len(bytes) - start), b"__imp_") {
+        if start < total && core.bytes.starts_with(core.mem.subslice(bytes, start, total - start), b"__imp_") {
             start += 6;
         }
         var end = start;
-        while end < core.mem.len(bytes) {
+        while end < total {
             const ch = bytes[end];
-            if ch == b' ' || ch == b'\t' || ch == b'\r' { break; }
+            if quote_end {
+                if ch == b'\'' || ch == b'\r' || ch == b'\n' { break; }
+            } else {
+                if ch == b' ' || ch == b'\t' || ch == b'\r' { break; }
+            }
             end += 1;
         }
         return native_part(line, start, end);
@@ -609,17 +636,24 @@ fn native_link_failure(
     defer strings.release(move message);
     var found_site = false;
     var unresolved: usize = 0;
+    var undef_header: Text = "";
     var start: usize = 0;
     while start < native_length(output) {
         const suffix = native_part(output, start, native_length(output));
         const end = start + argument_separator(suffix, b'\n');
         const line = native_part(output, start, end);
         start = end + 1;
+        if equals(undef_header, "") && native_text_contains(line, "Undefined symbols") {
+            undef_header = line;
+        }
         const symbol = native_undefined_symbol(line);
         if equals(symbol, "") { continue; }
         if !found_site {
             const description = try native_join::<comptime 3>(&mut message, ["unresolved C symbol '", symbol, "'"]);
             found_site = native_link_symbol_site(heap, path, program, symbol, description, format);
+        }
+        if !verbose && unresolved == 0 && !equals(undef_header, "") {
+            _ = console.eprintln(undef_header);
         }
         if !verbose && unresolved < 8 { _ = console.eprintln(line); }
         unresolved += 1;
@@ -1009,14 +1043,16 @@ fn native_resolve_cc(cc: Text, search: Text, scratch: &mut strings.StringBuilder
         return false;
     } else {}
     const exts = ["", ".exe", ".cmd", ".bat"];
+    const ext_count: usize = comptime if core.comptime.is_windows() { 4 } else { 1 };
+    const path_sep: u8 = comptime if core.comptime.is_windows() { b';' } else { b':' };
     const data = core.text.bytes(search);
     const len = core.mem.len(data);
     var start: usize = 0;
     for i in 0..len + 1 {
-        if i == len || data[i] == b';' {
+        if i == len || data[i] == path_sep {
             if i > start {
                 const dir = native_part(search, start, i);
-                for ei in 0..4 {
+                for ei in 0..ext_count {
                     const candidate = match native_join::<comptime 4>(&mut *scratch, [dir, "/", cc, exts[ei]]) {
                         Result.Ok(v) => v,
                         Result.Err(_) => continue,

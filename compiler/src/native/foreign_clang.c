@@ -114,7 +114,6 @@ extern uint32_t zdev_source_identity(uint8_t *path, uintptr_t length, uint8_t *o
     X(unsigned, Type_getCXXRefQualifier, (Type)) \
     X(unsigned, CXXMethod_isConst, (Cursor)) \
     X(unsigned, CXXMethod_isStatic, (Cursor)) \
-    X(unsigned, CXXMethod_isDeleted, (Cursor)) \
     X(unsigned, CXXConstructor_isCopyConstructor, (Cursor)) \
     X(unsigned, CXXConstructor_isMoveConstructor, (Cursor)) \
     X(unsigned, CXXRecord_isAbstract, (Cursor)) \
@@ -137,6 +136,7 @@ typedef struct {
     CLANG_FUNCTIONS(DECLARE)
 #undef DECLARE
     unsigned (*visitCXXMethods)(Type, FieldVisitor, void *);
+    unsigned (*CXXMethod_isDeleted)(Cursor);
 } Api;
 
 enum Status {
@@ -151,10 +151,11 @@ enum {
     DECL_UNEXPOSED = 1, DECL_STRUCT = 2, DECL_UNION = 3, DECL_CLASS = 4, DECL_ENUM = 5, DECL_FIELD = 6, DECL_ENUM_CONSTANT = 7,
     DECL_FUNCTION = 8, DECL_VARIABLE = 9, DECL_PARAMETER = 10, DECL_TYPEDEF = 20, DECL_METHOD = 21, DECL_NAMESPACE = 22, DECL_LINKAGE = 23,
     DECL_CONSTRUCTOR = 24, DECL_DESTRUCTOR = 25, DECL_CONVERSION = 26,
+    DECL_TEMPLATE_TYPE_PARAM = 27, DECL_TEMPLATE_NON_TYPE_PARAM = 28,
     DECL_FUNCTION_TEMPLATE = 30, DECL_CLASS_TEMPLATE = 31, DECL_NAMESPACE_ALIAS = 33, DECL_USING_DIRECTIVE = 34, DECL_USING_DECL = 35, DECL_TYPE_ALIAS = 36,
     REF_TYPE = 43, REF_BASE_SPEC = 44, REF_NAMESPACE = 46, REF_OVERLOADED_DECL = 49,
     EXPR_UNEXPOSED = 100, EXPR_DECL_REF = 101, EXPR_PAREN = 111,
-    DECL_UNIT = 350, ATTR_PACKED = 408, ATTR_ALIGNED = 441,
+    DECL_UNIT = 350, DECL_UNIT_LEGACY = 300, ATTR_PACKED = 408, ATTR_ALIGNED = 441,
     MACRO_DEFINITION = 501, MACRO_EXPANSION = 502, DETAILED_PREPROCESSING = 1,
     TOKEN_IDENTIFIER = 2,
     EVAL_INT = 1, EVAL_FLOAT = 2, EVAL_STRING = 4,
@@ -1247,6 +1248,8 @@ static int load_api(Header *header) {
 #undef LOAD
     void (*methods)(void) = (void (*)(void))SYMBOL(library, "clang_visitCXXMethods");
     memcpy(&api.visitCXXMethods, &methods, sizeof api.visitCXXMethods);
+    void (*deleted_fn)(void) = (void (*)(void))SYMBOL(library, "clang_CXXMethod_isDeleted");
+    memcpy(&api.CXXMethod_isDeleted, &deleted_fn, sizeof api.CXXMethod_isDeleted);
     Index index = api.createIndex(0, 0);
     if (!index) { CLOSE(library); return 0; }
     char *copy = dup_bytes(key, strlen(key));
@@ -1325,6 +1328,61 @@ static char *resolve_header(const uint8_t *directory, size_t length, const uint8
     return resolved;
 }
 
+static int has_errors(const Api *api, Unit unit) {
+    unsigned diagnostics = api->getNumDiagnostics(unit);
+    for (unsigned i = 0; i < diagnostics; ++i) {
+        Diagnostic diagnostic = api->getDiagnostic(unit, i);
+        unsigned severity = api->getDiagnosticSeverity(diagnostic);
+        api->disposeDiagnostic(diagnostic);
+        if (severity >= ERROR_DIAGNOSTIC) return 1;
+    }
+    return 0;
+}
+
+#ifdef __APPLE__
+static const char *macos_sdk_path(void) {
+    const char *env = getenv("SDKROOT");
+    if (env && *env) {
+        size_t len = strlen(env);
+        char *probe = malloc(len + sizeof "/usr/include");
+        if (probe) {
+            memcpy(probe, env, len);
+            memcpy(probe + len, "/usr/include", sizeof "/usr/include");
+            struct stat st;
+            int ok = stat(probe, &st) == 0 && S_ISDIR(st.st_mode);
+            free(probe);
+            if (ok) return env;
+        }
+    }
+    static int checked = 0;
+    static char cached[4096];
+    if (!checked) {
+        checked = 1;
+        FILE *fp = popen("xcrun --sdk macosx --show-sdk-path 2>/dev/null", "r");
+        if (fp) {
+            if (fgets(cached, (int)sizeof cached, fp)) {
+                size_t len = strlen(cached);
+                while (len > 0 && (cached[len - 1] == '\n' || cached[len - 1] == '\r')) cached[--len] = '\0';
+                char *probe = malloc(len + sizeof "/usr/include");
+                int ok = 0;
+                if (len > 0 && probe) {
+                    memcpy(probe, cached, len);
+                    memcpy(probe + len, "/usr/include", sizeof "/usr/include");
+                    struct stat st;
+                    ok = stat(probe, &st) == 0 && S_ISDIR(st.st_mode);
+                    free(probe);
+                } else {
+                    free(probe);
+                }
+                if (!ok) cached[0] = '\0';
+            }
+            pclose(fp);
+        }
+    }
+    return cached[0] ? cached : NULL;
+}
+#endif
+
 static int parse_header(Header *header, const uint8_t *origin, size_t origin_len,
                         const uint8_t *name, size_t name_len, const uint8_t *includes, size_t includes_len,
                         const uint8_t *standard, size_t standard_len) {
@@ -1341,9 +1399,9 @@ static int parse_header(Header *header, const uint8_t *origin, size_t origin_len
     size_t count = 0;
     for (size_t i = 0; i < includes_len; ++i)
         if (includes[i] == '\n') ++count;
-    if (count > (INT32_MAX - 3) / 2 || includes_len == SIZE_MAX) return ALLOCATION;
+    if (count > (INT32_MAX - 5) / 2 || includes_len == SIZE_MAX) return ALLOCATION;
     char *directories = header->directories = malloc(includes_len + 1);
-    const char **args = header->args = calloc(3 + count * 2, sizeof *args);
+    const char **args = header->args = calloc(5 + count * 2, sizeof *args);
     if (!directories || !args) return ALLOCATION;
     if (includes_len) memcpy(directories, includes, includes_len);
     args[0] = "-x";
@@ -1362,6 +1420,13 @@ static int parse_header(Header *header, const uint8_t *origin, size_t origin_len
         args[argc++] = directories + start;
         start = i + 1;
     }
+#ifdef __APPLE__
+    const char *sdk = macos_sdk_path();
+    if (sdk) {
+        args[argc++] = "-isysroot";
+        args[argc++] = sdk;
+    }
+#endif
 
     header->argc = argc;
     int status = HEADER;
@@ -1401,16 +1466,6 @@ static int parse_header(Header *header, const uint8_t *origin, size_t origin_len
     return status;
 }
 
-static int has_errors(const Api *api, Unit unit) {
-    unsigned diagnostics = api->getNumDiagnostics(unit);
-    for (unsigned i = 0; i < diagnostics; ++i) {
-        Diagnostic diagnostic = api->getDiagnostic(unit, i);
-        unsigned severity = api->getDiagnosticSeverity(diagnostic);
-        api->disposeDiagnostic(diagnostic);
-        if (severity >= ERROR_DIAGNOSTIC) return 1;
-    }
-    return 0;
-}
 
 static unsigned find_fixed_c_enum(Cursor cursor, Cursor parent, void *opaque) {
     (void)parent;
@@ -1661,8 +1716,12 @@ static int same_record_parameter(const Api *api, Type actual, Type expected) {
     return matches;
 }
 
+static int is_unit_cursor(Cursor cursor) {
+    return cursor.kind == DECL_UNIT || cursor.kind == DECL_UNIT_LEGACY;
+}
+
 static int qualified_equal(const Api *api, Cursor cursor, const uint8_t *text, size_t length) {
-    if (cursor.kind == DECL_UNIT) return length == 0;
+    if (is_unit_cursor(cursor)) return length == 0;
     if (cursor.kind == DECL_ENUM && api->Cursor_isAnonymous(cursor))
         return qualified_equal(api, api->getCursorSemanticParent(cursor), text, length);
     if (cursor.kind != DECL_FUNCTION && cursor.kind != DECL_FUNCTION_TEMPLATE && cursor.kind != DECL_NAMESPACE && cursor.kind != DECL_ENUM_CONSTANT
@@ -2849,7 +2908,7 @@ static int std_template(const Api *api, Type type, const char *name) {
     while (scope.kind == DECL_NAMESPACE && api->Cursor_isInlineNamespace(scope))
         scope = api->getCursorSemanticParent(scope);
     return scope.kind == DECL_NAMESPACE && cursor_name_is(api, scope, "std")
-        && api->getCursorSemanticParent(scope).kind == DECL_UNIT;
+        && is_unit_cursor(api->getCursorSemanticParent(scope));
 }
 
 static int std_byte_string(const Api *api, Type type, int owned) {
@@ -3485,14 +3544,39 @@ static Unit parse_cpp_probe(Header *header, const char *body, Unit *reusable) {
     return unit;
 }
 
-typedef struct { const Api *api; int valid; } DestructorProbe;
+static int method_is_deleted(const Api *api, Unit unit, Cursor cursor) {
+    if (api->CXXMethod_isDeleted) return api->CXXMethod_isDeleted(cursor) != 0;
+    if (!unit) return 0;
+    Token *tokens = NULL;
+    unsigned count = 0;
+    api->tokenize(unit, api->getCursorExtent(cursor), &tokens, &count);
+    int deleted = 0;
+    if (tokens && count >= 2) {
+        int prev_eq = 0;
+        for (unsigned i = 0; i < count; ++i) {
+            String spelling = api->getTokenSpelling(unit, tokens[i]);
+            const char *text = api->getCString(spelling);
+            if (prev_eq && text && !strcmp(text, "delete")) {
+                api->disposeString(spelling);
+                deleted = 1;
+                break;
+            }
+            prev_eq = text && !strcmp(text, "=");
+            api->disposeString(spelling);
+        }
+    }
+    if (tokens) api->disposeTokens(unit, tokens, count);
+    return deleted;
+}
+
+typedef struct { const Api *api; Unit unit; int valid; } DestructorProbe;
 
 static unsigned find_cpp_destructor(Cursor cursor, Cursor parent, void *opaque) {
     (void)parent;
     DestructorProbe *probe = opaque;
     const Api *api = probe->api;
     if (cursor.kind != DECL_DESTRUCTOR) return NEXT;
-    if (api->getCXXAccessSpecifier(cursor) != ACCESS_PUBLIC || api->CXXMethod_isDeleted(cursor)) {
+    if (api->getCXXAccessSpecifier(cursor) != ACCESS_PUBLIC || method_is_deleted(api, probe->unit, cursor)) {
         probe->valid = -1;
     } else {
         int exception = api->getExceptionSpecificationType(api->getCursorType(cursor));
@@ -3511,7 +3595,8 @@ uint32_t zdev_foreign_cpp_validate_owner(uint8_t *opaque, uintptr_t id, uint8_t 
     const Api *api = &header->api;
     if (!default_constructor && id && id <= header->class_count) {
         Cursor cursor = header->classes[id - 1].declaration;
-        DestructorProbe probe = {api, 0};
+        Unit unit = header->classes[id - 1].specialization ? header->classes[id - 1].specialization : header->unit;
+        DestructorProbe probe = {api, unit, 0};
         api->visitChildren(cursor, find_cpp_destructor, &probe);
         if (!probe.valid && api->visitCXXMethods)
             api->visitCXXMethods(api->getCursorType(cursor), find_cpp_destructor_in_type, &probe);
@@ -3781,6 +3866,8 @@ static void visit_cpp_members(const Api *api, Cursor record, MemberLookup *membe
         api->Type_visitFields(api->getCursorType(record), find_cpp_member_in_type, member);
 }
 
+static void probe_cpp_specialization_member(Header *header, const CppClass *owner, MemberLookup *member, int count);
+
 uint32_t zdev_foreign_cpp_has_member(uint8_t *opaque, uintptr_t id, uint8_t *name, uintptr_t length) {
     Header *header = (Header *)opaque;
     const Api *api = &header->api;
@@ -3792,10 +3879,12 @@ uint32_t zdev_foreign_cpp_has_member(uint8_t *opaque, uintptr_t id, uint8_t *nam
     member.selection.status = MISSING;
     member.field = api->getNullCursor();
     visit_cpp_members(api, header->classes[id - 1].declaration, &member);
+    if (member.selection.status == MISSING && header->classes[id - 1].specialization && !api->visitCXXMethods)
+        probe_cpp_specialization_member(header, &header->classes[id - 1], &member, -1);
     return member.selection.status == OK && api->getCXXAccessSpecifier(member.selection.cursor) == ACCESS_PUBLIC;
 }
 
-typedef struct { const Api *api; Cursor cursor; const uint8_t *name; size_t length; const char *probe_name; } MemberProbe;
+typedef struct { const Api *api; Cursor cursor; const uint8_t *name; size_t length; const char *probe_name; int allow_plain_method; } MemberProbe;
 
 static unsigned find_probe_member_reference(Cursor cursor, Cursor parent, void *opaque) {
     (void)parent;
@@ -3803,7 +3892,7 @@ static unsigned find_probe_member_reference(Cursor cursor, Cursor parent, void *
     const Api *api = probe->api;
     Cursor target = api->getCursorReferenced(cursor);
     if (target.kind == DECL_METHOD && cursor_name_eq(api, target, (const char *)probe->name, probe->length)
-        && !cursor_missing(api, api->getSpecializedCursorTemplate(target))) {
+        && (probe->allow_plain_method || !cursor_missing(api, api->getSpecializedCursorTemplate(target)))) {
         probe->cursor = target;
         return BREAK;
     }
@@ -3908,11 +3997,11 @@ static Unit probe_cpp_explicit_member_pointer(Header *header, const CppClass *ow
     return unit;
 }
 
-static int read_cpp_member_probe(const Header *header, MemberLookup *member, Unit unit, const char *probe_name, int exact_arity) {
+static int read_cpp_member_probe_ex(const Header *header, MemberLookup *member, Unit unit, const char *probe_name, int exact_arity, int allow_plain_method) {
     const Api *api = &header->api;
     Lookup *lookup = &member->selection;
     const uint8_t *open = memchr(lookup->name, '<', lookup->name_len);
-    MemberProbe probe = {api, api->getNullCursor(), lookup->name, open ? (size_t)(open - lookup->name) : lookup->name_len, probe_name};
+    MemberProbe probe = {api, api->getNullCursor(), lookup->name, open ? (size_t)(open - lookup->name) : lookup->name_len, probe_name, allow_plain_method};
     api->visitChildren(api->getTranslationUnitCursor(unit), find_probe_member_body, &probe);
     if (cursor_missing(api, probe.cursor)) return 0;
     Type function = api->getCursorType(probe.cursor);
@@ -3926,12 +4015,20 @@ static int read_cpp_member_probe(const Header *header, MemberLookup *member, Uni
     return 1;
 }
 
-static int select_cpp_member_probe(Header *header, MemberLookup *member, Unit unit, int exact_arity) {
+static int read_cpp_member_probe(const Header *header, MemberLookup *member, Unit unit, const char *probe_name, int exact_arity) {
+    return read_cpp_member_probe_ex(header, member, unit, probe_name, exact_arity, 0);
+}
+
+static int select_cpp_member_probe_ex(Header *header, MemberLookup *member, Unit unit, int exact_arity, int allow_plain_method) {
     const Api *api = &header->api;
-    if (has_errors(api, unit) || !read_cpp_member_probe(header, member, unit, "zdev_probe_member", exact_arity)) return 0;
+    if (has_errors(api, unit) || !read_cpp_member_probe_ex(header, member, unit, "zdev_probe_member", exact_arity, allow_plain_method)) return 0;
     if (header->probe) release_unit(api, header->probe);
     header->probe = unit;
     return 1;
+}
+
+static int select_cpp_member_probe(Header *header, MemberLookup *member, Unit unit, int exact_arity) {
+    return select_cpp_member_probe_ex(header, member, unit, exact_arity, 0);
 }
 
 void zdev_foreign_cpp_prepare_template_methods(uint8_t *opaque, uintptr_t id, uint8_t *requests, uintptr_t length) {
@@ -4200,6 +4297,300 @@ static void probe_cpp_constructor(Header *header, const CppClass *owner, Lookup 
     release_unit(api, unit);
 }
 
+typedef struct {
+    const Api *api;
+    char *tparams[16];
+    unsigned tparam_count;
+    unsigned tparam_index;
+    Cursor ctors[32];
+    unsigned ctor_count;
+} SpecCtorInfo;
+
+static unsigned collect_spec_template_info(Cursor cursor, Cursor parent, void *opaque) {
+    (void)parent;
+    SpecCtorInfo *info = opaque;
+    const Api *api = info->api;
+    if (cursor.kind == DECL_TEMPLATE_TYPE_PARAM || cursor.kind == DECL_TEMPLATE_NON_TYPE_PARAM) {
+        if (cursor.kind == DECL_TEMPLATE_TYPE_PARAM && info->tparam_count < 16) {
+            String spelling = api->getCursorSpelling(cursor);
+            const char *name = api->getCString(spelling);
+            if (name && *name) {
+                char *copy = malloc(strlen(name) + 1);
+                if (copy) {
+                    strcpy(copy, name);
+                    info->tparams[info->tparam_count++] = copy;
+                }
+            }
+            api->disposeString(spelling);
+        }
+        info->tparam_index++;
+        return NEXT;
+    }
+    if (cursor.kind == DECL_CONSTRUCTOR && !api->CXXConstructor_isCopyConstructor(cursor) && !api->CXXConstructor_isMoveConstructor(cursor)) {
+        if (info->ctor_count < 32) info->ctors[info->ctor_count++] = cursor;
+        return NEXT;
+    }
+    return NEXT;
+}
+
+typedef struct {
+    const Api *api;
+    char *params[32];
+    unsigned param_count;
+    int all_ok;
+} SpecParamTypes;
+
+static unsigned collect_spec_ctor_params(Cursor cursor, Cursor parent, void *opaque) {
+    (void)parent;
+    SpecParamTypes *out = opaque;
+    const Api *api = out->api;
+    if (cursor.kind != DECL_PARAMETER) return NEXT;
+    if (out->param_count >= 32) {
+        out->all_ok = 0;
+        return BREAK;
+    }
+    String spelling = api->getTypeSpelling(api->getCursorType(cursor));
+    const char *text = api->getCString(spelling);
+    if (!text || !*text) {
+        out->all_ok = 0;
+        api->disposeString(spelling);
+        return BREAK;
+    }
+    char *copy = malloc(strlen(text) + 1);
+    if (!copy) {
+        out->all_ok = 0;
+        api->disposeString(spelling);
+        return BREAK;
+    }
+    strcpy(copy, text);
+    out->params[out->param_count++] = copy;
+    api->disposeString(spelling);
+    return NEXT;
+}
+
+static void free_spec_ctor_info(SpecCtorInfo *info) {
+    for (unsigned i = 0; i < info->tparam_count; ++i) free(info->tparams[i]);
+    info->tparam_count = 0;
+}
+
+static void free_spec_param_types(SpecParamTypes *params) {
+    for (unsigned i = 0; i < params->param_count; ++i) free(params->params[i]);
+    params->param_count = 0;
+}
+
+static int append_buf(char **buf, size_t *len, size_t *cap, const char *text) {
+    size_t add = strlen(text);
+    if (*len + add + 1 > *cap) {
+        size_t next = *cap ? *cap * 2 : 512;
+        while (next < *len + add + 1) next *= 2;
+        char *grown = realloc(*buf, next);
+        if (!grown) return 0;
+        *buf = grown;
+        *cap = next;
+    }
+    memcpy(*buf + *len, text, add);
+    *len += add;
+    (*buf)[*len] = '\0';
+    return 1;
+}
+
+static char *build_spec_ctor_probe_body(const Api *api, const CppClass *owner, Type spec_type,
+                                        const SpecCtorInfo *info, const SpecParamTypes *params,
+                                        int inherit_owner, int zero_arg) {
+    const char *prefix = (owner->name[0] == ':' && owner->name[1] == ':') ? "" : "::";
+    char *body = NULL;
+    size_t len = 0, cap = 0;
+    if (!append_buf(&body, &len, &cap, "template<class _ZDevArgT> _ZDevArgT zdev_probe_arg();\nstruct zdev_probe_scope")) goto fail;
+    if (inherit_owner) {
+        if (!append_buf(&body, &len, &cap, " : ") || !append_buf(&body, &len, &cap, prefix) || !append_buf(&body, &len, &cap, owner->name)) goto fail;
+    }
+    if (!append_buf(&body, &len, &cap, " {\n")) goto fail;
+    unsigned ti = 0;
+    for (unsigned i = 0; i < info->tparam_count; ++i) {
+        Type arg = api->Type_getTemplateArgumentAsType(spec_type, ti++);
+        if (!arg.kind) continue;
+        String spelling = api->getTypeSpelling(arg);
+        const char *text = api->getCString(spelling);
+        int ok = 1;
+        if (text && *text) {
+            ok = append_buf(&body, &len, &cap, "  using ")
+                && append_buf(&body, &len, &cap, info->tparams[i])
+                && append_buf(&body, &len, &cap, " = ")
+                && append_buf(&body, &len, &cap, text)
+                && append_buf(&body, &len, &cap, ";\n");
+        }
+        api->disposeString(spelling);
+        if (!ok) goto fail;
+    }
+    unsigned emit_count = zero_arg ? 0 : params->param_count;
+    for (unsigned i = 0; i < emit_count; ++i) {
+        char alias[32];
+        snprintf(alias, sizeof alias, "  using _zdev_p%u = ", i);
+        if (!append_buf(&body, &len, &cap, alias)
+            || !append_buf(&body, &len, &cap, params->params[i])
+            || !append_buf(&body, &len, &cap, ";\n")) goto fail;
+    }
+    if (!append_buf(&body, &len, &cap, "};\nvoid zdev_probe_new() { (void)new ")
+        || !append_buf(&body, &len, &cap, prefix)
+        || !append_buf(&body, &len, &cap, owner->name)
+        || !append_buf(&body, &len, &cap, "(")) goto fail;
+    for (unsigned i = 0; i < emit_count; ++i) {
+        char call[64];
+        snprintf(call, sizeof call, "%szdev_probe_arg<zdev_probe_scope::_zdev_p%u>()", i ? ", " : "", i);
+        if (!append_buf(&body, &len, &cap, call)) goto fail;
+    }
+    if (!append_buf(&body, &len, &cap, "); }\n")) goto fail;
+    return body;
+fail:
+    free(body);
+    return NULL;
+}
+
+static void probe_cpp_specialization_ctors(Header *header, const CppClass *owner, MemberLookup *member, int zero_arg) {
+    const Api *api = &header->api;
+    Lookup *lookup = &member->selection;
+    Cursor primary = api->getSpecializedCursorTemplate(owner->declaration);
+    if (!cursor_missing(api, primary)) {
+        Cursor def = api->getCursorDefinition(primary);
+        if (!cursor_missing(api, def)) primary = def;
+    }
+    SpecCtorInfo info = {0};
+    info.api = api;
+    if (!cursor_missing(api, primary))
+        api->visitChildren(primary, collect_spec_template_info, &info);
+    if (info.ctor_count == 0) {
+        free_spec_ctor_info(&info);
+        size_t capacity = strlen(owner->name) + 96;
+        char *body = malloc(capacity);
+        if (!body) return;
+        const char *prefix = (owner->name[0] == ':' && owner->name[1] == ':') ? "" : "::";
+        snprintf(body, capacity, "void zdev_probe_new() { (void)new %s%s(); }\n", prefix, owner->name);
+        Unit unit = parse_cpp_probe(header, body, NULL);
+        free(body);
+        if (!unit) return;
+        if (has_errors(api, unit)) {
+            member->declares_constructors = 1;
+            release_unit(api, unit);
+            return;
+        }
+        MemberProbe probe = { .api = api, .cursor = api->getNullCursor() };
+        api->visitChildren(api->getTranslationUnitCursor(unit), find_probe_constructor_body, &probe);
+        if (!cursor_missing(api, probe.cursor)) {
+            if (header->probe) release_unit(api, header->probe);
+            header->probe = unit;
+            lookup->cursor = probe.cursor;
+            lookup->arity = 0;
+            lookup->status = OK;
+            return;
+        }
+        release_unit(api, unit);
+        return;
+    }
+    member->declares_constructors = 1;
+    Type spec_type = api->getCanonicalType(api->getCursorType(owner->declaration));
+    Unit best_unit = NULL;
+    Cursor best_cursor = api->getNullCursor();
+    int best_arity = 0;
+    unsigned matches = 0;
+    for (unsigned ci = 0; ci < info.ctor_count; ++ci) {
+        Cursor ctor = info.ctors[ci];
+        Type fn_type = api->getCursorType(ctor);
+        int count = api->getNumArgTypes(fn_type);
+        if (count < 0) continue;
+        if (zero_arg && !supports_cpp_arity(api, ctor, 0, count)) continue;
+        SpecParamTypes params = { .api = api, .param_count = 0, .all_ok = 1 };
+        if (!zero_arg) api->visitChildren(ctor, collect_spec_ctor_params, &params);
+        if (!params.all_ok || (!zero_arg && params.param_count != (unsigned)count)) {
+            free_spec_param_types(&params);
+            continue;
+        }
+        Unit unit = NULL;
+        for (int inherit = 1; inherit >= 0; --inherit) {
+            char *body = build_spec_ctor_probe_body(api, owner, spec_type, &info, &params, inherit, zero_arg);
+            if (!body) break;
+            unit = parse_cpp_probe(header, body, NULL);
+            free(body);
+            if (unit && !has_errors(api, unit)) break;
+            if (unit) { release_unit(api, unit); unit = NULL; }
+        }
+        free_spec_param_types(&params);
+        if (!unit) continue;
+        MemberProbe probe = { .api = api, .cursor = api->getNullCursor() };
+        api->visitChildren(api->getTranslationUnitCursor(unit), find_probe_constructor_body, &probe);
+        if (cursor_missing(api, probe.cursor)
+            || api->getCXXAccessSpecifier(probe.cursor) != ACCESS_PUBLIC
+            || method_is_deleted(api, unit, probe.cursor)) {
+            release_unit(api, unit);
+            continue;
+        }
+        if (matches > 0 && api->equalCursors(probe.cursor, best_cursor)) {
+            release_unit(api, unit);
+            continue;
+        }
+        int arity = zero_arg ? 0 : api->getNumArgTypes(api->getCursorType(probe.cursor));
+        if (matches == 0) {
+            best_unit = unit;
+            best_cursor = probe.cursor;
+            best_arity = arity;
+            matches = 1;
+        } else {
+            release_unit(api, unit);
+            matches += 1;
+            break;
+        }
+    }
+    free_spec_ctor_info(&info);
+    if (matches == 1 && best_unit) {
+        if (header->probe) release_unit(api, header->probe);
+        header->probe = best_unit;
+        lookup->cursor = best_cursor;
+        lookup->arity = best_arity;
+        lookup->status = OK;
+        return;
+    }
+    if (best_unit) release_unit(api, best_unit);
+    if (matches > 1) lookup->status = AMBIGUOUS;
+}
+
+static void probe_cpp_specialization_member(Header *header, const CppClass *owner, MemberLookup *member, int count) {
+    const Api *api = &header->api;
+    Lookup *lookup = &member->selection;
+    if (count < 0) {
+        size_t capacity = strlen(owner->name) + lookup->name_len + 96;
+        char *body = malloc(capacity);
+        if (!body) return;
+        snprintf(body, capacity, "void zdev_probe_member() { (void)&::%s::%.*s; }\n",
+                 owner->name, (int)lookup->name_len, lookup->name);
+        Unit unit = parse_cpp_probe(header, body, NULL);
+        free(body);
+        if (unit && !select_cpp_member_probe_ex(header, member, unit, 0, 1))
+            release_unit(api, unit);
+        return;
+    }
+    size_t capacity = strlen(owner->name) + lookup->name_len + 164;
+    for (int i = 0; i < count; ++i) {
+        String spelling = api->getTypeSpelling(api->getArgType(lookup->signature_type, (unsigned)i));
+        const char *type = api->getCString(spelling);
+        if (type) capacity += strlen(type) + 22;
+        api->disposeString(spelling);
+    }
+    char *body = malloc(capacity);
+    if (!body) return;
+    size_t used = snprintf(body, capacity, "template<class T> T zdev_probe_arg();\nvoid zdev_probe_member(%s::%s* zdev_self) { (void)(zdev_self->%.*s(",
+                           member->require_const ? "const " : "", owner->name, (int)lookup->name_len, lookup->name);
+    for (int i = 0; i < count; ++i) {
+        String spelling = api->getTypeSpelling(api->getArgType(lookup->signature_type, (unsigned)i));
+        const char *type = api->getCString(spelling);
+        used += snprintf(body + used, capacity - used, "%szdev_probe_arg<%s>()", i ? ", " : "", type ? type : "void");
+        api->disposeString(spelling);
+    }
+    snprintf(body + used, capacity - used, ")); }\n");
+    Unit unit = parse_cpp_probe(header, body, NULL);
+    free(body);
+    if (unit && !select_cpp_member_probe_ex(header, member, unit, 0, 1))
+        release_unit(api, unit);
+}
+
 uint32_t zdev_foreign_cpp_member(uint8_t *opaque, uintptr_t id, uint8_t *name, uintptr_t length,
                                  uint8_t *signature, uintptr_t signature_len, uint32_t require_const) {
     Header *header = (Header *)opaque;
@@ -4236,6 +4627,17 @@ uint32_t zdev_foreign_cpp_member(uint8_t *opaque, uintptr_t id, uint8_t *name, u
                 if (member.constructor) probe_cpp_constructor(header, &header->classes[id - 1], lookup);
                 else if (template_member) probe_cpp_member_template(header, &header->classes[id - 1], &member, api->getNumArgTypes(lookup->signature_type));
             }
+        }
+    }
+    if (lookup->status == MISSING && header->classes[id - 1].specialization && !api->visitCXXMethods) {
+        const CppClass *owner = &header->classes[id - 1];
+        if (member.constructor) {
+            if (!signature_len || !parameters.length || word_is(parameters, "void"))
+                probe_cpp_specialization_ctors(header, owner, &member, signature_len != 0);
+        } else if (!template_member && cursor_missing(api, member.field)) {
+            int arg_count = lookup->signature_type.kind ? api->getNumArgTypes(lookup->signature_type)
+                : (signature_len && (!parameters.length || word_is(parameters, "void")) ? 0 : -1);
+            probe_cpp_specialization_member(header, owner, &member, arg_count);
         }
     }
     if (lookup->status == MISSING && member.static_constant) return CONSTANT_VALUE;
@@ -4298,7 +4700,8 @@ uint32_t zdev_foreign_cpp_member(uint8_t *opaque, uintptr_t id, uint8_t *name, u
         cpp_constructor_needs_probe(api, record, cursor, lookup->arity, api->getNumArgTypes(function)) &&
         !validate_cpp_constructor(header, &header->classes[id - 1], function, lookup->arity))
         return RECORD_SELECTION_REQUIRED;
-    if (api->isFunctionTypeVariadic(function) || api->CXXMethod_isDeleted(cursor)) {
+    if (api->isFunctionTypeVariadic(function) ||
+        method_is_deleted(api, header->classes[id - 1].specialization ? header->classes[id - 1].specialization : header->unit, cursor)) {
         snprintf(header->record_error, sizeof header->record_error, "unsupported deleted or variadic C++ member");
         return RECORD_SELECTION_REQUIRED;
     }
@@ -4975,7 +5378,7 @@ uintptr_t zdev_foreign_constant_string(uint8_t *opaque, uint8_t *out, uintptr_t 
 }
 
 static size_t qualified_name(const Api *api, Cursor cursor, uint8_t *out, size_t capacity) {
-    if (cursor.kind == DECL_UNIT) return 0;
+    if (is_unit_cursor(cursor)) return 0;
     if (cursor.kind != DECL_FUNCTION && cursor.kind != DECL_NAMESPACE && cursor.kind != DECL_STRUCT && cursor.kind != DECL_CLASS) return SIZE_MAX;
     size_t prefix = qualified_name(api, api->getCursorSemanticParent(cursor), out, capacity);
     if (prefix == SIZE_MAX || (prefix && capacity - prefix < 2)) return SIZE_MAX;

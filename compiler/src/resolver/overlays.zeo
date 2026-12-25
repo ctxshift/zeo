@@ -23,6 +23,49 @@ pub fn release_overlays(overlays: Overlays) -> void {
     release_text_pool(move overlays.texts);
 }
 
+fn canonical_path_stack(path: Text, out: &mut [u8; 4096]) -> usize {
+    const start = filename_start(path);
+    if start == 0 {
+        return 0;
+    }
+    const parent = if start == 1 { "/" } else { fragment(path, 0, start - 1) };
+    const base = fragment(path, start, length(path) - start);
+    const parent_bytes = core.text.bytes(parent);
+    var dir_buf: [u8; 4096] = [0; 4096];
+    const dir_len: usize;
+    {
+        const dir_slice = core.mem.slice_mut_from_array(&mut dir_buf);
+        // SAFETY: zdev_canonical_directory reads parent_bytes and writes at most 4096 bytes into dir_slice.
+        unsafe {
+            dir_len = zdev_canonical_directory(
+                core.mem.raw_slice(parent_bytes),
+                core.mem.len(parent_bytes),
+                core.mem.raw_slice_mut(&dir_slice),
+                4096,
+            );
+        }
+    }
+    if dir_len == 0 {
+        return 0;
+    }
+    const base_bytes = core.text.bytes(base);
+    const base_len = core.mem.len(base_bytes);
+    const need_slash: usize = if dir_len == 1 && dir_buf[0] == b'/' { 0 } else { 1 };
+    if dir_len + need_slash + base_len > 4096 {
+        return 0;
+    }
+    for i in 0..dir_len {
+        (*out)[i] = dir_buf[i];
+    }
+    if need_slash != 0 {
+        (*out)[dir_len] = b'/';
+    }
+    for i in 0..base_len {
+        (*out)[dir_len + need_slash + i] = base_bytes[i];
+    }
+    return dir_len + need_slash + base_len;
+}
+
 pub fn overlay_add(overlays: &mut Overlays, path: Text, text: Text) -> Result<void, Error> {
     const path_id = try put(&mut (*overlays).texts, path);
     const text_id = try put(&mut (*overlays).texts, text);
@@ -43,8 +86,25 @@ pub fn same_source_path(left: Text, right: Text) -> bool {
         }
         return true;
     } else {
-        return same(left, right);
+        if same(left, right) {
+            return true;
+        }
+        comptime if core.comptime.is_macos() {
+            var a_buf: [u8; 4096] = [0; 4096];
+            var b_buf: [u8; 4096] = [0; 4096];
+            const a_len = canonical_path_stack(left, &mut a_buf);
+            const b_len = canonical_path_stack(right, &mut b_buf);
+            const a_slice = if a_len != 0 { core.mem.subslice(core.mem.slice_from_array(&a_buf), 0, a_len) } else { core.text.bytes(left) };
+            const b_slice = if b_len != 0 { core.mem.subslice(core.mem.slice_from_array(&b_buf), 0, b_len) } else { core.text.bytes(right) };
+            return core.bytes.compare(a_slice, b_slice) == 0;
+        } else {
+            return false;
+        }
     }
+}
+
+pub fn same_source_path_or_canonical(left: Text, right: Text) -> bool {
+    return same_source_path(left, right);
 }
 
 fn overlay_text<'a>(overlays: Option<&'a Overlays>, path: Text) -> Option<Text<'a>> {

@@ -448,7 +448,7 @@ fn native_emit_timings(heap: &HeapAllocator, t: &NativeTimings, success: bool) -
             _ = strings.append_usize(&mut out, (*t).objects_reused);
         }
         if (*t).link_reused {
-            _ = strings.append(&mut out, ",\"reused_links\":1");
+            _ = strings.append(&mut out, ",\"links\":0,\"reused_links\":1");
         } else {
             _ = strings.append(&mut out, ",\"links\":1");
         }
@@ -1056,7 +1056,7 @@ fn native_build(heap: &HeapAllocator, parsed: BuildRequest, format: diagnostic.F
             if request.kind != NativeKind.Default && request.kind != configured {
                 return Result.Err(NativeError.Cross(CrossProblem.KindConflict));
             }
-            if request.mode == BuildMode.EmitC || prefix.driver() == NativeDriver.Zig || core.comptime.is_windows() {
+            if request.mode == BuildMode.EmitC || request.mode == BuildMode.Build {
                 request.kind = configured;
             }
         }
@@ -1065,7 +1065,7 @@ fn native_build(heap: &HeapAllocator, parsed: BuildRequest, format: diagnostic.F
         }
         const name = if request.mode == BuildMode.Test {
             program.native_test_target()
-        } else if request.mode == BuildMode.Build && (prefix.driver() == NativeDriver.Zig || core.comptime.is_windows()) {
+        } else if request.mode == BuildMode.Build {
             program.host_artifact_name()
         } else {
             program.native_target()
@@ -1073,10 +1073,8 @@ fn native_build(heap: &HeapAllocator, parsed: BuildRequest, format: diagnostic.F
         if native_length(name) == 0 {
             return Result.Err(if request.mode == BuildMode.Test { NativeError.TestTarget } else { NativeError.Target });
         }
-        comptime if core.comptime.is_windows() {
-            if request.mode == BuildMode.Test && prefix.driver() == NativeDriver.Host {
-                return run_manifest_test_batches(heap, request, format, &program, &prefix, timings);
-            }
+        if request.mode == BuildMode.Test && prefix.driver() == NativeDriver.Host {
+            return run_manifest_test_batches(heap, request, format, &program, &prefix, timings);
         }
         const inputs = if prefix.driver() == NativeDriver.Zig {
             try program.native_inputs_for(heap, request.cross.overlay()).map_err(resolver_message)
@@ -1218,7 +1216,8 @@ fn run_manifest_test_batches(
         const short_hex = native_part(full_hex, 0, 16);
         strings.clear(&mut out_buf);
         const out_path = try native_join::<comptime 5>(&mut out_buf, [
-            root, "/build/tests/", if spec.is_integration { "integ-" } else { "unit-" }, short_hex, ".exe",
+            root, "/build/tests/", if spec.is_integration { "integ-" } else { "unit-" }, short_hex,
+            comptime if core.comptime.is_windows() { ".exe" } else { "" },
         ]);
         batch_req.output = out_path;
         const mod_res = if spec.is_integration {
@@ -1303,27 +1302,28 @@ fn native_output_inner(
             ".o"
         } else if request.selection.is_wasm() {
             ".wasm"
-        } else if (prefix.driver() == NativeDriver.Zig || core.comptime.is_windows()) && request.mode != BuildMode.Test {
+        } else if request.mode != BuildMode.Test {
             cross_suffix(request.cross.selected(), request.kind)
         } else { comptime if core.comptime.is_windows() {
-            if request.mode == BuildMode.Test {
-                "-test.exe"
-            } else {
-                ".exe"
-            }
+            "-test.exe"
         } else {
-            if request.mode == BuildMode.Test {
-                "-test"
-            } else {
-                ""
-            }
+            "-test"
         }};
         const directory = if request.mode == BuildMode.Test { "/build/tests/" } else { "/build/" };
         var manifest_path_data = try strings.heap(heap, 0).map_err(native_alloc);
         defer strings.release(move manifest_path_data);
+        const is_loose = match program { Option.None => true, Option.Some(_) => false };
         const root = if request.mode == BuildMode.Test && manifest_path(request.path) {
             const manifest = try native_absolute(&mut manifest_path_data, cwd, request.path);
             native_part(manifest, 0, native_length(manifest) - native_length(native_basename(manifest)) - 1)
+        } else if is_loose && !native_is_directory(request.path) {
+            const abs_src = try native_absolute(&mut manifest_path_data, cwd, request.path);
+            const parent = native_parent_dir(abs_src);
+            if native_length(parent) == 0 {
+                if core.bytes.starts_with(core.text.bytes(abs_src), b"/") { "" } else { cwd }
+            } else {
+                parent
+            }
         } else {
             cwd
         };
@@ -1380,17 +1380,13 @@ fn native_output_inner(
         ""
     } else if prefix.driver() == NativeDriver.Zig && request.cache {
         try cross_cache_directory(heap, request, cwd, parent, output, &mut cache_path)
-    } else { comptime if core.comptime.is_windows() {
-        if request.cache && request.mode != BuildMode.EmitC {
-            const directory = try native_cache_directory(heap, request.cache_directory, cwd, parent, &mut cache_path);
-            try native_validate_cache(directory, output);
-            directory
-        } else {
-            ""
-        }
+    } else if request.cache && request.mode != BuildMode.EmitC {
+        const directory = try native_cache_directory(heap, request.cache_directory, cwd, parent, &mut cache_path);
+        try native_validate_cache(directory, output);
+        directory
     } else {
         ""
-    }};
+    };
     if (request.mode == BuildMode.EmitC || prefix.driver() == NativeDriver.Zig) && !equals(cache, "") {
         try cross_guard_cache(heap, cache, request, program, inputs);
     }
@@ -1631,13 +1627,7 @@ fn native_output_inner(
         try link_freestanding(heap, request, stage, runtime, inputs, output, source);
         return Result.Ok(Exit.Success);
     }
-    const image_name = if prefix.driver() == NativeDriver.Zig {
-        cross_image_name(request.cross.selected(), request.kind)
-    } else { comptime if core.comptime.is_windows() {
-        if request.kind == NativeKind.Static { "/image.lib" } else { "/image.exe" }
-    } else {
-        "/image"
-    }};
+    const image_name = cross_image_name(request.cross.selected(), request.kind);
     var image_data = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move image_data);
     var shared_stage_data = try strings.heap(heap, 0).map_err(native_alloc);
@@ -1680,8 +1670,22 @@ fn native_output_inner(
             _ = native_prune_cache(heap, cache, "", timings);
         }
     } else {
-        try native_link_posix(heap, request, stage, runtime, inputs);
+        if unit_list_count(&units) == 0 {
+            try manifest_populate_units(heap, program, request.path, stage, &mut units);
+        }
+        const force_recompile = use_manifest_cache && mstatus.lookup == ManifestLookup.GeneratedCorrupt;
+        try native_link_posix(heap, request, format, program, stage, runtime, inputs, &units, cache, image, output, check_reused, force_recompile, timings);
+        if use_manifest_cache {
+            _ = native_prune_cache(heap, cache, "", timings);
+        }
+        const pub_start = time.now().ticks_ns;
+        const pub_bytes = native_file_size(image);
         try posix_publish(heap, image, stage, output, request.mode);
+        (*timings).final_image_publish_ns = time.now().ticks_ns - pub_start;
+        (*timings).has_final_image_publish = true;
+        (*timings).final_image_publications = 1;
+        (*timings).final_image_files = 1;
+        (*timings).final_image_bytes = pub_bytes;
     }}
     if request.mode == BuildMode.Build {
         return Result.Ok(Exit.Success);
@@ -2099,7 +2103,8 @@ fn publish_standalone_c(heap: &HeapAllocator, root: Text, fast_float: bool, gene
             || needs_buffer || needs_vectors || needs_maps;
         const needs_bounds = full_runtime || native_text_contains(text, "#define ZDEV_CHECKS 1") || native_text_contains(text, "zeo_bounds_failure(");
         const needs_utf8 = full_runtime || native_text_contains(text, "zeo_text_valid(");
-        try standalone_runtime(heap, root, fast_float, needs_heap_text, needs_release, needs_heap, needs_maps, needs_vectors, needs_buffer, needs_bounds, needs_utf8, &mut target);
+        const needs_float = full_runtime || native_text_contains(text, "#define ZDEV_FLOAT ") || native_text_contains(text, "zeo_float_environment(");
+        try standalone_runtime(heap, root, fast_float, needs_float, needs_heap_text, needs_release, needs_heap, needs_maps, needs_vectors, needs_buffer, needs_bounds, needs_utf8, &mut target);
         const end = offset + native_length(marker);
         try standalone_inline_optional(heap, root, core.mem.subslice(raw, end, native_length(text) - end), &mut target);
         try file.flush(&mut target).map_err(native_file_error);
@@ -2127,7 +2132,7 @@ fn native_text_contains(haystack: Text, needle: Text) -> bool {
 }
 
 fn standalone_runtime(
-    heap: &HeapAllocator, root: Text, fast_float: bool,
+    heap: &HeapAllocator, root: Text, fast_float: bool, needs_float: bool,
     needs_heap_text: bool, needs_release: bool, needs_heap: bool, needs_maps: bool,
     needs_vectors: bool, needs_buffer: bool, needs_bounds: bool, needs_utf8: bool, target: &mut file.File,
 ) -> Result<void, NativeError> {
@@ -2157,7 +2162,8 @@ fn standalone_runtime(
             const name = native_part(text, first, last);
             if !equals(native_basename(name), name) { return Result.Err(NativeError.RuntimeInputs); }
             try file.write_all(&mut *target, core.mem.subslice(raw, copied, start - copied)).map_err(native_file_error);
-            const skip = (fast_float && equals(name, "float_env.c"))
+            const skip = ((!needs_float || fast_float) && equals(name, "float_env.c"))
+                || (!needs_float && equals(name, "float.c"))
                 || (!needs_heap_text && equals(name, "text_heap.c"))
                 || (!needs_release && equals(name, "release.c"))
                 || (!needs_heap && equals(name, "heap.c"))

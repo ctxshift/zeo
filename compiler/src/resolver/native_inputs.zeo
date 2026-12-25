@@ -408,7 +408,27 @@ fn native_defines(value: Text, kind: NativeKind, owner: usize, result: &mut Nati
 
 struct SourceSelection {
     field: usize,
-    identity: FileIdentity,
+    identity: Option<FileIdentity>,
+    path_start: usize,
+    path_end: usize,
+}
+
+fn same_path_insensitive(left: Text, right: Text) -> bool {
+    if length(left) != length(right) {
+        return false;
+    }
+    const a = core.text.bytes(left);
+    const b = core.text.bytes(right);
+    for i in 0..length(left) {
+        if ascii_lower(a[i]) != ascii_lower(b[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn is_windows_c_section(section: Text) -> bool {
+    return same(section, "c.windows-x64") || same(section, "c.windows-arm64");
 }
 
 // Common sources participate in both backends. Different platform overlays
@@ -428,6 +448,8 @@ fn validate_native_sources(
 ) -> Result<void, Error> {
     var seen = try vectors.heap::<SourceSelection>(heap, 0).map_err(storage);
     defer vectors.release::<SourceSelection>(move seen);
+    var seen_paths = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move seen_paths);
     var scratch = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move scratch);
     var portable = try strings.heap(heap, 0).map_err(storage);
@@ -447,16 +469,45 @@ fn validate_native_sources(
             const id = try cursor.value(0);
             const path = strip_dot_prefix(try portable_path(try string_value(at(value, id)), &mut portable));
             const absolute = try build_text::<comptime 3>(&mut scratch, [directory, "/", path]);
-            if source.is_regular_entry(absolute) {
-                const file_id = try source_identity(absolute);
-                for i in 0..vectors.len::<SourceSelection>(&seen) {
-                    const prior = *vectors.get::<SourceSelection>(&seen, i);
-                    if file_id == prior.identity && shared_source_set(input, field, *vectors.get::<Field>(fields, prior.field)) {
-                        return Result.Err(Error.NativeDuplicate);
-                    }
+            const file_id: Option<FileIdentity> = if source.is_regular_entry(absolute) {
+                Option.Some(try source_identity(absolute))
+            } else {
+                Option.None()
+            };
+            const all_paths = try strings.view(&seen_paths).map_err(text_error);
+            for i in 0..vectors.len::<SourceSelection>(&seen) {
+                const prior = *vectors.get::<SourceSelection>(&seen, i);
+                const prior_field = *vectors.get::<Field>(fields, prior.field);
+                if !shared_source_set(input, field, prior_field) {
+                    continue;
                 }
-                try append::<SourceSelection>(&mut seen, SourceSelection { field: index, identity: file_id });
+                const same_id = match file_id {
+                    Option.Some(cur_id) => match prior.identity {
+                        Option.Some(prev_id) => cur_id == prev_id,
+                        Option.None => false,
+                    },
+                    Option.None => false,
+                };
+                if same_id {
+                    return Result.Err(Error.NativeDuplicate);
+                }
+                const prior_path = fragment(all_paths, prior.path_start, prior.path_end - prior.path_start);
+                const fold_case = core.comptime.is_windows() ||
+                    is_windows_c_section(section) ||
+                    is_windows_c_section(at(input, prior_field.section));
+                const same_path = if fold_case {
+                    same_path_insensitive(path, prior_path)
+                } else {
+                    same(path, prior_path)
+                };
+                if same_path {
+                    return Result.Err(Error.NativeDuplicate);
+                }
             }
+            const path_start = strings.len(&seen_paths);
+            try strings.append(&mut seen_paths, path).map_err(storage);
+            const path_end = strings.len(&seen_paths);
+            try append::<SourceSelection>(&mut seen, SourceSelection { field: index, identity: file_id, path_start, path_end });
             if same(section, "c") || core.bytes.starts_with(core.text.bytes(section), b"c.") {
                 if !core.bytes.ends_with(core.text.bytes(path), b".c") || !relative_source_root(path) || !below_directory(path, root) {
                     bad_c_path = true;

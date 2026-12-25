@@ -1038,6 +1038,27 @@ fn manifest_restore_codegen(
             }
             continue;
         }
+        if equals(row_tag, "spec") {
+            const sname = manifest_col(line, 1);
+            const s_sha = manifest_col(line, 2);
+            const s_gen = try native_join::<comptime 4>(&mut gen_path_buf, [cache, "/generated/", s_sha, ".spec"]);
+            var s_ok = false;
+            if native_exists(s_gen) {
+                match native_digest(s_gen, io_buf) {
+                    Result.Ok(sum) => {
+                        s_ok = equals(try native_digest_text(&sum), s_sha);
+                    },
+                    Result.Err(_) => {},
+                }
+            }
+            if !s_ok {
+                any_generated_corrupt = true;
+            } else if !any_codegen_corrupt && !any_generated_corrupt {
+                const s_dst = try native_join::<comptime 3>(&mut dst_path_buf, [stage, "/", sname]);
+                try native_copy_file(heap, s_gen, s_dst);
+            }
+            continue;
+        }
         if equals(row_tag, "plan") {
             const pname = manifest_col(line, 1);
             const p_sha = manifest_col(line, 2);
@@ -1139,6 +1160,25 @@ fn manifest_repair_generated(
             defer { _ = file.remove_file(h_tmp); }
             try native_copy_file(heap, hdr_src, h_tmp);
             try file.rename(h_tmp, h_gen).map_err(native_file_error);
+        }
+    }
+    const spec_src = try native_join::<comptime 2>(&mut src_path_buf, [stage, "/.spec-units"]);
+    if native_exists(spec_src) {
+        const s_sum = try native_digest(spec_src, &mut io_buf);
+        const s_sha = try native_digest_text(&s_sum);
+        const s_gen = try native_join::<comptime 4>(&mut gen_path_buf, [cache, "/generated/", s_sha, ".spec"]);
+        var s_ok = false;
+        if native_exists(s_gen) {
+            match native_digest(s_gen, &mut io_buf) {
+                Result.Ok(existing) => { s_ok = equals(try native_digest_text(&existing), s_sha); },
+                Result.Err(_) => {},
+            }
+        }
+        if !s_ok {
+            const s_tmp = try native_join::<comptime 4>(&mut tmp_path_buf, [s_gen, ".", stage_base, ".tmp"]);
+            defer { _ = file.remove_file(s_tmp); }
+            try native_copy_file(heap, spec_src, s_tmp);
+            try file.rename(s_tmp, s_gen).map_err(native_file_error);
         }
     }
     const plan_src = try native_join::<comptime 2>(&mut src_path_buf, [stage, "/.test-plan"]);
@@ -1278,6 +1318,28 @@ fn manifest_repair_codegen_units(
         try strings.append(&mut cg_body, unit_id_hex).map_err(native_alloc);
         try strings.append(&mut cg_body, "\t").map_err(native_alloc);
         try strings.append(&mut cg_body, c_sha).map_err(native_alloc);
+        try strings.append(&mut cg_body, "\n").map_err(native_alloc);
+    }
+    const spec_src = try native_join::<comptime 2>(&mut src_path_buf, [stage, "/.spec-units"]);
+    if native_exists(spec_src) {
+        const s_sum = try native_digest(spec_src, &mut io_buf);
+        const s_sha = try native_digest_text(&s_sum);
+        const s_gen = try native_join::<comptime 4>(&mut gen_path_buf, [cache, "/generated/", s_sha, ".spec"]);
+        var reused_spec = false;
+        if native_exists(s_gen) {
+            match native_digest(s_gen, &mut io_buf) {
+                Result.Ok(existing) => { reused_spec = equals(try native_digest_text(&existing), s_sha); },
+                Result.Err(_) => {},
+            }
+        }
+        if !reused_spec {
+            const s_tmp = try native_join::<comptime 4>(&mut tmp_path_buf, [s_gen, ".", stage_base, ".tmp"]);
+            defer { _ = file.remove_file(s_tmp); }
+            try native_copy_file(heap, spec_src, s_tmp);
+            try file.rename(s_tmp, s_gen).map_err(native_file_error);
+        }
+        try strings.append(&mut cg_body, "spec\t.spec-units\t").map_err(native_alloc);
+        try strings.append(&mut cg_body, s_sha).map_err(native_alloc);
         try strings.append(&mut cg_body, "\n").map_err(native_alloc);
     }
     const plan_src = try native_join::<comptime 2>(&mut src_path_buf, [stage, "/.test-plan"]);

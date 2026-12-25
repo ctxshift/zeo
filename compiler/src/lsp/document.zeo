@@ -457,7 +457,7 @@ fn locate(heap: &HeapAllocator, state: &Server, uri: Text) -> Result<Option<usiz
         const doc = *vectors.get::<Document>(&(*state).documents, index);
         if !doc.open { continue; }
         const opened = try stored(&(*state).documents_text, doc.path);
-        if (untitled && equal(opened, path)) || (!untitled && resolver.same_source_path(opened, path)) {
+        if (untitled && equal(opened, path)) || (!untitled && resolver.same_source_path_or_canonical(opened, path)) {
             return Result.Ok(Option.Some(index));
         }
     }

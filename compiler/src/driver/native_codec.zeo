@@ -889,28 +889,156 @@ fn codec_read_source_manifest_json(
     return Result.Ok(true);
 }
 
-fn sem_find_prev_unit(prev: &SemSnapshot, sym: Text) -> Option<usize> {
-    for i in 0..vectors.len::<SemSnapUnit>(&(*prev).units) {
-        const u = *vectors.get::<SemSnapUnit>(&(*prev).units, i);
-        if equals(sem_snap_str(prev, u.sym_off, u.sym_len), sym) {
-            return Option.Some(i);
+fn sem_fnv1a(data: Slice) -> u64 {
+    var h: u64 = 14695981039346656037;
+    const n = core.mem.len(data);
+    for i in 0..n {
+        h = core.num.wrapping_mul(h ^ core.num.assert_exact(u64, data[i]), 1099511628211);
+    }
+    return h;
+}
+
+fn sem_hash_cap(count: usize) -> usize {
+    var cap: usize = 16;
+    const need = count * 2 + 2;
+    while cap < need {
+        cap = cap * 2;
+    }
+    return cap;
+}
+
+fn sem_build_unit_table(
+    heap: &HeapAllocator,
+    snap: &SemSnapshot,
+    pool_bytes: Slice,
+    table: &mut vectors.Vec<usize>,
+) -> Result<bool, NativeError> {
+    const ucount = vectors.len::<SemSnapUnit>(&(*snap).units);
+    const cap = sem_hash_cap(ucount);
+    vectors.clear::<usize>(table);
+    try vectors.reserve::<usize>(table, cap).map_err(native_alloc);
+    for _ in 0..cap {
+        match vectors.push::<usize>(table, 0) {
+            Result.Ok => {},
+            Result.Err(_) => return Result.Err(NativeError.Storage),
         }
+    }
+    const mask = cap - 1;
+    for ui in 0..ucount {
+        const u = *vectors.get::<SemSnapUnit>(&(*snap).units, ui);
+        const sym = core.mem.subslice(pool_bytes, u.sym_off, u.sym_len);
+        var slot = core.num.truncate(usize, sem_fnv1a(sym)) & mask;
+        while true {
+            const entry = *vectors.get::<usize>(&*table, slot);
+            if entry == 0 {
+                *vectors.get_mut::<usize>(table, slot) = ui + 1;
+                break;
+            }
+            const prev_u = *vectors.get::<SemSnapUnit>(&(*snap).units, entry - 1);
+            const prev_sym = core.mem.subslice(pool_bytes, prev_u.sym_off, prev_u.sym_len);
+            if core.bytes.compare(sym, prev_sym) == 0 {
+                return Result.Ok(false);
+            }
+            slot = (slot + 1) & mask;
+        }
+    }
+    return Result.Ok(true);
+}
+
+fn sem_lookup_unit_table(
+    snap: &SemSnapshot,
+    pool_bytes: Slice,
+    table: &vectors.Vec<usize>,
+    sym: Slice,
+) -> Option<usize> {
+    const cap = vectors.len::<usize>(table);
+    if cap == 0 {
+        return Option.None();
+    }
+    const mask = cap - 1;
+    var slot = core.num.truncate(usize, sem_fnv1a(sym)) & mask;
+    while true {
+        const entry = *vectors.get::<usize>(table, slot);
+        if entry == 0 {
+            return Option.None();
+        }
+        const u = *vectors.get::<SemSnapUnit>(&(*snap).units, entry - 1);
+        const u_sym = core.mem.subslice(pool_bytes, u.sym_off, u.sym_len);
+        if core.bytes.compare(sym, u_sym) == 0 {
+            return Option.Some(entry - 1);
+        }
+        slot = (slot + 1) & mask;
     }
     return Option.None();
 }
 
-fn sem_prev_file_contract<'a>(prev: &'a SemSnapshot, log: Text) -> Option<Text<'a>> {
-    for i in 0..vectors.len::<SemSnapFileContract>(&(*prev).files) {
-        const fc = *vectors.get::<SemSnapFileContract>(&(*prev).files, i);
-        if equals(sem_snap_str(prev, fc.log_off, fc.log_len), log) {
-            return Option.Some(sem_snap_str(prev, fc.sha_off, 64));
+fn sem_build_file_table(
+    snap: &SemSnapshot,
+    pool_bytes: Slice,
+    table: &mut vectors.Vec<usize>,
+) -> Result<void, NativeError> {
+    const fcount = vectors.len::<SemSnapFileContract>(&(*snap).files);
+    const cap = sem_hash_cap(fcount);
+    vectors.clear::<usize>(table);
+    try vectors.reserve::<usize>(table, cap).map_err(native_alloc);
+    for _ in 0..cap {
+        match vectors.push::<usize>(table, 0) {
+            Result.Ok => {},
+            Result.Err(_) => return Result.Err(NativeError.Storage),
         }
+    }
+    const mask = cap - 1;
+    for fi in 0..fcount {
+        const fc = *vectors.get::<SemSnapFileContract>(&(*snap).files, fi);
+        const log = core.mem.subslice(pool_bytes, fc.log_off, fc.log_len);
+        var slot = core.num.truncate(usize, sem_fnv1a(log)) & mask;
+        while true {
+            const entry = *vectors.get::<usize>(&*table, slot);
+            if entry == 0 {
+                *vectors.get_mut::<usize>(table, slot) = fi + 1;
+                break;
+            }
+            const existing = *vectors.get::<SemSnapFileContract>(&(*snap).files, entry - 1);
+            const ex_log = core.mem.subslice(pool_bytes, existing.log_off, existing.log_len);
+            if core.bytes.compare(log, ex_log) == 0 {
+                break;
+            }
+            slot = (slot + 1) & mask;
+        }
+    }
+    return Result.Ok();
+}
+
+fn sem_lookup_file_table<'a>(
+    snap: &SemSnapshot,
+    pool_bytes: Slice<'a>,
+    table: &vectors.Vec<usize>,
+    log: Slice,
+) -> Option<Slice<'a>> {
+    const cap = vectors.len::<usize>(table);
+    if cap == 0 {
+        return Option.None();
+    }
+    const mask = cap - 1;
+    var slot = core.num.truncate(usize, sem_fnv1a(log)) & mask;
+    while true {
+        const entry = *vectors.get::<usize>(table, slot);
+        if entry == 0 {
+            return Option.None();
+        }
+        const fc = *vectors.get::<SemSnapFileContract>(&(*snap).files, entry - 1);
+        const fc_log = core.mem.subslice(pool_bytes, fc.log_off, fc.log_len);
+        if core.bytes.compare(log, fc_log) == 0 {
+            return Option.Some(core.mem.subslice(pool_bytes, fc.sha_off, 64));
+        }
+        slot = (slot + 1) & mask;
     }
     return Option.None();
 }
 
 fn sem_load_and_validate_prev(
     heap: &HeapAllocator, cache: Text, manifest_key: Text, prev: &mut SemSnapshot,
+    prev_table: &mut vectors.Vec<usize>,
 ) -> Result<bool, NativeError> {
     var path_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move path_buf);
@@ -1007,18 +1135,12 @@ fn sem_load_and_validate_prev(
     }
     const scount = match codec_read_usize(&mut r) { Option.Some(v) => v, Option.None => return Result.Ok(false) };
     if scount != ucount { return Result.Ok(false); }
-    // Verify unique unit identities
-    for i in 0..ucount {
-        const ui = *vectors.get::<SemSnapUnit>(&(*prev).units, i);
-        const si = sem_snap_str(&*prev, ui.sym_off, ui.sym_len);
-        for j in 0..i {
-            const uj = *vectors.get::<SemSnapUnit>(&(*prev).units, j);
-            if equals(si, sem_snap_str(&*prev, uj.sym_off, uj.sym_len)) {
-                return Result.Ok(false);
-            }
-        }
+    // Validate pool UTF-8 once and build an O(U) hash table over prev.units.
+    const prev_pool_bytes = core.text.bytes(try strings.view(&(*prev).pool).map_err(native_text));
+    if !(try sem_build_unit_table(heap, &*prev, prev_pool_bytes, prev_table)) {
+        return Result.Ok(false);
     }
-    // Resolve temp edges into prev.edges (fails if target missing!)
+    // Resolve temp edges into prev.edges in O(E) using prev_table.
     const te_text = try strings.view(&temp_edges).map_err(native_text);
     const te_bytes = core.text.bytes(te_text);
     const te_len = core.mem.len(te_bytes);
@@ -1030,9 +1152,9 @@ fn sem_load_and_validate_prev(
         te_start = te_end + 1;
         if native_length(eline) == 0 { continue; }
         const from_i = sem_parse_usize_col(manifest_col(eline, 0));
-        const tgt_sym = manifest_col(eline, 1);
+        const tgt_sym = core.text.bytes(manifest_col(eline, 1));
         const ek = core.num.truncate(u8, sem_parse_usize_col(manifest_col(eline, 2)));
-        const to_i = match sem_find_prev_unit(&*prev, tgt_sym) {
+        const to_i = match sem_lookup_unit_table(&*prev, prev_pool_bytes, &*prev_table, tgt_sym) {
             Option.Some(v) => v,
             Option.None => return Result.Ok(false),
         };
@@ -1049,7 +1171,7 @@ fn sem_load_and_validate_prev(
     if !equals(edge_digest, try native_digest_text(&actual_ed)) {
         return Result.Ok(false);
     }
-    // Verify every semantic-unit shard against manifest units, safety, and edges!
+    // Verify every semantic-unit shard in O(U + E) using a forward edge cursor.
     var shard_raw = try buffers.heap(heap, 0).map_err(native_alloc);
     defer buffers.release(move shard_raw);
     var sym_buf = try strings.heap(heap, 0).map_err(native_alloc);
@@ -1058,6 +1180,8 @@ fn sem_load_and_validate_prev(
     defer strings.release(move safe_buf);
     var sedges = try vectors.heap::<DecodedShardEdge>(heap, 0).map_err(native_alloc);
     defer vectors.release::<DecodedShardEdge>(move sedges);
+    const total_pe = vectors.len::<SemSnapEdge>(&(*prev).edges);
+    var edge_cursor: usize = 0;
     for ui in 0..ucount {
         const shard_hex = match codec_read_str(&mut r, decoded.0) { Option.Some(v) => v, Option.None => return Result.Ok(false) };
         const spath = try native_join::<comptime 4>(&mut path_buf, [cache, "/semantic-units/", shard_hex, ".bin"]);
@@ -1072,28 +1196,24 @@ fn sem_load_and_validate_prev(
             return Result.Ok(false);
         }
         const u = *vectors.get::<SemSnapUnit>(&(*prev).units, ui);
-        if !equals(try strings.view(&sym_buf).map_err(native_text), sem_snap_str(&*prev, u.sym_off, u.sym_len)) {
+        if core.bytes.compare(core.text.bytes(try strings.view(&sym_buf).map_err(native_text)), core.mem.subslice(prev_pool_bytes, u.sym_off, u.sym_len)) != 0 {
             return Result.Ok(false);
         }
-        if !equals(try strings.view(&safe_buf).map_err(native_text), sem_snap_str(&*prev, u.safety_off, 64)) {
+        if core.bytes.compare(core.text.bytes(try strings.view(&safe_buf).map_err(native_text)), core.mem.subslice(prev_pool_bytes, u.safety_off, 64)) != 0 {
             return Result.Ok(false);
         }
         (*vectors.get_mut::<SemSnapUnit>(&mut (*prev).units, ui)).is_async = is_async;
-        var expected_count: usize = 0;
-        const total_pe = vectors.len::<SemSnapEdge>(&(*prev).edges);
-        for ei in 0..total_pe {
-            if (*vectors.get::<SemSnapEdge>(&(*prev).edges, ei)).from_idx == ui {
-                expected_count += 1;
-            }
+        const edge_start = edge_cursor;
+        while edge_cursor < total_pe && (*vectors.get::<SemSnapEdge>(&(*prev).edges, edge_cursor)).from_idx == ui {
+            edge_cursor += 1;
         }
+        const expected_count = edge_cursor - edge_start;
         if expected_count != vectors.len::<DecodedShardEdge>(&sedges) {
             return Result.Ok(false);
         }
         var matched: usize = 0;
-        for ei in 0..total_pe {
-            const e = *vectors.get::<SemSnapEdge>(&(*prev).edges, ei);
-            if e.from_idx != ui { continue; }
-            if matched >= vectors.len::<DecodedShardEdge>(&sedges) { return Result.Ok(false); }
+        while matched < expected_count {
+            const e = *vectors.get::<SemSnapEdge>(&(*prev).edges, edge_start + matched);
             const se = *vectors.get::<DecodedShardEdge>(&sedges, matched);
             if se.target_id != e.to_idx || se.kind != e.kind {
                 return Result.Ok(false);
@@ -1113,24 +1233,35 @@ fn sem_compute_incremental_counts(
     }
     var prev = try new_sem_snapshot(heap);
     defer release_sem_snapshot(move prev);
-    const valid = try sem_load_and_validate_prev(heap, cache, manifest_key, &mut prev);
+    var prev_table = try vectors.heap::<usize>(heap, 0).map_err(native_alloc);
+    defer vectors.release::<usize>(move prev_table);
+    const valid = try sem_load_and_validate_prev(heap, cache, manifest_key, &mut prev, &mut prev_table);
     if !valid {
         (*timings).semantic_units_rechecked = cur_count;
         (*timings).semantic_units_reused = 0;
         (*timings).generic_validations_reused = 0;
         return Result.Ok();
     }
-    const prev_shared = sem_snap_str(&prev, prev.shared_off, 64);
-    const cur_shared = sem_snap_str(cur, (*cur).shared_off, 64);
-    if !equals(prev_shared, cur_shared) {
+    const prev_pool_bytes = core.text.bytes(try strings.view(&prev.pool).map_err(native_text));
+    const cur_pool_bytes = core.text.bytes(try strings.view(&(*cur).pool).map_err(native_text));
+    const prev_shared = core.mem.subslice(prev_pool_bytes, prev.shared_off, 64);
+    const cur_shared = core.mem.subslice(cur_pool_bytes, (*cur).shared_off, 64);
+    if core.bytes.compare(prev_shared, cur_shared) != 0 {
         (*timings).semantic_units_rechecked = cur_count;
         (*timings).semantic_units_reused = 0;
         (*timings).generic_validations_reused = 0;
         return Result.Ok();
     }
-    const prev_gfp = sem_snap_str(&prev, prev.generic_fp_off, 64);
-    const cur_gfp = sem_snap_str(cur, (*cur).generic_fp_off, 64);
-    (*timings).generic_validations_reused = if equals(prev_gfp, cur_gfp) { 1 } else { 0 };
+    const prev_gfp = core.mem.subslice(prev_pool_bytes, prev.generic_fp_off, 64);
+    const cur_gfp = core.mem.subslice(cur_pool_bytes, (*cur).generic_fp_off, 64);
+    (*timings).generic_validations_reused = if core.bytes.compare(prev_gfp, cur_gfp) == 0 { 1 } else { 0 };
+
+    var prev_files = try vectors.heap::<usize>(heap, 0).map_err(native_alloc);
+    defer vectors.release::<usize>(move prev_files);
+    try sem_build_file_table(&prev, prev_pool_bytes, &mut prev_files);
+    var cur_files = try vectors.heap::<usize>(heap, 0).map_err(native_alloc);
+    defer vectors.release::<usize>(move cur_files);
+    try sem_build_file_table(cur, cur_pool_bytes, &mut cur_files);
 
     const pcount = vectors.len::<SemSnapUnit>(&prev.units);
     var cur_affected = try core.mem.allocate_heap(heap, cur_count, 0).map_err(native_alloc);
@@ -1147,20 +1278,20 @@ fn sem_compute_incremental_counts(
     }
     for ci in 0..cur_count {
         const cu = *vectors.get::<SemSnapUnit>(&(*cur).units, ci);
-        const csym = sem_snap_str(cur, cu.sym_off, cu.sym_len);
-        const clog = sem_snap_str(cur, cu.log_off, cu.log_len);
-        const cbody = sem_snap_str(cur, cu.body_sha_off, 64);
-        match sem_find_prev_unit(&prev, csym) {
+        const csym = core.mem.subslice(cur_pool_bytes, cu.sym_off, cu.sym_len);
+        const clog = core.mem.subslice(cur_pool_bytes, cu.log_off, cu.log_len);
+        const cbody = core.mem.subslice(cur_pool_bytes, cu.body_sha_off, 64);
+        match sem_lookup_unit_table(&prev, prev_pool_bytes, &prev_table, csym) {
             Option.Some(pi) => {
                 *vectors.get_mut::<Option<usize>>(&mut prev_to_cur, pi) = Option.Some(ci);
                 const pu = *vectors.get::<SemSnapUnit>(&prev.units, pi);
-                const plog = sem_snap_str(&prev, pu.log_off, pu.log_len);
-                const pbody = sem_snap_str(&prev, pu.body_sha_off, 64);
-                const pf = sem_prev_file_contract(&prev, clog);
-                const cf = sem_prev_file_contract(cur, clog);
+                const plog = core.mem.subslice(prev_pool_bytes, pu.log_off, pu.log_len);
+                const pbody = core.mem.subslice(prev_pool_bytes, pu.body_sha_off, 64);
+                const pf = sem_lookup_file_table(&prev, prev_pool_bytes, &prev_files, clog);
+                const cf = sem_lookup_file_table(cur, cur_pool_bytes, &cur_files, clog);
                 const f_changed = match pf {
                     Option.Some(a) => match cf {
-                        Option.Some(b) => !equals(a, b),
+                        Option.Some(b) => core.bytes.compare(a, b) != 0,
                         Option.None => true,
                     },
                     Option.None => match cf {
@@ -1168,7 +1299,7 @@ fn sem_compute_incremental_counts(
                         Option.None => false,
                     },
                 };
-                if f_changed || !equals(plog, clog) || !equals(pbody, cbody) {
+                if f_changed || core.bytes.compare(plog, clog) != 0 || core.bytes.compare(pbody, cbody) != 0 {
                     core.mem.slice_mut(&mut cur_affected)[ci] = 1;
                     core.mem.slice_mut(&mut prev_changed)[pi] = 1;
                 }

@@ -1426,7 +1426,11 @@ fn c_emit_public_unit(
             continue;
         }
         const item = try c_function(input, tree, state, i);
-        if !spec_mode && item.private_fn && !c_is_specialization_unit(input.text(), tree, item) {
+        const item_file = match tree.file_of_node(item.declaration) {
+            Option.Some(idx) => idx,
+            Option.None => 0,
+        };
+        if !spec_mode && item.private_fn && item_file == file_idx && !c_is_specialization_unit(input.text(), tree, item) {
             continue;
         }
         if wasm {

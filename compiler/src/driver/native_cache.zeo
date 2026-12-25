@@ -340,15 +340,28 @@ fn native_copy(input: &mut file.File, output: &mut file.File, bytes: &mut Buffer
     return Result.Ok();
 }
 
+extern C fn zdev_copy_mode(src: RawPointer, src_len: usize, dst: RawPointer, dst_len: usize) -> u32;
+
 fn native_copy_file(heap: &HeapAllocator, source: Text, staging: Text) -> Result<void, NativeError> {
     var bytes = try core.mem.allocate_heap(heap, 32 * 1024, 0).map_err(native_alloc);
     defer core.mem.release(move bytes);
-    var input = try file.open(source, file.Mode.Read).map_err(native_file_error);
-    defer { _ = file.close(move input); }
-    var output = try file.open(staging, file.Mode.Write).map_err(native_file_error);
-    defer { _ = file.close(move output); }
-    try native_copy(&mut input, &mut output, &mut bytes);
-    return file.flush(&mut output).map_err(native_file_error);
+    {
+        var input = try file.open(source, file.Mode.Read).map_err(native_file_error);
+        defer { _ = file.close(move input); }
+        var output = try file.open(staging, file.Mode.Write).map_err(native_file_error);
+        defer { _ = file.close(move output); }
+        try native_copy(&mut input, &mut output, &mut bytes);
+        try file.flush(&mut output).map_err(native_file_error);
+    }
+    comptime if !core.comptime.is_windows() {
+        const sb = core.text.bytes(source);
+        const db = core.text.bytes(staging);
+        // SAFETY: Both UTF-8 slices remain valid for this synchronous OS call.
+        unsafe {
+            _ = zdev_copy_mode(core.mem.raw_slice(sb), core.mem.len(sb), core.mem.raw_slice(db), core.mem.len(db));
+        }
+    }
+    return Result.Ok();
 }
 
 fn native_read_record(record: Text, key: Text, object: Text, bytes: &mut Buffer) -> Result<bool, NativeError> {
