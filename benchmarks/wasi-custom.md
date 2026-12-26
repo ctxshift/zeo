@@ -1,6 +1,7 @@
 # Custom WIT component comparison
 
 Run `mise run bench -- --wasi-custom --output NEW_DIRECTORY --notes DESCRIPTION`.
+The task runs `benchmarks/wasi_custom.ts` with Node 25.
 The fixed [WIT world](fixtures/wasi-custom/api.wit) exports `run() -> u32`;
 equivalent Zeo and C functions return 42, then an edit changes both to 43.
 The harness validates both components and invokes both with the pinned

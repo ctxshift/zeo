@@ -44,7 +44,7 @@ runs per build gave the following median elapsed times, including launch.
 | Windows x64 | 10.83 ms | 7.52 ms |
 | Linux x64 (WSL2) | 2.00 ms | 1.56 ms |
 
-Run `mise run toolchain -- python benchmarks/runtime_fill.py BASELINE CURRENT`
+Run `mise run toolchain -- node benchmarks/runtime_fill.ts BASELINE CURRENT`
 with the two benchmark output directories to repeat the comparison.
 
 ## Existing workload coverage

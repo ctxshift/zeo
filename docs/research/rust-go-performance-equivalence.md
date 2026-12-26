@@ -11,10 +11,10 @@ only the valid execution loop.
 This is a good test of integer code generation, branches, checked array access,
 small fixed-size state, tagged failures, and function boundaries. It is not a
 general ranking of the languages. The existing VM already has an exact instruction
-contract, a Python oracle that derives the result algebraically rather than running
+contract, a JavaScript oracle that derives the result algebraically rather than running
 the interpreter, and Windows measurements. See the repository's
 [VM description](../../benchmarks/vm.md), [engine template](../../benchmarks/templates/vm.zeo),
-[generator](../../benchmarks/vm.py), and [oracle](../../benchmarks/runtime.py).
+[generator](../../benchmarks/vm.ts), and [oracle](../../benchmarks/runtime.ts).
 
 Do **not** use the frozen 150-module VM source graph unchanged for the language
 comparison. Its repeated engine translation units intentionally model Zeo build
@@ -94,7 +94,7 @@ The generated implementations must satisfy all of these constraints:
    diagnostic compiler flags for the measured binary.
 7. **Observable result.** Read seed, rounds, and expected checksum from the process
    environment after startup. Print the checksum and elapsed time as JSON and exit
-   unsuccessfully on mismatch. The existing Python oracle remains authoritative.
+   unsuccessfully on mismatch. The existing JavaScript oracle remains authoritative.
    Because runtime input affects an externally checked result, the loop is
    observable; language-specific `black_box` tricks are unnecessary.
 8. **Same timed region.** Run negative cases and one valid warm-up round before the
@@ -107,7 +107,7 @@ The generated implementations must satisfy all of these constraints:
    makes any remaining API overhead negligible relative to a one-second-or-longer
    sample.
 
-Generate sources and a small manifest from one Python model rather than maintaining
+Generate sources and a small manifest from one TypeScript model rather than maintaining
 three hand-copied bytecode lists. The manifest should include parameters, source
 hashes, bytecode hash, negative-case hash, expected checksum, compiler versions,
 commands, environment, and executable hashes. Retain the generated sources with a
@@ -148,11 +148,12 @@ fixture. The repository now has a different, implemented
 [matched build corpus](../../benchmarks/build-equivalence.md) for compiler latency;
 do not substitute its multi-package result for this one-engine runtime study.
 
-From an ordinary PowerShell in the repository root:
+Once the runtime-equivalence generator and runner exist, generate the three
+sources with two programs of size 48 into `build/equivalence-vm`. Run these
+build commands from the repository root.
 
 ```powershell
 mise run build:release
-python benchmarks/equivalence/generate.py --output build/equivalence-vm --modules 2 --size 48
 
 New-Item -ItemType Directory -Force build/equivalence-vm/bin | Out-Null
 
@@ -169,11 +170,11 @@ $env:GOAMD64 = 'v1'
 $env:CGO_ENABLED = '0'
 go build -trimpath -buildvcs=false -pgo=off `
   -o build/equivalence-vm/bin/go-vm.exe ./build/equivalence-vm/go
-
-python benchmarks/equivalence/run.py --bin-dir build/equivalence-vm/bin `
-  --seed 7 --rounds 1000000 --samples 15 `
-  --notes "Describe power plan, temperature, and background load"
 ```
+
+Run the three binaries in the proposed measurement harness with seed 7, one
+million rounds, and 15 samples. Record the power plan, temperature, and
+background load.
 
 Before the measured run, capture versions and target defaults:
 
@@ -261,10 +262,10 @@ from this runtime-equivalence design.
 ## Recommended implementation sequence
 
 1. Add a canonical equivalence generator and manifest; have it emit one engine and
-   two bytecode arrays in Zeo, Rust, and Go from the existing `vm.py` instruction
+   two bytecode arrays in Zeo, Rust, and Go from the existing `benchmarks/vm.ts` instruction
    model.
 2. Port the engine with the constraints above and add cross-language tests for all
-   negative cases plus several seeds/round counts against the existing Python
+   negative cases plus several seeds/round counts against the existing JavaScript
    oracle.
 3. Add the rotating Windows runner and JSON report, then run a short smoke set.
 4. Inspect optimized disassembly/escape diagnostics once to rule out deleted work

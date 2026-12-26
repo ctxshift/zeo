@@ -1,15 +1,16 @@
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { existsSync, globSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { basename, delimiter, join, relative, resolve, sep } from "node:path";
+import { basename, join, relative, resolve, sep } from "node:path";
 import { constants } from "node:os";
+import { command } from "../../benchmarks/harness.ts";
 import { defaultHistory, incompleteAcceptance, record, render } from "./benchmark_history.ts";
 import { digest, parseReport, root, sha256, string } from "./report_data.ts";
 import type { JsonObject } from "./report_data.ts";
 
 const benchmarks = join(root, "benchmarks");
 const directRunners = new Map([
-    ["--direct-wasm", "direct_wasm.py"], ["--cpp-interop", "cpp_interop.py"], ["--game-loop", "game_loop.py"],
-    ["--wasi-http-service", "wasi_http_service.py"], ["--wasi-custom", "wasi_custom.py"], ["--wasi-command", "wasi_command.py"],
+    ["--direct-wasm", "direct_wasm.ts"], ["--cpp-interop", "cpp_interop.ts"], ["--game-loop", "game_loop.ts"],
+    ["--wasi-http-service", "wasi_http_service.ts"], ["--wasi-custom", "wasi_custom.ts"], ["--wasi-command", "wasi_command.ts"],
 ]);
 
 function options(args: string[], names: string[]): Map<string, string> {
@@ -21,7 +22,7 @@ function options(args: string[], names: string[]): Map<string, string> {
         const name = equal === -1 ? argument : argument.slice(0, equal);
         if (!names.includes(name)) continue;
         const value = equal === -1 ? args[++index] : argument.slice(equal + 1);
-        if (value === undefined || (equal === -1 && value.startsWith("--"))) throw new Error(`${name} requires a value`);
+        if (!value || (equal === -1 && value.startsWith("--"))) throw new Error(`${name} requires a value`);
         values.set(name, value);
     }
     return values;
@@ -45,7 +46,7 @@ export function inputContext(args: string[]): JsonObject {
     const fixture = selected.get("--fixture") ?? join(benchmarks, "fixtures/build");
     const timings = selected.get("--timings") ?? "on";
     if (timings !== "on" && timings !== "off") throw new Error("--timings requires on or off");
-    const harness = globSync(["*.ts", "*.py", "*.c", "*.h", "templates/*.zeo"], { cwd: benchmarks })
+    const harness = globSync(["*.ts", "*.c", "*.h", "templates/*.zeo"], { cwd: benchmarks })
         .map(path => join(benchmarks, path)).filter(path => statSync(path, { throwIfNoEntry: false })?.isFile());
     const hashes = (paths: Iterable<string>, base: string) => Object.fromEntries([...paths].sort().map(path =>
         [relative(base, path).split(sep).join("/"), sha256(readFileSync(path))]));
@@ -57,29 +58,18 @@ export function inputContext(args: string[]): JsonObject {
     };
 }
 
-function runHarness(script: string, args: string[]): Promise<number> {
+export function runHarness(script: string, args: string[], cwd?: string): Promise<number> {
     return new Promise((resolve, reject) => {
-        const executable = script.endsWith(".ts") ? process.execPath : "python";
-        const typescript = executable === process.execPath;
-        const child = spawn(executable, [script, ...args], typescript ? {
+        const child = spawn(process.execPath, [script, ...args], {
+            cwd,
             stdio: ["inherit", "inherit", "inherit", "ipc"],
-        } : {
-            stdio: "inherit",
-            env: {
-                ...process.env,
-                PYTHONPATH: [join(import.meta.dirname, "legacy"), process.env.PYTHONPATH].filter(Boolean).join(delimiter),
-            },
         });
         let interrupted = false;
         const interrupt = () => {
             if (interrupted) return;
             interrupted = true;
             // Windows child.kill("SIGINT") terminates the process before it can checkpoint.
-            if (typescript) {
-                if (child.connected) child.send("benchmark-interrupt", () => {});
-            } else {
-                child.kill("SIGINT");
-            }
+            if (child.connected) child.send("benchmark-interrupt", () => {});
         };
         process.on("SIGINT", interrupt);
         child.once("error", error => {
@@ -118,8 +108,8 @@ export async function runBenchmark(args: string[], { history = defaultHistory, l
 
     const report = join(output, "report.json");
     const existed = existsSync(report);
-    const revision = spawnSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" });
-    const checkoutRevision = revision.status === 0 ? revision.stdout.trim() : null;
+    const revision = await command(["git", "rev-parse", "HEAD"], 10);
+    const checkoutRevision = revision.exit === 0 ? revision.stdout.trim() : null;
     let context: JsonObject | null = null;
     if (!acceptance && !existed) {
         try {

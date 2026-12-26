@@ -4,7 +4,7 @@ For the pinned Rust compiler baseline and candidate comparison, see the
 [compiler differential](compiler-differential.md).
 
 For native Clang and Wasm backend optimization quality, run the
-[Clang, wasm-opt and Cranelift comparison](optimizer-quality.md).
+[Clang, wasm-opt and Node WebAssembly comparison](optimizer-quality.md).
 
 For read-only Wasm grant checks and steady-state file I/O, see the
 [single-module policy benchmark](policy-io.md).
@@ -49,10 +49,9 @@ For direct measurement commands, prefix the documented command with
 `mise run toolchain --`; this configures the same native environment without
 rebuilding Zeo. Use `mise run build:release` when a fresh compiler is needed.
 
-The core build, runtime, and acceptance runners use Node 25 and its standard
-library. The specialty scripts documented with a `python` command use Python
-3.10 or newer. Output directories must be new; existing results are never
-overwritten. A compiler or executable failure produces a nonzero exit status and
+The core and specialty benchmark runners use Node 25 and its standard library.
+Use a new output directory to preserve existing results.
+A compiler or executable failure produces a nonzero exit status and
 a JSON report, including process-launch errors. Invalid configuration aborts
 setup. Unavailable host metadata is recorded explicitly rather than inferred.
 Use `--samples`, `--profiles`, `--cases`, and `--timeout` to select explicit run
@@ -128,7 +127,7 @@ otherwise idle host.
 
 ```sh
 mise run build:release
-mise run toolchain -- python benchmarks/native_warm_curve.py --compiler target/release/zeo --output build/native-warm-curve --notes "Describe background load and power conditions"
+mise run toolchain -- node benchmarks/native_warm_curve.ts --compiler target/release/zeo --output build/native-warm-curve --notes "Describe background load and power conditions"
 ```
 
 On Windows use `target/release/zeo.exe`. On Apple Silicon pass
@@ -148,7 +147,7 @@ otherwise idle host.
 
 ```sh
 mise run build:release
-mise run toolchain -- python benchmarks/zeo_test_scaling.py --compiler target/release/zeo --output build/test-scaling --notes "Describe background load and power conditions"
+mise run toolchain -- node benchmarks/zeo_test_scaling.ts --compiler target/release/zeo --output build/test-scaling --notes "Describe background load and power conditions"
 ```
 
 On Windows use `target/release/zeo.exe`. The output directory must be new.
@@ -259,10 +258,12 @@ aggregate corpus performance targets in [the benchmark plan](../docs/benchmark-p
 
 For the experimental freestanding Wasm32 emitter and the default C backend,
 see the [direct Wasm comparison and measured fixtures](../docs/toolchain-internals.md#spike-measurements).
+The harness runs each Wasm oracle in a Node worker. Use `--timeout SECONDS`
+to change the default 300-second deadline per invocation.
 
 ## Runtime byte benchmarks
 
-Run `mise run toolchain -- python benchmarks/runtime_map.py PATH_TO_ZEO` to
+Run `mise run toolchain -- node benchmarks/runtime_map.ts PATH_TO_ZEO` to
 measure `std.map.get` with 8, 24, 256 and 16,384-byte keys. Each shipping
 build alternates hits and misses in a one-entry map and verifies the hit count.
 The median of five processes includes amortized process startup and map setup.

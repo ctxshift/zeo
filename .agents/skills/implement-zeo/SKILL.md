@@ -29,8 +29,8 @@ Apply these rules to every spawned delegate and repair prompt:
 - **No PowerShell deletion commands in Codex:** NEVER run `Remove-Item`, `rm`,
   `del`, or `rmdir` in PowerShell inside Codex delegates (they trigger
   unapprovable interactive prompts even inside a worktree). Put scratch repros
-  under gitignored `target/` and delete files/folders via Python
-  (`python -c "import pathlib, shutil; ..."`).
+  under gitignored `target/` and delete a known scratch directory with
+  `node -e "require('node:fs').rmSync('target/SCRATCH', {recursive: true, force: true})"`.
 - **Windows shell & `libclang`:** Chain dependent PowerShell 5.1 commands with
   `; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }` (never `&&`). Set
   `$env:LIBCLANG_PATH = 'C:\Program Files\LLVM\bin'` before C/C++ interop
@@ -101,7 +101,7 @@ Run focused `mise run test -- ...` selections during implementation and repair.
 Run `mise run fmt` and `mise run precommit` on the candidate. Precommit covers
 formatting, Clippy and editor tests. Reserve the full Rust and end-to-end suite
 for final qualification. Run additional CLI, LSP, profile, native interop,
-Python or benchmark checks where required. Use `mise run toolchain --` for
+Node or benchmark checks where required. Use `mise run toolchain --` for
 native compiler commands and keep toolchain setup outside benchmark timings.
 
 Generate performance samples and expensive shipping-path evidence only after the

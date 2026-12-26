@@ -42,8 +42,8 @@ specifies a package directory.
 | `release` checks | `qualify-fixed-point`, `rehearse-rollback`, `check-cutover` |
 | `bench` | `run`, `acceptance`, `history`, `optimizer`, `build-equivalence` |
 
-The benchmark commands still run the measurement programs under
-[benchmarks](../benchmarks/README.md), which have their own Python dependencies.
+The benchmark commands launch the [benchmark runners](../benchmarks/README.md)
+with Node 25 and its standard library.
 The CLI owns argument handling, process setup and history recording.
 
 ## Adding a command

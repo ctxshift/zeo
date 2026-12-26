@@ -6,6 +6,7 @@ Run from an idle host with a release compiler and a configured native toolchain:
 mise run bench -- --cpp-interop --output build/cpp-interop-run --samples 3 --calls 100000000 --notes "Describe load, power, and storage"
 ```
 
+The task runs `benchmarks/cpp_interop.ts` with Node 25. New reports use the operating system's process peak RSS where available.
 Set `LIBCLANG_PATH` first if the dynamic library is not discoverable. Each
 sample uses a new package and Zeo cache. The generated variant selects an
 inline `demo::next(int)` from a C++ header. The handwritten variant calls an

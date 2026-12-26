@@ -33,9 +33,9 @@ export function dumps(value: unknown): string {
     return JSON.stringify(portable(value), null, 2);
 }
 
-export function save(path: string, value: unknown): void {
+export function save(path: string, value: unknown, { flush = false } = {}): void {
     const temporary = path + ".checkpoint";
-    writeFileSync(temporary, dumps(value) + "\n", { flag: "wx" });
+    writeFileSync(temporary, dumps(value) + "\n", { flag: "wx", flush });
     try {
         renameSync(temporary, path);
     } catch (error) {

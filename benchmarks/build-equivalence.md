@@ -1,7 +1,7 @@
 # Matched cross-language build baseline
 
 The [earlier Windows report](results/build-equivalence-windows.json) and the
-post-`zeo-387` [Windows](results/build-equivalence-windows-zeo396.json) and
+November [Windows](results/build-equivalence-windows-zeo396.json) and
 [Linux](results/build-equivalence-linux-zeo396.json) reports compare compiler
 latency on a generated build graph rather than reusing the runtime-equivalence VM.
 All 36 measured builds and executable oracles passed. These three-sample results
@@ -10,7 +10,7 @@ rankings.
 
 ## Corpus and method
 
-`build_equivalence.py` is the single canonical generator and runner. It creates
+`benchmarks/build_equivalence.ts` is the single canonical generator and runner. It creates
 128 non-root semantic nodes as eight layers of 16, plus one executable root. Each
 node after the base layer consumes two deterministic nodes from the previous
 layer; the root consumes all 16 final-layer nodes. Zeo modules, Rust workspace
@@ -62,9 +62,9 @@ An interruption terminates and drains the active process tree, retains its raw
 output and duration, marks the report partial, and stops later samples. Builds
 have a 300-second timeout and oracle launches have a 30-second timeout.
 
-## Post-`zeo-387` Windows and Linux results (2026-11-24)
+## Windows and Linux results (2026-11-24)
 
-Re-running the matched 129-node graph (`zeo-396`, compiler rev `2237dc3`,
+Re-running the matched 129-node graph (compiler rev `2237dc3`,
 `harness_sha256` `e5b66d044a4ebcf6015f4ffb02e8690a8e8ce87538bbbdaae7db16c377f7ad44`,
 `36/36` scenarios ok on both hosts) cuts Zeo Windows incremental latency by
 more than an order of magnitude compared with the September 17 baseline
@@ -143,10 +143,7 @@ A later environment-control repair also removes the same native `CC`, `CL`,
 `_CL_`, `CFLAGS`, `LINK`, and `_LINK_` overrides from Rust that it already
 removed from Zeo. Every Zeo observation in the report records an empty
 `neutralized_ambient` map, proving those variables were absent during this run;
-the repair therefore cannot change these recorded measurements. Future runs
-must use the repaired harness, SHA-256
-`03e13bed7279b88c5e14e39d26f6ecf3ea7a93f28422a4b88ab8f1f3947a5be5`, and
-will record that distinct hash.
+the repair therefore cannot change these recorded measurements. The TypeScript runner records its own harness hash with each new run.
 
 ### Historical trimpath-off observation
 
@@ -167,6 +164,7 @@ mise run bench:build-equivalence -- --output build/build-equivalence `
   --notes "Describe background load and power conditions"
 ```
 
-The resulting `report.json` is the complete raw artifact. Runtime-equivalence
+Use `node benchmarks/build_equivalence.ts generate --output NEW_DIRECTORY` to generate the matching sources without the native toolchains.
+The resulting `report.json` from a measurement is the complete raw artifact. Runtime-equivalence
 measurements remain a separate experiment in
 [the Rust/Go runtime research](../docs/research/rust-go-performance-equivalence.md).

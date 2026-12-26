@@ -1,7 +1,8 @@
 # WASI HTTP service comparison
 
 Run `mise run bench -- --wasi-http-service --load-client PATH_TO_GO_WRK
---output NEW_DIRECTORY --notes DESCRIPTION`. The fixed 0.3.1 fixture uses the
+--output NEW_DIRECTORY --notes DESCRIPTION`. The task runs
+`benchmarks/wasi_http_service.ts` with Node 25. The fixed 0.3.1 fixture uses the
 same handwritten C HTTP adapter for Zeo and C; Zeo and C each supply the same
 two trivial probe functions. Both export `wasi:http/handler@0.3.1` and respond
 to `GET /` with `200` and `ok\n`. The harness validates the components and

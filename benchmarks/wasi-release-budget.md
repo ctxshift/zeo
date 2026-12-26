@@ -4,7 +4,7 @@ The [command](wasi-command.md), [custom WIT](wasi-custom.md), and
 [HTTP service](wasi-http-service.md) baselines use the release compiler, pinned
 SDK 34 and Wasmtime 49.0.1 on Windows x64 and WSL Linux x64. Repeat each
 benchmark with three samples before a preview release, retain the raw JSON,
-and pass those reports to `python benchmarks/check_wasi_budget.py --host
+and pass those reports to `node benchmarks/check_wasi_budget.ts --host
 windows|wsl --command COMMAND.json --custom CUSTOM.json --http HTTP.json`.
 The checker requires three samples per profile, operator notes, and compiler
 hashes. The independent package acceptance in the `zeo-stdlib` repository's

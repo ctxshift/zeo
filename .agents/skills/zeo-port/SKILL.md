@@ -102,7 +102,7 @@ zeo check package.toml --target <each-target>
 zeo test
 ```
 
-When retiring C shims in a runtime project (like `typhon-zeo`), also verify host,
+When retiring C shims in a runtime project (such as a native runtime), also verify host,
 WASM, Linux/POSIX, custom NIF, and **Peak RSS / benchmark** gates — dynamically loaded
 host libraries (`LoadLibraryA` / `dlopen`) and eager link inputs can affect startup
 working set as much as code logic.

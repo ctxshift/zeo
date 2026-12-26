@@ -4,12 +4,12 @@ Measure the prebuilt, native release server directly, outside mise, Cargo, VS Co
 and C toolchain startup. From the repository root, after packaging the extension:
 
 ```sh
-python benchmarks/lsp.py --server target/editor/release/zeo-lsp --samples 5 --notes "Describe host load and power conditions"
+node benchmarks/lsp.ts --server target/editor/release/zeo-lsp --samples 5 --notes "Describe host load and power conditions"
 ```
 
-On Windows append `.exe` to the server path. Python 3.10+ is only a measurement
-dependency. `--functions` changes corpus size (default 1000); `--output` changes
-the report directory. Every run creates a new exclusive JSON file under
+On Windows append `.exe` to the server path. Run the harness with Node 25.
+Use `--functions` to change the default corpus size of 1000 functions and
+`--output` to select a report directory. Every run creates a new JSON file under
 `benchmarks/lsp-history/`, including failed runs and their partial samples.
 Never overwrite earlier reports. Commit new reports and extend the table below
 when measuring a change; regressions belong in history too.
@@ -19,7 +19,7 @@ Ctrl+C preserves partial results, while a forced process kill cannot. Check the
 harness's failure-reporting contract with:
 
 ```sh
-python -m unittest discover -s benchmarks -p test_lsp.py
+node --test benchmarks/test_lsp.ts
 ```
 
 The deterministic corpus is one 56,851-byte unsaved document: a Unicode comment,
@@ -45,7 +45,7 @@ Definitions:
   including shared resident pages; not peak memory or whole VS Code memory.
 
 Reports retain individual samples, medians, source/harness/binary SHA-256 hashes,
-host/Python metadata, operator notes and the checkout revision/dirty flag.
+host and Node metadata, operator notes and the checkout revision/dirty flag.
 A prebuilt executable's provenance is its hash; the checkout revision alone
 does not prove its source. Compare only matching corpus, harness, host and timing
 definitions, and inspect load notes. Windows and WSL are separate series.

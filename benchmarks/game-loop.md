@@ -29,14 +29,14 @@ package with four interacting layers:
   or `src/native/linux/libvendor_math.a` under `[native-assets.linux-x64]`)
   compiled from `vendor_math.c`.
 
-Every build and runtime execution is checked against a Python `f32` oracle for
+Every build and runtime execution is checked against a JavaScript `Math.fround` oracle for
 exit status (`42`), exact step count (`frames * max(modules, entities)`), zero
 frame-loop C++ allocations (`allocs == 0`), finite positive velocity energy
 within tolerance (`2e-3` for `strict`, `5e-3` for `fast`), zero unexpected
 C++ adapter/source recompiles on incremental Zeo edits, and non-zero C-unit
 reuse on private edits.
 
-## Results (2026-11-24, `zeo-396`)
+## Results (2026-11-24)
 
 All correctness checks, C++ zero-recompile checks, and zero-allocation checks
 passed on both Windows (`cl`) and WSL2 Linux ext4 (`cc`).
@@ -61,7 +61,7 @@ passed on both Windows (`cl`) and WSL2 Linux ext4 (`cc`).
 
 ## Reproduce
 
-On Windows (from repository root via `mise run toolchain`):
+The benchmark task runs `benchmarks/game_loop.ts` with Node 25. On Windows, run from the repository root:
 
 ```powershell
 mise run bench -- --game-loop --output build/game-loop-win --notes "local verification"

@@ -17,13 +17,18 @@ export type CommandResult = {
     stderr: string;
     launch_error?: string;
     timeout?: true;
+    interrupted?: true;
     launch_seconds?: number;
     origin_to_launch_seconds?: number | null;
     command?: string[];
     timings?: unknown;
 };
 
-export function command(args: string[], timeout = 300, env?: NodeJS.ProcessEnv, origin?: number): Promise<CommandResult> {
+export const maxBuffer = 64 * 1024 * 1024;
+type CommandOptions = { cwd?: string; recordInterrupt?: boolean };
+
+export function command(args: string[], timeout = 300, env?: NodeJS.ProcessEnv, origin?: number,
+    options: CommandOptions = {}): Promise<CommandResult> {
     const signal = interrupt?.signal;
     signal?.throwIfAborted();
     const started = now();
@@ -35,7 +40,7 @@ export function command(args: string[], timeout = 300, env?: NodeJS.ProcessEnv, 
         let child;
         try {
             child = spawn(args[0], args.slice(1), {
-                env, detached: !windows, stdio: ["ignore", "pipe", "pipe"], windowsHide: true,
+                env, cwd: options.cwd, detached: !windows, stdio: ["ignore", "pipe", "pipe"], windowsHide: true,
             });
         } catch (error) {
             resolve(launchFailure(error));
@@ -43,32 +48,29 @@ export function command(args: string[], timeout = 300, env?: NodeJS.ProcessEnv, 
         }
         const launched = now();
         const out: Buffer[] = [], err: Buffer[] = [];
-        child.stdout.on("data", chunk => out.push(chunk));
-        child.stderr.on("data", chunk => err.push(chunk));
-
-        let launchError: Error | undefined, timedOut = false;
-        const killTree = () => {
-            if (!child.pid) return;
-            if (windows) {
-                spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
-            } else {
-                try {
-                    process.kill(-child.pid, "SIGKILL");
-                } catch (error) {
-                    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-                }
+        let launchError: string | undefined, timedOut = false;
+        let captured = 0;
+        const killTree = () => terminateChild(child);
+        const capture = (chunks: Buffer[]) => (chunk: Buffer) => {
+            captured += chunk.length;
+            if (captured <= maxBuffer) chunks.push(chunk);
+            else if (!launchError) {
+                launchError = `command output exceeded ${maxBuffer} bytes`;
+                killTree();
             }
         };
+        child.stdout.on("data", capture(out));
+        child.stderr.on("data", capture(err));
         const timer = Number.isFinite(timeout) ? setTimeout(() => {
             timedOut = true;
             killTree();
         }, Math.min(timeout * 1000, 2 ** 31 - 1)) : undefined;
         signal?.addEventListener("abort", killTree, { once: true });
-        child.once("error", error => { launchError = error; });
+        child.once("error", error => { launchError = String(error); });
         child.once("close", (exit, exitSignal) => {
             clearTimeout(timer);
             signal?.removeEventListener("abort", killTree);
-            if (signal?.aborted) {
+            if (signal?.aborted && !options.recordInterrupt) {
                 reject(signal.reason);
                 return;
             }
@@ -76,8 +78,10 @@ export function command(args: string[], timeout = 300, env?: NodeJS.ProcessEnv, 
                 exit, seconds: now() - started, stdout: Buffer.concat(out).toString("utf8"),
                 stderr: Buffer.concat(err).toString("utf8"),
             };
-            if (launchError) {
-                resolve(launchFailure(launchError));
+            if (signal?.aborted) {
+                resolve({ ...result, interrupted: true });
+            } else if (launchError !== undefined) {
+                resolve({ ...result, exit: null, launch_error: launchError, stderr: launchError });
             } else if (timedOut) {
                 resolve({ ...result, exit: null, timeout: true });
             } else {
@@ -89,6 +93,26 @@ export function command(args: string[], timeout = 300, env?: NodeJS.ProcessEnv, 
             }
         });
     });
+}
+
+export function terminateChild(child: ReturnType<typeof spawn>): void {
+    if (!child.pid) return;
+    if (windows) {
+        const result = spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
+            stdio: "ignore", windowsHide: true, timeout: 5_000, maxBuffer,
+        });
+        if (result.error || result.status !== 0) child.kill();
+    } else {
+        try {
+            process.kill(-child.pid, "SIGKILL");
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+        }
+    }
+}
+
+export function benchmarkSignal(): AbortSignal | undefined {
+    return interrupt?.signal;
 }
 
 export const sha256 = (data: Buffer | string) => createHash("sha256").update(data).digest("hex");
@@ -182,7 +206,9 @@ export async function build(compiler: string, source: string, output: string, ca
     return result;
 }
 
-type Option = { type: "boolean" } | { type: "string"; default?: string; multiple?: true };
+type Option = { type: "boolean" } | {
+    type: "string"; default?: string; multiple?: true; validate?: (value: string, name: string) => void;
+};
 
 export class UsageError extends Error {}
 
@@ -235,6 +261,7 @@ export function cli(usage: string, options: Record<string, Option>, allowPositio
         }
         if (!items.length) throw new UsageError(`${flag} requires a value`);
         if (items.includes("")) throw new UsageError(`${flag} requires a nonempty value`);
+        for (const item of items) option.validate?.(item, name);
         values[name] = items[0];
         lists[name] = items;
     }

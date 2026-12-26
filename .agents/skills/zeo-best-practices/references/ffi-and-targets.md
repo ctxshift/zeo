@@ -39,7 +39,7 @@ repr(C) struct NifMeta {
     pub arity: u32,
 }
 // Query `std.mem.size_of(NifMeta)` / `std.mem.align_of(NifMeta)` cleanly (safe, no `unsafe`),
-// or declare `extern C fn typhon_custom_nif_info(..., out_meta: RawPtr<NifMeta>) -> i32;`.
+// or declare `extern C fn custom_ffi_info(..., out_meta: RawPtr<NifMeta>) -> i32;`.
 ```
 
 Remember `align(N)` and `packed` are mutually exclusive in `repr(C, ...)` and packed

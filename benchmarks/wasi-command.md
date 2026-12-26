@@ -2,7 +2,7 @@
 
 Run `mise run bench -- --wasi-command --output NEW_DIRECTORY --notes DESCRIPTION`
 from an ordinary shell. The task builds the release Zeo compiler and configures
-the native tools before timing starts. The harness fetches locked Core/std 0.2.2
+the native tools before timing starts. It runs `benchmarks/wasi_command.ts` with Node 25 and fetches locked Core/std 0.2.2
 once, then creates a fresh project for each cold sample. Both programs print
 the same line, return an error on failed console output, validate as components,
 and export `wasi:cli/run@0.3.0`. The C source uses the same pinned wasi-sdk,

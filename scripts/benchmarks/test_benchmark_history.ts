@@ -144,7 +144,7 @@ test("input context hashes fixture files, harnesses, and selected build options"
     assert.equal(context.timeout_seconds, 123);
     assert.deepEqual(context.fixture, { "fixture.json": sha256(fs.readFileSync(manifest)), "nested/.included": sha256("contents") });
     const harness = object(context.harness, "harness");
-    for (const name of ["run.ts", "acceptance.ts", "direct_wasm.py"]) {
+    for (const name of ["run.ts", "acceptance.ts", "direct_wasm.ts"]) {
         assert.match(string(harness[name], "runner hash"), /^[0-9a-f]{64}$/);
     }
 });
@@ -363,7 +363,7 @@ test("specialty options pass through to the selected external harness", async t 
     for (const name of ["direct-wasm", "cpp-interop", "game-loop", "wasi-http-service", "wasi-custom", "wasi-command"]) {
         const args = ["--compiler", "zeo", `--${name}`, "--help"];
         assert.equal(await runBenchmark(args, { history, launch: async (script, forwarded) => {
-            assert.equal(basename(script), name.replaceAll("-", "_") + ".py");
+            assert.equal(basename(script), name.replaceAll("-", "_") + ".ts");
             assert.deepEqual(forwarded, ["--compiler", "zeo", "--help"]);
             return 7;
         } }), 7);

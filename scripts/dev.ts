@@ -82,9 +82,10 @@ async function main([group, command, ...args]: string[]) {
     if (group === "bench" && ["run", "acceptance", "build-equivalence", "optimizer"].includes(command)) {
         configureNativeTools();
         const compiler = (process.env.CARGO_TARGET_DIR || "target") + "/release/zeo" + suffix;
-        if (command === "optimizer") return run("uv", ["run", "benchmarks/optimizer_quality.py", "--compiler", compiler, ...args]);
-        if (command === "build-equivalence") return run("python", ["benchmarks/build_equivalence.py", "run", "--compiler", compiler, ...args]);
-        return (await import("./benchmarks/run_benchmark.ts")).main([
+        const { main: benchmark, runHarness } = await import("./benchmarks/run_benchmark.ts");
+        if (command === "optimizer") return runHarness(join(root, "benchmarks/optimizer_quality.ts"), ["--compiler", compiler, ...args], root);
+        if (command === "build-equivalence") return runHarness(join(root, "benchmarks/build_equivalence.ts"), ["run", "--compiler", compiler, ...args], root);
+        return benchmark([
             ...(command === "acceptance" ? ["--acceptance"] : []), "--compiler", compiler, ...args]);
     }
     if (group === "examples") {
