@@ -1,8 +1,23 @@
 # Cross-compile hosted targets
 
-The compiled Zeo driver supports Zig output for Linux x64, Linux Arm64, and
-macOS Arm64. Use a Zig installation on the build host and select its C driver
-with `CC="zig cc"` or a quoted path to Zig followed by `cc`.
+Build the compiler and host-native programs with MSVC on Windows, Clang on
+macOS, or GCC or Clang on Linux. Zig is optional. The self-hosted driver
+requires `CC="zig cc"` for a native target that differs from the host,
+including a change of architecture on the same OS.
+
+From the repository root on Windows, Linux (including WSL2), or macOS,
+install the pinned Zig version once. With the self-hosted driver on PATH,
+run these commands in PowerShell or a POSIX shell:
+
+```sh
+mise run deps:zig
+mise run native:cross -- zig version
+mise run native:cross -- zeo-dev build examples/rectangle.zeo --native-target aarch64-linux -o rectangle-arm64
+```
+
+Replace `zeo-dev` with the path to your driver if needed. The task selects
+Zig and sets `CC` only for that command. Run the resulting program on the
+target platform. On Linux Arm64, choose `x86_64-linux` to exercise a cross build.
 
 | Zeo target | Zig target for cross compilation | Executable format |
 | --- | --- | --- |
@@ -10,7 +25,9 @@ with `CC="zig cc"` or a quoted path to Zig followed by `cc`.
 | `aarch64-linux` | `aarch64-linux-gnu` | Arm64 ELF |
 | `aarch64-macos` | `aarch64-macos` | Arm64 macOS Mach-O |
 
-For example, set `CC` for the current shell, then build a cross executable:
+Outside this checkout, put Zig on PATH and set `CC` to `zig cc` in the build
+environment. The driver also accepts a quoted path to Zig followed by `cc`.
+For example:
 
 ```text
 zeo-dev build app.zeo --native-target aarch64-linux -o build/app

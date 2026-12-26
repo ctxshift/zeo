@@ -46,6 +46,9 @@ Native programs need a C toolchain:
 - On **Linux or WSL2**, install GCC or Clang inside your Linux environment. Make it available as `cc`, or set `CC` to the compiler.
 - On **Apple Silicon macOS**, install the Xcode Command Line Tools with `xcode-select --install`.
 
+Building the compiler and ordinary host-native programs requires no Zig installation.
+For a different OS or architecture, see [optional Zig cross compilation](docs/native-cross.md).
+
 For projects that import C or C++ headers on Windows, also install LLVM and point `LIBCLANG_PATH` at the directory containing `libclang.dll`. The [LZ4 Inspector example](examples/lz4-inspector/README.md) walks through a native build with fixed byte buffers and explicit handle cleanup.
 
 ```sh

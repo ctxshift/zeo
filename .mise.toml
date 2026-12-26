@@ -112,6 +112,18 @@ run = "node scripts/dev.ts bench optimizer"
 description = "Run a command with the native C toolchain configured"
 run = "node scripts/dev.ts toolchain"
 
+[vars]
+cross_zig = "zig@0.15.2"
+
+[tasks."deps:zig"]
+description = "Install the optional Zig cross compiler"
+run = "mise install {{vars.cross_zig}}"
+
+[tasks."native:cross"]
+description = "Run a command with optional Zig and CC set for cross compilation"
+env.CC = "zig cc"
+run = "mise exec {{vars.cross_zig}} --"
+
 [tasks.dev]
 description = "Run the repository development CLI"
 run = "node scripts/dev.ts"
