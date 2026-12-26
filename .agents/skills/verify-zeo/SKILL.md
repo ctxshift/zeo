@@ -6,13 +6,13 @@ disable-model-invocation: true
 
 # Verify Zeo
 
-Drive the real `zeo` compiler CLI, compiled native binaries, and `zeo-lsp` language server inside disposable run workspaces while preserving durable proof artifacts under `build/verify-zeo/evidence/<run-id>/`.
+Drive the real `zeo` compiler CLI, compiled native binaries, and `zeo-lsp` language server inside disposable run workspaces while preserving durable proof artifacts under `artifacts/verify-zeo/evidence/<run-id>/`.
 
 ## Surfaces & Isolation
 
 - **Primary surface:** `zeo` CLI (`target/release/zeo` / `zeo.exe`) plus the native binaries it compiles and runs.
 - **Secondary surfaces:** `zeo-lsp` stdio JSON-RPC 2.0 server (`target/release/zeo-lsp` / `zeo-lsp.exe`), and optional WASI components (`zeo run` / `zeo serve`) when the pinned WASI toolchain is installed.
-- **Isolation:** Each run owns `build/verify-zeo/runs/<run-id>/` (`workspace/`, `cache/`, `out/`, `state.json`) and a separate `build/verify-zeo/evidence/<run-id>/` tree (both under gitignored `build/`). Avoid parallel `launch` builds sharing Cargo's `target/` lock; once launched, different `--run <id>` workspaces and cache directories run independently. Pass `--skip-build` to reuse freshly built release binaries without waiting on Cargo. For `zeo serve`, bind explicit distinct `--addr` / `--shutdown-addr` ports per run.
+- **Isolation:** Each run owns `build/verify-zeo/runs/<run-id>/` (`workspace/`, `cache/`, `out/`, `state.json`) and a separate `artifacts/verify-zeo/evidence/<run-id>/` tree (both ignored by Git). Avoid parallel `launch` builds sharing Cargo's `target/` lock; once launched, different `--run <id>` workspaces and cache directories run independently. Pass `--skip-build` to reuse freshly built release binaries without waiting on Cargo. For `zeo serve`, bind explicit distinct `--addr` / `--shutdown-addr` ports per run.
 
 ## Launch
 
@@ -70,7 +70,7 @@ Read [the verification feature map](features/README.md) first, then follow the r
 
 ## Evidence
 
-All proof artifacts are written to `build/verify-zeo/evidence/<run-id>/<feature>/`:
+All proof artifacts are written to `artifacts/verify-zeo/evidence/<run-id>/<feature>/`:
 
 - CLI and executable steps write `<step>.json`, `<step>.stdout.txt`, and `<step>.stderr.txt`.
 - `inspect-cache` and `lsp` steps write `<step>.json` containing cache bucket counts or the full JSON-RPC request/notification transcript.
@@ -90,7 +90,7 @@ Tear down only what this run created without touching durable evidence:
 node .agents/skills/verify-zeo/scripts/control-zeo.mjs cleanup --run <run-id>
 ```
 
-`cleanup` terminates only child PIDs recorded in `build/verify-zeo/runs/<run-id>/state.json`, deletes `build/verify-zeo/runs/<run-id>/`, verifies the scratch directory is removed, and preserves everything under `build/verify-zeo/evidence/<run-id>/`. Never kill processes by name (`taskkill /IM`, `pkill`, etc.).
+`cleanup` terminates only child PIDs recorded in `build/verify-zeo/runs/<run-id>/state.json`, deletes `build/verify-zeo/runs/<run-id>/`, verifies the scratch directory is removed, and preserves everything under `artifacts/verify-zeo/evidence/<run-id>/`. Never kill processes by name (`taskkill /IM`, `pkill`, etc.).
 
 ## Helpers
 

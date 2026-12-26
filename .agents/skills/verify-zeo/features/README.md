@@ -7,7 +7,7 @@ This directory is the maintained source for verifying the user-facing behavior o
 - Launch an isolated run workspace with `node .agents/skills/verify-zeo/scripts/control-zeo.mjs launch --run <run-id>`.
 - Run `node .agents/skills/verify-zeo/scripts/control-zeo.mjs doctor --run <run-id>` and require `"ok": true` (matching `zeo` and `zeo-lsp` SHA-256 digests, identical `manifest parser` IDs, working C toolchain, clean `CL`/`_CL_`).
 - Operate only inside `build/verify-zeo/runs/<run-id>/workspace/`; never mutate tracked source files or committed fixture directories in the repository.
-- Retain all proof artifacts in `build/verify-zeo/evidence/<run-id>/`. Run `cleanup` at the end of verification.
+- Retain all proof artifacts in `artifacts/verify-zeo/evidence/<run-id>/`. Run `cleanup` at the end of verification.
 
 ## Driving conventions
 

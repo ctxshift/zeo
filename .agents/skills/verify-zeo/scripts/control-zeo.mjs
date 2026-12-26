@@ -3,7 +3,7 @@
  * control-zeo: Isolated verification harness for the `zeo` CLI and `zeo-lsp` server.
  *
  * Manages per-run scratch workspaces (`build/verify-zeo/runs/<run-id>/`) and durable
- * proof artifacts (`build/verify-zeo/evidence/<run-id>/`) without mutating tracked repo files.
+ * proof artifacts (`artifacts/verify-zeo/evidence/<run-id>/`) without mutating tracked repo files.
  */
 
 import crypto from "node:crypto";
@@ -17,7 +17,7 @@ const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(SCRIPT_DIR, "..", "..", "..", "..");
 const VERIFY_ROOT = path.join(REPO_ROOT, "build", "verify-zeo");
 const RUNS_ROOT = path.join(VERIFY_ROOT, "runs");
-const EVIDENCE_ROOT = path.join(VERIFY_ROOT, "evidence");
+const EVIDENCE_ROOT = path.join(REPO_ROOT, "artifacts", "verify-zeo", "evidence");
 
 function usage() {
   return [

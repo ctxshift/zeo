@@ -51,6 +51,11 @@ directory such as `C:\Program Files\LLVM\bin` if another `clang` is on `PATH`.
 
 # Development workflow
 
+Treat the root `build/` directory as disposable. Keep persistent local Git
+checkouts in the ignored `worktrees/` directory when choosing their location.
+Keep retained local evidence in `artifacts/`. Record conclusions needed by
+other contributors in Bees or versioned documentation.
+
 - For substantive compiler, language, runtime, stdlib, or tooling issues, follow
   [the implement-zeo skill](.agents/skills/implement-zeo/SKILL.md) by default
   (one Sol High writer, parallel independent Astra High reviews for broad

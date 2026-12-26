@@ -1,5 +1,7 @@
 /target/
 /build/
+/worktrees/
+/artifacts/
 /compiler/build/
 /.wrangler/
 /tests/fixtures/test_layout/build/
