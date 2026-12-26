@@ -72,7 +72,7 @@ cannot identify this checkout.
 | Guest targets | Managed WASI SDK `34.0`, Wasmtime `49.0.1`, wasm-tools `1.259.0`, wit-bindgen `0.62.0`. Use the per-host SHA-256 pins in [the tool manifest](../src/foreign/wasm_toolchain.rs) and preserve the selection receipt. Capture any Zig or Binaryen executable version and digest for comparisons that use it. |
 | Lean verification | Lean `4.24.0` from [lean-toolchain](../verification/lean/lean-toolchain). [lake-manifest.json](../verification/lean/lake-manifest.json) has an empty external package graph at the seed. |
 | VS Code | Node `25.6.1`, [package-lock.json](../editors/vscode/package-lock.json), Git blob `20f2c8354cec7a416269acaf28fef5111c8be011`. Use `npm ci` in `editors/vscode`. Stage the LZ4 editor fixture at `aa4647fad575d01a874aaaadcdbe8e6a40e072f5` with the file digests in [the CI preparation script](../examples/lz4-inspector/prepare.ps1) before running the full LSP corpus. |
-| Benchmark fixtures | Keep the [test runner package lock](../benchmarks/fixtures/test-runner/package.lock), [WASI TCP fixture lock](../benchmarks/fixtures/wasi-tcp/Cargo.lock), and [Typhon adapter lock](../benchmarks/typhon-http/adapter/Cargo.lock) at the recorded corpus commit when exercising those workloads. |
+| Benchmark fixtures | Keep the [test runner package lock](../benchmarks/fixtures/test-runner/package.lock) and [WASI TCP fixture lock](../benchmarks/fixtures/wasi-tcp/Cargo.lock) at the recorded corpus commit when exercising those workloads. |
 
 From a fresh seed checkout, use `git rev-parse HEAD` and
 `git rev-parse HEAD:Cargo.lock HEAD:editors/vscode/package-lock.json` to verify
@@ -290,10 +290,10 @@ work that remains.
 | Foreign interfaces | Bootstrap uses the C ABI needed by selected runtime adapters. Header import and wrappers are parity. | [C import](../src/foreign/c_import.rs), [C++ import](../src/foreign/cpp_import/), [interop](../src/foreign/interop/). **Parity qualification** covers supported header and binding contracts, exported symbols, layout, callbacks, C++ exceptions, and native/cross toolchain restrictions. Replay [interop tests](../tests/interop/) with `ZEO_REQUIRE_LIBCLANG=1`. Qualify the bootstrap closure with libclang and a C++ toolchain unavailable. |
 | Output targets | Bootstrap produces the compiler for its native host. Cross-native, freestanding Wasm and WASI are parity. | **Parity qualification** replays [native cross builds](../tests/interop/native_cross.rs), [freestanding](../tests/suite/wasm_freestanding.rs), [direct Wasm](../tests/suite/direct_wasm.rs), [WASI CLI](../tests/suite/wasi_cli.rs), [HTTP](../tests/suite/wasi_http.rs) and [WIT async](../tests/wasi_wit_async.rs). Include platform restrictions, C backend, experimental direct-Wasm supported subset, WIT bindings, setup/doctor, component inspect, run/serve and capability grants. |
 | Source tools | Parity | [Formatter](../src/tools/formatter.rs), [source tools](../src/tools/source_tools/) and [analysis](../src/tools/analysis.rs) support `fmt`/`fmt --check`, lint, JSON diagnostics and checked graphs. **Source tool and editor gate** checks formatting stability, comments/literals, warning exit status, graph visibility and malformed input. Replay [fmt](../tests/suite/fmt.rs), [source tool](../tests/suite/source_tools.rs) and [graph tests](../tests/check_graph.rs). |
-| Lean verification | Parity, opt-in | [Verification implementation](../src/tools/verification/) and [checked source verification ADR](adr/0043-checked-source-verification.md). **Existing verification gate** replays export/suggest/check, audited obligations and the existing translation and backend evidence at their documented coverage. Preserve separation between source, checked IR, C and restricted backend checks. Run the [verification suite](../tests/verify_cli.rs) and [foundation qualification](../examples/verified-parity/qualify.py), including false and stale evidence, visibility and Lean-free build and export. |
+| Lean verification | Parity, opt-in | [Verification implementation](../src/tools/verification/) and [checked source verification ADR](adr/0043-checked-source-verification.md). **Existing verification gate** replays export/suggest/check, audited obligations and the existing translation and backend evidence at their documented coverage. Preserve separation between source, checked IR, C and restricted backend checks. Run the [verification suite](../tests/verify_cli.rs) and [foundation qualification](../examples/verified-parity/qualify.ts), including false and stale evidence, visibility and Lean-free build and export. |
 | LSP and VS Code | Consumer of frontend analysis, required release interface | [Analysis API and protocol](language-server.md), [stdio executable](../src/bin/zeo-lsp.rs), [VS Code client and grammar](../editors/vscode/). **Source tool and editor gate** replays [analysis](../tests/analysis.rs), [LSP corpus](../tests/lsp.rs) and packaged activation. Check UTF-16 ranges, overlays, invalidation/cancellation, navigation, completions, edits, formatting, diagnostics and vocabulary. Keep protocol framing, packaging and the client separate from host compiler construction. |
 | Build SDK | Consumer API plus backend functionality used by the compiler | [Rust `zeo-build` crate](../tools/zeo-build/) provides native detection/probing, workers, validated link inputs and mixed direct-Wasm compile/link/cache support. **Build orchestration** and **parity qualification** cover equivalent compiler behavior without a Rust launcher. Preserve the separate Rust SDK and its [independent frontend probe](../tools/zeo-build/tests/independent_frontend.rs) while it remains in use. |
-| Policy tooling | Separate consumer | The [policy prototype](../tools/zeo-policy/README.md) consumes direct Wasm through Python and Wasmtime. Run its integration test on the candidate output during parity qualification. |
+| Policy tooling | Separate consumer | The [policy prototype](../tools/zeo-policy/README.md) consumes direct Wasm through Node's built-in WebAssembly engine. Run its integration test on the candidate output during parity qualification. |
 
 The initial compiler uses the smallest tested set in the bootstrap column.
 Full parity requires the remaining implemented language and runtime behavior
@@ -387,7 +387,7 @@ is a build input and a separate comparison executable. The native
 development driver has no compiler subprocess dispatch.
 
 Build the seed from its [pinned revision](#reference-inputs) using the
-[archive and Cargo commands](../benchmarks/compiler-differential.md#reconstruct-and-run).
+[archive and Cargo commands](../benchmarks/compiler-differential.md).
 From the candidate repository root, run the following commands in order.
 On Windows append `.exe` to both executable paths. Initial package hydration
 requires network access. Check that fetching leaves the committed lockfile
@@ -458,7 +458,7 @@ Constructors bind to their types. Record fields escape backslashes, tabs,
 and line endings.
 Foreign bindings, generated declarations, overload selection, type-dependent
 member resolution, and full semantic diagnostics remain later stages.
-See the [resolver differential](../benchmarks/compiler-differential.md#compare-the-development-resolver)
+See the [resolver differential](../benchmarks/compiler-differential.md)
 for the comparison and clean checkout recipe.
 
 Errors go to stderr and exit 1. Source spans are half-open, with zero-based
@@ -484,7 +484,7 @@ point diagnostic has equal start and end offsets. An unexpected scalar is
 skipped in full, a quote interrupted by a newline resumes at the next line,
 and an unterminated quote or comment ends at EOF. A closed literal with
 invalid content still has a token record and reports its decoding error.
-Run the [lexer differential](../benchmarks/compiler-differential.md#compare-the-development-lexer)
+Run the [lexer differential](../benchmarks/compiler-differential.md)
 to compare records, decoded bytes and error spans with the pinned Rust lexer.
 
 The parser emits four tab-separated fields per node: kind, start byte, end
@@ -504,7 +504,7 @@ retains the parsed prefix and reports the first lexical diagnostic, as the
 seed does. The development parser caps grammar recursion at 128 calls
 to protect the native stack. The differential has a 64-parenthesis
 witness that exceeds this bound and that the seed accepts. Run the
-[parser differential](../benchmarks/compiler-differential.md#compare-the-development-parser)
+[parser differential](../benchmarks/compiler-differential.md)
 for the seed comparison and replay commands.
 
 The development checker resolves types and calls within a loose source, and
@@ -676,7 +676,7 @@ Further widening and mutable feedback require a fixed point and report unsupport
 Ownership-changing loop edges, nested projected moves, and partial
 `Result` handling remain deferred. Package-wide ownership coverage and checked
 IR remain separate gates.
-The [type differential](../benchmarks/compiler-differential.md#compare-the-development-checker)
+The [type differential](../benchmarks/compiler-differential.md)
 records the compiler corpus by declaration and compares supported witnesses
 against the pinned Rust tools.
 
@@ -698,7 +698,7 @@ and bounded loops. Static scalar initializers, array literals and tuple
 struct fields use the same integer operations. The checked, saturating and wrapping integer
 intrinsics keep their own contracts. Disabling native runtime checks leaves
 required compile-time failures in place. Use
-[`types --folds`](../benchmarks/compiler-differential.md#compare-the-development-comptime-checker)
+[`types --folds`](../benchmarks/compiler-differential.md)
 to inspect the folded scalar results. The driver reads only explicitly
 declared input files, bounds each read and folds their contents as scalar
 literals.
@@ -719,7 +719,7 @@ and defer sites retain the information needed by verification barriers. An
 error in checking or lowering prevents publication of the program.
 
 Package lowering uses the checked executable closure. The
-[checked IR replay](../benchmarks/compiler-differential.md#compare-checked-bodies)
+[checked IR replay](../benchmarks/compiler-differential.md)
 compares the fixture corpus and the locked `zeo-dev` executable closure with
 the final checked program from the pinned Rust seed. It covers concrete
 specializations, method receivers, foreign calls, static initializers, typed
@@ -736,7 +736,7 @@ numbered `zeo_unit_*.c` files contain batches of checked functions. The
 batch order follows the checked program. The runtime header and generic
 runtime routines are source inputs to the C compiler. Use the locked
 package's native inputs when linking an executable that imports C symbols.
-The [C emission replay](../benchmarks/compiler-differential.md#compare-native-c-emission)
+The [C emission replay](../benchmarks/compiler-differential.md)
 compares execution with the Rust seed and regenerates the closure with a
 compiler linked from the first emission. The hosted bootstrap covers both
 runtime-check modes and lowers `f32` and `f64` literals, arithmetic,
@@ -802,28 +802,32 @@ participates in downstream native object reuse.
 
 #### Reproduce the build orchestration gate
 
-Start with the Windows x64 native environment, the pinned Rust seed, and an
-already hydrated copy of the compiler's locked dependency cache. Pass the
-commit that raised the Zeo-written checker's specialization budget as
-`--uplift-revision`. That compiler fits the pinned Rust seed's
-256-specialization limit. The uplift compiler generates the larger Zeo-written
-driver. Set `$seedExe` and `$lockedPackageCache` to the seed executable and
-hydrated cache paths.
+Use the [bootstrap snapshot qualification](../scripts/bootstrap/qualify-bootstrap-snapshot.ts)
+to prepare the release bundles and replay the compiler build from a clean
+unpack. Set `$bootstrapBundles` to the directory containing the release
+bundles and `$lockedPackageCache` to a hydrated copy of the compiler's locked
+dependency cache.
 
 ```powershell
-mise run toolchain -- python benchmarks/native_bootstrap.py --uplift-revision 3877664 --seed $seedExe --seed-sha256 97839379ac8fbb9f2db1b3175ce7cfb09d7ec904258d56c40f00ac64066b2d40 --package-cache $lockedPackageCache --out target/native-bootstrap
+node scripts/dev.ts bootstrap qualify prepare --bundles $bootstrapBundles --package-cache $lockedPackageCache --out target/bootstrap-prepare
+node scripts/dev.ts bootstrap qualify replay --archive $bootstrapArchive --out target/bootstrap-replay
 ```
 
-The runner builds the uplift compiler with the pinned seed once. It archives the
-candidate sources, then uses the uplift compiler to emit the C snapshot. MSVC
-links that snapshot into Stage 0. Stage 0 builds Stage 1 in a fresh unpack,
-and Stage 1 builds Stage 2 in another fresh unpack. Each build after the Rust
-seed uses an executable search path limited to the C toolchain
-and Windows system tools. Checking and C emission use an empty path. The
-runner checks the seed executable against the recorded Windows x64 digest,
-compares C bytes, exercises deliberate mismatch detection, and runs all five
-compiler package tests from a clean unpack using Stage 2. It compares clean and
-warm self-build images and runs the native fixture with normal, extended, empty,
+Use the source archive produced by `prepare` as `$bootstrapArchive`. For
+behavior comparisons with the pinned Rust seed, use the
+[compiler differential](../scripts/verify/differential.ts).
+
+The original build-orchestration gate used an uplift compiler to fit the
+pinned Rust seed's specialization limit. The runner built the uplift compiler
+with the pinned seed, archived the candidate sources, and emitted the C
+snapshot. MSVC linked that snapshot into Stage 0. Stage 0 built Stage 1 in a fresh unpack,
+and Stage 1 built Stage 2 in another fresh unpack. Each build after the Rust
+seed used an executable search path limited to the C toolchain and Windows
+system tools. Checking and C emission used an empty path. The runner checked
+the seed executable against the recorded Windows x64 digest, compared C bytes,
+exercised deliberate mismatch detection, and ran all five
+compiler package tests from a clean unpack using Stage 2. It compared clean and
+warm self-build images and ran the native fixture with normal, extended, empty,
 and missing search paths. The fixture checks damaged and misplaced cache
 records, dependency and library changes, preprocessing and link failures,
 and failed replacement of a locked output. It confirms the prior image still runs, releases the lock, and checks
@@ -894,12 +898,13 @@ Libclang is opened when the compiler reads a header import. The compiler
 and the C-only bootstrap can build with libclang unavailable. Set
 `LIBCLANG_PATH` to an installed LLVM library directory for the import probes.
 
-Run the [compiled foreign interface probes](../tests/interop/compiled_headers.py)
-from the repository root. Supply the compiled driver, an existing scratch
-directory, and its archived runtime source tree.
+Run the [Rust interop suite](../tests/interop.rs) from the repository root.
+Use the [compiler differential](../scripts/verify/differential.ts) to replay
+the same probes against an installed self-hosted compiler.
 
-```powershell
-mise run toolchain -- python tests/interop/compiled_headers.py $candidateExe $scratchParent --runtime-root $runtimeRoot
+```sh
+mise run test -- --test interop
+node scripts/dev.ts verify differential --candidate PATH_TO_INSTALLED_ZEO --suite interop
 ```
 
 The probes exercise native C and C++ calls, header edits, overload selection,
@@ -1245,30 +1250,26 @@ when a package has multiple executable targets. The default release and editor
 package retain the Rust language server during cutover qualification,
 including features such as hover, completion, references, rename and quick fixes.
 
-Run from the repository root and replace `ZEO_DEV` and `ZEO_LSP` with paths to
-the compiled driver and installed language server. The optional Python verifier
-drives the installed executable with a restricted PATH. Omitting
-`--native-server` runs the Python reference server.
+Run from the repository root. Put the compiled `zeo` and `zeo-lsp`
+from the same installation on `PATH`. Use the
+[compiler differential](../scripts/verify/differential.ts) to replay the
+shared stdio suite against the installed server and compare diagnostics.
 
 ```sh
-ZEO_DEV fmt --check examples/verified-parity/package.toml
-ZEO_DEV lint examples/verified-parity/package.toml --mode law
-ZEO_LSP --mode law
-python -B tools/self-hosted/verify.py --frontend ZEO_DEV --native-server ZEO_LSP --out target/native-source-tools --examples
+zeo fmt --check examples/verified-parity/package.toml
+zeo lint examples/verified-parity/package.toml --mode law
+zeo-lsp --mode law
+node scripts/dev.ts verify differential --candidate PATH_TO_INSTALLED_ZEO --candidate-lsp PATH_TO_INSTALLED_ZEO_LSP --suite lsp
 ```
 
-In `editors/vscode`, run `npm run package -- --native-server ZEO_LSP` with an
-absolute server path. This creates a separate `dist/zeo-native-PLATFORM.vsix`.
+In `editors/vscode`, run `npm run package -- --native-server PATH_TO_INSTALLED_ZEO_LSP`
+with an absolute server path. This creates a separate `dist/zeo-native-PLATFORM.vsix`.
 Run `npm run test:smoke -- --native` to install and test it in a disposable
 editor profile.
 
-The verifier exercises formatter idempotence, inline and paired laws,
+The source-tool qualification exercised formatter idempotence, law checks,
 package definition sites, same-basename files, incomplete syntax, diagnostic
-recovery, incremental multi-file overlays, cancellation and the example
-corpus. `--oracle RUST_ZEO` also records the pinned Rust formatter's result for
-the focused input and, with `--examples`, compares layout across the corpus.
-The example run fails if formatting stability fails. It records layout
-differences and LSP diagnostics separately in `examples-summary.json`. On
+recovery, incremental overlays, cancellation and the example corpus. On
 Windows x64, all 27 examples formatted idempotently. The count rose to 31
 with the optional `c-lz4` vendor sources, and all 31 formatted idempotently.
 The stdio results were clean for 10 of 27 and 13 of 31. The other results
@@ -1308,24 +1309,21 @@ coverage differences in the Zeo frontend.
 
 ## Scalar source verification on the Zeo frontend
 
-The optional Python host at [tools/self-hosted/zeo_verify.py](../tools/self-hosted/zeo_verify.py)
-runs `checked-proof` on an explicitly selected `zeo-dev`. The command uses
-normal name resolution and type checking without requiring an executable entry
-point. It exports resolved call and binding identities, checked operations,
-law and contract predicates, source spans, and the digests of the source bytes
-the frontend read. The host walks that checked closure, generates Lean models,
-and replays the frontend and source digests before publishing successful
-evidence. Ordinary compiler builds use the native toolchain and can run with
-Lean absent from `PATH`.
+The compiled `zeo verify` command uses normal name resolution and type
+checking without requiring an executable entry point. It exports resolved
+call and binding identities, checked operations, law and contract
+predicates, source spans, and the digests of the source bytes the frontend
+read. The verifier walks that checked closure, generates Lean models, and
+revalidates its inputs before publishing successful evidence. Ordinary
+compiler builds can run with Lean absent from `PATH`.
 
-Run from the repository root. `ZEO_DEV` is the self-built compiler and `LEAN`
-is the executable from the pinned Lean 4.24.0 distribution. Export requires
-Python 3.12 or newer. Suggest and check also use the pinned Lean distribution.
+Run from the repository root with the installed compiler on `PATH`. Suggest
+and check use the executable from the pinned Lean 4.24.0 distribution.
 
 ```sh
-python -B tools/self-hosted/zeo_verify.py --frontend ZEO_DEV verify export verification/lean/tests/paired-laws/input.zeo -o target/paired-export
-python -B tools/self-hosted/zeo_verify.py --frontend ZEO_DEV verify suggest verification/lean/tests/paired-laws/input.zeo --lean LEAN -o target/paired-suggest
-python -B tools/self-hosted/zeo_verify.py --frontend ZEO_DEV verify check verification/lean/tests/paired-laws/input.zeo --proofs verification/lean/tests/paired-laws/proofs --lean LEAN -o target/paired-check
+zeo verify export verification/lean/tests/paired-laws/input.zeo -o target/paired-export
+zeo verify suggest verification/lean/tests/paired-laws/input.zeo --lean PATH_TO_LEAN -o target/paired-suggest
+zeo verify check verification/lean/tests/paired-laws/input.zeo --proofs verification/lean/tests/paired-laws/proofs --lean PATH_TO_LEAN -o target/paired-check
 ```
 
 Package inputs select inline, paired and manifest law targets through the
@@ -1372,9 +1370,8 @@ export manifest. The receipt includes the effective `debug`, `iteration` or
 checks. Use `--runtime-checks on` when the profile disables them. The pinned
 differential compares that manifest and the export report and independently verifies each producer and raw manifest
 digest. Package lockfiles and the Lean semantic modules are revalidated
-before publication. Both self-hosted verification paths use the same output
-lock as the Rust verifier. The Python adapter also locks an existing legacy
-lock file. Each verifier checks the pinned Lean version and bundled library
+before publication. The compiled verifier uses the same output lock as the
+Rust verifier. Each verifier checks the pinned Lean version and bundled library
 root and records the live distribution's file hashes. Use the same export
 and check host to replay generated candidates. Remaining proof parity
 includes aggregates, matches, loans, sequences, loop and recursion
@@ -1383,11 +1380,14 @@ check and suggestion report compatibility. Contract
 verification stops when checked lowering cannot enumerate the callers in the
 selected sources. This path does not qualify the compiler implementation.
 
-Run the focused replay under the native C toolchain. The Rust executable is
-used as a separate oracle for obligation and coverage comparisons.
+Run the [verification CLI suite](../tests/verify_cli.rs) from the repository
+root. The [compiler differential](../scripts/verify/differential.ts) uses
+the Rust executable as a separate oracle. Supply `--lean` with the pinned
+Lean installation on `PATH` to include live proof checks.
 
 ```sh
-mise run toolchain -- python -B tools/self-hosted/verify_proofs.py --frontend ZEO_DEV --oracle RUST_ZEO --lean LEAN --out target/self-hosted-proofs
+mise run test -- --test verify_cli
+node scripts/dev.ts verify differential --candidate PATH_TO_INSTALLED_ZEO --suite verify_cli
 ```
 
 ## Release gates and trust

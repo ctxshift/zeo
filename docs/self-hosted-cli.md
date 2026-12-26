@@ -68,26 +68,23 @@ evaluation budgets (`--comptime-steps`, `--comptime-memory`, and `--comptime-ms`
 
 ## Replay the installed CLI controls
 
-Run from the repository root with the pinned Rust seed, the installed
-self-hosted compiler and language server, and a local cache containing
-the specified `zeo-std` preview and its dependencies.
+Run the CLI and language server integration suites from the repository root.
 
 ```sh
-mise run toolchain -- python compiler/tests/cli_project.py \
-  --seed PATH_TO_SEED \
-  --driver PATH_TO_INSTALLED_ZEO \
-  --lsp PATH_TO_INSTALLED_ZEO_LSP \
-  --package-cache PATH_TO_PACKAGE_CACHE \
-  --output target/cli-project-controls
+mise run test -- --test cli_help
+mise run test -- --test integration
+mise run test -- --test lsp
 ```
 
-On Windows, use the installed `.exe` files and write the invocation on one
-line. Choose a fresh output directory for each run. The controls compare
-help, versions, diagnostics, all three project templates, offline lockfiles,
-locked native runs and tests, and the language server handshake. The
-Windows run also checks that the PowerShell command loads MSVC. The
-template comparison formats a copy of the seed's sources with the
-installed compiler. The lifecycle uses the generated pins unchanged.
-Pass `--source-root` if the compiler was built from another checkout.
-The controls verify build-info fingerprints against that source tree. The output directory retains every
-CLI observation and the language server transcript.
+Use the [compiler differential](../scripts/verify/differential.ts) to run
+the same checks against the installed compiler and language server and the
+Rust reference. Repeat with `--suite integration` or `--suite lsp` to select
+the project or language server tests.
+
+```sh
+node scripts/dev.ts verify differential --candidate PATH_TO_INSTALLED_ZEO --candidate-lsp PATH_TO_INSTALLED_ZEO_LSP --suite cli_help
+```
+
+Pass `--rust` and `--rust-lsp` to select specific reference binaries.
+The differential writes subprocess results and comparisons to a fresh
+directory under `target/`. Use `--out` to select the directory.

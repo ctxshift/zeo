@@ -1,18 +1,17 @@
 # Read-only assets policy prototype
 
-This standalone host runs a core Wasm module with one optional or required
-read-only directory named `assets`. It uses the pinned Wasmtime Python binding
-and WASI Preview 1 directory confinement. The Zeo compiler has no dependency
-on this runner.
+This standalone host runs a core Wasm module with an optional or required
+read-only `assets` directory. It uses Node 25's built-in WebAssembly engine
+and filesystem APIs. The Zeo compiler has no dependency on this runner.
 
-From the repository root, use a Zeo compiler on PATH, the Wasm SDK selected
-by `zeo setup wasm`, and `uv` with Python 3.11 or newer:
+From the repository root, use Node 25, a Zeo compiler on `PATH`, and the
+Wasm SDK selected by `zeo setup wasm`.
 
 ```sh
 zeo build tools/zeo-policy/example/package.toml --backend direct-wasm -o build/assets-probe.wasm
-uv run tools/zeo-policy/zeo_policy.py inspect build/assets-probe.wasm tools/zeo-policy/example/request.toml
-uv run tools/zeo-policy/zeo_policy.py run build/assets-probe.wasm tools/zeo-policy/example/request.toml --invoke read_asset
-uv run tools/zeo-policy/zeo_policy.py run build/assets-probe.wasm tools/zeo-policy/example/request.toml --invoke read_asset --assets ./assets
+node tools/zeo-policy/zeo_policy.ts inspect build/assets-probe.wasm tools/zeo-policy/example/request.toml
+node tools/zeo-policy/zeo_policy.ts run build/assets-probe.wasm tools/zeo-policy/example/request.toml --invoke read_asset
+node tools/zeo-policy/zeo_policy.ts run build/assets-probe.wasm tools/zeo-policy/example/request.toml --invoke read_asset --assets ./assets
 ```
 
 For the last command, create an `assets` directory containing a file named
@@ -20,29 +19,30 @@ For the last command, create an `assets` directory containing a file named
 the file and returns its first byte. The runner prints the result as an integer.
 Without the grant the probe returns a negative WASI errno. Set
 `assets = "required"` in the request manifest to make an absent grant a launch
-error. By default the runner invokes `_start`. A custom entry may return one
-i32, which is printed as data. Launch failures and traps exit unsuccessfully.
+error before the guest start function runs. By default the runner invokes
+`_start`. The selected export takes no parameters and returns either nothing or
+one `i32`. Launch failures and traps exit unsuccessfully.
 
-Inspection compiles the module and validates import names and signatures without
-instantiating it. The allowed imports are `path_open`, `fd_read`, and `fd_close`
-from `wasi_snapshot_preview1`. The approved assets tree is the first preopen
-(fd 3, guest path `/assets`). The runner supplies no inherited environment,
-stdio, or sockets. All linked guest code shares the grant.
+Inspection compiles the module and validates import signatures and resource
+limits. The runtime provides `path_open`, `fd_read`, and `fd_close` from
+`wasi_snapshot_preview1`. A directory grant appears as fd 3. The guest can
+open regular files relative to that directory and request `FD_READ`. The
+runner rejects absolute paths, parent traversal, write rights, creation and
+truncation flags, and links whose targets escape the canonical root. The
+operator controls the grant and should keep its directory tree stable during
+execution. All linked guest code shares the grant.
 
-The manifest is untrusted. Its required/optional flag controls whether the
-program can launch without assets. Only the operator selects the host directory.
-At instantiation the host links only the three approved WASI operations.
-At execution Wasmtime checks the actual path and requested rights on each open
-relative to a granted descriptor, and checks descriptor rights on reads.
-These controls also apply to imports invoked by the module's start function.
+The runner permits one linear memory of at most 64 MiB and one table of at
+most 10,000 elements. It applies these maximums at instantiation when the
+module omits them. Instruction fuel requires a fuel-metering engine. Node's
+built-in WebAssembly engine supplies no instruction fuel limit.
 
-Run the integration checks with the same artifact:
+Run the integration checks against the same artifact. The guest path defaults
+to `build/assets-probe.wasm`. When using `node --test`, set `ZEO_POLICY_GUEST`
+to override the path. Direct invocation also accepts the guest path as an
+argument.
 
 ```sh
-uv run --python 3.12 --with wasmtime==51.0.0 tools/zeo-policy/test_policy.py build/assets-probe.wasm
+node --test tools/zeo-policy/test_policy.ts
+node tools/zeo-policy/test_policy.ts build/assets-probe.wasm
 ```
-
-The prototype bounds guest linear memory, tables, and instruction fuel. Fuel
-does not bound compilation cost, wall-clock time, or blocking host I/O. This
-first pass exercises the directory policy; production deployment and runtime
-overhead measurements remain open.

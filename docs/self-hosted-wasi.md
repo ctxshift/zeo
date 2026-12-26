@@ -12,24 +12,18 @@ it patches a build-local copy of the pinned startup object. The native WIT
 adapter path invokes wit-bindgen on the selected WIT sources and links its C
 adapter and component metadata.
 
-Run the dedicated CLI controls from the repository root with a compiled
-self-hosted driver, an existing pinned toolchain, and a fresh output directory.
+Run the [WASI CLI](../tests/suite/wasi_cli.rs),
+[WASI HTTP](../tests/suite/wasi_http.rs), and
+[async WIT](../tests/wasi_wit_async.rs) integration tests from the
+repository root with the pinned toolchain installed.
 
 ```sh
-python compiler/tests/wasi_doctor.py \
-  --driver /path/to/installed/bin/zeo-dev \
-  --toolchain /path/to/wasm-toolchain \
-  --output target/wasi-doctor
-python compiler/tests/wasi_driver.py \
-  --driver /path/to/installed/bin/zeo-dev \
-  --toolchain /path/to/wasm-toolchain \
-  --runtime-root /path/to/installed/share/zeo/source \
-  --output target/wasi-driver --extra
+mise run test -- --test integration wasi_
+mise run test -- --test wasi_wit_async
 ```
 
-On Windows, use `zeo-dev.exe` and run the controls through `mise run toolchain --`.
-Each command retains subprocess results in the output directory. The driver
-controls exercise Zeo's WASI CLI and validate the resulting components through
-Wasmtime and wasm-tools. Pass `--bundle` with the source release archive and
-`--http-adapter tests/fixtures/http_native_service.c` to check the release
-inventory and build both HTTP worlds from the archives installed with Zeo.
+Use the [compiler differential](../scripts/verify/differential.ts) with
+`--suite integration --filter wasi_` or `--suite wasi_wit_async` to replay
+those tests against an installed self-hosted driver and the Rust reference.
+Run `zeo doctor wasm` with the installed compiler to verify the toolchain
+receipt and print the selected tools.
