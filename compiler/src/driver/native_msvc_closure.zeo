@@ -1,0 +1,459 @@
+use build_trace as trace;
+use core;
+use core.buffer as buffers;
+use core.string_builder as strings;
+use resolver;
+use std.file;
+use std.process;
+
+// Keep the literal-include proof small and bounded. Larger or more general
+// translation units use the ordinary preprocessor transcript.
+const MSVC_LITERAL_FILE_LIMIT: u64 = 128 * 1024;
+const MSVC_LITERAL_HEADER_LIMIT: usize = 64;
+const MSVC_LITERAL_NAMES_LIMIT: usize = 8192;
+const MSVC_DIGEST_LENGTH: usize = 64;
+// The supported cl driver can reject names at MAX_PATH even when Zeo can
+// open them. Count UTF-8 bytes as a conservative bound on UTF-16 units.
+const MSVC_LEGACY_PATH_LIMIT: usize = 260;
+
+enum MsvcProofUse { Capture, Reuse, Confirmed }
+
+struct MsvcSourceProof {
+    asset_index: usize,
+    key: [u8; 64],
+    preprocessed: [u8; 64],
+    use_kind: MsvcProofUse,
+}
+
+fn native_msvc_closure_context(heap: &HeapAllocator, bin: Text) -> Option<[u8; 64]> {
+    // Other MSVC layouts continue through preprocessor replay.
+    comptime if !core.comptime.is_windows() || core.comptime.is_aarch64() {
+        return Option.None();
+    } else {
+        if !native_equals_ignore_case(native_basename(bin), "x64") || !native_equals_ignore_case(native_basename(native_parent_dir(bin)), "Hostx64") {
+            return Option.None();
+        }
+        return match native_msvc_context_digest(heap, bin) {
+            Result.Ok(digest) => Option.Some(digest),
+            Result.Err(_) => Option.None(),
+        };
+    }
+}
+
+fn native_msvc_context_digest(heap: &HeapAllocator, bin: Text) -> Result<[u8; 64], NativeError> {
+    const scope = trace.enter("toolchain");
+    defer trace.leave(scope);
+    var payload = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move payload);
+    var path = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move path);
+    var env = try core.mem.allocate_heap(heap, 3 * 32767, 0).map_err(native_alloc);
+    defer core.mem.release(move env);
+    try strings.append(&mut payload, bin).map_err(native_alloc);
+    try strings.append(&mut payload, "\n").map_err(native_alloc);
+    const variables = ["PATH", "INCLUDE", "TMP", "TEMP", "SystemRoot", "VSLANG"];
+    for i in 0..6 {
+        const value = match try process.environment(variables[i], &mut env).map_err(native_process_error) {
+            Option.Some(text) => text,
+            Option.None => "",
+        };
+        try strings.append_usize(&mut payload, native_length(value)).map_err(native_format_error);
+        try strings.append(&mut payload, ":").map_err(native_alloc);
+        try strings.append(&mut payload, value).map_err(native_alloc);
+    }
+    // The supported x64 compiler and its installed front-end/backend and runtime
+    // components. Use the host SHA-256 implementation for these shared files.
+    const local = ["cl.exe", "cl.exe.config", "c1.dll", "c1xx.dll", "c2.dll", "msobj140.dll", "msvcdis140.dll", "msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "msvcp140_atomic_wait.dll", "vcruntime140.dll", "vcruntime140_1.dll", "vcruntime140_threads.dll", "pgodb140.dll", "tbbmalloc.dll"];
+    for i in 0..16 {
+        const component = try native_join::<comptime 3>(&mut path, [bin, "/", local[i]]);
+        try native_msvc_context_component(component, &mut payload);
+    }
+    const system = match try process.environment("SystemRoot", &mut env).map_err(native_process_error) {
+        Option.Some(text) => text,
+        Option.None => return Result.Err(NativeError.Toolchain),
+    };
+    const system_components = ["advapi32.dll", "dbghelp.dll", "imagehlp.dll", "kernel32.dll", "kernelbase.dll", "mscoree.dll", "ntdll.dll", "ole32.dll", "oleaut32.dll", "psapi.dll", "shlwapi.dll", "ucrtbase.dll", "user32.dll", "version.dll"];
+    for i in 0..14 {
+        const component = try native_join::<comptime 3>(&mut path, [system, "/System32/", system_components[i]]);
+        try native_msvc_context_component(component, &mut payload);
+    }
+    return Result.Ok(resolver.native_text_digest(try strings.view(&payload).map_err(native_text)));
+}
+
+fn native_msvc_context_component(
+    path: Text,
+    payload: &mut strings.StringBuilder,
+) -> Result<void, NativeError> {
+    const digest = match host_file_digest(path, HostDigestPath.Extended) {
+        HostFileDigest.Hashed(value) => value,
+        HostFileDigest.Unavailable => return Result.Err(NativeError.Toolchain),
+        HostFileDigest.Failed => return Result.Err(NativeError.Toolchain),
+    };
+    return strings.append(payload, try native_digest_text(&digest)).map_err(native_alloc);
+}
+
+fn native_msvc_same_digest(left: &[u8; 64], right: &[u8; 64]) -> bool {
+    return core.bytes.equal(core.mem.slice_from_array(left), core.mem.slice_from_array(right));
+}
+
+fn native_msvc_verify_context(
+    before: Option<[u8; 64]>,
+    after: Option<[u8; 64]>,
+) -> Result<void, NativeError> {
+    const expected = match before { Option.Some(value) => value, Option.None => return Result.Err(NativeError.ChangedInputs) };
+    const current = match after { Option.Some(value) => value, Option.None => return Result.Err(NativeError.ChangedInputs) };
+    if !native_msvc_same_digest(&expected, &current) {
+        return Result.Err(NativeError.ChangedInputs);
+    }
+    return Result.Ok();
+}
+
+fn native_msvc_source_key(
+    heap: &HeapAllocator,
+    build: NativeBuild,
+    assets: &resolver.NativeInputs,
+    index: usize,
+    snapshot: Option<Text>,
+) -> Option<[u8; 64]> {
+    const context = match build.msvc_closure_context { Option.Some(value) => value, Option.None => return Option.None() };
+    const source = assets.path(index);
+    if !core.bytes.ends_with(core.text.bytes(source), b".c") {
+        return Option.None();
+    }
+    const owner = assets.owner(index);
+    for i in 0..assets.count() {
+        if assets.defines_for(i, false) && assets.owner(i) == owner {
+            return Option.None();
+        }
+    }
+    const scope = trace.enter("cache_validate");
+    defer trace.leave(scope);
+    return match native_msvc_literal_closure(heap, build, source, assets.c_standard(index), &context, snapshot) {
+        Result.Ok(value) => value,
+        Result.Err(_) => Option.None(),
+    };
+}
+
+fn native_msvc_literal_closure(
+    heap: &HeapAllocator,
+    build: NativeBuild,
+    source: Text,
+    standard: resolver.NativeCStandard,
+    context: &[u8; 64],
+    snapshot: Option<Text>,
+) -> Result<Option<[u8; 64]>, NativeError> {
+    var pending = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move pending);
+    var payload = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move payload);
+    var path = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move path);
+    var raw = try buffers.heap(heap, 0).map_err(native_alloc);
+    defer buffers.release(move raw);
+    var canonical = try native_buffer(heap);
+    defer core.mem.release(move canonical);
+    const parent = native_parent_dir(source);
+    const path_bytes = core.text.bytes(source);
+    if core.mem.len(path_bytes) < 4 || path_bytes[1] != b':' ||(path_bytes[2] != b'/' && path_bytes[2] != b'\\') || native_length(parent) == 0 || native_text_contains(source, "\n") || native_text_contains(source, "\r") {
+        return Result.Ok(Option.None());
+    }
+    try strings.append(&mut payload, "msvc-local-quoted-v2\n").map_err(native_alloc);
+    try strings.append(&mut payload, try native_digest_text(context)).map_err(native_alloc);
+    try strings.append(&mut payload, build.cache.identity).map_err(native_alloc);
+    try strings.append(&mut payload, standard.msvc_flag()).map_err(native_alloc);
+    try strings.append(&mut payload, "\n").map_err(native_alloc);
+    try strings.append(&mut payload, source).map_err(native_alloc);
+    try strings.append(&mut payload, "\n").map_err(native_alloc);
+    if !native_msvc_frozen_path_fits(build.stage, native_basename(source)) || !try native_msvc_scan_literal_file(heap, source, &mut canonical, &mut raw, &mut pending, &mut payload, snapshot) {
+        return Result.Ok(Option.None());
+    }
+    for i in 0..MSVC_LITERAL_HEADER_LIMIT {
+        const header = match native_line(try strings.view(&pending).map_err(native_text), i) {
+            Option.Some(value) => value,
+            Option.None => "",
+        };
+        if native_length(header) == 0 {
+            const digest = resolver.native_text_digest(try strings.view(&payload).map_err(native_text));
+            return Result.Ok(Option.Some(digest));
+        }
+        if !native_msvc_frozen_path_fits(build.stage, header) {
+            return Result.Ok(Option.None());
+        }
+        const absolute = try native_join::<comptime 3>(&mut path, [parent, "/", header]);
+        try strings.append(&mut payload, header).map_err(native_alloc);
+        try strings.append(&mut payload, "\n").map_err(native_alloc);
+        // A present sibling is MSVC's first candidate at every include site.
+        // A missing, ambiguous or unsupported sibling needs real search replay.
+        if !try native_msvc_scan_literal_file(heap, absolute, &mut canonical, &mut raw, &mut pending, &mut payload, snapshot) {
+            return Result.Ok(Option.None());
+        }
+    }
+    return Result.Ok(Option.None());
+}
+
+fn native_msvc_frozen_path_fits(stage: Text, basename: Text) -> bool {
+    const private_directory = native_length(stage) + 1 + native_length(native_stage_prefix()) + 2 * NATIVE_STAGE_NONCE_BYTES;
+    return private_directory + 1 + native_length(basename) < MSVC_LEGACY_PATH_LIMIT;
+}
+
+fn native_msvc_scan_literal_file(
+    heap: &HeapAllocator,
+    path: Text,
+    canonical: &mut Buffer,
+    raw: &mut buffers.ByteBuffer,
+    pending: &mut strings.StringBuilder,
+    payload: &mut strings.StringBuilder,
+    snapshot: Option<Text>,
+) -> Result<bool, NativeError> {
+    if proof_path_kind(path) != ProofPathKind.File || native_file_size(path) > MSVC_LITERAL_FILE_LIMIT || !native_msvc_direct_path(path, canonical) {
+        return Result.Ok(false);
+    }
+    buffers.clear(raw);
+    try native_read_text_file(heap, path, raw);
+    const data = buffers.view(&*raw);
+    const text = try core.text.validate(data).map_err(native_text);
+    if !native_msvc_literal_bytes(data) || native_text_contains(text, "/*") || native_text_contains(text, "??") || native_text_contains(text, "%:") || native_text_contains(text, "##") || native_text_contains(text, "__") || native_text_contains(text, "_Pragma") {
+        return Result.Ok(false);
+    }
+    var start: usize = 0;
+    const count = core.mem.len(data);
+    for i in 0..count + 1 {
+        if i != count && data[i] != b'\n' {
+            continue;
+        }
+        const line = native_trim_ascii(native_part(text, start, i));
+        if !try native_msvc_literal_directive(line, pending) {
+            return Result.Ok(false);
+        }
+        start = i + 1;
+    }
+    const sha = resolver.native_bytes_digest(data);
+    match snapshot {
+        Option.Some(directory) => try native_msvc_freeze_file(heap, directory, native_basename(path), data),
+        Option.None => {
+        },
+    }
+    try strings.append(&mut *payload, try native_digest_text(&sha)).map_err(native_alloc);
+    try strings.append(payload, "\n").map_err(native_alloc);
+    return Result.Ok(true);
+}
+
+fn native_msvc_freeze_file(
+    heap: &HeapAllocator,
+    directory: Text,
+    name: Text,
+    data: Slice,
+) -> Result<void, NativeError> {
+    var path_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move path_buf);
+    const path = try native_join::<comptime 3>(&mut path_buf, [directory, "/", name]);
+    if proof_path_kind(path) != ProofPathKind.Missing {
+        return Result.Err(NativeError.ChangedInputs);
+    }
+    var output = try file.open(path, file.Mode.Write).map_err(native_file_error);
+    errdefer {
+        _ = file.close(move output);
+    }
+    try file.write_all(&mut output, data).map_err(native_file_error);
+    try file.flush(&mut output).map_err(native_file_error);
+    _ = file.close(move output);
+    return Result.Ok();
+}
+
+fn native_msvc_direct_path(path: Text, buffer: &mut Buffer) -> bool {
+    const canonical = match proof_real(path, buffer) {
+        Result.Ok(value) => core.text.bytes(value),
+        Result.Err(_) => return false,
+    };
+    const raw = core.text.bytes(path);
+    if core.mem.len(raw) != core.mem.len(canonical) {
+        return false;
+    }
+    for i in 0..core.mem.len(raw) {
+        const byte = if raw[i] == b'\\' {
+            b'/'
+        } else {
+            native_ascii_lower(raw[i])
+        };
+        if byte != native_ascii_lower(canonical[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn native_msvc_literal_bytes(data: Slice) -> bool {
+    const count = core.mem.len(data);
+    if core.num.assert_exact(u64, count) > MSVC_LITERAL_FILE_LIMIT {
+        return false;
+    }
+    for i in 0..count {
+        const byte = data[i];
+        if byte == b'\\' || byte > b'~' {
+            return false;
+        }
+        if byte == b'\r' &&(i + 1 == count || data[i + 1] != b'\n') {
+            return false;
+        }
+        if byte < b' ' && byte != b'\t' && byte != b'\r' && byte != b'\n' {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn native_msvc_literal_directive(
+    line: Text,
+    pending: &mut strings.StringBuilder,
+) -> Result<bool, NativeError> {
+    const total = native_length(line);
+    if total == 0 || core.text.bytes(line)[0] != b'#' {
+        return Result.Ok(true);
+    }
+    const directive = native_trim_ascii(native_part(line, 1, total));
+    const bytes = core.text.bytes(directive);
+    const count = core.mem.len(bytes);
+    var end: usize = 0;
+    while end < count && bytes[end] >= b'a' && bytes[end] <= b'z' {
+        end += 1;
+    }
+    if end < count && bytes[end] != b' ' && bytes[end] != b'\t' && bytes[end] != b'"' && bytes[end] != b'(' {
+        return Result.Ok(false);
+    }
+    const word = native_part(directive, 0, end);
+    if equals(word, "include") {
+        const operand = native_trim_ascii(native_part(directive, end, count));
+        const operand_bytes = core.text.bytes(operand);
+        const size = core.mem.len(operand_bytes);
+        if size < 5 || operand_bytes[0] != b'"' {
+            return Result.Ok(false);
+        }
+        var close: usize = 1;
+        while close < size && operand_bytes[close] != b'"' {
+            close += 1;
+        }
+        if close == size {
+            return Result.Ok(false);
+        }
+        const header = native_part(operand, 1, close);
+        const suffix = native_trim_ascii(native_part(operand, close + 1, size));
+        if !native_msvc_literal_header(header) ||(native_length(suffix) != 0 && !core.bytes.starts_with(core.text.bytes(suffix), b"//")) {
+            return Result.Ok(false);
+        }
+        if !native_seen_line(try strings.view(&*pending).map_err(native_text), header) {
+            const queue = try strings.view(&*pending).map_err(native_text);
+            for i in 0..MSVC_LITERAL_HEADER_LIMIT {
+                match native_line(queue, i) {
+                    Option.Some(other) => {
+                        if native_equals_ignore_case(other, header) {
+                            return Result.Ok(false);
+                        }
+                    },
+                    Option.None => break,
+                }
+            }
+            if strings.len(&*pending) + native_length(header) + 1 > MSVC_LITERAL_NAMES_LIMIT {
+                return Result.Ok(false);
+            }
+            try strings.append(&mut *pending, header).map_err(native_alloc);
+            try strings.append(pending, "\n").map_err(native_alloc);
+        }
+        return Result.Ok(true);
+    }
+    return Result.Ok(count == 0 || equals(word, "define") || equals(word, "undef") || equals(word, "if") || equals(word, "ifdef") || equals(word, "ifndef") || equals(word, "elif") || equals(word, "else") || equals(word, "endif"));
+}
+
+fn native_msvc_literal_header(header: Text) -> bool {
+    const bytes = core.text.bytes(header);
+    const count = core.mem.len(bytes);
+    if count < 3 || !core.bytes.ends_with(bytes, b".h") {
+        return false;
+    }
+    for i in 0..count - 2 {
+        const byte = bytes[i];
+        if !(byte >= b'a' && byte <= b'z') && !(byte >= b'A' && byte <= b'Z') && !(byte >= b'0' && byte <= b'9') && byte != b'_' && byte != b'-' {
+            return false;
+        }
+    }
+    const stem = native_part(header, 0, count - 2);
+    if native_equals_ignore_case(stem, "con") || native_equals_ignore_case(stem, "prn") || native_equals_ignore_case(stem, "aux") || native_equals_ignore_case(stem, "nul") {
+        return false;
+    }
+    if count == 6 && bytes[3] >= b'0' && bytes[3] <= b'9' {
+        const prefix = native_part(header, 0, 3);
+        if native_equals_ignore_case(prefix, "com") || native_equals_ignore_case(prefix, "lpt") {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn native_msvc_proof_path<'a>(
+    build: NativeBuild,
+    key: &[u8; 64],
+    scratch: &'a mut strings.StringBuilder,
+) -> Result<Text<'a>, NativeError> {
+    return native_join::<comptime 4>(scratch, [build.cache.directory, "/object-closures/msvc-", try native_digest_text(key), ".proof"]);
+}
+
+fn native_msvc_read_proof(heap: &HeapAllocator, build: NativeBuild, key: &[u8; 64]) -> Option<[u8; 64]> {
+    return match native_msvc_read_proof_record(heap, build, key) {
+        Result.Ok(value) => value,
+        Result.Err(_) => Option.None(),
+    };
+}
+
+fn native_msvc_read_proof_record(
+    heap: &HeapAllocator,
+    build: NativeBuild,
+    key: &[u8; 64],
+) -> Result<Option<[u8; 64]>, NativeError> {
+    var scratch = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move scratch);
+    const path = try native_msvc_proof_path(build, key, &mut scratch);
+    // Key, preprocessed digest, and a checksum over the two newline-terminated fields.
+    if native_file_size(path) != core.num.assert_exact(u64,(MSVC_DIGEST_LENGTH + 1) * 3) {
+        return Result.Ok(Option.None());
+    }
+    var raw = try buffers.heap(heap, 0).map_err(native_alloc);
+    defer buffers.release(move raw);
+    try native_read_text_file(heap, path, &mut raw);
+    const record = buffers.view(&raw);
+    const field = MSVC_DIGEST_LENGTH + 1;
+    if core.mem.len(record) != 3 * field || record[field - 1] != b'\n' || record[2 * field - 1] != b'\n' || record[3 * field - 1] != b'\n' || !core.bytes.equal(core.mem.subslice(record, 0, MSVC_DIGEST_LENGTH), core.mem.slice_from_array(key)) {
+        return Result.Ok(Option.None());
+    }
+    const checksum = resolver.native_bytes_digest(core.mem.subslice(record, 0, 2 * field));
+    if !core.bytes.equal(core.mem.subslice(record, 2 * field, MSVC_DIGEST_LENGTH), core.mem.slice_from_array(&checksum)) {
+        return Result.Ok(Option.None());
+    }
+    var digest: [u8; 64] = [0; 64];
+    for i in 0..MSVC_DIGEST_LENGTH {
+        const byte = record[field + i];
+        if !(byte >= b'0' && byte <= b'9') && !(byte >= b'a' && byte <= b'f') {
+            return Result.Ok(Option.None());
+        }
+        digest[i] = byte;
+    }
+    return Result.Ok(Option.Some(digest));
+}
+
+fn native_msvc_write_proof(
+    heap: &HeapAllocator,
+    build: NativeBuild,
+    proof: MsvcSourceProof,
+) -> Result<void, NativeError> {
+    var scratch = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move scratch);
+    const path = try native_msvc_proof_path(build, &proof.key, &mut scratch);
+    var record = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move record);
+    try strings.append(&mut record, try native_digest_text(&proof.key)).map_err(native_alloc);
+    try strings.append(&mut record, "\n").map_err(native_alloc);
+    try strings.append(&mut record, try native_digest_text(&proof.preprocessed)).map_err(native_alloc);
+    try strings.append(&mut record, "\n").map_err(native_alloc);
+    const checksum = resolver.native_text_digest(try strings.view(&record).map_err(native_text));
+    try strings.append(&mut record, try native_digest_text(&checksum)).map_err(native_alloc);
+    try strings.append(&mut record, "\n").map_err(native_alloc);
+    return manifest_write_atomic(heap, path, native_basename(build.stage), try strings.view(&record).map_err(native_text));
+}

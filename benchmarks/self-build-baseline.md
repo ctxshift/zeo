@@ -55,8 +55,8 @@ mise run bench:build-trace -- --compiler build/zeo-dev --output "$OUT" \
 
 Both groups reused 1,688 native objects on every warm run. Each resulting
 compiler reported the expected language identity and built
-`examples/atomics.zeo` with exit code 42. The larger limit is a per-command
-workaround for this workload. The byte cap still applies. The standard
+`examples/atomics.zeo` with exit code 42. The larger limit is now the
+self-hosted default. The byte cap still applies. The standard
 self-build harness deliberately resets both limits, so use the trace task
 for this experiment. It builds the unmodified compiler with the normal
 toolchain cache, separate from the five-scenario series.

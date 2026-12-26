@@ -296,6 +296,14 @@ export async function appleCompiler(selected: string, resolveShim: (name: string
     return shim ? resolveShim(basename(shim)) : selected;
 }
 
+export function configureBenchmarkCompiler(env: NodeJS.ProcessEnv, compiler: string, useWindowsDiscovery: boolean) {
+    const override = Object.keys(env).find(key => (useWindowsDiscovery ? key.toUpperCase() : key) === "CC");
+    if (useWindowsDiscovery && override === undefined) return true;
+    if (override !== undefined && override !== "CC") delete env[override];
+    env.CC = compiler;
+    return false;
+}
+
 async function prepareTools(execute: Step, env: NodeJS.ProcessEnv) {
     const selected = directNativeTool(tool(nativeCompiler()));
     const probe = async (name: string, args: string[], exits: number | number[] = 0) =>
@@ -312,7 +320,7 @@ async function prepareTools(execute: Step, env: NodeJS.ProcessEnv) {
     const cc = directNativeTool(await resolveCompiler("cc-path"));
     if (windows) assert(/^(cl|clang-cl)\.exe$/i.test(basename(cc)) && env.VSCMD_ARG_TGT_ARCH === "x64",
         "Configure the MSVC x64 SDK and select cl or clang-cl");
-    env.CC = cc;
+    const useDiscoveredMsvc = configureBenchmarkCompiler(env, cc, windows);
     const ccInfo = await probe("cc-version", [cc, windows && /^cl\.exe$/i.test(basename(cc)) ? "/Bv" : "--version"], windows ? [0, 2] : 0);
     const ccVersion = (ccInfo.stdout + "\n" + ccInfo.stderr).split(/\r?\n/)
         .find(line => /\bversion\b|\bGCC\b|\bUbuntu\b|\bDebian\b|\bcc \(/i.test(line));
@@ -320,6 +328,7 @@ async function prepareTools(execute: Step, env: NodeJS.ProcessEnv) {
     let linker: string, linkerVersion: string;
     if (windows) {
         const sibling = join(dirname(cc), "link.exe");
+        if (useDiscoveredMsvc) assert(existsSync(sibling), "The discovered MSVC compiler needs its adjacent system linker");
         linker = directNativeTool(tool(existsSync(sibling) ? sibling : "link.exe"));
         const info = await probe("linker-version", [linker, "/?"], [0, 1100]);
         linkerVersion = (info.stdout + "\n" + info.stderr).split(/\r?\n/).find(line => /Linker Version/i.test(line)) ?? "";
@@ -343,6 +352,7 @@ async function prepareTools(execute: Step, env: NodeJS.ProcessEnv) {
     return {
         initial: { ...pinned, sdk, node: process.version, environment: nativeEnvironmentFingerprint(env) },
         async verify() {
+            assert.equal(directNativeTool(tool(nativeCompiler())), selected, "Native compiler selection changed during the benchmark");
             assert.equal(await resolveCompiler("cc-path-final"), cc, "Selected Apple compiler changed during the benchmark");
             assert.deepEqual(identities(), pinned, "Native tools changed during the benchmark");
         },

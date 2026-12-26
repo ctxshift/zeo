@@ -8,7 +8,6 @@ use std.file;
 use std.process;
 use std.time;
 
-extern C fn zdev_proof_file_hash(path: RawPointer, length: usize, digest: RawPointer) -> u32;
 extern C fn zdev_lean_scan_install(
     root: RawPointer,
     root_len: usize,
@@ -598,15 +597,10 @@ fn lean_insert(pool: &ProofPool, files: &mut vectors.Vec<ProofText>, item: Proof
 }
 
 fn lean_file_hash(heap: &HeapAllocator, path: Text, out: &mut strings.StringBuilder) -> Result<void, ProofError> {
-    const name = core.text.bytes(path);
-    var bytes: [u8; 64] = [0; 64];
-    const status: u32;
-    {
-        const target = core.mem.slice_mut_from_array(&mut bytes);
-        // SAFETY: The host provider reads the live path and fills exactly 64 bytes on success.
-        unsafe { status = zdev_proof_file_hash(core.mem.raw_slice(name), core.mem.len(name), core.mem.raw_slice_mut(&target)); }
-    }
-    if status == 2 { return proof_file_hash(heap, path, false, out); }
-    if status != 1 { return Result.Err(ProofError.File); }
-    return proof_write::<comptime 1>(out, [try core.text.validate(core.mem.slice_from_array(&bytes)).map_err(proof_utf8)]);
+    const digest = match host_file_digest(path, HostDigestPath.Extended) {
+        HostFileDigest.Hashed(value) => value,
+        HostFileDigest.Unavailable => return proof_file_hash(heap, path, false, out),
+        HostFileDigest.Failed => return Result.Err(ProofError.File),
+    };
+    return proof_write::<comptime 1>(out, [try core.text.validate(core.mem.slice_from_array(&digest)).map_err(proof_utf8)]);
 }

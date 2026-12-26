@@ -363,6 +363,27 @@ artifacts. Compare the phase and wall times on each host with its own baseline.
 
 ## Self-hosted native build trace
 
+On Windows x64, run the bounded native cache regression with a supplied
+self-hosted compiler and a fresh output directory.
+
+```sh
+mise run test:native-cache -- --compiler build/zeo-dev.exe --output artifacts/native-cache-test
+```
+
+The fixture executes cold, warm and clean builds. It exercises a proven
+transitive quoted include chain, macro-include replay, a new header shadow,
+proof corruption, toolchain environment and compiler selection changes,
+build flags, and recovery from missing or modified output.
+
+On Windows, the focused digest probe builds a small package with the production
+digest adapter and the locked compiler dependencies. It checks the portable
+fallback before open, read errors after a host open attempt, and a named pipe
+with one client connection.
+
+```sh
+mise run test:native-digest -- --compiler build/zeo-dev.exe --package-cache compiler/.zeo-packages --output artifacts/native-digest-test
+```
+
 Run from the repository root with a self-hosted `zeo-dev` built from the
 revision under measurement. Append `.exe` on Windows. Supply a locked package
 store with `--package-cache` when tracing a manifest that needs dependencies.

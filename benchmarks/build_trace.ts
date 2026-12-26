@@ -29,6 +29,7 @@ type Trace = {
     executable_bytes: number | null;
     sampled_peak_scratch_bytes: number | null;
     scratch_samples: number | null;
+    scratch_failed_samples: number | null;
     retained_cache_bytes: number | null;
     peak_compiler_resident_bytes: number | null;
     phases: Record<string, Phase>;

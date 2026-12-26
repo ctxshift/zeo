@@ -8,7 +8,7 @@ import { test } from "node:test";
 import type { TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
 import { command, digest } from "../../benchmarks/harness.ts";
-import { appleCompiler, archiveConfig, buildArgs, buildEnvironment, cacheEvidence, directNativeTool, nativeEnvironmentFingerprint, runSamples, scenarios }
+import { appleCompiler, archiveConfig, buildArgs, buildEnvironment, cacheEvidence, configureBenchmarkCompiler, directNativeTool, nativeEnvironmentFingerprint, runSamples, scenarios }
     from "../../benchmarks/self_build.ts";
 import type { Sample } from "../../benchmarks/self_build.ts";
 import { exeSuffix, repo } from "../../benchmarks/specialty.ts";
@@ -18,6 +18,18 @@ const identity = "compiler/src/build_identity/build_identity.zeo";
 const guide = "compiler/src/driver/guide.zeo";
 const sourceText = readFileSync(join(repo, identity), "utf8");
 const guideText = readFileSync(join(repo, guide), "utf8");
+
+test("self-build keeps default MSVC discovery and pins explicit compiler choices", () => {
+    const discovered: NodeJS.ProcessEnv = { INCLUDE: "headers" };
+    assert.equal(configureBenchmarkCompiler(discovered, "toolchain/cl.exe", true), true);
+    assert.deepEqual(discovered, { INCLUDE: "headers" });
+    const overridden: NodeJS.ProcessEnv = { cc: "clang-cl" };
+    assert.equal(configureBenchmarkCompiler(overridden, "toolchain/clang-cl.exe", true), false);
+    assert.deepEqual(overridden, { CC: "toolchain/clang-cl.exe" });
+    const posix: NodeJS.ProcessEnv = {};
+    assert.equal(configureBenchmarkCompiler(posix, "toolchain/clang", false), false);
+    assert.deepEqual(posix, { CC: "toolchain/clang" });
+});
 
 type Fault = "missing" | "seed-copy" | "stale-private" | "wrong-public-identity" | "stale-revert"
     | "wrong-executable" | "failed" | "timeout" | "bad-probe" | "stale-guide" | "stale-guide-revert";

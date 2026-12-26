@@ -335,8 +335,34 @@ reports `link: reused` and `links: 0` with `--explain --timings`. Other linker
 modes and incomplete reports conservatively relink. See [toolchain validation measurements](../../benchmarks/toolchain-validation.md)
 and [ADR-0038](../adrs/0038-parallel-depfile-native-object-caching.md) for dependency validation rules. After publishing new frontend or native artifacts, cached
 entries outside active session locks and `observed/` state are automatically
-pruned oldest-first once total managed cache size exceeds `512 MiB` or `16,384`
-entries (configurable via `ZEO_CACHE_MAX_BYTES` and `ZEO_CACHE_MAX_ENTRIES`).
+pruned oldest-first once total managed cache size exceeds `512 MiB` or the
+entry limit. The self-hosted compiler defaults to `32,768` entries and the Rust
+reference defaults to `16,384`. Set `ZEO_CACHE_MAX_BYTES` and
+`ZEO_CACHE_MAX_ENTRIES` to override these limits.
+
+On Windows, the self-hosted compiler batches compatible generated C inputs
+when using the detected MSVC toolchain. It compares each translation unit's
+preprocessed bytes again after linking. The x64 MSVC driver can skip both
+preprocessor calls for a cached native C object whose source and transitive
+headers use ordinary quoted sibling includes. On capture, MSVC preprocesses
+private copies made from the bytes used to compute the closure. The compiler
+compares the candidate with a live replay and checks the file contents and
+toolchain again before publishing the object or proof. The staging copy of
+a reused object must match its cached digest. Missing records, angle or
+macro includes, external header searches, long staging paths, C++ and
+unsupported toolchains use replay.
+
+On Windows, when a full system link cache entry is valid, an executable or static library
+already present at the requested build path can remain in place after final
+validation if its digest matches. Missing or changed outputs are restored
+from the verified cache image. Link reuse checks each observed library's
+contents and earlier candidates in the ordered search, using an integrity-checked
+record of the complete search. An incremental build verifies the slot's object
+contents before reuse and keeps the previous slot PDB until the output is
+replaced. If publication of the new PDB fails, the compiler restores the
+previous output. Cache pruning leaves published slot PDBs in place because a
+debugger may still open an older image that refers to one by its absolute path.
+Remove an abandoned slot PDB only after retiring all images that reference it.
 
 Programs with generic specializations use one native object per function.
 Equivalent type/value applications share a canonical specialization across

@@ -1433,6 +1433,11 @@ fn native_prune_collect(
         if equals(name, ".") || equals(name, "..") || native_ends_ignore_case(name, ".tmp") {
             continue;
         }
+        // Published incremental images refer to a fixed PDB in their link slot.
+        if equals(native_basename(dir), "links") && core.bytes.starts_with(core.text.bytes(name), b"slot-") &&
+            native_ends_ignore_case(name, ".pdb") {
+            continue;
+        }
         const child = try native_join::<comptime 3>(&mut child_buf, [dir, "/", name]);
         match file.metadata(child) {
             Result.Ok(meta) => {
@@ -1450,6 +1455,9 @@ fn native_prune_collect(
     return Result.Ok();
 }
 
+// Keep a self-hosted frontend build's working set within the existing byte cap.
+const DEFAULT_NATIVE_CACHE_ENTRIES: usize = 32_768;
+
 fn native_prune_cache(heap: &HeapAllocator, cache: Text, pinned: Text, timings: &mut NativeTimings) -> Result<void, NativeError> {
     if equals(cache, "") {
         return Result.Ok();
@@ -1457,7 +1465,7 @@ fn native_prune_cache(heap: &HeapAllocator, cache: Text, pinned: Text, timings: 
     var env_buf = try core.mem.allocate_heap(heap, 3 * 32767, 0).map_err(native_alloc);
     defer core.mem.release(move env_buf);
     var max_bytes: u64 = 536870912;
-    var max_entries: usize = 16384;
+    var max_entries = DEFAULT_NATIVE_CACHE_ENTRIES;
     match process.environment("ZEO_CACHE_MAX_BYTES", &mut env_buf) {
         Result.Ok(found) => match found {
             Option.Some(v) => match decimal.parse_u64(v) {
@@ -1488,9 +1496,9 @@ fn native_prune_cache(heap: &HeapAllocator, cache: Text, pinned: Text, timings: 
         "/parsed", "/checked", "/checked-units", "/semantic-state", "/semantic-units",
         "/source-manifests", "/codegen", "/generated", "/objects", "/links",
         "/native-probes", "/object-closures", "/link-closures", "/wasm-components",
-        "/cpp-import", "/cpp-objects", "/cpp-source-objects",
+        "/cpp-import", "/cpp-objects", "/cpp-source-objects", "/native-objects",
     ];
-    for di in 0..17 {
+    for di in 0..18 {
         const sub = try native_join::<comptime 2>(&mut dir_buf, [cache, dirs[di]]);
         try native_prune_collect(heap, sub, pinned, &mut paths, &mut items);
     }

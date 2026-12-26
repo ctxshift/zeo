@@ -166,6 +166,14 @@ run = "node scripts/dev.ts test test:bench:build-trace"
 description = "Verify build tracing with a supplied self-hosted compiler"
 run = "mise run toolchain -- node benchmarks/build_trace_test.ts"
 
+[tasks."test:native-cache"]
+description = "Check MSVC closure reuse and native output recovery with a self-hosted compiler"
+run = "mise run toolchain -- node benchmarks/native_cache_test.ts"
+
+[tasks."test:native-digest"]
+description = "Check host file digest error handling with a small compiler probe"
+run = "mise run toolchain -- node benchmarks/native_digest_test.ts"
+
 [tasks.toolchain]
 description = "Run a command with the native C toolchain configured"
 run = "node scripts/dev.ts toolchain"

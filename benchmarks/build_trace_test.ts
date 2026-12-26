@@ -30,7 +30,9 @@ async function main(): Promise<number> {
         const command = [compiler, "build", ...input, "--profile", "iteration", "--runtime-checks", "on", "--linker", "system",
             ...cacheOptions, "--timings", "-o", executable];
         console.error(`Build trace regression ${name}`);
-        const result = await capture(command, directory, timeout, traceEnvironment(enabled, enabled, true));
+        const environment = traceEnvironment(enabled, enabled, true);
+        if (process.platform === "win32") environment.VSLANG = "1033";
+        const result = await capture(command, directory, timeout, environment);
         assert.equal(result.timedOut, false, result.stderr);
         assert.equal(result.launchError, undefined, result.stderr);
         assert.equal(result.exit, status, result.stderr);
@@ -75,12 +77,16 @@ async function main(): Promise<number> {
         assert.ok(cold.phases[phase].calls, phase);
     }
     assert.equal(cold.phases.compile_c.child_samples, 2);
-    if (process.platform === "win32") assert.ok(cold.phases.preprocess.calls);
+    if (process.platform === "win32" && !process.env.CC) {
+        // The two generated units preprocess in one batch per pass.
+        assert.equal(cold.phases.preprocess.child_samples, 2);
+    }
     const { trace: warm, executable } = await build("warm", "traced", [source], true, 0, 42);
     assert.ok(warm);
     assert.equal(warm.frontend_cache_hits, 1);
     assert.equal(warm.generated_files, 0);
     assert.equal(warm.phases.compile_c.calls, 0);
+    if (process.platform === "win32" && !process.env.CC) assert.equal(warm.phases.preprocess.child_samples, 2);
     assert.ok(warm.phases.cache_validate.calls);
     counts(warm, [2, 0, 1, 0]);
     assert.equal(existsSync(join(output, "control-cache")), false);
@@ -129,11 +135,20 @@ fn main() -> i32 { unsafe { return left() + right(); } }
     assert.ok(nativeWarm);
     counts(nativeWarm, [3, 0, 1, 0]);
     assert.ok(nativeWarm.executable_bytes && nativeWarm.executable_bytes > 131072);
-    assert.ok(nativeWarm.sampled_peak_scratch_bytes && nativeWarm.sampled_peak_scratch_bytes >= nativeWarm.executable_bytes);
-    assert.ok(nativeWarm.scratch_samples && nativeWarm.scratch_samples >= 3);
+    // A preserved Windows output never enters staging. Measure the staged
+    // image on the cold build and on POSIX, which restores a warm image.
+    for (const staged of process.platform === "win32" ? [nativeCold] : [nativeCold, nativeWarm]) {
+        assert.ok(staged.executable_bytes && staged.executable_bytes > 131072);
+        assert.ok(staged.sampled_peak_scratch_bytes && staged.sampled_peak_scratch_bytes >= staged.executable_bytes);
+        assert.ok(staged.scratch_samples && staged.scratch_samples >= 3);
+        assert.ok(staged.phases.publish.calls > 0);
+    }
     if (process.platform === "win32") {
-        // Tool selection, compiler identity and system linker identity.
-        assert.equal(nativeWarm.phases.toolchain.calls, 3);
+        assert.ok(nativeWarm.sampled_peak_scratch_bytes && nativeWarm.sampled_peak_scratch_bytes > 0);
+        assert.ok(nativeWarm.scratch_samples && nativeWarm.scratch_samples >= 2);
+        assert.equal(nativeWarm.scratch_failed_samples, 0);
+        assert.equal(nativeWarm.phases.publish.calls, 0);
+        assert.ok(nativeWarm.phases.toolchain.calls >= 4);
         const { trace: noCache } = await build("native-no-cache", "native-no-cache", [...input, "--no-cache"], true, 0, 42);
         assert.ok(noCache);
         counts(noCache, [0, 3, 0, 1]);

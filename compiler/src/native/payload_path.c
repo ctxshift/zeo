@@ -14,6 +14,8 @@
 #include <string.h>
 
 #ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
 #include <wchar.h>
 #include <windows.h>
 #else
@@ -32,14 +34,19 @@
 enum { PATH_CAPACITY = 4096 };
 
 #ifdef _WIN32
-// Construct an absolute extended-length name before using the Win32 paths.
-static int windows_path(uint8_t *path, uintptr_t length, wchar_t output[PATH_CAPACITY]) {
-    wchar_t name[PATH_CAPACITY], absolute[PATH_CAPACITY];
+static int windows_utf8_path(const uint8_t *path, uintptr_t length, wchar_t name[PATH_CAPACITY]) {
     if (!length || length >= PATH_CAPACITY || memchr(path, 0, length)) return 0;
     int units = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)path,
                                    (int)length, name, PATH_CAPACITY - 1);
+    if (units > 0) name[units] = L'\0';
+    return units;
+}
+
+// Construct an absolute extended-length name before using the Win32 paths.
+static int windows_path(const uint8_t *path, uintptr_t length, wchar_t output[PATH_CAPACITY]) {
+    wchar_t name[PATH_CAPACITY], absolute[PATH_CAPACITY];
+    int units = windows_utf8_path(path, length, name);
     if (units <= 0) return 0;
-    name[units] = L'\0';
     for (int i = 0; i < units; ++i) if (name[i] == L'/') name[i] = L'\\';
     if (wcsncmp(name, L"\\\\?\\", 4) == 0) {
         memcpy(output, name, (units + 1) * sizeof(*name));
@@ -1038,40 +1045,76 @@ NativeTestOutcome zdev_run_toolchain_probe(uint8_t *packed, uintptr_t size,
 #ifdef _WIN32
 #include <bcrypt.h>
 #pragma comment(lib, "bcrypt.lib")
+
+// Match Std's read mode and pass the same path spelling to Win32.
+static FILE *open_native_hash_input(const wchar_t *name) {
+    HANDLE file = CreateFileW(name, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                              NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE) return NULL;
+    if (GetFileType(file) != FILE_TYPE_DISK) {
+        CloseHandle(file);
+        return NULL;
+    }
+    int descriptor = _open_osfhandle((intptr_t)file, _O_RDONLY | _O_BINARY);
+    if (descriptor < 0) {
+        CloseHandle(file);
+        return NULL;
+    }
+    FILE *stream = _fdopen(descriptor, "rb");
+    if (!stream) _close(descriptor);
+    return stream;
+}
 #elif defined(__APPLE__)
 #include <CommonCrypto/CommonDigest.h>
 #endif
 
-// Use the host digest provider when available for the bundled Lean libraries.
-uint32_t zdev_proof_file_hash(uint8_t *path, uintptr_t length, uint8_t *output) {
+// Status 2 allows the native driver to use its portable reader: no file has
+// been opened yet. Once opened or attempted, an error is terminal.
+uint32_t zdev_proof_file_hash(uint8_t *path, uintptr_t length, uint8_t *output, uint32_t native_path) {
 #if defined(_WIN32) || defined(__APPLE__)
     unsigned char data[65536], digest[32];
     size_t count;
     int ok = 0;
 #ifdef _WIN32
     wchar_t name[PATH_CAPACITY];
-    if (!windows_path(path, length, name)) return 0;
-    FILE *file = _wfopen(name, L"rb");
-    if (!file) return 0;
+    if (!(native_path ? windows_utf8_path(path, length, name) : windows_path(path, length, name))) return 0;
+    if (native_path) {
+        // UNC and device namespaces can name pipes whose attributes look ordinary.
+        if ((name[0] == L'\\' || name[0] == L'/') &&
+            (name[1] == L'\\' || name[1] == L'/')) return 2;
+        // Leave paths that cannot be identified as regular files to Std,
+        // especially named pipes where opening can consume a connection.
+        DWORD attributes = GetFileAttributesW(name);
+        if (attributes == INVALID_FILE_ATTRIBUTES ||
+            (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_DEVICE | FILE_ATTRIBUTE_REPARSE_POINT))) return 2;
+    }
     BCRYPT_ALG_HANDLE provider = NULL;
     BCRYPT_HASH_HANDLE hash = NULL;
-    if (BCryptOpenAlgorithmProvider(&provider, BCRYPT_SHA256_ALGORITHM, NULL, 0) >= 0 &&
-        BCryptCreateHash(provider, &hash, NULL, 0, NULL, 0, 0) >= 0) {
+    if (BCryptOpenAlgorithmProvider(&provider, BCRYPT_SHA256_ALGORITHM, NULL, 0) < 0 ||
+        BCryptCreateHash(provider, &hash, NULL, 0, NULL, 0, 0) < 0) {
+        if (hash) BCryptDestroyHash(hash);
+        if (provider) BCryptCloseAlgorithmProvider(provider, 0);
+        return native_path ? 2 : 0;
+    }
+    FILE *file = native_path ? open_native_hash_input(name) : _wfopen(name, L"rb");
+    if (file) {
         ok = 1;
         while ((count = fread(data, 1, sizeof(data), file)) != 0) {
             if (BCryptHashData(hash, data, (ULONG)count, 0) < 0) { ok = 0; break; }
         }
         if (BCryptFinishHash(hash, digest, sizeof(digest), 0) < 0) ok = 0;
     }
-    if (hash) BCryptDestroyHash(hash);
-    if (provider) BCryptCloseAlgorithmProvider(provider, 0);
+    BCryptDestroyHash(hash);
+    BCryptCloseAlgorithmProvider(provider, 0);
+    if (!file) return 0;
 #else
     char name[PATH_CAPACITY];
     if (!format_path(path, length, name)) return 0;
+    CC_SHA256_CTX hash;
+    if (!CC_SHA256_Init(&hash)) return native_path ? 2 : 0;
     FILE *file = fopen(name, "rb");
     if (!file) return 0;
-    CC_SHA256_CTX hash;
-    ok = CC_SHA256_Init(&hash);
+    ok = 1;
     while (ok && (count = fread(data, 1, sizeof(data), file)) != 0) {
         ok = CC_SHA256_Update(&hash, data, (CC_LONG)count);
     }
@@ -1086,7 +1129,7 @@ uint32_t zdev_proof_file_hash(uint8_t *path, uintptr_t length, uint8_t *output) 
     }
     return 1;
 #else
-    (void)path; (void)length; (void)output;
+    (void)path; (void)length; (void)output; (void)native_path;
     return 2;
 #endif
 }
