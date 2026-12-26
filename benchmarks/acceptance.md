@@ -247,10 +247,14 @@ source, or metadata. Use `corpus.ts --verify` to verify the inputs separately, a
 keep earlier manifests with their results. An acceptance-run exit status of one
 means a criterion failed or a measurement was unavailable.
 
+New manifests record the versioned [benchmark input inventory](README.md#performance-history).
+Unversioned manifests retain the older benchmark-root path and file selection
+rules. Verify one with the compiler and harness that it records.
+
 The checked-in `corpus.json` records the archived source syntax and Windows line
 endings. Pass `--source-format archived` to `corpus.ts` or `generate.ts` to
-materialize those source bytes. The historical manifest also identifies the
-compiler and harness used for its measurements.
+materialize those source bytes. The historical manifest identifies the compiler
+and Python harness used for its measurements.
 
 ## Available invalidation evidence
 

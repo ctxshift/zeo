@@ -1,13 +1,13 @@
 import { renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { resolve } from "node:path";
+import { repositoryRoot } from "./paths.ts";
 
 function pathPattern(path: string): RegExp {
     const parts = path.replace(/[\\/]+$/, "").split(/[\\/]+/).map(RegExp.escape);
     return new RegExp(parts.join("[\\\\/]+") + "(?=[\\\\/]|$)", process.platform === "win32" ? "gi" : "g");
 }
 
-const checkout = pathPattern(resolve(import.meta.dirname, ".."));
+const checkout = pathPattern(repositoryRoot);
 const home = pathPattern(homedir());
 const profileRoot = String.raw`(?:[a-z]:[\\/]+Users|/mnt/[a-z]/Users|/Users|/home)[\\/]+[^\\/;\s"']+`;
 const oldCheckout = new RegExp(profileRoot + String.raw`[\\/]+source[\\/]+(?:chalk|zeo)(?=[\\/]|$)`, "gi");

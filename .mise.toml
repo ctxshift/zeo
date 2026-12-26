@@ -127,6 +127,10 @@ run = "node scripts/dev.ts bench acceptance"
 description = "Record an existing benchmark report or render timing history"
 run = "node scripts/dev.ts bench history"
 
+[tasks."test:bench:identity"]
+description = "Check benchmark inputs, frozen manifest compatibility and report history"
+run = "node --test scripts/benchmarks/test_input_identity.ts scripts/benchmarks/test_benchmark_history.ts benchmarks/test_report_paths.ts"
+
 [tasks."bench:build-equivalence"]
 description = "Measure matched Zeo, Rust and Go build graphs on Windows"
 depends = ["build:release"]

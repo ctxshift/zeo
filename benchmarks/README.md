@@ -115,10 +115,18 @@ fails its content-hash check, its retained samples and failures render under a
 separate unverified-priming identity rather than either verified relationship.
 
 New small-fixture runs capture fixture edits, native helpers, harness hashes and
-timeout, variant, and compiler timing settings before measurement. Older
-small-fixture reports without that metadata stay in separate series. History
-entries are logically append-only; atomic file replacement preserves earlier
-entries if a write is interrupted.
+timeout, variant, and compiler timing settings before measurement. Input schema 2
+records raw file hashes by sorted, slash-separated repository paths. Its shared
+inventory scans nested benchmark sources, helpers, native code, templates and
+fixture inputs under `benchmarks/` and `scripts/benchmarks/`. Keep documentation,
+logs and measurement output in their designated directories so those files stay
+out of the input inventory. The selected fixture also has its own fixture-relative
+hashes. Moving an input changes its identity even when its content stays the same.
+
+Legacy input identities retain their own comparison series. History entries are
+logically append-only. Atomic file replacement preserves earlier entries if a
+write is interrupted. Run `mise run test:bench:identity` to check the inventory,
+manifest compatibility and history handling without building a compiler.
 An operating-system lock prevents simultaneous writers and releases on process
 exit. Ctrl+C preserves available checkpoint reports as partial runs; a forced
 kill may require the explicit `record --partial` command above.

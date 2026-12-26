@@ -134,6 +134,7 @@ export function observations(report: JsonObject, context: JsonObject | null = nu
                 fixture: selected.fixture_sha256, harness: frozen.input_sha256, parameters: selected.parameters,
                 runtime_checks: method.runtime_checks, seed: method.seed,
                 build_timeout: method.build_timeout_seconds, runtime_timeout: method.runtime_timeout_seconds,
+                ...(frozen.input_schema === undefined ? {} : { input_schema: frozen.input_schema }),
             };
             for (const [profile, value] of entries(data.cold, `${prefix}/cold`)) {
                 const pointer = `${prefix}/cold/${profile}`;

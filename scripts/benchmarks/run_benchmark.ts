@@ -1,13 +1,13 @@
 import { spawn } from "node:child_process";
-import { existsSync, globSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { basename, join, relative, resolve, sep } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
 import { constants } from "node:os";
-import { command } from "../../benchmarks/harness.ts";
+import { command, root as benchmarks } from "../../benchmarks/harness.ts";
+import { benchmarkInputs, fixtureInputs, inputSchema } from "../../benchmarks/input_identity.ts";
 import { defaultHistory, incompleteAcceptance, record, render } from "./benchmark_history.ts";
-import { digest, parseReport, root, sha256, string } from "./report_data.ts";
+import { digest, parseReport, string } from "./report_data.ts";
 import type { JsonObject } from "./report_data.ts";
 
-const benchmarks = join(root, "benchmarks");
 const directRunners = new Map([
     ["--direct-wasm", "direct_wasm.ts"], ["--cpp-interop", "cpp_interop.ts"], ["--game-loop", "game_loop.ts"],
     ["--wasi-http-service", "wasi_http_service.ts"], ["--wasi-custom", "wasi_custom.ts"], ["--wasi-command", "wasi_command.ts"],
@@ -33,26 +33,15 @@ function integer(value: string): number {
     return Number(value);
 }
 
-function* fixtureFiles(directory: string): Iterable<string> {
-    for (const entry of readdirSync(directory, { withFileTypes: true })) {
-        const path = join(directory, entry.name);
-        if (entry.isDirectory()) yield* fixtureFiles(path);
-        else if (entry.isFile() || (entry.isSymbolicLink() && statSync(path, { throwIfNoEntry: false })?.isFile())) yield path;
-    }
-}
-
 export function inputContext(args: string[]): JsonObject {
     const selected = options(args, ["--fixture", "--timeout", "--variant", "--timings"]);
     const fixture = selected.get("--fixture") ?? join(benchmarks, "fixtures/build");
     const timings = selected.get("--timings") ?? "on";
     if (timings !== "on" && timings !== "off") throw new Error("--timings requires on or off");
-    const harness = globSync(["*.ts", "*.c", "*.h", "templates/*.zeo"], { cwd: benchmarks })
-        .map(path => join(benchmarks, path)).filter(path => statSync(path, { throwIfNoEntry: false })?.isFile());
-    const hashes = (paths: Iterable<string>, base: string) => Object.fromEntries([...paths].sort().map(path =>
-        [relative(base, path).split(sep).join("/"), sha256(readFileSync(path))]));
     const spec = parseReport(readFileSync(join(fixture, "fixture.json"), "utf8"));
     return {
-        name: string(spec.name, "fixture name"), fixture: hashes(fixtureFiles(fixture), fixture), harness: hashes(harness, benchmarks),
+        name: string(spec.name, "fixture name"), input_schema: inputSchema,
+        fixture: fixtureInputs(fixture), harness: benchmarkInputs(),
         timeout_seconds: integer(selected.get("--timeout") ?? "300"), variant: integer(selected.get("--variant") ?? "0"),
         compiler_timings: timings,
     };

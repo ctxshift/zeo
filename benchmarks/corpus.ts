@@ -1,11 +1,14 @@
-import { existsSync, globSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { extname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { generate, sourceFormat } from "./generate.ts";
 import type { Workload } from "./generate.ts";
 import { cli, digest, files, lineCount, newDirectory, readJson, relativePath, root, runCli, sourceScale, UsageError, utc } from "./harness.ts";
+import { benchmarkInputs, inputSchema, legacyBenchmarkInputs } from "./input_identity.ts";
 import { archivedZeo } from "./source.ts";
 import type { SourceFormat } from "./source.ts";
+
+export { benchmarkInputs as inputs };
 
 export type Parameters = { modules: number; size: number; rounds: number; variant: number; dispatch_rounds?: number };
 
@@ -48,11 +51,6 @@ export function materialize(directory: string, selected: Partial<Record<Workload
     }));
 }
 
-export function inputs(): Record<string, string> {
-    return Object.fromEntries(globSync(["*.ts", "*.c", "*.h", "templates/*.zeo"], { cwd: root }).sort()
-        .map(path => [path.replaceAll("\\", "/"), digest(join(root, path))]));
-}
-
 const method = {
     seed: 7, build_samples: 3, runtime_samples: 5, build_timeout_seconds: 120,
     runtime_timeout_seconds: 60, profiles: ["debug", "iteration", "shipping"],
@@ -64,14 +62,14 @@ const method = {
 };
 
 export type Method = typeof method;
-export type Frozen = ReturnType<typeof freeze>;
+export type Frozen = Omit<ReturnType<typeof freeze>, "input_schema"> & { input_schema?: number };
 
 export function freeze(directory: string, compiler: string, selected: Partial<Record<Workload, Parameters>> = workloads,
     format: SourceFormat = "current") {
     const generated = materialize(directory, selected, format);
     const sizes = Object.values(generated);
     return {
-        schema: 1, frozen_utc: utc(), compiler_sha256: digest(compiler), input_sha256: inputs(),
+        schema: 1, frozen_utc: utc(), compiler_sha256: digest(compiler), input_schema: inputSchema, input_sha256: benchmarkInputs(),
         workloads: generated, aggregate: {
             files: sizes.reduce((total, workload) => total + workload.scale.files, 0),
             generated_zeo_lines: sizes.reduce((total, workload) => total + workload.scale.lines, 0),
@@ -80,6 +78,9 @@ export function freeze(directory: string, compiler: string, selected: Partial<Re
 }
 
 export function verify(frozen: Frozen, directory: string, compiler: string): void {
+    const version = frozen.input_schema === undefined ? 1 : frozen.input_schema;
+    if (version !== 1 && version !== inputSchema) throw new Error(`unsupported benchmark input schema: ${version}`);
+    const inputs = version === 1 ? legacyBenchmarkInputs : benchmarkInputs;
     if (frozen.compiler_sha256 !== digest(compiler) || !isDeepStrictEqual(frozen.input_sha256, inputs())) {
         throw new Error("compiler or benchmark implementation differs from frozen inputs");
     }

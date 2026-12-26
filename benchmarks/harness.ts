@@ -3,8 +3,9 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { constants as osConstants, cpus, machine, release, type } from "node:os";
 import { basename, dirname, extname, join, relative, sep } from "node:path";
+import type { Dirent } from "node:fs";
 
-export const root = import.meta.dirname;
+export { benchmarkRoot as root } from "./paths.ts";
 const windows = process.platform === "win32";
 const signals = osConstants.signals;
 export const now = () => performance.now() / 1000;
@@ -125,12 +126,13 @@ export function newDirectory(path: string): void {
     mkdirSync(path);
 }
 
-export function files(directory: string): string[] {
+export function files(directory: string, exclude?: (entry: Dirent) => boolean): string[] {
     if (!existsSync(directory)) return [];
     return readdirSync(directory, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : Number(a.name > b.name))
         .flatMap(entry => {
+            if (exclude?.(entry)) return [];
             const path = join(directory, entry.name);
-            if (entry.isDirectory()) return files(path);
+            if (entry.isDirectory()) return files(path, exclude);
             return entry.isFile() || (entry.isSymbolicLink() && statSync(path, { throwIfNoEntry: false })?.isFile())
                 ? [path] : [];
         });

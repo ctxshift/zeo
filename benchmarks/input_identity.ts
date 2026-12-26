@@ -1,0 +1,49 @@
+import { globSync } from "node:fs";
+import type { Dirent } from "node:fs";
+import { extname, join } from "node:path";
+import { digest, files, relativePath } from "./harness.ts";
+import { benchmarkRoot, repositoryRoot } from "./paths.ts";
+
+export const inputSchema = 2;
+
+const sourceExtensions = new Set([
+    ".ts", ".mts", ".cts", ".js", ".mjs", ".cjs",
+    ".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hxx", ".rs",
+    ".zeo", ".wit", ".patch", ".toml", ".lock",
+]);
+const fixtureDataExtensions = new Set([".json", ".tsv"]);
+const excludedDirectories = new Set([
+    "docs", "evidence", "reports", "results", "lsp-history", "logs", "artifacts",
+    "target", "node_modules", ".git", ".zeo-cache", ".zeo-packages",
+]);
+const excludedFileExtensions = new Set([".log", ".md", ".rst"]);
+const excludedFiles = new Set(["report.json", "history.jsonl"]);
+
+function exclude(entry: Dirent): boolean {
+    return entry.isDirectory() ? excludedDirectories.has(entry.name) :
+        excludedFiles.has(entry.name) || excludedFileExtensions.has(extname(entry.name));
+}
+
+function hashes(base: string, paths: string[]): Record<string, string> {
+    const entries = paths.map(path => ({ path, key: relativePath(base, path) }));
+    entries.sort((left, right) => left.key < right.key ? -1 : Number(left.key > right.key));
+    return Object.fromEntries(entries.map(({ key, path }) => [key, digest(path)]));
+}
+
+export function benchmarkInputs(base = repositoryRoot): Record<string, string> {
+    const paths = ["benchmarks", "scripts/benchmarks"].flatMap(directory => files(join(base, directory), exclude));
+    return hashes(base, paths.filter(path => {
+        const extension = extname(path);
+        return sourceExtensions.has(extension) ||
+            (fixtureDataExtensions.has(extension) && relativePath(base, path).split("/").includes("fixtures"));
+    }));
+}
+
+export function fixtureInputs(fixture: string): Record<string, string> {
+    return hashes(fixture, files(fixture, exclude));
+}
+
+export function legacyBenchmarkInputs(): Record<string, string> {
+    return Object.fromEntries(globSync(["*.ts", "*.c", "*.h", "templates/*.zeo"], { cwd: benchmarkRoot }).sort()
+        .map(path => [path.replaceAll("\\", "/"), digest(join(benchmarkRoot, path))]));
+}

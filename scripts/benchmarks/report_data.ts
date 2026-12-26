@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
-import { resolve } from "node:path";
+import { repositoryRoot as root } from "../../benchmarks/paths.ts";
 
-export const root = resolve(import.meta.dirname, "../..");
+export { root };
 
 class ReportNumber {
     readonly value: number;

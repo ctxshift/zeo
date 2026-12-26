@@ -129,6 +129,7 @@ test("build options partition series and default consistently for legacy reports
     assert.equal(key(original), key(legacy));
     assert.notEqual(key(original), key({ ...original, compiler_timings: "off" }));
     assert.notEqual(key(original), key({ ...original, variant: 4 }));
+    assert.notEqual(key(original), key(original, { ...inputs, input_schema: 2 }));
 });
 
 test("input context hashes fixture files, harnesses, and selected build options", t => {
@@ -144,9 +145,13 @@ test("input context hashes fixture files, harnesses, and selected build options"
     assert.equal(context.timeout_seconds, 123);
     assert.deepEqual(context.fixture, { "fixture.json": sha256(fs.readFileSync(manifest)), "nested/.included": sha256("contents") });
     const harness = object(context.harness, "harness");
-    for (const name of ["run.ts", "acceptance.ts", "direct_wasm.ts"]) {
+    for (const name of ["benchmarks/run.ts", "benchmarks/acceptance.ts", "benchmarks/direct_wasm.ts"]) {
         assert.match(string(harness[name], "runner hash"), /^[0-9a-f]{64}$/);
     }
+    fs.writeFileSync(join(dir, "nested", "README.md"), "fixture notes");
+    fs.writeFileSync(join(dir, "nested", "run.log"), "debug output");
+    write(join(dir, "report.json"), { output: true });
+    assert.deepEqual(inputContext([`--fixture=${dir}`]).fixture, context.fixture);
 });
 
 test("record preserves regressions, failed samples, and immutable reports", t => {
@@ -155,6 +160,7 @@ test("record preserves regressions, failed samples, and immutable reports", t =>
     assert.equal(record(source, { history, label: "baseline", context: inputs }), true);
     assert.equal(record(source, { history, label: "duplicate" }), false);
     const [original] = loadHistory(history);
+    assert.equal(original.report, `reports/${original.report_sha256}.json`);
     const archive = join(dir, string(original.report, "report path"));
     const bytes = fs.readFileSync(archive);
     const worse = report(2);
@@ -269,6 +275,7 @@ test("acceptance keeps timeout, diagnostic, and runtime observations", () => {
     const changed = structuredClone(data);
     changed.frozen.method.runtime_checks = "off";
     assert.notEqual(rows[0].comparison_key, key(changed));
+    assert.notEqual(rows[0].comparison_key, key({ ...data, frozen: { ...data.frozen, input_schema: 2 } }));
 });
 
 test("wrapper archives new failed reports and propagates the harness status", async t => {
