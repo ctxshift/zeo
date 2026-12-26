@@ -1,0 +1,645 @@
+{
+  "revision": "6cb67a638e0817fe3f1d10ebff49573673cec0f5",
+  "hosts": {
+    "windows": {
+      "host": {
+        "platform": "win32",
+        "arch": "x64",
+        "release": "10.0.26300",
+        "wsl": false,
+        "filesystem": null,
+        "cpu": "11th Gen Intel(R) Core(TM) i7-11700K @ 3.60GHz",
+        "logical_cpus": 16,
+        "available_parallelism": 16
+      },
+      "seed": "f8d26d884725ce5eda662ba609874c34238ad4c5a498b6cad80d64c229ae4be1",
+      "tools": {
+        "cc_selection": {
+          "file": "cl.exe",
+          "sha256": "87b094e4fb3c646247b8eb515b5daa4fd73f991fe7cc42e98c0c9e3d3805d6fb"
+        },
+        "cc": {
+          "file": "cl.exe",
+          "sha256": "87b094e4fb3c646247b8eb515b5daa4fd73f991fe7cc42e98c0c9e3d3805d6fb",
+          "version": "Microsoft (R) C/C++ Optimizing Compiler Version 19.52.37029 for x64"
+        },
+        "linker": {
+          "file": "link.exe",
+          "sha256": "6089fbb8ca5d7beb5a69e625bf614ef23ebe07100a987c8a32b121f906e3fb51",
+          "version": "Microsoft (R) Incremental Linker Version 14.52.37029.0"
+        },
+        "sdk": {
+          "msvc": "14.52.37025",
+          "windows": "10.0.26100.0"
+        },
+        "node": "v25.6.1",
+        "git": "git version 2.46.0.windows.1",
+        "tar": "bsdtar 3.8.8 - libarchive 3.8.8 zlib/1.2.13.1-motley liblzma/5.8.1 bz2lib/1.0.8 libzstd/1.5.7 cng/2.0 libb2/bundled "
+      },
+      "environment_sha256": "b887d428c25824992af7a02212652340e6abe6fe75e524c289a690476a0a52bf",
+      "harness_sha256": "98d50cd100c6e56dde0acd2c92d88ba608aac49e3a94b33f3149ac81b239e139",
+      "scenarios": {
+        "fresh": {
+          "wall_ms": [
+            1261308,
+            1224204,
+            1224331
+          ],
+          "median_ms": 1224331,
+          "sample_sd_ms": 21385.44,
+          "compiled": [
+            1610,
+            1610,
+            1610
+          ],
+          "reused": [
+            0,
+            0,
+            0
+          ],
+          "check_ms": [
+            161448,
+            157968,
+            158131
+          ],
+          "native_compile_ms": [
+            680996,
+            656831,
+            656917
+          ],
+          "evictions": [
+            0,
+            0,
+            0
+          ],
+          "budget_s": 1286
+        },
+        "unchanged": {
+          "wall_ms": [
+            380372,
+            379449,
+            380477
+          ],
+          "median_ms": 380372,
+          "sample_sd_ms": 565.65,
+          "compiled": [
+            0,
+            0,
+            0
+          ],
+          "reused": [
+            1610,
+            1610,
+            1610
+          ],
+          "check_ms": [
+            0,
+            0,
+            0
+          ],
+          "native_compile_ms": [
+            0,
+            0,
+            0
+          ],
+          "evictions": [
+            0,
+            0,
+            0
+          ],
+          "budget_s": 400
+        },
+        "private-edit": {
+          "wall_ms": [
+            561759,
+            562706,
+            562592
+          ],
+          "median_ms": 562592,
+          "sample_sd_ms": 516.99,
+          "compiled": [
+            1,
+            1,
+            1
+          ],
+          "reused": [
+            1609,
+            1609,
+            1609
+          ],
+          "check_ms": [
+            157797,
+            160733,
+            157410
+          ],
+          "native_compile_ms": [
+            87,
+            87,
+            88
+          ],
+          "evictions": [
+            0,
+            0,
+            0
+          ],
+          "budget_s": 591
+        },
+        "public-edit": {
+          "wall_ms": [
+            1230462,
+            1231544,
+            1281147
+          ],
+          "median_ms": 1231544,
+          "sample_sd_ms": 28955.71,
+          "compiled": [
+            1592,
+            1592,
+            1592
+          ],
+          "reused": [
+            18,
+            18,
+            18
+          ],
+          "check_ms": [
+            156345,
+            155520,
+            168560
+          ],
+          "native_compile_ms": [
+            651113,
+            654638,
+            683340
+          ],
+          "evictions": [
+            14176,
+            14176,
+            14176
+          ],
+          "budget_s": 1294
+        },
+        "revert": {
+          "wall_ms": [
+            1251192,
+            1228739,
+            1283492
+          ],
+          "median_ms": 1251192,
+          "sample_sd_ms": 27523.68,
+          "compiled": [
+            1610,
+            1610,
+            1610
+          ],
+          "reused": [
+            0,
+            0,
+            0
+          ],
+          "check_ms": [
+            157639,
+            157349,
+            160272
+          ],
+          "native_compile_ms": [
+            673494,
+            652133,
+            699795
+          ],
+          "evictions": [
+            14175,
+            14175,
+            14175
+          ],
+          "budget_s": 1314
+        }
+      },
+      "rust": {
+        "source": {
+          "revision": "4bf6b154bdbef530330522fc52bf54db2b88ef62",
+          "manifest_sha256": "48cbbd83941a722a1dbbfb4b1912384fdcdcfdff79068a30312c706d60758ad2",
+          "lock_sha256": "bad20c230bd0d9073607ac82d99086eee20c8f2999e130aa9ba7afcbe6fdeaaa",
+          "atomics_sha256": "4c2477d2771a3fd59f975cb90264e051ab7be6638d02e471c36756361bb544a2"
+        },
+        "tools": {
+          "node": "v25.6.1",
+          "cargo": {
+            "version": "1.91.1",
+            "commit": "ea2d97820c16195b0ca3fadb4319fe512c199a43",
+            "target": "x86_64-pc-windows-msvc"
+          },
+          "rustc": {
+            "version": "1.91.1",
+            "commit": "ed61e7d7e242494fb7057f2657300d9e77bb4fcb",
+            "target": "x86_64-pc-windows-msvc"
+          }
+        },
+        "configuration_sha256": "2c10ba54534d0f57542e39e6e7520f2557e6fad113aa0c0bb30cff2e6192b63a",
+        "profile": {
+          "opt_level": "3",
+          "debuginfo": 0,
+          "debug_assertions": false,
+          "overflow_checks": false,
+          "test": false
+        },
+        "identity": {
+          "version": "0.3.5",
+          "manifest_parser": "452e11b0f18d",
+          "language_surface": "d79fa4b9fe2d"
+        },
+        "dependency_artifacts": 133,
+        "empty-target": {
+          "wall_ms": [
+            478819
+          ],
+          "partial": true
+        },
+        "dependency-warm": {
+          "wall_ms": [
+            271931
+          ],
+          "partial": true
+        }
+      }
+    },
+    "mac": {
+      "host": {
+        "platform": "darwin",
+        "arch": "arm64",
+        "release": "27.3.0",
+        "wsl": false,
+        "filesystem": null,
+        "cpu": "Apple M2 Pro",
+        "logical_cpus": 10,
+        "available_parallelism": 10
+      },
+      "seed": "356c97e25a7c04b0f67058b914e27825eae0527916986e6c140cf227a776e8eb",
+      "tools": {
+        "cc_selection": {
+          "file": "cc",
+          "sha256": "0c2d1a7dffa9727e074befbde948a8bf517dbbf877c1b4f5ff8c068fe5c0914e"
+        },
+        "cc": {
+          "file": "cc",
+          "sha256": "47329d4bda4a5d8b231eafd906eb54d319e430157cd435bd89b7809cdbba70af",
+          "version": "Apple clang version 21.0.0 (clang-2100.5.3.3)"
+        },
+        "linker": {
+          "file": "ld",
+          "sha256": "3db20114ada65fb60ef3be5e40ed53d76c8bd6d3cf58a9ac00abfcdaccdb0e10",
+          "version": "@(#)PROGRAM:ld PROJECT:ld-27200"
+        },
+        "sdk": {
+          "macos": "27.3"
+        },
+        "node": "v25.4.0",
+        "git": "git version 2.49.0",
+        "tar": "bsdtar 3.5.3 - libarchive 3.7.4 zlib/1.2.12 liblzma/5.4.3 bz2lib/1.0.8 "
+      },
+      "environment_sha256": "2b9540f6e624a1c9360d27569b377976439b4b261120048681c472a53429f13b",
+      "harness_sha256": "d61fbdc097da6451e18f80e5eb3e1a4759903d74e748c6c4c81800ecb3a4878a",
+      "scenarios": {
+        "fresh": {
+          "wall_ms": [
+            272586,
+            272009,
+            272185
+          ],
+          "median_ms": 272185,
+          "sample_sd_ms": 295.72,
+          "compiled": [
+            1672,
+            1672,
+            1672
+          ],
+          "reused": [
+            0,
+            0,
+            0
+          ],
+          "check_ms": [
+            79638,
+            79614,
+            79678
+          ],
+          "native_compile_ms": [
+            171580,
+            171078,
+            171244
+          ],
+          "evictions": [
+            1914,
+            1914,
+            1914
+          ],
+          "budget_s": 286
+        },
+        "unchanged": {
+          "wall_ms": [
+            98794,
+            99109,
+            99075
+          ],
+          "median_ms": 99075,
+          "sample_sd_ms": 172.89,
+          "compiled": [
+            0,
+            0,
+            0
+          ],
+          "reused": [
+            1672,
+            1672,
+            1672
+          ],
+          "check_ms": [
+            79455,
+            79641,
+            79676
+          ],
+          "native_compile_ms": [
+            0,
+            0,
+            0
+          ],
+          "evictions": [
+            1914,
+            1914,
+            1914
+          ],
+          "budget_s": 105
+        },
+        "private-edit": {
+          "wall_ms": [
+            98935,
+            98955,
+            98927
+          ],
+          "median_ms": 98935,
+          "sample_sd_ms": 14.42,
+          "compiled": [
+            1,
+            1,
+            1
+          ],
+          "reused": [
+            1671,
+            1671,
+            1671
+          ],
+          "check_ms": [
+            79587,
+            79605,
+            79592
+          ],
+          "native_compile_ms": [
+            75,
+            77,
+            75
+          ],
+          "evictions": [
+            1921,
+            1921,
+            1921
+          ],
+          "budget_s": 104
+        },
+        "public-edit": {
+          "wall_ms": [
+            275865,
+            275726,
+            276159
+          ],
+          "median_ms": 275865,
+          "sample_sd_ms": 221.08,
+          "compiled": [
+            1668,
+            1668,
+            1668
+          ],
+          "reused": [
+            4,
+            4,
+            4
+          ],
+          "check_ms": [
+            79520,
+            79460,
+            79672
+          ],
+          "native_compile_ms": [
+            169301,
+            169171,
+            169370
+          ],
+          "evictions": [
+            16777,
+            16777,
+            16777
+          ],
+          "budget_s": 290
+        },
+        "revert": {
+          "wall_ms": [
+            274555,
+            274489,
+            274631
+          ],
+          "median_ms": 274555,
+          "sample_sd_ms": 71.06,
+          "compiled": [
+            1660,
+            1660,
+            1660
+          ],
+          "reused": [
+            12,
+            12,
+            12
+          ],
+          "check_ms": [
+            79701,
+            79760,
+            79723
+          ],
+          "native_compile_ms": [
+            167815,
+            167755,
+            167776
+          ],
+          "evictions": [
+            16597,
+            16597,
+            16597
+          ],
+          "budget_s": 289
+        }
+      },
+      "rust": {
+        "source": {
+          "revision": "4bf6b154bdbef530330522fc52bf54db2b88ef62",
+          "manifest_sha256": "bf05c6bf046f47123bdb0d2f81ad71443ce0e0fcd5ec7f5f7a767c17684bfacd",
+          "lock_sha256": "308396c1b2ee8691202feef52c943e4879b1d2a4c7103bee696f83c6a960497d",
+          "atomics_sha256": "ed2184d62b04c2286eb550d2a815b52f422f1b70ffbcd19776387afb8a928935"
+        },
+        "tools": {
+          "node": "v25.4.0",
+          "cargo": {
+            "version": "1.91.1",
+            "commit": "ea2d97820c16195b0ca3fadb4319fe512c199a43",
+            "target": "aarch64-apple-darwin"
+          },
+          "rustc": {
+            "version": "1.91.1",
+            "commit": "ed61e7d7e242494fb7057f2657300d9e77bb4fcb",
+            "target": "aarch64-apple-darwin"
+          }
+        },
+        "configuration_sha256": "109ed641a66f8629534289e36b1b6a69af05b28d968073e9e2310ecd1e976aae",
+        "profile": {
+          "opt_level": "3",
+          "debuginfo": 0,
+          "debug_assertions": false,
+          "overflow_checks": false,
+          "test": false
+        },
+        "identity": {
+          "version": "0.3.5",
+          "manifest_parser": "fa9a29f5ac43",
+          "language_surface": "eac81d173afb"
+        },
+        "dependency_artifacts": 134,
+        "empty-target": {
+          "wall_ms": [
+            253932,
+            253271,
+            252774
+          ],
+          "median_ms": 253271,
+          "sample_sd_ms": 580.93
+        },
+        "dependency-warm": {
+          "wall_ms": [
+            149438,
+            149009,
+            149329
+          ],
+          "median_ms": 149329,
+          "sample_sd_ms": 222.98
+        }
+      }
+    }
+  },
+  "common_inputs_sha256": "52f3ed093c50e7a2853858b2e518bdfe760bf39e0a7581535ea4582d0cba0d70",
+  "mac_entry_limit": [
+    {
+      "pair": 1,
+      "entries": 16384,
+      "state": "cold",
+      "wall_ms": 277332,
+      "evicted": 240,
+      "frontend_hits": 0,
+      "object_hits": 0
+    },
+    {
+      "pair": 1,
+      "entries": 16384,
+      "state": "warm",
+      "wall_ms": 96657,
+      "evicted": 240,
+      "frontend_hits": 0,
+      "object_hits": 1688
+    },
+    {
+      "pair": 1,
+      "entries": 32768,
+      "state": "cold",
+      "wall_ms": 277284,
+      "evicted": 0,
+      "frontend_hits": 0,
+      "object_hits": 0
+    },
+    {
+      "pair": 1,
+      "entries": 32768,
+      "state": "warm",
+      "wall_ms": 8064,
+      "evicted": 0,
+      "frontend_hits": 1,
+      "object_hits": 1688
+    },
+    {
+      "pair": 2,
+      "entries": 32768,
+      "state": "cold",
+      "wall_ms": 277452,
+      "evicted": 0,
+      "frontend_hits": 0,
+      "object_hits": 0
+    },
+    {
+      "pair": 2,
+      "entries": 32768,
+      "state": "warm",
+      "wall_ms": 8074,
+      "evicted": 0,
+      "frontend_hits": 1,
+      "object_hits": 1688
+    },
+    {
+      "pair": 2,
+      "entries": 16384,
+      "state": "cold",
+      "wall_ms": 277863,
+      "evicted": 240,
+      "frontend_hits": 0,
+      "object_hits": 0
+    },
+    {
+      "pair": 2,
+      "entries": 16384,
+      "state": "warm",
+      "wall_ms": 96806,
+      "evicted": 240,
+      "frontend_hits": 0,
+      "object_hits": 1688
+    },
+    {
+      "pair": 3,
+      "entries": 16384,
+      "state": "cold",
+      "wall_ms": 277842,
+      "evicted": 240,
+      "frontend_hits": 0,
+      "object_hits": 0
+    },
+    {
+      "pair": 3,
+      "entries": 16384,
+      "state": "warm",
+      "wall_ms": 96935,
+      "evicted": 240,
+      "frontend_hits": 0,
+      "object_hits": 1688
+    },
+    {
+      "pair": 3,
+      "entries": 32768,
+      "state": "cold",
+      "wall_ms": 277589,
+      "evicted": 0,
+      "frontend_hits": 0,
+      "object_hits": 0
+    },
+    {
+      "pair": 3,
+      "entries": 32768,
+      "state": "warm",
+      "wall_ms": 8063,
+      "evicted": 0,
+      "frontend_hits": 1,
+      "object_hits": 1688
+    }
+  ]
+}

@@ -29,6 +29,7 @@ graph and edit scenarios for all three languages and does not mix those results
 with runtime-equivalence measurements.
 For native reuse across compiler restarts, see [Warm native scaling](#warm-native-scaling).
 For clean and incremental builds of the self-hosted compiler, see [Compiler self-build](#compiler-self-build).
+For paired release builds of the Rust compiler, see [Rust compiler build](#rust-compiler-build).
 For cold and warm Lean proof checks, see [Lean verification](#lean-verification).
 For direct C++ header imports versus a handwritten C ABI adapter, use the
 [C++ interop benchmark](cpp-interop.md).
@@ -144,6 +145,9 @@ Compiler setup and executable execution are outside the build timings.
 
 ## Compiler self-build
 
+See [self-build measurements](self-build-baseline.md) for host budgets,
+cache experiments and the most expensive compiler stages.
+
 Run from the repository root with a prebuilt self-hosted `zeo-dev` seed and a
 hydrated package cache containing the exact Core and Std releases in
 [`compiler/package.lock`](../compiler/package.lock). Use a seed that supports
@@ -225,6 +229,50 @@ compare corresponding scenarios on the same host.
 Run `mise run test:bench:self-build` for the fast sequence, unchanged-hit,
 stale-output, timeout and failed-oracle controls. The controls simulate build
 results. Run the benchmark with a real seed for host qualification.
+
+## Rust compiler build
+
+Run the opt-in comparator from a clean checkout with the pinned
+Node and Rust tools, and a host C SDK. Use installed x64 MSVC Build Tools and
+the Windows SDK on Windows, a native C toolchain on Linux or WSL2, and the
+selected Xcode or Command Line Tools SDK on macOS. Use a native filesystem for
+the checkout and output, including an ext4 location on WSL2. Populate Cargo's
+source cache ahead of time if needed.
+
+```sh
+mise exec -- cargo fetch --locked
+mise run bench:rust-compiler -- --output build/rust-compiler-run --samples 3 --jobs 1 --timeout 1800
+```
+
+Use a new output directory. The defaults are three pairs, one Cargo worker, and
+a per-build deadline of 1,800 seconds. Use matching job counts and standard
+host Cargo settings when comparing runs. Clear nonempty Rust flag and Cargo
+profile overrides from the environment and Cargo configuration before running.
+Each pair builds `cargo build --release
+--locked --offline -p zeo --bin zeo` with the default features and a new target
+and intermediate build directory. The warm sample follows `cargo clean -p zeo
+--release` inside that pair's target. The harness disables rustc wrappers and
+incremental compilation. OS file caches and Cargo's downloaded sources remain
+available throughout.
+
+Wall time covers each Cargo subprocess through exit and output capture. Toolchain
+setup, source downloads, the targeted clean, and the output checks occur outside
+the measured interval. For both samples, Cargo must report a rebuilt Zeo
+library and executable with the default release settings, including optimization
+level 3. It must also report new dependency artifacts for the empty target and
+reuse of the same dependency artifacts for the warm target. Each new binary must
+report its own path through `--build-info`, compile `examples/atomics.zeo`, and
+produce a program that exits with status 42.
+
+`report.json` records raw wall seconds, Cargo and rustc identities, source and
+executable digests, and Cargo's reported library and binary profiles. It stores
+hashes of active Cargo config files, the directories used to resolve their
+relative paths, and relevant toolchain and linker environment values. The harness
+removes the scratch target after each pair, with up to three
+retries for transient filesystem errors. It reports cleanup failures alongside
+any earlier failure and writes a bounded `failure.log` for failed subprocesses
+and their validation. Raw logs may include local paths. Run the mocked controls
+with `mise run test:scripts`. The controls do not compile Rust.
 
 ## Native test scaling
 

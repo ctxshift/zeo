@@ -130,6 +130,10 @@ run = "mise run toolchain -- node benchmarks/verify_lean.ts"
 description = "Measure fresh and incremental zeo-dev builds using a pinned self-hosted seed"
 run = "node scripts/dev.ts bench self-build"
 
+[tasks."bench:rust-compiler"]
+description = "Measure paired empty-target and dependency-warm Rust zeo builds"
+run = "mise run toolchain -- node benchmarks/rust_compiler.ts"
+
 [tasks."test:bench:self-build"]
 description = "Exercise self-build benchmark timing, identity and failure controls"
 run = "node scripts/dev.ts test test:bench:self-build"
