@@ -181,15 +181,21 @@ The task uses the existing Lean resolver, including `ZEO_LEAN_BIN` when set.
 It checks the [occupancy example](../examples/verified-occupancy) with the same
 Lean executable and the checked-in property proof and witness on every run.
 The verification profile is `iteration` with runtime checks enabled.
-Each sample requires a successful `verify check`, the expected input hashes and
-the Lean audit entries for both source theorems and the translation theorem.
+Each sample requires a successful `verify check`, matching hashes for the
+compiler, Lean executable, source, law set and proofs, and the Lean audit
+entries for both source theorems and the translation theorem.
 The task accepts a new output directory and defaults to one pair per compiler.
 `--timeout` sets the deadline per compiler invocation in seconds (default 300).
 
 Every pair gets its own empty `TMPDIR`, `TMP`, and `TEMP` directory. Cold starts
-with no support cache there. Warm reuses that directory in a new process, with
-a new proof output directory. The task preserves both directories. OS page
-caches remain in their normal state. The wall clock covers the verifier process
+with no support cache there. Warm repeats the check in a new process using the
+same temporary directory and a new proof output directory. The support reuse
+counter records whether the warm process found and used cached modules. The
+current pinned Windows installation has a 23,648-byte `Init.olean`, below
+the self-hosted verifier's 65,536-byte support-cache threshold, so cold and
+warm runs there both compile the support modules. The task preserves the
+temporary and proof output directories. OS page caches remain in their normal
+state. The wall clock covers the verifier process
 through exit and cleanup. Compiler builds, native toolchain setup, Lean pin
 resolution and the benchmark's check of the published report run outside it.
 

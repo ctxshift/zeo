@@ -26,17 +26,29 @@ test("require a successful check of the selected Lean and exact proof inputs wit
     const executable = { filename: "lean.exe", sha256: "lean hash" };
     const proofs = [{ filename: "law-arrival.lean", sha256: "proof hash" },
         { filename: "law-arrival.witness.lean", sha256: "witness hash" }];
+    const source = { logical: "occupancy.zeo", sha256: "source hash" };
+    const expected = { leanVersion: version, leanExecutable: executable, compilerSha256: "compiler hash",
+        source, lawsSha256: "laws hash", proofs };
     const report = {
         schema: "zeo-verify-report-v2", command: "check", state: "verified", failure: null,
         lean: { version, installation_files: { "bin/lean.exe": executable.sha256 } },
-        inputs: { proofs, effective_profile: { name: "iteration", runtime_checks: true } },
+        inputs: { proofs, effective_profile: { name: "iteration", runtime_checks: true },
+            sources: [source], laws_sha256: expected.lawsSha256, zeo_executable_sha256: expected.compilerSha256 },
         theorem_axioms: { "ZeoProofs.law_arrival.property": [], "ZeoProofs.law_arrival.hasInput": [] },
         translation_theorem_axioms: { "ZeoEquivalenceProofs.f_0": [] },
     };
-    assert.doesNotThrow(() => requireProof(report, version, executable, proofs));
-    assert.throws(() => requireProof({ ...report, state: "failed" }, version, executable, proofs), /verified check report/);
-    assert.throws(() => requireProof(report, version, { ...executable, sha256: "different" }, proofs), /pinned Lean/);
-    assert.throws(() => requireProof({ ...report, inputs: { ...report.inputs, proofs: proofs.slice(1) } }, version, executable, proofs), /expected proof files/);
-    assert.throws(() => requireProof({ ...report, inputs: { ...report.inputs, effective_profile: { name: "iteration", runtime_checks: false } } }, version, executable, proofs), /runtime checks enabled/);
-    assert.throws(() => requireProof({ ...report, translation_theorem_axioms: {} }, version, executable, proofs), /theorem audits/);
+    assert.doesNotThrow(() => requireProof(report, expected));
+    assert.throws(() => requireProof({ ...report, state: "failed" }, expected), /verified check report/);
+    assert.throws(() => requireProof(report, { ...expected, leanExecutable: { ...executable, sha256: "different" } }), /pinned Lean/);
+    assert.throws(() => requireProof({ ...report, translation_theorem_axioms: {} }, expected), /theorem audits/);
+    const inputMismatches: [Partial<typeof report.inputs>, RegExp][] = [
+        [{ proofs: proofs.slice(1) }, /expected proof files/],
+        [{ effective_profile: { name: "iteration", runtime_checks: false } }, /runtime checks enabled/],
+        [{ sources: [{ ...source, sha256: "different" }] }, /Zeo source hash/],
+        [{ laws_sha256: "different" }, /law set hash/],
+        [{ zeo_executable_sha256: "different" }, /Zeo executable hash/],
+    ];
+    for (const [change, error] of inputMismatches) {
+        assert.throws(() => requireProof({ ...report, inputs: { ...report.inputs, ...change } }, expected), error);
+    }
 });

@@ -31,27 +31,46 @@ export function readTimings(stderr: string): Timings {
 }
 
 type ProofInput = { filename: string; sha256: string };
+type SourceInput = { logical: string; sha256: string };
+type ExpectedProof = {
+    leanVersion: string; leanExecutable: ProofInput; compilerSha256: string;
+    source: SourceInput; lawsSha256: string; proofs: ProofInput[];
+};
 type ProofReport = {
     schema?: string; command?: string; state?: string; failure?: unknown;
     lean?: { version?: string; installation_files?: Record<string, string> };
-    inputs?: { proofs?: ProofInput[]; effective_profile?: { name?: string; runtime_checks?: boolean } };
+    inputs?: {
+        proofs?: ProofInput[]; effective_profile?: { name?: string; runtime_checks?: boolean };
+        sources?: SourceInput[]; laws_sha256?: string; zeo_executable_sha256?: string;
+    };
     theorem_axioms?: Record<string, string[]>;
     translation_theorem_axioms?: Record<string, string[]>;
 };
 
-export function requireProof(report: ProofReport, version: string, executable: ProofInput, proofs: ProofInput[]) {
+export function requireProof(report: ProofReport, expected: ExpectedProof) {
     if (report.schema !== "zeo-verify-report-v2" || report.command !== "check" || report.state !== "verified"
-        || report.failure !== null || report.lean?.version !== version
-        || report.lean.installation_files?.[`bin/${executable.filename}`] !== executable.sha256) {
+        || report.failure !== null || report.lean?.version !== expected.leanVersion
+        || report.lean.installation_files?.[`bin/${expected.leanExecutable.filename}`] !== expected.leanExecutable.sha256) {
         throw Error("Expected a verified check report from the pinned Lean executable");
     }
     const effective = report.inputs?.effective_profile;
     if (effective?.name !== profile || effective.runtime_checks !== true) {
         throw Error(`Expected a verified ${profile} check with runtime checks enabled`);
     }
+    if (report.inputs?.zeo_executable_sha256 !== expected.compilerSha256) {
+        throw Error("Verified report does not match the selected Zeo executable hash");
+    }
+    if (report.inputs?.laws_sha256 !== expected.lawsSha256) {
+        throw Error("Verified report does not match the expected law set hash");
+    }
+    const sources = report.inputs?.sources;
+    if (!Array.isArray(sources) || sources.length !== 1
+        || sources[0]?.logical !== expected.source.logical || sources[0].sha256 !== expected.source.sha256) {
+        throw Error("Verified report does not match the expected Zeo source hash");
+    }
     const actual = report.inputs?.proofs;
-    if (!Array.isArray(actual) || actual.length !== proofs.length
-        || !proofs.every(proof => actual.some(entry => entry.filename === proof.filename && entry.sha256 === proof.sha256))) {
+    if (!Array.isArray(actual) || actual.length !== expected.proofs.length
+        || !expected.proofs.every(proof => actual.some(entry => entry.filename === proof.filename && entry.sha256 === proof.sha256))) {
         throw Error("Verified report does not cover the expected proof files");
     }
     const source = report.theorem_axioms;
@@ -113,11 +132,16 @@ await runCli(import.meta.main, async () => {
     };
     try {
         for (let pair = 1; pair <= samples; pair++) {
-            for (const { label, path } of compilers) {
+            for (const { label, path, sha256 } of compilers) {
                 const group = join(output, label, String(pair));
                 const temp = join(group, "temp");
                 newDirectory(temp);
                 const env = sampleEnvironment(lean.binDir, temp);
+                const expected = {
+                    leanVersion: lean.leanVersion, leanExecutable: executable, compilerSha256: sha256,
+                    source: { logical: basename(input), sha256: report.fixture.source_sha256 },
+                    lawsSha256: report.fixture.laws_sha256, proofs,
+                };
                 for (const cache of ["cold", "warm"] as const) {
                     const logs = join(group, cache);
                     newDirectory(logs);
@@ -133,7 +157,7 @@ await runCli(import.meta.main, async () => {
                         temporary_directory: temp, wall_seconds: result.seconds, exit: result.exit };
                     report.runs.push(sample);
                     requireExit(result, check);
-                    requireProof(readJson<ProofReport>(join(proofOutput, "report.json")), lean.leanVersion, executable, proofs);
+                    requireProof(readJson<ProofReport>(join(proofOutput, "report.json")), expected);
                     sample.timings = readTimings(result.stderr);
                     const { compiled, reused } = sample.timings.support_compile;
                     if (compiled + reused === 0 || (cache === "cold" && reused > 0)) {
