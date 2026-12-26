@@ -284,9 +284,8 @@ zero byte, a high-bit byte, and a missing key.</p>
 <p>The <span>WASI TCP control — <code>benchmarks/fixtures/wasi-tcp/README.md</code></span> exercises
 the standard socket and poll interfaces on Wasmtime.</p>
 <h3 id="spike-measurements">Spike measurements</h3>
-<p>Run the comparison with the pinned SDK installed for the C reference.</p>
-<pre><code class="language-sh"><span class="tok-function">mise</span> <span class="tok-string">run</span> <span class="tok-string">bench</span> <span class="tok-string">-</span><span class="tok-string">-</span> <span class="tok-string">-</span><span class="tok-string">-direct-wasm</span> <span class="tok-string">-</span><span class="tok-string">-output</span> <span class="tok-string">build/direct-wasm-report</span> <span class="tok-string">-</span><span class="tok-string">-notes</span> <span class="tok-string">"</span><span class="tok-string">Describe host load</span><span class="tok-string">"</span>
-</code></pre>
+<p>See the <span>freestanding Wasm benchmark — <code>benchmarks/docs/optimizer-quality.md</code></span>
+for the current comparison procedure.</p>
 <p>On Windows x64, five fresh-cache shipping builds per fixture gave the medians
 below. Both backends used the same release Zeo executable with runtime checks
 enabled. Each Node process instantiated its module, warmed it for one million

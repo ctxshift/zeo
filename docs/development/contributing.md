@@ -72,4 +72,4 @@ Before submitting a change, run `mise run precommit` for formatting, Clippy, and
   tokens for VS Code ([VS Code extension](../../editors/vscode/README.md),
   [LSP architecture](../architecture/language-server.md)).
 
-Compiler end-to-end tests live in [tests/suite](../../tests/suite/). For testing a program written in Zeo, see [organizing Zeo tests](../guides/testing.md). Read the [architecture decisions](../adrs/) for design rationale and [toolchain internals](../architecture/toolchain-internals.md) for compiler discovery and bootstrap details. For performance work, follow the [benchmark methodology](../../benchmarks/README.md) or [LSP benchmarks](../../benchmarks/lsp.md).
+Compiler end-to-end tests live in [tests/suite](../../tests/suite/). For testing a program written in Zeo, see [organizing Zeo tests](../guides/testing.md). Read the [architecture decisions](../adrs/) for design rationale and [toolchain internals](../architecture/toolchain-internals.md) for compiler discovery and bootstrap details. For performance work, use the [benchmark suite index](../../benchmarks/README.md) and [measurement methodology](../../benchmarks/docs/methodology.md).

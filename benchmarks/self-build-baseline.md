@@ -10,7 +10,7 @@ CPU, operating system, SDK and compiler.
 1. **Windows native compilation.** Reusing all but one object on a private
    edit saved 662 seconds compared with a fresh build (difference of medians).
    The median fresh native compilation counter was 657 seconds. A separate
-   [build trace](README.md#self-hosted-native-build-trace) found one MSVC optimization
+   [build trace](docs/build-trace.md) found one MSVC optimization
    hotspot. The unit for `checker/wasm_fma.zeo` took 315 of 823 C compilation
    seconds. One generated function, `wasm_fma_bits`, occupied 17,027 of
    20,972 lines. Time that unit in isolation when testing a split, with
@@ -34,19 +34,8 @@ Its phase times identify costs, not projected savings. Never add inclusive
 
 ## Cache entry experiment on Apple M2 Pro
 
-Using the same seed, run one cold and one unchanged build per output
-directory. In a POSIX shell from the repository root, run this for each
-limit in order 16,384 then 32,768, reverse the order for pair two and
-repeat the first order for pair three. Set `LIMIT` to `16384` or `32768`
-and `OUT` to a new directory each time.
-
-```sh
-ZEO_CACHE_MAX_ENTRIES="$LIMIT" ZEO_CACHE_MAX_BYTES=536870912 \
-mise run bench:build-trace -- --compiler build/zeo-dev --output "$OUT" \
-  --samples 1 --timeout 1100 -- compiler/package.toml --target zeo-dev \
-  --locked --package-cache compiler/.zeo-packages --profile iteration \
-  --runtime-checks on --float-mode strict --linker system --timings
-```
+The [cache limit experiment](docs/compiler-builds.md#vary-the-frontend-cache-entry-limit)
+measured one cold and one unchanged build per limit, in three pairs.
 
 | Entry limit | Cold median | Warm median | Warm frontend hits | Warm evictions per run |
 | ---: | ---: | ---: | ---: | ---: |
@@ -56,14 +45,11 @@ mise run bench:build-trace -- --compiler build/zeo-dev --output "$OUT" \
 Both groups reused 1,688 native objects on every warm run. Each resulting
 compiler reported the expected language identity and built
 `examples/atomics.zeo` with exit code 42. The larger limit is now the
-self-hosted default. The byte cap still applies. The standard
-self-build harness deliberately resets both limits, so use the trace task
-for this experiment. It builds the unmodified compiler with the normal
-toolchain cache, separate from the five-scenario series.
+self-hosted default. The experiment applies the same byte cap to both limits.
 
 ## Controlled series
 
-Run [bench:self-build](README.md#compiler-self-build) three times per host
+Run [bench:self-build](docs/compiler-builds.md#compiler-self-build) three times per host
 with independent output directories, one native worker, strict floating
 point and checks enabled. No other builds ran on each machine during
 measurement. The OS file cache was left intact. Setup and executable
@@ -94,7 +80,7 @@ report's JSON inputs excluding the host-specific harness hashes.
 
 ## Optional Rust reference
 
-The [Rust task](README.md#rust-compiler-build) measures a different job.
+The [Rust task](docs/compiler-builds.md#rust-compiler-build) measures a different job.
 Cargo uses one worker, release optimization level 3 and no debug assertions
 or overflow checks. It builds the Rust compiler library and executable,
 without the LSP binary. The self-hosted compiler consumes installed package

@@ -217,7 +217,7 @@ identifies `benchstat` as the statistical comparison tool
 ([Go benchmark documentation](https://pkg.go.dev/testing#hdr-Benchmarks)). Keep the
 repository's existing policy that raw failures remain visible and that short
 sample sets do not imply statistical confidence
-([benchmark method](../../benchmarks/README.md)).
+([benchmark method](../../benchmarks/docs/methodology.md)).
 
 Compilation measurements belong in a separate report. The implemented
 [build-equivalence corpus](../../benchmarks/build-equivalence.md) now supplies a

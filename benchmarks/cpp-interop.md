@@ -1,20 +1,6 @@
 # Direct C++ import measurements
 
-Run from an idle host with a release compiler and a configured native toolchain:
-
-```sh
-mise run bench -- --cpp-interop --output build/cpp-interop-run --samples 3 --calls 100000000 --notes "Describe load, power, and storage"
-```
-
-The task runs `benchmarks/cpp_interop.ts` with Node 25. New reports use the operating system's process peak RSS where available.
-Set `LIBCLANG_PATH` first if the dynamic library is not discoverable. Each
-sample uses a new package and Zeo cache. The generated variant selects an
-inline `demo::next(int)` from a C++ header. The handwritten variant calls an
-`extern "C" next(int)` function that invokes the same header implementation.
-Both build in the shipping profile, make 100 million calls, and compare an
-interposed C++ `operator new` counter before and after the loop. The counter
-stays unchanged in all runs. Each runtime value is the median of five process
-launches. Samples alternate which variant runs first.
+See the [current benchmark procedure](docs/cpp-interop.md).
 
 Results from 2026-09-27, three samples per variant, medians in seconds:
 

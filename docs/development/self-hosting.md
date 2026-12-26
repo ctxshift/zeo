@@ -42,7 +42,7 @@ and [Zig cross-build](../guides/native-cross.md) contracts.
 3. Compare the same candidate revision with Rust on the applicable host and
    target rows. Cover positive and negative behavior, runtime, interop,
    verification, source tools, editor and SDK consumers. Measure clean and
-   warm self-builds using the [benchmark methodology](../../benchmarks/README.md).
+   warm self-builds using the [compiler self-build benchmark](../../benchmarks/docs/compiler-builds.md#compiler-self-build).
 4. Follow the [cutover and rollback runbook](../../scripts/self-hosted-release/cutover.md)
    to collect authenticated evidence and rehearse the release switch.
 

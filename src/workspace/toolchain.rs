@@ -2056,6 +2056,7 @@ impl Toolchain {
                     .arg(path_option("/PDBALTPATH:", debug));
             }
             if self.profile.name == "iteration" && !incremental_cl {
+                // MSVC's debug setting disables reference elimination by default.
                 command.arg("/OPT:REF");
             }
         } else {

@@ -1,11 +1,9 @@
 # VM iteration runtime follow-up
 
-The frozen VM initially missed the provisional 5% runtime budget. This follow-up
-changes the Windows optimized iteration link to pass `/OPT:REF` after
-`/DEBUG:FULL`. MSVC [disables reference elimination by default when debug
-information is requested](https://learn.microsoft.com/en-us/cpp/build/reference/debug-generate-debug-info?view=msvc-170).
-The compiler's native link cache version changes with the link recipe. Runtime
-checks remain on in both profiles. Linux flags are unchanged.
+The frozen VM initially missed the provisional 5% runtime budget. This trial
+measured explicit reference elimination (`/OPT:REF`) in the Windows optimized
+iteration link with full debug information. The native link cache version
+changed with the link recipe. Both profiles kept runtime checks on.
 
 The VM engine and its caller are separate generated C units. The iteration and
 shipping generated C files were byte-identical for all 301 units in the baseline.

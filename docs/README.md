@@ -27,7 +27,7 @@ Read the [core values](core-values.md) for the principles behind the design.
 - [Contributor setup](development/contributing.md) and [repository test suites and timing](development/test-suites.md).
 - [Self-hosting and release qualification](development/self-hosting.md), [bootstrap architecture](architecture/bootstrap.md), and the [illustrated bootstrap guide](guides/self-hosting-tutorial.html).
 - [Rust reference inputs](development/rust-reference.md) and [black-box compiler comparison](development/compiler-differential.md).
-- [Benchmark methodology](../benchmarks/README.md) and [incremental build verification](development/incremental-compilation.md).
+- [Benchmark suites](../benchmarks/README.md), [measurement methodology](../benchmarks/docs/methodology.md), and [incremental build verification](development/incremental-compilation.md).
 - [Language server architecture](architecture/language-server.md) and [toolchain internals](architecture/toolchain-internals.md).
 - [Architecture decisions](adrs/) record accepted boundaries, including [incremental compilation](adrs/0044-incremental-compilation.md).
 

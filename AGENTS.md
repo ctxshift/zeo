@@ -35,8 +35,8 @@ Clippy and runs the VS Code editor tests. Run `mise run test -- --test lsp`
 for compiler vocabulary parity and the stdio example corpus. Refresh the
 bundled VS Code server with `mise run editor:install`.
 
-Use `mise run bench -- ...` for compilation measurements; read
-[benchmarks/README.md](benchmarks/README.md) for required arguments and methodology.
+Use `mise run bench -- ...` for compilation measurements. The
+[benchmark index](benchmarks/README.md) links to each suite's arguments and method.
 For other commands that invoke the native C compiler, use
 `mise run toolchain -- COMMAND ...`.
 

@@ -19,4 +19,4 @@ them. Apply the provisional private-edit and runtime targets in
 ## Consequences
 
 Keep safety settings comparable when measuring runtime. Report actual build
-and runtime evidence using the [benchmark methodology](../../benchmarks/README.md).
+and runtime evidence using the [benchmark methodology](../../benchmarks/docs/methodology.md).

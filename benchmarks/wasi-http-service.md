@@ -1,18 +1,6 @@
 # WASI HTTP service comparison
 
-Run `mise run bench -- --wasi-http-service --load-client PATH_TO_GO_WRK
---output NEW_DIRECTORY --notes DESCRIPTION`. The task runs
-`benchmarks/wasi_http_service.ts` with Node 25. The fixed 0.3.1 fixture uses the
-same handwritten C HTTP adapter for Zeo and C; Zeo and C each supply the same
-two trivial probe functions. Both export `wasi:http/handler@0.3.1` and respond
-to `GET /` with `200` and `ok\n`. The harness validates the components and
-response, starts each on the same pinned Wasmtime host, and rejects any load
-client error. The load is three sequential Zeo/C pairs per profile, 32
-persistent connections, five seconds per component. Build timing excludes
-toolchain setup; C build timing includes WIT binding generation. Startup is
-launch to listening. Peak memory covers the Wasmtime service process (working
-set on Windows, resident set on Linux). The raw reports pin compiler, SDK,
-runtime, load client, source, and lock hashes.
+See the [current benchmark procedure](docs/wasi-http-service.md).
 
 September 26, 2026 medians (build/startup in seconds, sizes in bytes, memory
 in KiB, rate in requests per second):

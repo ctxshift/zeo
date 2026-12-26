@@ -1,10 +1,8 @@
 # Frozen corpus evaluation
 
-See the later [serializer iteration follow-up](serializer-iteration.md) for
-five-sample runtime results and private-edit snapshots across all workloads, and
-[history.md](history.md) for recorded trend lines.
+See the [current corpus method and reproduction steps](docs/acceptance.md).
 
-## Re-benchmark after `zeo-387` (2026-11-24)
+## Windows and Linux results (2026-11-24)
 
 Re-running the 1,000-file frozen corpus (`zeo-396`, compiler rev `2237dc3`) on
 Windows (`cl`) and WSL2 Linux ext4 (`cc`) passes all correctness oracles across
@@ -34,7 +32,7 @@ remains `2.5747s` to `5.4934s` due to NTFS `object_integrity` (`0.6752s` to
   - Linux `vm`: `toolchain_identity` `0.2867s`, `check` `0.2452s`, `native_link` `0.1211s`, `load` `0.0912s`, `native_compile` `0.0815s`, `fingerprint_hash` `0.0546s`, `emit_c` `0.0372s`, `object_integrity` `0.018s`.
 - **Container dispatch & runtime notes:** The table reports `containers` serializer (`var4`) runtime; separate dispatch variants `0..3` measured ratios `1.5529`, `1.5504`, `1.1404`, `2.8719` on Windows and `2.8262`, `2.6162`, `1.6478`, `3.3626` on Linux. On Windows (`cl`), weighted runtime parity passes (`0.9871`), whereas on Linux (`cc`), `-O2` iteration builds run slower than `-O3` shipping builds on `parser`, `containers`, and `vm` (`1.2021` weighted aggregate).
 
-## Latest result: working benchmarks, performance targets not met
+## First complete Windows result (2026-09-16)
 
 The [benchmark history](history.md) entry for report `9186c0747f3c`
 records the first successful functional run of the entire frozen corpus:
@@ -142,119 +140,6 @@ with native toolchain identity validation consuming most of that time. The
 while retaining full content checks. No aggregate is formed
 from these preliminary fixtures. Dispatch baselines and disassembly are documented
 in the [container comparison](containers.md).
-
-### Follow-up identified by the initial run
-
-The original evaluation identified four concrete problems:
-
-1. Use native response files for large link argument lists, preserving ordering,
-   quoting and cache correctness (implemented and verified in the full follow-up).
-2. Make reflection accounting scale across finite independent schemas while
-   retaining bounded evaluation and exhaustion diagnostics (implemented and verified).
-3. Reduce validated toolchain identity latency without weakening integrity checks
-   (completed for the scan implementation; see the follow-up measurements above).
-4. Diagnose and reduce iteration serialization overhead while preserving semantics,
-   runtime checks, workload weights and the 5% goal.
-
-Validation before measurement: 177 Windows compiler tests, 175 Linux compiler tests,
-11 Python harness tests, and Rust formatting/Clippy passed. All four small workloads
-also passed Linux/GCC smoke runs with undefined-behavior sanitization, including
-all five container variants. Standards and specification reviews have no remaining
-findings. The acceptance command correctly exits unsuccessfully for this result.
-
-## Method fixed before measurement
-
-The corpus combines four separately buildable programs, totaling approximately
-100,000 generated Zeo lines in 1,000 files. Every generated module executes.
-Program schemas, parser inputs, request handlers and bytecode instructions perform
-the behavior documented in [parser](parser.md), [containers](containers.md),
-[services](services.md) and [VM](vm.md). This is a synthetic dependency/scale model;
-it does not establish representativeness of a mature handwritten application.
-Generated lines, template lines, file/module counts and every source hash are
-recorded separately in [the frozen manifest](corpus.json).
-
-| Workload | Generated Zeo files | Generated Zeo lines |
-| --- | ---: | ---: |
-| Parser | 257 | 4,165 |
-| Containers/serializer | 241 | 13,817 |
-| Scoped services | 201 | 9,015 |
-| VM | 301 | 69,165 |
-| Total | 1,000 | 96,162 |
-
-VM programs and their checks contribute most source lines. Runtime weights are
-equal across workloads and independent of those line counts.
-
-| Workload | Modules | Size parameter | Timed rounds | Weight |
-| --- | ---: | ---: | ---: | ---: |
-| Parser | 254 | 16 numeric fields | 10,000 | 25% |
-| Containers/serializer | 80 | 16 schema fields | 1,000 | 25% |
-| Scoped services | 100 | 1,024 steps per CPU job | 20 | 25% |
-| VM | 150 | 48 recurrence blocks | 1,000 | 25% |
-
-Static/generic and dynamic/manual comparisons additionally run one million rounds
-per dispatch variant. They are reported separately and carry no extra workload
-weight. The serializer is the container workload for the runtime goal.
-
-The reference is the agreed Windows workstation: i7-11700K, eight cores, sixteen
-logical processors and approximately 32 GiB RAM. The report captures actual host,
-disk, power plan, native compiler, flags, compiler hash and operator load notes.
-Runtime checks remain **on** in debug, iteration and shipping.
-
-Each workload gets one cold build per profile. Cold means empty Zeo caches, not
-empty OS caches; native helper compilation is reported separately. A successful
-iteration baseline supplies an immutable cache snapshot. Each of three edit
-samples restores those bytes to the same cache path and restores source contents
-outside the timer, then starts a fresh compiler. Cache copying may warm filesystem
-pages; this is a warm persistent-cache measurement. No compiler process survives
-between builds. A diagnostic case establishes its assertion-bearing baseline
-before the measured edit.
-
-The edit timer begins after writing the edit and ends at executable process
-creation; linking and publication are included. The precomputed oracle is checked
-after launch. Backend artifact hashes, counters and explanations distinguish
-rechecking from regeneration. Helper native inputs currently disable final-image
-reuse, so unchanged cases may relink despite reusing all objects.
-
-Three private-edit samples per workload must **each** launch in under two seconds.
-Five runtime samples per profile report median/minimum/maximum, alternating profile
-order each sample. Every workload's iteration/shipping median ratio must be at most
-1.05. The aggregate is the equally weighted geometric mean, but it cannot conceal a
-per-workload failure. These sample statistics are observations, not confidence
-intervals or population guarantees. Clean-build budgets remain unspecified.
-
-Every compiler process has a 120-second resource limit and every executable has a
-60-second limit. These limits bound measurement resources; they do not replace the
-two-second goal or invent a clean-build performance budget. Build failures and
-timeouts are retained. If a baseline fails, dependent warm/runtime data are marked
-unavailable; small fixtures are never substituted. A missing workload makes the
-aggregate unavailable. Partial results checkpoint to disk after each case.
-
-## Reproduce
-
-Start in an ordinary shell with Node 25. The mise tasks build Zeo outside the
-measurement and configure the installed native toolchain. Freeze a fresh corpus
-and manifest with the current harness and compiler (the paths below are for
-Windows):
-
-```sh
-mise run build:release
-node benchmarks/corpus.ts --root build/acceptance-repeat-corpus --compiler target/release/zeo.exe --manifest build/acceptance-repeat-manifest.json
-mise run bench:acceptance -- --root build/acceptance-repeat-corpus --manifest build/acceptance-repeat-manifest.json --output build/acceptance-repeat --notes "Describe load/power"
-```
-
-Verification rejects changes to the compiler, scripts, native helpers, templates,
-source, or metadata. Use `corpus.ts --verify` to verify the inputs separately, and
-keep earlier manifests with their results. An acceptance-run exit status of one
-means a criterion failed or a measurement was unavailable.
-
-New manifests record the versioned [benchmark input inventory](README.md#performance-history).
-Unversioned manifests retain the older benchmark-root path and file selection
-rules. Verify one with the compiler and harness that it records.
-
-The checked-in `corpus.json` records the archived source syntax and Windows line
-endings. Pass `--source-format archived` to `corpus.ts` or `generate.ts` to
-materialize those source bytes. The historical manifest identifies the compiler
-and Python harness used for its measurements.
 
 ## Available invalidation evidence
 

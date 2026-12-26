@@ -90,7 +90,7 @@ On Windows and Linux, time cold runtime compilation, instantiation, and the
 first call separately. Measure cached startup,
 steady-state throughput and tail latency, peak resident memory, and bundle
 size. Record runtime and compiler versions, optimization settings, cache state,
-and repeated samples alongside the [existing benchmark reports](../../benchmarks/README.md).
+and repeated samples alongside the [existing benchmark reports](../../benchmarks/docs/methodology.md#measurement-archive).
 Use the results to choose call granularity within the required isolation model.
 
 ## First demonstration

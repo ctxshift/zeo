@@ -1,20 +1,6 @@
 # WASI command comparison
 
-Run `mise run bench -- --wasi-command --output NEW_DIRECTORY --notes DESCRIPTION`
-from an ordinary shell. The task builds the release Zeo compiler and configures
-the native tools before timing starts. It runs `benchmarks/wasi_command.ts` with Node 25 and fetches locked Core/std 0.2.2
-once, then creates a fresh project for each cold sample. Both programs print
-the same line, return an error on failed console output, validate as components,
-and export `wasi:cli/run@0.3.0`. The C source uses the same pinned wasi-sdk,
-`-O1` for iteration and `-Oz` for shipping. No package download, tool setup,
-or Rust compiler build is included in build timings.
-Add `--version 0.3.1` to compare exact 0.3.1 commands. For that version the
-harness applies the same hash-checked SDK 34 startup-object patch as Zeo to the
-C baseline; neither build modifies the installed SDK. Each report includes
-the selected world, exact compiler/tool/lock/fixture hashes, three independent
-build samples, five fresh startup processes per sample, and one peak-memory
-process per sample. Peak memory is Wasmtime's peak resident set on Linux and
-peak working set on Windows, including the runtime process.
+See the [current benchmark procedure](docs/wasi-command.md).
 
 ## 0.3.1 command results
 
@@ -56,14 +42,10 @@ reports retain every sample, source/lock/compiler/tool hashes, commands, and
 artifact hashes. Both hosts used wasi-sdk 34.0, Wasmtime 49.0.1, and
 wasm-tools 1.259.0.
 
-This establishes a small command baseline, not the complete WASI release
-budget. Peak memory, custom WIT and HTTP service throughput, and exact 0.3.1
-consumers remain to be measured. An unchanged Windows shipping build took
-2.4 seconds, while `zeo --timings` attributed only about 0.06 seconds to its
-named phases. The backend compilation and link are outside those phases, and
-`--explain` misleadingly reported no C or link work. That baseline prompted
-the cache and timing changes below; a full release budget still needs the
-remaining acceptance measurements.
+An unchanged Windows shipping build took 2.4 seconds, while `zeo --timings`
+attributed about 0.06 seconds to named phases. Backend compilation and linking
+fell outside those phase measurements, and the historical `--explain` output
+reported no C or link work.
 
 With an integrity-checked WASM component cache, the same three-sample protocol
 produced these Zeo build medians. Cold and edited builds still compile and link.
@@ -77,6 +59,5 @@ An unchanged build now republishes the cached, validated component.
 | WSL shipping | 3.352 s | 1.309 s | 3.456 s |
 
 The cached Windows (`9f093772619f`) and WSL (`97ea69d2eaed`)
-reports preserve the complete comparison. WSL's remaining unchanged-build cost
-is measured on `/mnt/c`; its cause and a numeric budget still need separate
-work.
+reports preserve the complete comparison. WSL's unchanged-build cost was
+measured on `/mnt/c`.

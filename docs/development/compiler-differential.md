@@ -100,3 +100,8 @@ The command exits nonzero for any candidate, reference, or shared failure,
 an incomplete harness run, missing required coverage, or a selection that
 exercises zero test pairs. A successful focused run has `passed: true`.
 Only a successful, unfiltered run of all seven suites has `qualified: true`.
+
+For release qualification, use the [fixed-point procedure](../../scripts/self-hosted-release/fixed-point.md)
+for bootstrap evidence and the [verified parity example](../../examples/verified-parity/README.md)
+for verification exports and Lean proofs. The [cutover runbook](../../scripts/self-hosted-release/cutover.md)
+owns the default compiler decision and rollback requirements.

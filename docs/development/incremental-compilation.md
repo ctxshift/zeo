@@ -18,7 +18,7 @@ publication.
    runs under comparable host, tool, flag and cache conditions. Report
    fresh-process check and linked-build times separately.
 
-Use the [benchmark methodology](../../benchmarks/README.md) for sample
+Use the [benchmark methodology](../../benchmarks/docs/methodology.md) for sample
 selection and comparable measurements. Compare iteration and shipping runtime
 under the same safety settings. Report missing coverage and keep results with
 the benchmark output.

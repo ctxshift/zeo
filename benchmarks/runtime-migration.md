@@ -8,10 +8,6 @@ Windows uses x64 MSVC and Linux uses x64 GCC under WSL2. These are local smoke
 measurements with concurrent development activity. Build seconds are medians.
 The byte counts are from the first executable and its generated C sources.
 
-```sh
-mise run bench -- --fixture benchmarks/fixtures/runtime-migration --output build/runtime-measure --samples 3 --cases cold --profiles iteration shipping --notes "local smoke measurement"
-```
-
 | Host | Profile | Implementation | Build (s) | Executable bytes | Generated C bytes |
 | --- | --- | --- | ---: | ---: | ---: |
 | windows | iteration | C | 0.699 | 112640 | 43816 |
@@ -44,8 +40,7 @@ runs per build gave the following median elapsed times, including launch.
 | Windows x64 | 10.83 ms | 7.52 ms |
 | Linux x64 (WSL2) | 2.00 ms | 1.56 ms |
 
-Run `mise run toolchain -- node benchmarks/runtime_fill.ts BASELINE CURRENT`
-with the two benchmark output directories to repeat the comparison.
+See the [runtime byte suite](docs/runtime-bytes.md) to reproduce the comparison.
 
 ## Existing workload coverage
 

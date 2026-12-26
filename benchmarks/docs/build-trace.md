@@ -1,0 +1,183 @@
+# Native build timing and tracing
+
+## Self-hosted native build trace
+
+Run from the repository root with a self-hosted `zeo-dev` built from the
+revision under measurement. Append `.exe` on Windows. Supply a locked package
+store with `--package-cache` when tracing a manifest that needs dependencies.
+
+```sh
+mise run bench:build-trace -- --compiler target/zeo-dev --output artifacts/atomics-trace --resources --progress -- examples/atomics.zeo --profile iteration --runtime-checks on
+mise run bench:build-trace -- --compiler target/zeo-dev --output artifacts/trace-overhead --overhead --samples 5 -- examples/atomics.zeo --profile iteration --runtime-checks on
+```
+
+The benchmark creates a new cache and output path for each sample and mode.
+The cold build starts with an empty Zeo cache. The warm build restarts the same
+compiler against that populated cache and the same inputs. Both use the normal
+OS filesystem cache. `--overhead` runs a trace-disabled control with its own
+similarly primed cache and alternates which mode goes first. Keep progress and
+resource sampling off when isolating timing overhead. Add them explicitly to
+measure their cost. Add `--baseline-compiler PATH` to measure the parent
+revision in a separate trace-disabled mode. Compare that baseline with the
+candidate control to estimate the cost of dormant instrumentation. Compare
+cold and warm process-wall medians separately.
+Toolchain setup, compiler validation and log analysis occur outside the timer.
+The process-wall measurement includes compiler startup, diagnostics and trace
+serialization. `--timeout` sets the deadline per invocation in seconds
+(default 300). The task reports starts and elapsed time and preserves
+`stdout.log`, `stderr.log` and `summary.json`. At the deadline it terminates
+the process group on Unix and uses `taskkill /T /F` on Windows. When `taskkill`
+fails or times out, the Windows fallback kills the compiler process, and its
+descendants can continue running.
+`--progress` also records rate-limited compiler phase updates in stderr. Run an
+appropriate executable oracle separately for each workload.
+
+For an individual native `build` or `emit-c INPUT -o OUTPUT` invocation, set `ZEO_BUILD_TRACE=1`
+in the current shell. `ZEO_BUILD_TRACE_PROGRESS=1` and
+`ZEO_BUILD_TRACE_RESOURCES=1` enable the additional measurements independently.
+The self-hosted compiler emits one `zeo.build.trace.v1` JSON line to stderr on
+normal success or failure. Abrupt termination can leave only the diagnostic and
+progress log. `--timings` still emits the inclusive `zeo.timings.v1` record.
+The phase names and counters of the two records have different boundaries.
+Use the detailed trace for the host native C pipeline. Cross and Wasm backends
+can perform backend-specific work in `other`.
+
+| Trace phase | Boundary |
+| --- | --- |
+| `load`, `parse` | Resolver and source I/O, with syntax construction charged separately each time it runs. |
+| `check`, `specialize`, `lower` | Semantic checking, generic instance discovery and checking, and checked IR construction including header bindings and layout collection. Semantic rechecking for lowering is charged to `check`. |
+| `emit_c` | C emission including the writes that emit C, headers and emission metadata. `generated_files` and `generated_bytes` count those writes, including files later replaced using the cache. |
+| `cache_lookup`, `cache_validate`, `cache_publish` | Finding candidate records and staging verified hits, verifying records and their dependencies, and writing cache entries. Dependency verification includes absent paths and MSVC preprocessor replay digest comparisons. |
+| `toolchain`, `preprocess`, `compile_c`, `link` | Tool discovery and compiler and linker identity checks, standalone preprocessor and replay invocations, native compiler invocation, and linker or archiver invocation. Integrated preprocessing within a GCC or Clang compile remains part of `compile_c`. |
+| `publish`, `cleanup`, `instrumentation`, `other` | Final output installation, staging cleanup, optional footprint scans, and remaining driver work such as argument parsing and phase setup. |
+
+The driver waits synchronously for each native tool. The critical path is its
+elapsed wall interval from trace start through the measured invocation. Every
+interval is charged to its innermost phase, so all phase wall times sum to the
+critical path even when phases call one another. `compiler_cpu_ns` measures the
+compiler process across those same intervals. `child_cpu_ns` measures native
+tools observed at the process wait boundary. Windows samples the direct tool
+process and POSIX uses reaped child usage, which can include descendants reaped
+by the tool. `child_samples` and `child_missing` report accounting coverage.
+CPU values measure work on any core and can exceed wall time. `slow_units`
+contains the ten longest native compile invocations with portable unit labels,
+compile-attempt IDs, start offsets and CPU measurements. Attempt IDs distinguish
+repeated labels within a build. Those intervals are already included in the
+phase totals.
+
+Frontend hits count restored checked outputs. Object hits count reused units.
+Object and link misses count compiler and linker attempts respectively,
+including builds with cache reuse disabled. A process can report completed
+lookups and attempted tools before a later failure.
+
+`sampled_peak_scratch_bytes` is the largest logical staging-directory size
+observed before publication, at native tool boundaries and before cleanup.
+Short-lived files between samples can escape observation. `scratch_samples`
+and `scratch_failed_samples` describe coverage. `retained_cache_bytes` is the
+logical size of the configured cache after staging cleanup. Both directory
+measures count regular files and omit symlinks and external toolchain caches.
+`executable_bytes` is the published native executable size.
+`peak_compiler_resident_bytes` is the OS high-water resident set or working set
+of the compiler process. It excludes tool subprocess memory. `null` indicates
+an unavailable or disabled resource measurement. Keep the output and cache
+paths private to the sample for consistent disk observations.
+
+## Phase measurements
+
+`--timings` emits one `zeo.timings.v1` JSON record on stderr, including failures.
+It leaves generated artifacts unchanged. The Rust reference and the self-hosted
+compiler expose different sets of counters depending on revision. Phase times
+are inclusive. Generic, reflection and comptime work already appear in `check`.
+Other phases cover loading, C generation, toolchain identity, native compilation,
+and linking. Unattributed setup, cache serialization, filesystem publication and
+process overhead remain part of total wall time. Absent counters indicate
+no observed events. Cached comptime work yields no execution events.
+`emit_frames` and the accumulated `emit_unit` phase are nested within `emit_c`.
+The `c_units_emitted` and `c_units_reused` counters distinguish generated text
+from checked-unit codegen cache hits.
+During reuse, `toolchain_identity` measures driver discovery, persistent probe
+validation, and shared context creation or revalidation.
+`native_dependency_validation` separately measures compile and link closure
+checks. The nested `native_preprocessor_replay` phase measures running the
+preprocessor and checking its output for closures that require a transcript.
+`fingerprint_hash` covers file snapshots in either phase, including exact MSVC
+and resolved runtime components and captured source, header, and library files.
+The [static include closure decision](../../docs/adrs/0037-static-include-closure-proof-for-native-reuse.md)
+describes validation without replay. `static_dependency_validations` counts
+proof-based validation. `dependency_validations` counts transcript validation
+and `native_preprocessor_replay` times that work. A static-only run can omit
+both transcript metrics. On misses, `native_dependency_discovery` includes the
+initial snapshot and capture work, counted by `static_dependency_captures` or
+`transcript_dependency_captures`. `fingerprint_paths`, `fingerprint_files` and
+`fingerprint_bytes` count validation across before and after passes. Older
+reports may contain `fingerprint_collect` for whole-tree enumeration.
+On Apple Silicon, `native_toolchain_probes` counts Apple Clang and linker
+discovery attempts. `native_toolchain_probe_hits` counts reuse of a validated
+probe record in a restarted process. An ambiguous or incomplete probe disables native reuse. `native_toolchain_watch_paths` counts watched toolchain
+paths inspected and `native_dependency_search_paths` counts paths inspected
+for Apple static lookups and their source identities. Rechecking a file's
+identity or change time contributes to `fingerprint_paths`. It contributes to
+`fingerprint_files` and `fingerprint_bytes` when Zeo reads and hashes its contents.
+An Apple linker image hit reports `links: 0` and `reused_links: 1`.
+`cache_publish` measures temporary-file writes and atomic replacement of
+rebuildable cache entries. The checking portion is included in `check`.
+`expanded_check` covers declaration/signature construction and function-body
+checking after reflection and generic expansion. Its nested `semantic_contract`
+and `semantic_plan` phases cover persistent contract fingerprinting and reuse
+planning. `semantic_snapshot`, `statics_validate`, and `permissions_validate`
+separate the raw checked snapshot and whole-program safety postpasses. `comptime`
+continues to cover controlled evaluation and rewriting.
+Native compilation time is elapsed wall time for the MSVC batch.
+Warm-cache traversal is split into `generated_c_probe`, `observation_load`,
+`object_integrity`, `link_input_digest`, and `final_image_publish`.
+`observation_load` can overlap `check`, and `object_integrity` covers both native
+objects and linked artifacts. A verified object hit has no generated-C probe or
+object-observation load, and its integrity digest is reused instead of appearing
+again under `link_input_digest`. These phases can therefore be absent or contain
+only miss and explicit native-input work. `cache_publish` remains nested inside
+operations that publish cache entries. All phase durations are inclusive and
+accumulated across calls. Adding overlapping phases double-counts time. Their
+counters report successful files and bytes already read, plus calls where a
+missing file is a normal cache miss. Instrumentation counts existing filesystem
+reads.
+
+Read artifact hashes alongside reuse counters. Checked semantic state follows
+the Zeo executable identity. Native objects and images have separate identities
+based on exact generated C, profile and artifact settings, debug location,
+validated native tools and verified native inputs. A byte-distinct compiler
+can recheck and still reuse the same native artifacts. Report conservative
+rebuilds when tool or dependency identity is unavailable. See the
+[incremental build verification guide](../../docs/development/incremental-compilation.md)
+for correctness controls.
+
+## Regression controls
+
+```sh
+mise run test:bench:build-trace
+mise run test:build-trace -- --compiler target/zeo-dev --output artifacts/trace-regression
+```
+
+The regression task uses exit-status oracles for traced and trace-disabled cold and warm builds,
+an edit to a native source file, and a failure that preserves the previous
+executable. It preserves the trace and process logs.
+
+On Windows x64, run the bounded native cache regression with a supplied
+self-hosted compiler and a fresh output directory.
+
+```sh
+mise run test:native-cache -- --compiler build/zeo-dev.exe --output artifacts/native-cache-test
+```
+
+The fixture executes cold, warm and clean builds. It exercises a proven
+transitive quoted include chain, macro-include replay, a new header shadow,
+proof corruption, toolchain environment and compiler selection changes,
+build flags, and recovery from missing or modified output.
+
+On Windows, the focused digest probe builds a small package with the production
+digest adapter and the locked compiler dependencies. It checks the portable
+fallback before open, read errors after a host open attempt, and a named pipe
+with one client connection.
+
+```sh
+mise run test:native-digest -- --compiler build/zeo-dev.exe --package-cache compiler/.zeo-packages --output artifacts/native-digest-test
+```

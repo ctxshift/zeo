@@ -1,15 +1,6 @@
 # Custom WIT component comparison
 
-Run `mise run bench -- --wasi-custom --output NEW_DIRECTORY --notes DESCRIPTION`.
-The task runs `benchmarks/wasi_custom.ts` with Node 25.
-The fixed [WIT world](fixtures/wasi-custom/api.wit) exports `run() -> u32`;
-equivalent Zeo and C functions return 42, then an edit changes both to 43.
-The harness validates both components and invokes both with the pinned
-Wasmtime. Cold C time includes `wit-bindgen c` generation. Zeo's fetched local
-package lock and all fixture, compiler, and tool hashes are in each raw report.
-Each host uses three independent build samples and five fresh Wasmtime
-processes per sample. Peak memory includes Wasmtime and is peak working set on
-Windows or peak resident set on Linux.
+See the [current benchmark procedure](docs/wasi-custom.md).
 
 September 26, 2026 medians (seconds, except startup in milliseconds; sizes in
 bytes; peak memory in KiB):

@@ -13,11 +13,11 @@ measurements, not full-corpus acceptance or a confidence claim.
 
 ## Publication and recovery
 
-Zeo publishes cache entries through a sibling temporary file and atomic rename.
-It writes the complete bytes and preserves native artifact permissions before
-replacement. Cache reuse still checks source/toolchain identities and artifact
-digests; an absent or damaged entry is rebuilt. Requested executable/library
-outputs and import-library rollback retain their existing synchronization.
+The measured Rust reference published cache entries through a sibling temporary
+file and atomic rename. It wrote the complete bytes and preserved native
+artifact permissions before replacement. Reuse still checked source and
+toolchain identities and artifact digests. Requested output publication and
+import-library rollback kept their synchronization.
 
 This follows established compiler-cache practice:
 

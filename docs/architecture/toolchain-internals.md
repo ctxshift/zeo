@@ -251,11 +251,8 @@ the standard socket and poll interfaces on Wasmtime.
 
 ### Spike measurements
 
-Run the comparison with the pinned SDK installed for the C reference.
-
-```sh
-mise run bench -- --direct-wasm --output build/direct-wasm-report --notes "Describe host load"
-```
+See the [freestanding Wasm benchmark](../../benchmarks/docs/optimizer-quality.md#direct-wasm-fixtures)
+for the current comparison procedure.
 
 On Windows x64, five fresh-cache shipping builds per fixture gave the medians
 below. Both backends used the same release Zeo executable with runtime checks

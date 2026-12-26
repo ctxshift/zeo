@@ -1,40 +1,8 @@
 # Mixed C++/float game-loop benchmark
 
-The [Windows report](reports/game-loop-windows.json) and
-[Linux report](reports/game-loop-linux.json) measure multi-module incremental
-rebuild latency and `strict` vs `fast` floating-point iteration throughput on a
-game-loop workload combining Zeo code, direct C++17 interop, and a prebuilt
-native vendor archive.
+See the [current benchmark procedure](docs/game-loop.md).
 
-## Workload architecture
-
-With default parameters (`--modules 48 --entities 48 --frames 20000`, producing
-`54` `.zeo` source files), each sample builds and executes a single executable
-package with four interacting layers:
-
-- **Math & ECS modules (`math`, `ecs`):** `Vec3` value math with explicit
-  `pub inline fn` methods (`length_sq`, `add_scaled`), `BodyProps` interface,
-  `RigidBody` component data, generic `Slot<T>`, and explicit
-  `pub inline fn step_body<T: BodyProps>`.
-- **Subsystem fan-out (`sim0`..`sim47`):** 48 physics/subsystem modules (`960,000`
-  total subsystem steps across `20,000` frames) exercising private-body edits
-  (`sim0/update.zeo` tuning constant) and public-signature edits
-  (`sim0.step_subsystem` parameter + `app/main.zeo` caller update).
-- **Direct C++17 interop (`[cpp]`):** `engine::Broadphase` and inline
-  `engine::damp_velocity` imported via `cpp import physics from "physics.hpp"`,
-  plus a global `operator new` counter asserting `0` C++ heap allocations
-  during the frame loop.
-- **Prebuilt static library (`[native-assets.*]`):** Platform-specific C11
-  archive (`src/native/windows/vendor_math.lib` under `[native-assets.windows-x64]`
-  or `src/native/linux/libvendor_math.a` under `[native-assets.linux-x64]`)
-  compiled from `vendor_math.c`.
-
-Every build and runtime execution is checked against a JavaScript `Math.fround` oracle for
-exit status (`42`), exact step count (`frames * max(modules, entities)`), zero
-frame-loop C++ allocations (`allocs == 0`), finite positive velocity energy
-within tolerance (`2e-3` for `strict`, `5e-3` for `fast`), zero unexpected
-C++ adapter/source recompiles on incremental Zeo edits, and non-zero C-unit
-reuse on private edits.
+The [Windows](reports/game-loop-windows.json) and [Linux](reports/game-loop-linux.json) reports cover build latency and frame-loop parity.
 
 ## Results (2026-11-24)
 
@@ -43,7 +11,10 @@ passed on both Windows (`cl`) and WSL2 Linux ext4 (`cc`).
 
 ### Incremental build latency (`iteration` profile, `strict` float mode)
 
-| Case | Windows median build (max) | Windows edit-to-launch | Linux median build (max) | Linux edit-to-launch | Incremental reuse counters (private/sig) |
+The historical report labels the second interval edit-to-launch. Keep that
+field separate from the two-module suite's edit-to-process-creation metric.
+
+| Case | Windows median build (max) | Windows reported edit-to-launch | Linux median build (max) | Linux reported edit-to-launch | Incremental reuse counters (private/sig) |
 | --- | --- | --- | --- | --- | --- |
 | `cold` | `5.9725s` (`6.5902s`) | `6.5403s` | `3.1968s` (`3.2435s`) | `3.5628s` | Cold build |
 | `unchanged` | `0.3823s` (`0.4049s`) | `0.9759s` | `0.5222s` (`0.5228s`) | `0.9422s` | `0` C++ recompiles |
@@ -58,17 +29,3 @@ passed on both Windows (`cl`) and WSL2 Linux ext4 (`cc`).
 | Windows `fast` | `0.061385s` | `0.064640s` | `0.9496` | ~`6.0x` faster (`0.3703s` -> `0.0614s`) |
 | Linux `strict` | `0.374462s` | `0.354271s` | `1.0570` | baseline |
 | Linux `fast` | `0.059375s` | `0.073680s` | `0.8058` | ~`6.3x` faster (`0.3745s` -> `0.0594s`) |
-
-## Reproduce
-
-The benchmark task runs `benchmarks/game_loop.ts` with Node 25. On Windows, run from the repository root:
-
-```powershell
-mise run bench -- --game-loop --output build/game-loop-win --notes "local verification"
-```
-
-On Linux:
-
-```bash
-mise run bench -- --game-loop --output /tmp/game-loop-linux --notes "local verification"
-```

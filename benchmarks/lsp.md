@@ -1,55 +1,6 @@
 # Language-server performance history
 
-Measure the prebuilt, native release server directly, outside mise, Cargo, VS Code
-and C toolchain startup. From the repository root, after packaging the extension:
-
-```sh
-node benchmarks/lsp.ts --server target/editor/release/zeo-lsp --samples 5 --notes "Describe host load and power conditions"
-```
-
-On Windows append `.exe` to the server path. Run the harness with Node 25.
-Use `--functions` to change the default corpus size of 1000 functions and
-`--output` to select a report directory. Every run creates a new JSON file under
-`benchmarks/lsp-history/`, including failed runs and their partial samples.
-Never overwrite earlier reports. Commit new reports and extend the table below
-when measuring a change; regressions belong in history too.
-Invalid command-line configuration fails before measurement. Version/metadata
-probes have ten-second timeouts; protocol waits have thirty-second timeouts.
-Ctrl+C preserves partial results, while a forced process kill cannot. Check the
-harness's failure-reporting contract with:
-
-```sh
-node --test benchmarks/test_lsp.ts
-```
-
-The deterministic corpus is one 56,851-byte unsaved document: a Unicode comment,
-1000 typed functions and a main function, with CRLF line endings. Each sample
-starts a fresh process, analyzes the valid corpus, measures current resident
-memory, changes one return value to an unresolved name, waits for versioned
-diagnostics, then requests and immediately cancels completion. It validates each
-response and shuts the server down. There are no imports, packages, generated
-schemas or expensive comptime in this corpus; it is a first editor baseline,
-not a substitute for the compilation acceptance corpus.
-
-Definitions:
-
-- **Startup:** process creation through the initialize response. Filesystem/OS
-  caches are not flushed; this is fresh-process startup, not cold-disk startup.
-- **Diagnostics:** full-buffer change send through receipt of its diagnostics,
-  including the server's debounce and protocol serialization.
-- **Cancellation:** immediate cancellation send through `RequestCancelled`
-  acknowledgment. This does not establish when a worker stopped, nor distinguish
-  queued from already-running completion. Bounded active computation is covered
-  separately by analysis/protocol tests.
-- **Memory:** current Windows working set or Linux VmRSS after valid analysis,
-  including shared resident pages; not peak memory or whole VS Code memory.
-
-Reports retain individual samples, medians, source/harness/binary SHA-256 hashes,
-host and Node metadata, operator notes and the checkout revision/dirty flag.
-A prebuilt executable's provenance is its hash; the checkout revision alone
-does not prove its source. Compare only matching corpus, harness, host and timing
-definitions, and inspect load notes. Windows and WSL are separate series.
-Five samples establish a baseline, not statistical confidence or a speed trend.
+See the [current benchmark procedure](docs/lsp.md).
 
 ## Baseline: 0.2.0, 2026-09-16
 

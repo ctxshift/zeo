@@ -1,0 +1,152 @@
+# Compiler build benchmarks
+
+## Compiler self-build
+
+See [self-build measurements](../self-build-baseline.md) for host budgets,
+cache experiments and the most expensive compiler stages.
+
+Run from the repository root with a prebuilt self-hosted `zeo-dev` seed and a
+hydrated package cache containing the exact Core and Std releases in
+[`compiler/package.lock`](../../compiler/package.lock). Use a seed that supports
+the current compiler package and the serial native driver. Supply its SHA-256
+and the full source commit recorded by the seed build. The harness verifies
+the digest and checks the seed's build identity and offline fetch support.
+The source revision you supply describes the seed's provenance. Use the
+revision from its build receipt.
+
+```sh
+mise run bench:self-build -- --seed /path/to/zeo-dev --seed-sha256 SHA256 --seed-revision COMMIT --package-cache /path/to/packages --output build/self-build-run --notes "Describe background load and power conditions"
+```
+
+On Windows x64 use `zeo-dev.exe`, Git, `tar`, MSVC C++ Build Tools and the
+Windows SDK. The task configures the x64 toolchain. On Linux x64 use Git,
+`tar`, a native C compiler and its system linker. For WSL2 put the output on
+the Linux ext4 filesystem, for example under the Linux home directory. The
+harness validates the mounted filesystem containing its scratch directory.
+On macOS arm64 use Git, `tar` and the current Command Line Tools or Xcode
+selection with a macOS SDK. Set `CC` to select a single native driver
+executable. The harness rejects cache wrappers and script drivers and sets
+`CCACHE_DISABLE=1`. On macOS it resolves system compiler shims through
+`xcrun` and revalidates the selected compiler and its digest. The report
+records compiler and linker identities, applicable SDK versions, and hashes
+of relevant native environment values, including ordered search paths,
+deployment settings and flags. For comparisons use the same tool versions,
+SDK, seed provenance, and host configuration.
+
+Each invocation takes its compiler and runtime sources from Git `HEAD` with
+LF archive conversion and starts with a new output directory. A subprocess
+stages only the registry package versions named by the lockfile and rejects
+links within those trees. The seed verifies the staged contents offline.
+Seed construction, source and package staging, offline validation, edit writes, and the executable
+checks are outside timed wall time. An isolated scratch directory holds the
+source copy, cache and build outputs. The harness adds a deterministic marker
+to the scratch compiler's existing build identity so it can distinguish its
+output from the seed. The five samples run in order with separate seed
+processes and the same target, output path, cache path, and working directory.
+
+| Sample | Source and cache |
+| --- | --- |
+| Fresh | Baseline with the identity marker, absent output, empty Zeo and toolchain cache state. |
+| Unchanged | Same bytes and the cache and executable from the fresh build. A verified executable can keep the same hash. |
+| Private edit | Change the private manifest parser identity constant, which changes a reported value without changing its type or public declarations. |
+| Public edit | Keep the private edit and add a `Text` argument to the exported language-surface function. Both callers pass the marker that the function returns. |
+| Revert | Restore the exact fresh sample source bytes and keep the accumulated cache. Reuse of the original executable is valid. |
+
+Every sample builds `compiler/package.toml` with target `zeo-dev`, the
+iteration profile, strict float mode, the system linker, and runtime checks
+enabled. The serial native driver uses one native compilation worker. Cold
+refers to Zeo caches. The operating system's file cache is left to the host.
+Each sample measures seed process launch through completion, including output
+publication. The harness requires successful exit, verifies the executable's
+digest and reported path and markers, and compares the independent
+`guide --format json` language-surface field to the expected value. The
+rebuilt compiler also compiles a loose Zeo program which must return 42.
+Those checks use separate output and cache paths.
+
+Timed invocations use `--timings --explain`. Reports keep the compiler's
+cache and work counters, observed link outcome, object miss reasons and
+checked-manifest reuse. The per-sample stderr logs preserve the complete
+explanation, including diagnostics and fallback details. Matching binary
+hashes alone establish output equality.
+
+The default build deadline is 1,800 seconds per sample. Use
+`--timeout SECONDS` to set a limit from 1 to 86,400 seconds. The harness gives
+archive, offline validation, and oracle processes shorter deadlines. Package
+staging is cancellable and has a 120-second deadline.
+A failure stops the sequence, retains the diagnostic logs and writes a failed
+`report.json`. The report
+stores source and package hashes, the seed identity, tool versions, worker
+count, options, sample cache states and output identity checks. Its command
+uses paths relative to scratch. Raw subprocess logs can include local paths.
+Scratch is removed on completion. Use `--keep-scratch` to retain it for
+investigation. Use one invocation per independent five-sample series and
+compare corresponding scenarios on the same host.
+
+Run `mise run test:bench:self-build` for the fast sequence, unchanged-hit,
+stale-output, timeout and failed-oracle controls. The controls simulate build
+results. Run the benchmark with a real seed for host qualification.
+
+### Vary the frontend cache entry limit
+
+Use the trace task for this experiment on the unchanged compiler package.
+The standard self-build harness resets the cache limits. In a POSIX shell
+from the repository root, set `LIMIT` to `16384` or `32768` and `OUT` to a
+new directory for each invocation. Run the limits in that order for pairs
+one and three and reverse the order for pair two.
+
+```sh
+ZEO_CACHE_MAX_ENTRIES="$LIMIT" ZEO_CACHE_MAX_BYTES=536870912 \
+mise run bench:build-trace -- --compiler build/zeo-dev --output "$OUT" \
+  --samples 1 --timeout 1100 -- compiler/package.toml --target zeo-dev \
+  --locked --package-cache compiler/.zeo-packages --profile iteration \
+  --runtime-checks on --float-mode strict --linker system --timings
+```
+
+Each invocation measures a cold and unchanged build. Check each resulting
+compiler's build and language identities and use it to build and run
+`examples/atomics.zeo` with exit code 42. Compare warm frontend hits and
+eviction counts with the [historical cache experiment](../self-build-baseline.md#cache-entry-experiment-on-apple-m2-pro).
+
+## Rust compiler build
+
+Run the opt-in comparator from a clean checkout with the pinned
+Node and Rust tools, and a host C SDK. Use installed x64 MSVC Build Tools and
+the Windows SDK on Windows, a native C toolchain on Linux or WSL2, and the
+selected Xcode or Command Line Tools SDK on macOS. Use a native filesystem for
+the checkout and output, including an ext4 location on WSL2. Populate Cargo's
+source cache ahead of time if needed.
+
+```sh
+mise exec -- cargo fetch --locked
+mise run bench:rust-compiler -- --output build/rust-compiler-run --samples 3 --jobs 1 --timeout 1800
+```
+
+Use a new output directory. The defaults are three pairs, one Cargo worker, and
+a per-build deadline of 1,800 seconds. Use matching job counts and standard
+host Cargo settings when comparing runs. Clear nonempty Rust flag and Cargo
+profile overrides from the environment and Cargo configuration before running.
+Each pair builds `cargo build --release
+--locked --offline -p zeo --bin zeo` with the default features and a new target
+and intermediate build directory. The warm sample follows `cargo clean -p zeo
+--release` inside that pair's target. The harness disables rustc wrappers and
+incremental compilation. OS file caches and Cargo's downloaded sources remain
+available throughout.
+
+Wall time covers each Cargo subprocess through exit and output capture. Toolchain
+setup, source downloads, the targeted clean, and the output checks occur outside
+the measured interval. For both samples, Cargo must report a rebuilt Zeo
+library and executable with the default release settings, including optimization
+level 3. It must also report new dependency artifacts for the empty target and
+reuse of the same dependency artifacts for the warm target. Each new binary must
+report its own path through `--build-info`, compile `examples/atomics.zeo`, and
+produce a program that exits with status 42.
+
+`report.json` records raw wall seconds, Cargo and rustc identities, source and
+executable digests, and Cargo's reported library and binary profiles. It stores
+hashes of active Cargo config files, the directories used to resolve their
+relative paths, and relevant toolchain and linker environment values. The harness
+removes the scratch target after each pair, with up to three
+retries for transient filesystem errors. It reports cleanup failures alongside
+any earlier failure and writes a bounded `failure.log` for failed subprocesses
+and their validation. Raw logs may include local paths. Run
+`mise run test:scripts` for the simulated build controls.

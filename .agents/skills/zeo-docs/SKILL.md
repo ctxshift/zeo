@@ -33,6 +33,19 @@ the root. Reserve `archive/` for frozen material with lasting historical
 value. Retire superseded checklists after reconciling any remaining facts.
 Track pending work in Bees. Keep proposals clearly labeled in research.
 
+## Benchmark documentation
+
+Keep [the benchmark index](../../../benchmarks/README.md) to root mise commands,
+the compiler exercised and links. Place benchmark methodology and suite
+contracts in [benchmarks/docs](../../../benchmarks/docs/), including workload
+definitions, timing boundaries, cache states, correctness oracles and comparison
+limits. Keep dated findings and named reports separate from current instructions.
+Link compiler correctness comparisons to the
+[canonical development guide](../../../docs/development/compiler-differential.md).
+Use [the history workflow](../../../benchmarks/docs/methodology.md#record-and-render-history)
+to render generated tables and check their input identities. Preserve frozen
+manifests and content-addressed reports when editing documentation.
+
 ## Choose a durable reference
 
 - Never link an ADR to code, including source files, implementation
