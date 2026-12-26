@@ -8,6 +8,27 @@ README, user guides, or contributor docs.
 
 # Native toolchain and verification
 
+Treat the self-hosted compiler as the implementation under development. Keep
+the Rust reference and Cargo-backed checks available through cutover. Identify
+which compiler each check exercises before claiming coverage.
+
+Pin required tools in the root `.mise.toml` tools section or install them
+through reproducible mise dependency tasks. Keep optional tools opt-in.
+Document and check platform SDK prerequisites. Expose recurring checks through
+root mise tasks so a fresh checkout needs no personal paths or shell setup.
+
+Start with focused tests and passing controls. Run the applicable completion
+checks on the final changes. Account for Windows, Linux (including WSL2) and
+macOS separately. Report missing coverage. For long checks, retain output,
+show progress by suite, use measured budgets where available and set a
+deadline. Diagnose stalls before retrying.
+
+Every failing test, compiler error or failed required check blocks closure
+unless the user explicitly waives it, even if it predates the change. Reproduce
+and repair the failure or track a blocking dependency and leave the issue open.
+Expected rejection tests must satisfy their assertions. Zero matches, timeouts,
+skips and incomplete differential parity cannot establish a passing gate.
+
 Use `mise run test` for the Rust and end-to-end suite. Append Cargo arguments
 after `--` to select a test. `mise run precommit` checks Rust formatting and
 Clippy and runs the VS Code editor tests. Run `mise run test -- --test lsp`
