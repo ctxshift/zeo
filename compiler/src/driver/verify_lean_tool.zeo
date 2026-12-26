@@ -3,6 +3,7 @@ use core.string_builder as strings;
 use core.vector as vectors;
 use resolver;
 use source;
+use std.console;
 use std.file;
 use std.process;
 use std.time;
@@ -32,6 +33,52 @@ resource struct LeanTool {
     snap_dir: strings.StringBuilder,
     file_count: usize,
     deadline: u64,
+    timings: bool,
+}
+
+fn proof_timing_enabled(heap: &HeapAllocator) -> bool {
+    var storage = match core.mem.allocate_heap(heap, 16, 0) {
+        Result.Ok(buffer) => move buffer,
+        Result.Err(_) => return false,
+    };
+    defer core.mem.release(move storage);
+    const selected = match process.environment("ZEO_VERIFY_TIMINGS", &mut storage) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return false,
+    };
+    return match selected {
+        Option.Some(value) => equals(value, "1"),
+        Option.None => false,
+    };
+}
+
+fn proof_tick(enabled: bool) -> u64 {
+    return if enabled { time.now().ticks_ns } else { 0 };
+}
+
+fn proof_elapsed(start: u64) -> u64 {
+    return if start == 0 { 0 } else { time.now().ticks_ns - start };
+}
+
+fn proof_timing_emit(heap: &HeapAllocator, phase: Text, duration: u64, bytes: u64, compiled: usize, reused: usize) -> Result<void, ProofError> {
+    var out = try strings.heap(heap, 256).map_err(proof_alloc);
+    defer strings.release(move out);
+    try proof_write::<comptime 3>(&mut out, ["{\"schema\":\"zeo.verify.timings.v1\",\"phase\":\"", phase, "\",\"elapsed_ns\":"]);
+    try strings.append_u64(&mut out, duration).map_err(proof_number_error);
+    try proof_write::<comptime 1>(&mut out, [",\"bytes\":"]);
+    try strings.append_u64(&mut out, bytes).map_err(proof_number_error);
+    try proof_write::<comptime 1>(&mut out, [",\"compiled\":"]);
+    try proof_nat(&mut out, compiled);
+    try proof_write::<comptime 1>(&mut out, [",\"reused\":"]);
+    try proof_nat(&mut out, reused);
+    try proof_write::<comptime 1>(&mut out, ["}"]);
+    _ = console.eprintln(try proof_view(&out));
+    return Result.Ok();
+}
+
+fn proof_timing(heap: &HeapAllocator, enabled: bool, phase: Text, duration: u64, bytes: u64, compiled: usize, reused: usize) -> void {
+    if !enabled { return; }
+    _ = proof_timing_emit(heap, phase, duration, bytes, compiled, reused);
 }
 
 fn open_lean_tool(heap: &HeapAllocator) -> Result<LeanTool, ProofError> {
@@ -52,6 +99,7 @@ fn open_lean_tool(heap: &HeapAllocator) -> Result<LeanTool, ProofError> {
         snap_dir: move snap_dir,
         file_count: 0,
         deadline: 0,
+        timings: false,
     });
 }
 
@@ -143,14 +191,15 @@ fn lean_snapshot(
     file_count: usize,
     out_snap_dir: &mut strings.StringBuilder,
     out_run_exe: &mut strings.StringBuilder,
-) -> Result<void, ProofError> {
+) -> Result<u64, ProofError> {
     strings.clear(out_run_exe);
     strings.clear(out_snap_dir);
     const orig_root = try lean_root(exe);
     const sep = comptime if core.comptime.is_windows() { ";" } else { ":" };
     const need_snap = file_count <= 64 || proof_contains(orig_root, sep);
     if !need_snap {
-        return proof_write::<comptime 1>(out_run_exe, [exe]);
+        try proof_write::<comptime 1>(out_run_exe, [exe]);
+        return Result.Ok(0);
     }
     var tmp_buf = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(proof_alloc);
     defer core.mem.release(move tmp_buf);
@@ -177,15 +226,17 @@ fn lean_snapshot(
     defer strings.release(move src_buf);
     var dst_buf = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move dst_buf);
+    var copied: u64 = 0;
     for index in 0..vectors.len::<ProofText>(&files) {
         const rel = pool.get(*vectors.get::<ProofText>(&files, index));
         const src = try proof_name::<comptime 2>(&mut src_buf, [orig_root, rel]);
         const dst = try proof_name::<comptime 3>(&mut dst_buf, [snap_base, "/", rel]);
         const parent = native_trim_directory(proof_parent(dst));
         try file.create_directory_all(parent).map_err(proof_file_error);
-        try native_copy_file(heap, src, dst).map_err(proof_native_error);
+        copied += try native_copy_file_counted(heap, src, dst).map_err(proof_native_error);
     }
-    return proof_write::<comptime 4>(out_run_exe, [snap_base, "/", "bin/", lean_executable()]);
+    try proof_write::<comptime 4>(out_run_exe, [snap_base, "/", "bin/", lean_executable()]);
+    return Result.Ok(copied);
 }
 
 fn lean_cache_directory(
@@ -233,8 +284,13 @@ fn lean_cache_directory(
 fn lean_init(heap: &HeapAllocator, tool: &mut LeanTool, paths: VerifyLocation, selected: Text, support: ProofSupport, stages: &mut ProofStages, report: &mut strings.StringBuilder, detail: &mut strings.StringBuilder) -> Result<void, ProofError> {
     try lean_find(heap, &mut (*tool).exe, selected);
     const exe = try proof_view(&(*tool).exe);
+    const timings = (*tool).timings;
+    const hash_start = proof_tick(timings);
     (*tool).file_count = try lean_installation(heap, exe, &mut (*tool).installation, &mut (*tool).resolved_paths);
-    try lean_snapshot(heap, exe, (*tool).file_count, &mut (*tool).snap_dir, &mut (*tool).run_exe);
+    proof_timing(heap, timings, "installation_hash", proof_elapsed(hash_start), 0, 0, 0);
+    const copy_start = proof_tick(timings);
+    const copied = try lean_snapshot(heap, exe, (*tool).file_count, &mut (*tool).snap_dir, &mut (*tool).run_exe);
+    proof_timing(heap, timings, "snapshot_copy", proof_elapsed(copy_start), copied, 0, 0);
     var option = try core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0).map_err(proof_alloc);
     defer core.mem.release(move option);
     const ms = match try process.environment("ZEO_VERIFY_TIMEOUT_MS", &mut option).map_err(proof_process_error) {
@@ -276,6 +332,9 @@ fn lean_init(heap: &HeapAllocator, tool: &mut LeanTool, paths: VerifyLocation, s
     var pid: u32 = 0;
     // SAFETY: Returns the current process identifier with no pointer arguments.
     unsafe { pid = zdev_process_id(); }
+    var compile_time: u64 = 0;
+    var compiled: usize = 0;
+    var reused: usize = 0;
     for index in 0..12 {
         const source_name = proof_semantic_name(index);
         if !proof_supports_module(support, source_name) { continue; }
@@ -288,13 +347,17 @@ fn lean_init(heap: &HeapAllocator, tool: &mut LeanTool, paths: VerifyLocation, s
                 match native_copy_file(heap, cached_path, full_output) {
                     Result.Ok => {
                         try proof_stage_record_olean(heap, paths.stage, stages, output);
+                        reused += 1;
                         continue;
                     },
                     Result.Err(_) => {},
                 }
             }
         }
+        const compile_start = proof_tick(timings);
         try lean_command::<comptime 6>(heap, &*tool, paths.stage, ["-E", "hasSorry", "-DElab.async=false", "-o", output, source_name], &mut out, detail);
+        compile_time += proof_elapsed(compile_start);
+        compiled += 1;
         if !source.is_regular_entry(full_output) {
             strings.clear(detail);
             try proof_write::<comptime 4>(detail, ["Lean ", source_name, " returned success without producing ", output]);
@@ -327,6 +390,7 @@ fn lean_init(heap: &HeapAllocator, tool: &mut LeanTool, paths: VerifyLocation, s
         }
         try proof_stage_record_olean(heap, paths.stage, stages, output);
     }
+    proof_timing(heap, timings, "support_compile", compile_time, 0, compiled, reused);
     return Result.Ok();
 }
 

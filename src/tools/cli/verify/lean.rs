@@ -6,7 +6,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::{self, Write as _},
     fs,
-    io::{self, Read},
+    io::{self, Read, Write as _},
     path::{Path, PathBuf},
     process::{Command, ExitStatus, Stdio},
     sync::mpsc,
@@ -72,6 +72,29 @@ const DEFAULT_TIMEOUT_MS: u64 = 120_000;
 const OUTPUT_LIMIT: u64 = 128 * 1024;
 pub(super) const SEARCH_HEARTBEATS: u32 = 200_000;
 
+fn timing_start(enabled: bool) -> Option<Instant> {
+    enabled.then(Instant::now)
+}
+
+fn elapsed(start: Option<Instant>) -> Duration {
+    start.map_or(Duration::ZERO, |start| start.elapsed())
+}
+
+fn timing(phase: &str, duration: Duration, bytes: u64, compiled: usize, reused: usize) {
+    let _ = writeln!(
+        io::stderr().lock(),
+        "{}",
+        serde_json::json!({
+            "schema": "zeo.verify.timings.v1",
+            "phase": phase,
+            "elapsed_ns": duration.as_nanos(),
+            "bytes": bytes,
+            "compiled": compiled,
+            "reused": reused,
+        })
+    );
+}
+
 #[derive(Serialize)]
 pub(super) struct Dependencies {
     toolchain: &'static str,
@@ -114,6 +137,7 @@ pub(super) struct Checker {
     installation: PathBuf,
     installed_paths: BTreeMap<String, PathBuf>,
     _image: Scratch,
+    timings: bool,
 }
 
 pub(super) struct Audit {
@@ -229,7 +253,8 @@ fn installation_files(root: &Path) -> Result<BTreeMap<String, PathBuf>, String> 
 }
 
 impl Checker {
-    pub(super) fn discover(stage: &Path) -> Result<Self, String> {
+    pub(super) fn discover(stage: &Path, check: bool) -> Result<Self, String> {
+        let timings = check && std::env::var("ZEO_VERIFY_TIMINGS").as_deref() == Ok("1");
         let timeout_ms = match std::env::var("ZEO_VERIFY_TIMEOUT_MS") {
             Ok(value) => value
                 .parse::<u64>()
@@ -251,17 +276,31 @@ impl Checker {
         let stage = stage
             .canonicalize()
             .map_err(|error| format!("Lean workspace: {error}"))?;
+        let start = timing_start(timings);
         let image = snapshot_directory(&stage)?;
+        let mut snapshot_time = elapsed(start);
+        let mut snapshot_bytes = 0;
+        let start = timing_start(timings);
         let installed_paths = installation_files(&installation)?;
+        let mut hash_time = elapsed(start);
         let mut installation_files = BTreeMap::new();
         for (name, from) in &installed_paths {
             let to = image.0.join(name);
-            fs::create_dir_all(to.parent().unwrap())
+            let start = timing_start(timings);
+            let copied = fs::create_dir_all(to.parent().unwrap())
                 .and_then(|()| fs::copy(from, &to))
                 .map_err(|error| {
                     format!("cannot snapshot Lean installation file {name}: {error}")
                 })?;
+            snapshot_time += elapsed(start);
+            snapshot_bytes += copied;
+            let start = timing_start(timings);
             installation_files.insert(name.clone(), fingerprint::file(&to)?);
+            hash_time += elapsed(start);
+        }
+        if timings {
+            timing("snapshot_copy", snapshot_time, snapshot_bytes, 0, 0);
+            timing("installation_hash", hash_time, 0, 0, 0);
         }
         let executable_name = format!("bin/lean{}", std::env::consts::EXE_SUFFIX);
         let executable_sha256 = installation_files
@@ -287,6 +326,7 @@ impl Checker {
             installation,
             installed_paths,
             _image: image,
+            timings,
         };
         let version = checker
             .run("version probe", &["--version"])?
@@ -312,6 +352,7 @@ impl Checker {
     }
 
     pub(super) fn revalidate(&self) -> Result<(), String> {
+        let start = timing_start(self.timings);
         let revalidate = || -> Result<bool, String> {
             let executable = installed_executable()?;
             let paths = installation_files(&self.installation)?;
@@ -328,11 +369,20 @@ impl Checker {
             Ok(true)
         };
         match revalidate() {
-            Ok(true) => Ok(()),
+            Ok(true) => {
+                self.timed_stage("installation_revalidate", start);
+                Ok(())
+            }
             Ok(false) => Err("Lean installation changed during verification; retry".into()),
             Err(error) => Err(format!(
                 "Lean installation changed during verification; retry: {error}"
             )),
+        }
+    }
+
+    fn timed_stage(&self, phase: &str, start: Option<Instant>) {
+        if self.timings {
+            timing(phase, elapsed(start), 0, 0, 0);
         }
     }
 
@@ -343,6 +393,7 @@ impl Checker {
         project: &Project,
     ) -> Result<(Audit, Audit), Failure> {
         let artifacts = self.prepare(export)?;
+        let start = timing_start(self.timings);
         let (source, expected) = audit(export.proof_targets(), "Proofs", "Obligations");
         if export.contracts.is_empty()
             && !export
@@ -364,7 +415,10 @@ impl Checker {
             ]),
             theorem_axioms,
         };
+        self.timed_stage("source_proof", start);
+        let start = timing_start(self.timings);
         let equivalence = self.check_equivalence(&export.equivalence, artifacts)?;
+        self.timed_stage("translation_proof", start);
         Ok((laws, equivalence))
     }
 
@@ -426,19 +480,31 @@ impl Checker {
         fs::create_dir(self.stage.join("Zeo"))
             .map_err(|error| format!("Lean workspace: {error}"))?;
         let mut artifacts = BTreeMap::new();
-        for (module, source) in SUPPORT
-            .iter()
-            .copied()
-            .chain((!export.contracts.is_empty()).then_some(CONTRACT_OBSERVATION))
-            .chain([
-                ("Model", export.implementation.model.as_str()),
-                ("Obligations", export.obligations.as_str()),
-            ])
-        {
+        let mut compile_import = |module: &str, source: &str| -> Result<Duration, String> {
+            let start = timing_start(self.timings);
             self.compile(module, source)?;
+            let duration = elapsed(start);
             let artifact = self.stage.join(format!("{module}.olean"));
             artifacts.insert(artifact.clone(), fingerprint::file(&artifact)?);
+            Ok(duration)
+        };
+        let support = SUPPORT
+            .iter()
+            .copied()
+            .chain((!export.contracts.is_empty()).then_some(CONTRACT_OBSERVATION));
+        let mut compiled = 0;
+        let mut compile_time = Duration::ZERO;
+        for (module, source) in support {
+            compile_time += compile_import(module, source)?;
+            compiled += 1;
         }
+        if self.timings {
+            timing("support_compile", compile_time, 0, compiled, 0);
+        }
+        let start = timing_start(self.timings);
+        compile_import("Model", &export.implementation.model)?;
+        compile_import("Obligations", &export.obligations)?;
+        self.timed_stage("generated_inputs", start);
         Ok(artifacts)
     }
 

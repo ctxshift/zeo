@@ -63,19 +63,26 @@ fn proof_with_lean(
     } else {
         try proof_candidate_snapshot(heap, paths, &mut (*run).previous);
     }
+    const timings = opts.action == ProofAction.Check && proof_timing_enabled(heap);
+    (*run).tool.timings = timings;
     try lean_init(heap, &mut (*run).tool, paths, pool.get(opts.lean), proof_support(opts), stages, report, detail);
+    const model_start = proof_tick(timings);
     try lean_compile(heap, &(*run).tool, paths.stage, "Model", try proof_view(&(*model).definitions), stages, ProofStageKind.Input, &mut out, detail);
     try lean_compile(heap, &(*run).tool, paths.stage, "Obligations", try proof_view(&(*exported).obligations), stages, ProofStageKind.Input, &mut out, detail);
+    proof_timing(heap, timings, "generated_inputs", proof_elapsed(model_start), 0, 0, 0);
     if opts.action == ProofAction.Suggest {
         const remaining = try proof_suggest(heap, opts, paths, program, exported, snapshot, stages, run, report, detail, extra);
         return Result.Ok(remaining != 0);
     }
+    const source_start = proof_tick(timings);
     try proof_checked_terms(heap, &(*run).tool, paths, program, exported, try proof_view(&proofs), stages, detail, diagnostics);
     var used: u8 = 0;
     _ = try proof_audit_run(heap, &(*run).tool, paths, &(*exported).pool, &(*exported).goals, 0,
         vectors.len::<ProofGoal>(&(*exported).goals), ProofAuditMode.Check, "", stages, &mut rows, &mut used, detail);
     try proof_write::<comptime 3>(report, [",\"theorem_axioms\":{", try proof_view(&rows), "}"]);
+    proof_timing(heap, timings, "source_proof", proof_elapsed(source_start), 0, 0, 0);
     strings.clear(&mut rows);
+    const translation_start = proof_tick(timings);
     const count = vectors.len::<ProofGoal>(&(*artifacts).translation);
     if count != 0 {
         try lean_compile(heap, &(*run).tool, paths.stage, "CheckedIR", try proof_view(&(*artifacts).ir), stages, ProofStageKind.Input, &mut out, detail);
@@ -84,6 +91,7 @@ fn proof_with_lean(
             0, count, ProofAuditMode.Translation, try proof_view(&(*artifacts).proofs), stages, &mut rows, &mut used, detail);
     }
     try proof_write::<comptime 3>(report, [",\"translation_theorem_axioms\":{", try proof_view(&rows), "}"]);
+    proof_timing(heap, timings, "translation_proof", proof_elapsed(translation_start), 0, 0, 0);
     if (*backend).active {
         try proof_backend_check(heap, &(*run).tool, paths, backend, stages, detail);
         used |= (*backend).used_axioms;
@@ -342,6 +350,7 @@ fn proof_suggest(
 }
 
 fn proof_revalidate_tool(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOptions, tool: &LeanTool) -> Result<void, ProofError> {
+    const start = proof_tick((*tool).timings);
     var current = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move current);
     var resolved = try strings.heap(heap, 0).map_err(proof_alloc);
@@ -356,6 +365,7 @@ fn proof_revalidate_tool(heap: &HeapAllocator, pool: &ProofPool, opts: VerifyOpt
         !equals(try proof_view(&resolved), try proof_view(&(*tool).resolved_paths)) {
         return Result.Err(ProofError.LeanChanged);
     }
+    proof_timing(heap, (*tool).timings, "installation_revalidate", proof_elapsed(start), 0, 0, 0);
     return Result.Ok();
 }
 

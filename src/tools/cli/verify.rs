@@ -805,7 +805,8 @@ impl Verification {
             let stage = self.stage.0.join("lean");
             fs::create_dir(&stage)
                 .map_err(|error| format!("cannot create Lean workspace: {error}"))?;
-            let checker = lean::Checker::discover(&stage)?;
+            let checker =
+                lean::Checker::discover(&stage, matches!(self.report.command, Action::Check))?;
             let identity_sha256 = fingerprint::bytes(
                 &serde_json::to_vec(&checker.identity).map_err(|error| error.to_string())?,
             );

@@ -327,30 +327,43 @@ fn native_digest_text<'a>(sum: &'a [u8; 64]) -> Result<Text<'a>, NativeError> {
 }
 
 fn native_copy(input: &mut file.File, output: &mut file.File, bytes: &mut Buffer) -> Result<void, NativeError> {
+    _ = try native_copy_counted(input, output, bytes);
+    return Result.Ok();
+}
+
+fn native_copy_counted(input: &mut file.File, output: &mut file.File, bytes: &mut Buffer) -> Result<u64, NativeError> {
+    var copied: u64 = 0;
     while true {
         const chunk = try file.read_some(&mut *input, &mut *bytes).map_err(native_file_error);
         if chunk.count != 0 {
             const data = core.mem.subslice(core.mem.slice(&*bytes), 0, chunk.count);
             try file.write_all(&mut *output, data).map_err(native_file_error);
+            copied += core.num.assert_exact(u64, chunk.count);
         }
         if chunk.eof || chunk.count == 0 {
             break;
         }
     }
-    return Result.Ok();
+    return Result.Ok(copied);
 }
 
 extern C fn zdev_copy_mode(src: RawPointer, src_len: usize, dst: RawPointer, dst_len: usize) -> u32;
 
 fn native_copy_file(heap: &HeapAllocator, source: Text, staging: Text) -> Result<void, NativeError> {
+    _ = try native_copy_file_counted(heap, source, staging);
+    return Result.Ok();
+}
+
+fn native_copy_file_counted(heap: &HeapAllocator, source: Text, staging: Text) -> Result<u64, NativeError> {
     var bytes = try core.mem.allocate_heap(heap, 32 * 1024, 0).map_err(native_alloc);
     defer core.mem.release(move bytes);
+    const copied: u64;
     {
         var input = try file.open(source, file.Mode.Read).map_err(native_file_error);
         defer { _ = file.close(move input); }
         var output = try file.open(staging, file.Mode.Write).map_err(native_file_error);
         defer { _ = file.close(move output); }
-        try native_copy(&mut input, &mut output, &mut bytes);
+        copied = try native_copy_counted(&mut input, &mut output, &mut bytes);
         try file.flush(&mut output).map_err(native_file_error);
     }
     comptime if !core.comptime.is_windows() {
@@ -361,7 +374,7 @@ fn native_copy_file(heap: &HeapAllocator, source: Text, staging: Text) -> Result
             _ = zdev_copy_mode(core.mem.raw_slice(sb), core.mem.len(sb), core.mem.raw_slice(db), core.mem.len(db));
         }
     }
-    return Result.Ok();
+    return Result.Ok(copied);
 }
 
 fn native_read_record(record: Text, key: Text, object: Text, bytes: &mut Buffer) -> Result<bool, NativeError> {

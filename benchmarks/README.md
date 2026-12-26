@@ -28,6 +28,7 @@ For matched Zeo, Rust, and Go compiler-latency measurements, use the separate
 graph and edit scenarios for all three languages and does not mix those results
 with runtime-equivalence measurements.
 For native reuse across compiler restarts, see [Warm native scaling](#warm-native-scaling).
+For cold and warm Lean proof checks, see [Lean verification](#lean-verification).
 For direct C++ header imports versus a handwritten C ABI adapter, use the
 [C++ interop benchmark](cpp-interop.md).
 
@@ -164,6 +165,62 @@ preserves the assertions. The benchmark verifies the exact 100 or one passing
 cases and checks the lockfile after every run. `summary.json` and the command
 logs retain individual timings, the warm median, input hashes and the final
 `workspace/build` footprint.
+
+## Lean verification
+
+Supply Rust `zeo` and self-hosted `zeo-dev` binaries built from the revision
+under measurement. Use the pinned Lean installation and run from the repository
+root on an idle host. Append `.exe` to both compiler paths on Windows.
+
+```sh
+mise run lean:setup
+mise run bench:verify-lean -- --rust target/release/zeo --self-hosted target/zeo-dev --output target/lean-timing --samples 3 --notes "Describe background load and power conditions"
+```
+
+The task uses the existing Lean resolver, including `ZEO_LEAN_BIN` when set.
+It checks the [occupancy example](../examples/verified-occupancy) with the same
+Lean executable and the checked-in property proof and witness on every run.
+The verification profile is `iteration` with runtime checks enabled.
+Each sample requires a successful `verify check`, the expected input hashes and
+the Lean audit entries for both source theorems and the translation theorem.
+The task accepts a new output directory and defaults to one pair per compiler.
+`--timeout` sets the deadline per compiler invocation in seconds (default 300).
+
+Every pair gets its own empty `TMPDIR`, `TMP`, and `TEMP` directory. Cold starts
+with no support cache there. Warm reuses that directory in a new process, with
+a new proof output directory. The task preserves both directories. OS page
+caches remain in their normal state. The wall clock covers the verifier process
+through exit and cleanup. Compiler builds, native toolchain setup, Lean pin
+resolution and the benchmark's check of the published report run outside it.
+
+The [Rust verifier](../src/tools/cli/verify.rs) generates the model, obligations
+and translation inputs from the checked program, then [copies and hashes](../src/tools/cli/verify/lean.rs)
+the selected Lean installation files and builds the embedded support modules.
+The [self-hosted generator](../compiler/src/driver/verify_inputs.zeo) produces
+the corresponding inputs, and its [Lean driver](../compiler/src/driver/verify_lean_tool.zeo)
+uses the installation in place for an ordinary full installation. It uses a
+snapshot for small installations or a path containing the host's path-list
+delimiter. It can reuse support `.olean` files from the selected temporary
+root. Both verifiers check installation identity again before publishing.
+
+The task sets `ZEO_VERIFY_TIMINGS=1`. Completed phases emit
+`zeo.verify.timings.v1` JSON lines on stderr with elapsed nanoseconds and
+phase-specific counters.
+
+| Phase | Measurement |
+| --- | --- |
+| `snapshot_copy` | Time spent creating the private Lean installation copy and its logical bytes written. The in-place path reports zero bytes. |
+| `installation_hash`, `installation_revalidate` | Initial installation scan and file hashing, and the final rescan and hashing. The Rust initial digest reads the copied files. The self-hosted scan combines enumeration and hashing. |
+| `support_compile` | Accumulated time for Lean support compile calls, with counts of compiled and reused modules. Rust compile calls also stage their source and check the output. |
+| `generated_inputs` | Staging and compiling the generated `Model` and `Obligations` modules. |
+| `source_proof`, `translation_proof` | Checking and auditing the source proofs and checked-IR translation proofs, respectively. The translation phase includes compiling its generated input modules. |
+
+The report retains wall times, phase times, counters, executable and fixture
+hashes, host metadata and medians by compiler and cache state. Diagnostics and
+the actual proof reports are in each sample directory. Wall time also covers
+work outside the listed phases, including generating the Lean inputs,
+validating the pin, manipulating cache files and publishing verification
+artifacts. Compare the phase and wall times on each host with its own baseline.
 
 ## Phase measurements
 

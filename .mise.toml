@@ -108,6 +108,10 @@ depends = ["build:release"]
 env.CARGO_TARGET_DIR = "{{ env.CARGO_TARGET_DIR | default(value='target') }}"
 run = "node scripts/dev.ts bench optimizer"
 
+[tasks."bench:verify-lean"]
+description = "Measure cold and warm Lean proof checks with Rust and self-hosted Zeo"
+run = "mise run toolchain -- node benchmarks/verify_lean.ts"
+
 [tasks.toolchain]
 description = "Run a command with the native C toolchain configured"
 run = "node scripts/dev.ts toolchain"
