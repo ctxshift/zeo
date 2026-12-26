@@ -1,10 +1,10 @@
 # Scoped service workload
 
 ```sh
-python benchmarks/generate.py services --output build/services-fixture --modules 2 --size 1024
-python benchmarks/runtime.py --compiler target/release/zeo.exe --fixture build/services-fixture --output build/services-runtime --rounds 1000 --samples 5 --notes "Describe load/power"
-python benchmarks/run.py --compiler target/release/zeo.exe --fixture build/services-fixture --output build/services-build --profiles iteration --samples 1 --notes "Describe load/power"
-python benchmarks/storage.py --compiler target/release/zeo.exe --fixture build/services-fixture --output build/services-storage
+node benchmarks/generate.ts services --output build/services-fixture --modules 2 --size 1024
+node benchmarks/runtime.ts --compiler target/release/zeo.exe --fixture build/services-fixture --output build/services-runtime --rounds 1000 --samples 5 --notes "Describe load/power"
+node benchmarks/run.ts --compiler target/release/zeo.exe --fixture build/services-fixture --output build/services-build --profiles iteration --samples 1 --notes "Describe load/power"
+node benchmarks/storage.ts --compiler target/release/zeo.exe --fixture build/services-fixture --output build/services-storage
 ```
 
 Each request borrows a validated three-byte `Text` and a three-byte response

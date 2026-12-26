@@ -44,13 +44,14 @@ mise run bench -- --output build/bench-build --notes "Describe background load a
 The task builds the release Zeo compiler and configures installed x64 MSVC tools
 on Windows before starting the benchmark runner. Neither setup nor the Rust
 compiler build is included in benchmark timings. It selects the compiler path
-for the host automatically and forwards arguments to `benchmarks/run.py`.
-For the other measurement scripts documented below, prefix their Python command
-with `mise run toolchain --`; this configures the same native environment without
+for the host automatically and forwards arguments to `benchmarks/run.ts`.
+For direct measurement commands, prefix the documented command with
+`mise run toolchain --`; this configures the same native environment without
 rebuilding Zeo. Use `mise run build:release` when a fresh compiler is needed.
 
-Python 3.10 or newer is needed only by the measurement tools. The runner uses
-the standard library. Output directories must be new; existing results are never
+The core build, runtime, and acceptance runners use Node 25 and its standard
+library. The specialty scripts documented with a `python` command use Python
+3.10 or newer. Output directories must be new; existing results are never
 overwritten. A compiler or executable failure produces a nonzero exit status and
 a JSON report, including process-launch errors. Invalid configuration aborts
 setup. Unavailable host metadata is recorded explicitly rather than inferred.

@@ -231,23 +231,26 @@ aggregate unavailable. Partial results checkpoint to disk after each case.
 
 ## Reproduce
 
-Start in an ordinary shell. The mise tasks build Zeo outside the measurement and
-configure the installed native toolchain. For a new compiler revision with the
-same frozen benchmark inputs, preserve the original manifest and change only the
-compiler hash in a new copy (the paths below are for Windows):
+Start in an ordinary shell with Node 25. The mise tasks build Zeo outside the
+measurement and configure the installed native toolchain. Freeze a fresh corpus
+and manifest with the current harness and compiler (the paths below are for
+Windows):
 
 ```sh
 mise run build:release
-python -c "import sys; from pathlib import Path; sys.path.insert(0, 'benchmarks'); import corpus; corpus.materialize(Path('build/acceptance-repeat-corpus'))"
-python -c "import json, hashlib; from pathlib import Path; m=json.loads(Path('benchmarks/corpus.json').read_text()); m['compiler_sha256']=hashlib.sha256(Path('target/release/zeo.exe').read_bytes()).hexdigest(); Path('build/acceptance-repeat-manifest.json').write_text(json.dumps(m, indent=2))"
+node benchmarks/corpus.ts --root build/acceptance-repeat-corpus --compiler target/release/zeo.exe --manifest build/acceptance-repeat-manifest.json
 mise run bench:acceptance -- --root build/acceptance-repeat-corpus --manifest build/acceptance-repeat-manifest.json --output build/acceptance-repeat --notes "Describe load/power"
 ```
 
-Verification rejects changed compiler, scripts, native helpers, templates, source
-or metadata. For a deliberate new revision, generate a **new** manifest and output
-directory with `corpus.py` without `--verify`; preserve the earlier manifest with
-its results. An acceptance-run exit status of one means failed or unavailable
-acceptance, not a successful performance claim.
+Verification rejects changes to the compiler, scripts, native helpers, templates,
+source, or metadata. Use `corpus.ts --verify` to verify the inputs separately, and
+keep earlier manifests with their results. An acceptance-run exit status of one
+means a criterion failed or a measurement was unavailable.
+
+The checked-in `corpus.json` records the archived source syntax and Windows line
+endings. Pass `--source-format archived` to `corpus.ts` or `generate.ts` to
+materialize those source bytes. The historical manifest also identifies the
+compiler and harness used for its measurements.
 
 ## Available invalidation evidence
 

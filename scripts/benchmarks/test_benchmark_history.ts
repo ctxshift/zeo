@@ -143,7 +143,10 @@ test("input context hashes fixture files, harnesses, and selected build options"
     assert.equal(context.compiler_timings, "off");
     assert.equal(context.timeout_seconds, 123);
     assert.deepEqual(context.fixture, { "fixture.json": sha256(fs.readFileSync(manifest)), "nested/.included": sha256("contents") });
-    assert.match(string(object(context.harness, "harness")["run.py"], "runner hash"), /^[0-9a-f]{64}$/);
+    const harness = object(context.harness, "harness");
+    for (const name of ["run.ts", "acceptance.ts", "direct_wasm.py"]) {
+        assert.match(string(harness[name], "runner hash"), /^[0-9a-f]{64}$/);
+    }
 });
 
 test("record preserves regressions, failed samples, and immutable reports", t => {
@@ -273,7 +276,7 @@ test("wrapper archives new failed reports and propagates the harness status", as
     const output = join(dir, "measurement");
     const args = ["--output", output];
     assert.equal(await runBenchmark(args, { history, launch: async (script, actual) => {
-        assert.equal(basename(script), "run.py");
+        assert.equal(basename(script), "run.ts");
         assert.deepEqual(actual, args);
         const data = report(null);
         fs.mkdirSync(output);
@@ -294,11 +297,37 @@ test("wrapper archives new failed reports and propagates the harness status", as
 test("wrapper preserves acceptance checkpoints after interruption", async t => {
     const { dir, history, source } = paths(t);
     assert.equal(await runBenchmark(["--acceptance", "--output", dir], { history, launch: async script => {
-        assert.equal(basename(script), "acceptance.py");
+        assert.equal(basename(script), "acceptance.ts");
         write(source, { frozen: { workloads: { pending: {} } }, workloads: {} });
         return 130;
     } }), 130);
     assert.equal(loadHistory(history)[0].partial, true);
+});
+
+test("wrapper marks a failed final-workload checkpoint as partial and a completed run as complete", async t => {
+    const { dir, history } = paths(t);
+    const data = {
+        frozen: {
+            workloads: { parser: { scale: { sha256: {} }, auxiliary_sha256: {}, fixture_sha256: "fixture", parameters: {} } },
+            input_sha256: { "run.ts": "harness" },
+            method: { runtime_checks: "on", seed: 7, build_timeout_seconds: 120, runtime_timeout_seconds: 60 },
+        },
+        workloads: { parser: { warm: [{ profile: "iteration", scenario: "unchanged", edit_to_launch_seconds: 0.1 }] } },
+    };
+    for (const incomplete of [true, false]) {
+        const output = join(dir, incomplete ? "checkpoint" : "completed");
+        assert.equal(await runBenchmark(["--acceptance", "--output", output], { history, launch: async () => {
+            fs.mkdirSync(output);
+            write(join(output, "report.json"), incomplete ? { ...data, incomplete } : data);
+            return 1;
+        } }), 1);
+    }
+    const entries = loadHistory(history);
+    assert.deepEqual(entries.map(entry => entry.partial), [true, false]);
+    const [checkpoint] = list(entries[0].observations, "checkpoint observations");
+    assert.deepEqual(object(checkpoint, "warm checkpoint").samples, [
+        { failure: null, pointer: "/workloads/parser/warm/0", seconds: 0.1 },
+    ]);
 });
 
 test("wrapper retains the report when fixture inputs disappear", async t => {
@@ -312,6 +341,21 @@ test("wrapper retains the report when fixture inputs disappear", async t => {
         return 0;
     } }), 0);
     assert.equal(loadHistory(history)[0].input_context, null);
+});
+
+test("wrapper preserves runner usage errors when history inputs are invalid", async t => {
+    const { dir, history } = paths(t);
+    const output = join(dir, "unused");
+    const launch = async (script: string, args: string[]) => {
+        const run = spawnSync(process.execPath, [script, ...args], { encoding: "utf8" });
+        assert.ifError(run.error);
+        assert.equal(run.status, 2, run.stderr);
+        return run.status;
+    };
+    assert.equal(await runBenchmark(["--output"], { history, launch }), 2);
+    assert.equal(await runBenchmark(["--output", output, "--timings=no"], { history, launch }), 2);
+    assert.equal(fs.existsSync(output), false);
+    assert.equal(fs.existsSync(history), false);
 });
 
 test("specialty options pass through to the selected external harness", async t => {

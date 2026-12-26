@@ -1,4 +1,4 @@
-"""Serialize benchmark reports with portable checkout, home and tool locations."""
+"""Portable JSON helpers for the Python specialty runners launched by the wrapper."""
 import json
 import os
 from pathlib import Path
@@ -11,7 +11,7 @@ def path_pattern(path):
                       re.IGNORECASE if os.name == "nt" else 0)
 
 
-_CHECKOUT = path_pattern(Path(__file__).resolve().parents[1])
+_CHECKOUT = path_pattern(Path(__file__).resolve().parents[3])
 _HOME = path_pattern(Path.home())
 # Historical Windows reports were collected before the repository was renamed.
 _PROFILE_ROOT = r"(?:[a-z]:[\\/]+Users|/mnt/[a-z]/Users|/Users|/home)[\\/]+[^\\/;\s\"']+"

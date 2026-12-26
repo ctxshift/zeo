@@ -3,9 +3,9 @@
 Generate and measure the fixture from an x64 developer shell:
 
 ```sh
-python benchmarks/generate.py parser --output build/parser-fixture --modules 2 --size 16
-python benchmarks/runtime.py --compiler target/release/zeo.exe --fixture build/parser-fixture --output build/parser-runtime --rounds 1000000 --samples 5 --notes "Record host load and power conditions"
-python benchmarks/run.py --compiler target/release/zeo.exe --fixture build/parser-fixture --output build/parser-build --profiles iteration --samples 1 --notes "Build smoke measurement"
+node benchmarks/generate.ts parser --output build/parser-fixture --modules 2 --size 16
+node benchmarks/runtime.ts --compiler target/release/zeo.exe --fixture build/parser-fixture --output build/parser-runtime --rounds 1000000 --samples 5 --notes "Record host load and power conditions"
+node benchmarks/run.ts --compiler target/release/zeo.exe --fixture build/parser-fixture --output build/parser-build --profiles iteration --samples 1 --notes "Build smoke measurement"
 ```
 
 The handwritten parser accepts `digits (',' digits)*`, with decimal values in

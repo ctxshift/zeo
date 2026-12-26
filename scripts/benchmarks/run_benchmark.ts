@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, globSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { basename, join, relative, resolve, sep } from "node:path";
+import { basename, delimiter, join, relative, resolve, sep } from "node:path";
 import { constants } from "node:os";
 import { defaultHistory, incompleteAcceptance, record, render } from "./benchmark_history.ts";
 import { digest, parseReport, root, sha256, string } from "./report_data.ts";
@@ -45,7 +45,7 @@ export function inputContext(args: string[]): JsonObject {
     const fixture = selected.get("--fixture") ?? join(benchmarks, "fixtures/build");
     const timings = selected.get("--timings") ?? "on";
     if (timings !== "on" && timings !== "off") throw new Error("--timings requires on or off");
-    const harness = globSync(["*.py", "*.c", "*.h", "templates/*.zeo"], { cwd: benchmarks })
+    const harness = globSync(["*.ts", "*.py", "*.c", "*.h", "templates/*.zeo"], { cwd: benchmarks })
         .map(path => join(benchmarks, path)).filter(path => statSync(path, { throwIfNoEntry: false })?.isFile());
     const hashes = (paths: Iterable<string>, base: string) => Object.fromEntries([...paths].sort().map(path =>
         [relative(base, path).split(sep).join("/"), sha256(readFileSync(path))]));
@@ -59,12 +59,27 @@ export function inputContext(args: string[]): JsonObject {
 
 function runHarness(script: string, args: string[]): Promise<number> {
     return new Promise((resolve, reject) => {
-        const child = spawn("python", [script, ...args], { stdio: "inherit" });
+        const executable = script.endsWith(".ts") ? process.execPath : "python";
+        const typescript = executable === process.execPath;
+        const child = spawn(executable, [script, ...args], typescript ? {
+            stdio: ["inherit", "inherit", "inherit", "ipc"],
+        } : {
+            stdio: "inherit",
+            env: {
+                ...process.env,
+                PYTHONPATH: [join(import.meta.dirname, "legacy"), process.env.PYTHONPATH].filter(Boolean).join(delimiter),
+            },
+        });
         let interrupted = false;
         const interrupt = () => {
             if (interrupted) return;
             interrupted = true;
-            child.kill("SIGINT");
+            // Windows child.kill("SIGINT") terminates the process before it can checkpoint.
+            if (typescript) {
+                if (child.connected) child.send("benchmark-interrupt", () => {});
+            } else {
+                child.kill("SIGINT");
+            }
         };
         process.on("SIGINT", interrupt);
         child.once("error", error => {
@@ -91,15 +106,28 @@ export async function runBenchmark(args: string[], { history = defaultHistory, l
     }
     const acceptance = args[0] === "--acceptance";
     if (acceptance) args = args.slice(1);
-    const runner = join(benchmarks, acceptance ? "acceptance.py" : "run.py");
-    const output = options(args, ["--output"]).get("--output");
+    const runner = join(benchmarks, acceptance ? "acceptance.ts" : "run.ts");
+    let output: string | undefined;
+    try {
+        output = options(args, ["--output"]).get("--output");
+    } catch {
+        // The runner reports invalid arguments with its usage exit status.
+        return launch(runner, args);
+    }
     if (output === undefined) return launch(runner, args);
 
     const report = join(output, "report.json");
     const existed = existsSync(report);
     const revision = spawnSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" });
     const checkoutRevision = revision.status === 0 ? revision.stdout.trim() : null;
-    let context = !acceptance && !existed ? inputContext(args) : null;
+    let context: JsonObject | null = null;
+    if (!acceptance && !existed) {
+        try {
+            context = inputContext(args);
+        } catch {
+            // The runner validates these inputs before it measures anything.
+        }
+    }
     const code = await launch(runner, args);
     if (!existed && existsSync(report)) {
         const data = parseReport(readFileSync(report, "utf8"));

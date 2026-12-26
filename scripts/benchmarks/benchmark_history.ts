@@ -154,12 +154,13 @@ export function observations(report: JsonObject, context: JsonObject | null = nu
         const name = string(inputs.name ?? `build fixture (${scale.files ?? "?"} files)`, "input context name");
         for (const group of warmGroups(list(report.records, "records"), "/records", identity)) add(name, group);
     } else {
-        throw new Error("expected an acceptance.py or run.py report");
+        throw new Error("expected an acceptance or run benchmark report");
     }
     return rows;
 }
 
 export function incompleteAcceptance(report: JsonObject): boolean {
+    if (report.incomplete === true) return true;
     if (!("frozen" in report)) return false;
     const selected = Object.keys(object(object(report.frozen, "frozen").workloads, "frozen.workloads"));
     const measured = new Set(Object.keys(object(report.workloads ?? {}, "workloads")));
