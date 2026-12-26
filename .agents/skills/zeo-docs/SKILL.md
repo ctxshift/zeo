@@ -80,11 +80,62 @@ status: accepted
 
 ## Verify the change
 
-1. Follow inbound links, including heading fragments. Preserve externally
-   consumed paths or migrate their consumers together. Regenerate derived
-   pages from their sources where a generator exists.
-2. Exercise changed examples through root mise tasks with the documented
-   compiler. Check expected failures for the intended diagnostic. Identify
-   prerequisites and untested hosts explicitly.
+1. Run `mise run docs:check` from the repository root. It checks local links,
+   heading fragments, repository file references and ADRs using the working
+   tree. Outside ADRs, use Markdown links for necessary file references. When a path
+   must appear as literal code, use a repository-root reference such as
+   `repo:examples/rectangle.zeo`.
+   Preserve externally consumed paths or migrate their consumers together.
+   Regenerate derived pages from their sources where a generator exists.
+2. When changing runnable examples, run
+   `mise run docs:check -- --compiler PATH` with the path to an existing
+   self-hosted Zeo executable for the current host. The task reports its
+   build identity and requires every marked example to pass. The default
+   invocation checks documentation structure and reports how many examples
+   still need execution. Native examples use the checkout's runtime sources
+   and require the host C toolchain. The task configures x64 MSVC on Windows
+   and uses `CC` or `cc` on Unix. It writes sources, output and logs to a
+   fresh directory under `target/docs-check`.
+   Pass `--scratch DIR` after `--compiler PATH` to choose another location.
+   Run any additional example-specific mise tasks and identify prerequisites
+   and untested hosts explicitly.
 3. In the review, report the topics and evidence checked or explain why
    the change leaves public behavior, contributor steps and design intact.
+
+### Mark self-contained examples
+
+Keep ordinary `zeo` fences for illustrative fragments. Use `zeo check` for a
+complete source file that should pass semantic checking.
+
+```zeo check
+fn twice(value: i32) -> i32 {
+    return value + value;
+}
+
+fn main() -> i32 {
+    return twice(21);
+}
+```
+
+Use `zeo run EXIT` to build the source for the host and assert its process
+exit code. Use an integer from 0 through 125.
+
+```zeo run 42
+fn main() -> i32 {
+    return 42;
+}
+```
+
+Use `zeo reject CODE MESSAGE` to assert the diagnostic code and a stable
+part of the diagnostic message. The example must fail during `zeo check`.
+
+```zeo reject E0001 outside u24 range
+const FIELD: u24 = 0x100_0000;
+
+fn main() -> i32 {
+    _ = FIELD;
+    return 0;
+}
+```
+
+Run `mise run test:docs` after changing the checker or its rules.

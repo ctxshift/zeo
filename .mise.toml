@@ -64,6 +64,22 @@ sources = ["scripts/bootstrap/package.json", "scripts/bootstrap/package-lock.jso
 outputs = ["scripts/bootstrap/node_modules/.package-lock.json"]
 run = "npm ci --prefix scripts/bootstrap --ignore-scripts"
 
+[tasks."deps:docs"]
+description = "Install locked Node dependencies for documentation checks"
+sources = ["scripts/site/package.json", "scripts/site/package-lock.json"]
+outputs = ["scripts/site/node_modules/.package-lock.json"]
+run = "npm ci --prefix scripts/site --ignore-scripts"
+
+[tasks."docs:check"]
+description = "Check local documentation and exercise marked examples with --compiler PATH"
+depends = ["deps:docs"]
+run = "node scripts/site/docs-check.ts"
+
+[tasks."test:docs"]
+description = "Exercise documentation checker fixtures without a compiler build"
+depends = ["deps:docs"]
+run = "node --test scripts/site/docs-check.test.ts"
+
 [tasks."test:catalog"]
 description = "Show repository test suites, prerequisites, coverage and budgets"
 run = "node scripts/dev.ts test catalog"

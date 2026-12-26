@@ -23,15 +23,15 @@ This follows established compiler-cache practice:
 
 - LLVM's COFF ThinLTO uses its local cache, whose stream commit publishes through
   `TempFile::keep`; that path renames and closes without a per-entry `fsync`.
-  [COFF cache use](https://github.com/llvm/llvm-project/blob/3892d6e6a1c538aab3ab3646bc162ae37bc0e64a/lld/COFF/LTO.cpp#L190-L210),
-  [cache commit](https://github.com/llvm/llvm-project/blob/3892d6e6a1c538aab3ab3646bc162ae37bc0e64a/llvm/lib/Support/Caching.cpp#L83-L131),
-  [temporary-file publication](https://github.com/llvm/llvm-project/blob/3892d6e6a1c538aab3ab3646bc162ae37bc0e64a/llvm/lib/Support/Path.cpp#L1213-L1259).
+  [COFF cache use](https://github.com/llvm/llvm-project/blob/3892d6e6a1c538aab3ab3646bc162ae37bc0e64a/lld/COFF/LTO.cpp),
+  [cache commit](https://github.com/llvm/llvm-project/blob/3892d6e6a1c538aab3ab3646bc162ae37bc0e64a/llvm/lib/Support/Caching.cpp),
+  [temporary-file publication](https://github.com/llvm/llvm-project/blob/3892d6e6a1c538aab3ab3646bc162ae37bc0e64a/llvm/lib/Support/Path.cpp).
 - ccache writes entries through `AtomicFile`, checks closing the file, then
   renames it. Its stream flush is distinct from forcing data to disk. It also
   verifies entry checksums.
-  [local cache](https://github.com/ccache/ccache/blob/3c6ef19dac904d08abb1adfc75b22309d63390ca/src/ccache/storage/local/localstorage.cpp#L499-L523),
-  [atomic file](https://github.com/ccache/ccache/blob/3c6ef19dac904d08abb1adfc75b22309d63390ca/src/ccache/core/atomicfile.cpp#L76-L102),
-  [checksum verification](https://github.com/ccache/ccache/blob/3c6ef19dac904d08abb1adfc75b22309d63390ca/src/ccache/core/cacheentry.cpp#L222-L236).
+  [local cache](https://github.com/ccache/ccache/blob/3c6ef19dac904d08abb1adfc75b22309d63390ca/src/ccache/storage/local/localstorage.cpp),
+  [atomic file](https://github.com/ccache/ccache/blob/3c6ef19dac904d08abb1adfc75b22309d63390ca/src/ccache/core/atomicfile.cpp),
+  [checksum verification](https://github.com/ccache/ccache/blob/3c6ef19dac904d08abb1adfc75b22309d63390ca/src/ccache/core/cacheentry.cpp).
 
 Cache loss after a crash may cost a rebuild. Atomic replacement and cache
 validation are preserved; the cache does not promise durable storage across
