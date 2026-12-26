@@ -180,7 +180,7 @@ function parseDocument(file: string, source: string, problems: Problem[]): Docum
     return document;
 }
 
-export function checkDocuments(files: ReadonlySet<string>, read: (file: string) => string) {
+export function checkDocuments(files: ReadonlySet<string>, read: (file: string) => string, indexedReports?: ReadonlySet<string>) {
     const problems: Problem[] = [];
     const documents = new Map<string, Document>();
     const htmlTargets = new Map<string, Set<string>>();
@@ -243,9 +243,14 @@ export function checkDocuments(files: ReadonlySet<string>, read: (file: string) 
         const rootRelative = pathname.startsWith("/") || kind === "file reference";
         const resolved = pathname ? path.join(rootRelative ? "." : path.dirname(file), pathname.replace(/^\/+/, "")).replace(/\/$/, "") : file;
         if (resolved === ".." || resolved.startsWith("../")) return fail("path leaves the repository");
+        if (kind === "link" && file === "benchmarks/evidence/history.md") {
+            const archive = resolved.match(/^benchmarks\/(?:evidence\/)?(reports\/[a-f0-9]{64}\.json)$/);
+            if (archive) {
+                if (indexedReports && !indexedReports.has(archive[1])) return fail("report has no history entry");
+                if (!files.has(resolved) && !directories.has(resolved)) return;
+            }
+        }
         if (!files.has(resolved) && !directories.has(resolved)) {
-            if (kind === "link" && file === "benchmarks/evidence/history.md" &&
-                /^benchmarks\/(?:evidence\/)?reports\/[a-f0-9]{64}\.json$/.test(resolved)) return;
             return fail(`missing repository path ${resolved}`);
         }
         if (kind === "file reference" && directories.has(resolved)) return fail(`expected a file but found directory ${resolved}`);

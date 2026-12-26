@@ -143,6 +143,11 @@ run = "mise run toolchain -- node benchmarks/tests/compiler/build_equivalence.ts
 description = "Check benchmark inputs, frozen manifest compatibility and report history"
 run = "node --test benchmarks/tests/harness/adapters/test_input_identity.ts benchmarks/tests/harness/adapters/test_benchmark_history.ts benchmarks/tests/harness/test_report_paths.ts"
 
+[tasks."test:bench:layout"]
+description = "Check benchmark file placement, inputs, consumer paths and evidence links"
+depends = ["deps:docs"]
+run = "node --test scripts/site/benchmark-layout.test.ts"
+
 [tasks."bench:build-equivalence"]
 description = "Measure matched Zeo, Rust and Go build graphs on Windows"
 depends = ["build:release"]

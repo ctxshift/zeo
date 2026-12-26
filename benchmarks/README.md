@@ -25,7 +25,8 @@ for setup, comparison rules and report handling. Each suite guide lists required
 | [Runtime byte helpers](docs/runtime-bytes.md) | `mise run toolchain -- node benchmarks/src/runtime/runtime_map.ts …` for map lookups | Supplied Zeo or the host C compiler, depending on the workload |
 
 Run `mise run test:bench` for harness checks and frozen fixture reproduction with
-Node. Run `mise run test:bench:workloads -- --compiler PATH` with an existing
+Node and `mise run test:bench:layout` for the repository layout and its consumers.
+Run `mise run test:bench:workloads -- --compiler PATH` with an existing
 Rust reference compiler for generated source checks and expected diagnostics.
 See the [test catalog](../docs/development/test-suites.md) and
 [benchmark validation](docs/methodology.md#validate-the-harness) for more checks.

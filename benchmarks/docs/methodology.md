@@ -47,6 +47,13 @@ failures render under an unverified-priming identity.
 Suite runners and shared code are in `benchmarks/src/`. Workload inputs,
 generators, native helpers and oracle patches are in `benchmarks/fixtures/`.
 
+Run `mise run test:bench:layout` after moving benchmark files or adding inputs.
+It checks file placement, compares the Git file inventory with the harness
+fingerprints and checks paths in tasks, scripts, documentation and generated
+site files. It also checks evidence links against the repository and history
+index. A clean checkout can run the check without raw archives. Use a local
+history render to verify the bytes and metadata of available archives.
+
 `mise run test:bench` exercises fixture generation, routing, validation and
 reporting without building or invoking Zeo. It reproduces the archived corpus
 sources and auxiliary inputs against the frozen hashes.

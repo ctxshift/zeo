@@ -8,7 +8,7 @@ import { checkDocuments, type Example } from "./docs-markup.ts";
 
 const usage = "mise run docs:check [-- --compiler PATH [--scratch DIR]]";
 
-function repositoryFiles(directory: string) {
+export function repositoryFiles(directory: string) {
     const git = spawnSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], {
         cwd: directory, encoding: "utf8", timeout: 30_000, maxBuffer: 32 * 1024 * 1024,
     });
