@@ -2,6 +2,12 @@
 
 Start with the [language tour](language-tour.md) to read and write Zeo, or read the [core values](core-values.md) that guide language and compiler decisions. To work on the compiler or editor, follow the [contributor guide](contributing.md).
 
+## Start here
+
+- **Use a released compiler** — [Project commands](self-hosted-cli.md), [native cross-compilation](native-cross.md) and [testing Zeo programs](testing.md).
+- **Work on the compiler** — [Contributor setup](contributing.md), [test suites and timing](test-suites.md), [compiler comparison](compiler-differential.md) and [bootstrap](self-hosting.md#how-zeo-builds-itself).
+- **Understand the design** — [Core values](core-values.md) and [architecture decisions](adr/) explain constraints and trade-offs. [Research](research/) contains evaluations and proposals. [Release notes](releases/) cover shipped changes.
+
 ## Language and semantics
 
 - [Language Tour](language-tour.md) — walkthrough of implemented syntax, primitives, structs/enums, errors, ownership, references, and text
@@ -42,7 +48,6 @@ For current behavior, use the guides above. The records here explain design choi
 
 - [How Zeo builds itself](self-hosting.md#how-zeo-builds-itself) — from the C snapshot to the release compiler
 - [Self-hosting plan and parity matrix](self-hosting.md)
-- [Documentation Alignment Plan](documentation-alignment-plan.md) — completed documentation alignment checklist
 
 - [Core Values](core-values.md): ordered design principles that guide Zeo and inform ADRs
 - [Architecture Decision Records](adr/) explain design choices and their trade-offs.

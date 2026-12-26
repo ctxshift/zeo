@@ -51,6 +51,14 @@ directory such as `C:\Program Files\LLVM\bin` if another `clang` is on `PATH`.
 
 # Development workflow
 
+## Documentation impact
+
+Use [zeo-docs](.agents/skills/zeo-docs/SKILL.md) for documentation work
+and before closing a change to behavior, tooling or architecture. Identify
+the affected topics in [the docs index](docs/README.md). Update their
+canonical pages and verify examples in the same change, or record why no
+documentation changes are needed in the review.
+
 ## Incremental compilation
 
 Apply [Core Value 3](docs/core-values.md#3-fast-sound-incremental-compilation)
