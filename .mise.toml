@@ -126,6 +126,14 @@ run = "node scripts/dev.ts bench optimizer"
 description = "Measure cold and warm Lean proof checks with Rust and self-hosted Zeo"
 run = "mise run toolchain -- node benchmarks/verify_lean.ts"
 
+[tasks."bench:self-build"]
+description = "Measure fresh and incremental zeo-dev builds using a pinned self-hosted seed"
+run = "node scripts/dev.ts bench self-build"
+
+[tasks."test:bench:self-build"]
+description = "Exercise self-build benchmark timing, identity and failure controls"
+run = "node scripts/dev.ts test test:bench:self-build"
+
 [tasks.toolchain]
 description = "Run a command with the native C toolchain configured"
 run = "node scripts/dev.ts toolchain"

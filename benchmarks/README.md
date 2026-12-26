@@ -28,6 +28,7 @@ For matched Zeo, Rust, and Go compiler-latency measurements, use the separate
 graph and edit scenarios for all three languages and does not mix those results
 with runtime-equivalence measurements.
 For native reuse across compiler restarts, see [Warm native scaling](#warm-native-scaling).
+For clean and incremental builds of the self-hosted compiler, see [Compiler self-build](#compiler-self-build).
 For cold and warm Lean proof checks, see [Lean verification](#lean-verification).
 For direct C++ header imports versus a handwritten C ABI adapter, use the
 [C++ interop benchmark](cpp-interop.md).
@@ -140,6 +141,90 @@ requires exit status 42. It saves each build's counters, inclusive phase times,
 wall time, source hashes, and compiler identity. It reports the third warm run
 at every size and the median, using ten warm restarts at 101 units by default.
 Compiler setup and executable execution are outside the build timings.
+
+## Compiler self-build
+
+Run from the repository root with a prebuilt self-hosted `zeo-dev` seed and a
+hydrated package cache containing the exact Core and Std releases in
+[`compiler/package.lock`](../compiler/package.lock). Use a seed that supports
+the current compiler package and the serial native driver. Supply its SHA-256
+and the full source commit recorded by the seed build. The harness verifies
+the digest and checks the seed's build identity and offline fetch support.
+The source revision you supply describes the seed's provenance. Use the
+revision from its build receipt.
+
+```sh
+mise run bench:self-build -- --seed /path/to/zeo-dev --seed-sha256 SHA256 --seed-revision COMMIT --package-cache /path/to/packages --output build/self-build-run --notes "Describe background load and power conditions"
+```
+
+On Windows x64 use `zeo-dev.exe`, Git, `tar`, MSVC C++ Build Tools and the
+Windows SDK. The task configures the x64 toolchain. On Linux x64 use Git,
+`tar`, a native C compiler and its system linker. For WSL2 put the output on
+the Linux ext4 filesystem, for example under the Linux home directory. The
+harness validates the mounted filesystem containing its scratch directory.
+On macOS arm64 use Git, `tar` and the current Command Line Tools or Xcode
+selection with a macOS SDK. Set `CC` to select a single native driver
+executable. The harness rejects cache wrappers and script drivers and sets
+`CCACHE_DISABLE=1`. On macOS it resolves system compiler shims through
+`xcrun` and revalidates the selected compiler and its digest. The report
+records compiler and linker identities, applicable SDK versions, and hashes
+of relevant native environment values, including ordered search paths,
+deployment settings and flags. For comparisons use the same tool versions,
+SDK, seed provenance, and host configuration.
+
+Each invocation takes its compiler and runtime sources from Git `HEAD` with
+LF archive conversion and starts with a new output directory. A subprocess
+stages only the registry package versions named by the lockfile and rejects
+links within those trees. The seed verifies the staged contents offline.
+Seed construction,
+source and package staging, offline validation, edit writes, and the executable
+checks are outside timed wall time. An isolated scratch directory holds the
+source copy, cache and build outputs. The harness adds a deterministic marker
+to the scratch compiler's existing build identity so it can distinguish its
+output from the seed. The five samples run in order with separate seed
+processes and the same target, output path, cache path, and working directory.
+
+| Sample | Source and cache |
+| --- | --- |
+| Fresh | Baseline with the identity marker, absent output, empty Zeo and toolchain cache state. |
+| Unchanged | Same bytes and the cache and executable from the fresh build. A verified executable can keep the same hash. |
+| Private edit | Change the private manifest parser identity constant, which changes a reported value without changing its type or public declarations. |
+| Public edit | Keep the private edit and add a `Text` argument to the exported language-surface function. Both callers pass the marker that the function returns. |
+| Revert | Restore the exact fresh sample source bytes and keep the accumulated cache. Reuse of the original executable is valid. |
+
+Every sample builds `compiler/package.toml` with target `zeo-dev`, the
+iteration profile, strict float mode, the system linker, and runtime checks
+enabled. The serial native driver uses one native compilation worker. Cold
+refers to Zeo caches. The operating system's file cache is left to the host.
+Each sample measures seed process launch through completion, including output
+publication. The harness requires successful exit, verifies the executable's
+digest and reported path and markers, and compares the independent
+`guide --format json` language-surface field to the expected value. The
+rebuilt compiler also compiles a loose Zeo program which must return 42.
+Those checks use separate output and cache paths.
+
+Timed invocations use `--timings --explain`. Reports keep the compiler's
+cache and work counters, observed link outcome, object miss reasons and
+checked-manifest reuse. The per-sample stderr logs preserve the complete
+explanation, including diagnostics and fallback details. Matching binary
+hashes alone establish output equality.
+
+The default build deadline is 1,800 seconds per sample. Use
+`--timeout SECONDS` to set a limit from 1 to 86,400 seconds. The harness gives
+archive, offline validation, and oracle processes shorter deadlines. Package
+staging is cancellable and has a 120-second deadline.
+A failure stops the sequence,
+retains the diagnostic logs and writes a failed `report.json`. The report
+stores source and package hashes, the seed identity, tool versions, worker
+count, options, sample cache states and output identity checks. Its command
+uses paths relative to scratch. Raw subprocess logs can include local paths.
+Scratch is removed on completion. Use `--keep-scratch` to retain it for
+investigation. Use one invocation per independent five-sample series and
+compare corresponding scenarios on the same host.
+
+Run `mise run test:bench:self-build` for the fast sequence, unchanged-hit,
+stale-output, timeout and failed-oracle controls. The controls simulate build
+results. Run the benchmark with a real seed for host qualification.
 
 ## Native test scaling
 

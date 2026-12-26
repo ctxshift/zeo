@@ -33,7 +33,7 @@ const help = [
     "  test catalog|history|scripts|linux|tsan",
     "  skills sync|check [--dest PATH]",
     "  site build",
-    "  bench run|acceptance|build-equivalence|optimizer [OPTIONS]",
+    "  bench run|acceptance|build-equivalence|optimizer|self-build [OPTIONS]",
     "  examples verify [--loose|--packages]",
     "  examples run FILE [--profile debug|iteration|shipping]",
     "  examples package ACTION [--target NAME]",
@@ -74,6 +74,11 @@ async function main([group, command, ...args]: string[]) {
             (group === "release" && command === "archive" && args[0] === "verify");
         if (native && !args.includes("--help")) configureNativeTools();
         return main(args);
+    }
+    if (group === "bench" && command === "self-build") {
+        if (!args.includes("--help") && !args.includes("-h")) configureNativeTools();
+        const { runHarness } = await import("./benchmarks/run_benchmark.ts");
+        return runHarness(join(root, "benchmarks/self_build.ts"), args, root);
     }
     if (group === "bench" && ["run", "acceptance", "build-equivalence", "optimizer"].includes(command)) {
         configureNativeTools();
