@@ -1,3 +1,4 @@
+use build_trace as trace;
 use core;
 use core.buffer as buffers;
 use core.bytes;
@@ -641,6 +642,8 @@ fn apple_capture_wait(
         process.ChildStdio { stdin: process.Stdio.Null, stdout: process.Stdio.Piped, stderr: process.Stdio.Null }
     };
     var child = try command.spawn(stdio).map_err(native_process_error);
+    const traced_child = native_trace_child(&child);
+    defer native_trace_child_end(traced_child);
     const output = if capture_stderr { child.take_stderr() } else { child.take_stdout() };
     var pipe = match move output {
         Option.Some(value) => move value,
@@ -1498,6 +1501,8 @@ fn apple_load_or_discover_probe(
     is_clang: bool,
     probe: &mut AppleProbe,
 ) -> Result<void, NativeError> {
+    const trace_scope = trace.enter("toolchain");
+    defer trace.leave(trace_scope);
     comptime if !(core.comptime.is_macos() && core.comptime.is_aarch64()) {
         (*probe).status = AppleProbeStatus.Ineligible;
         return Result.Ok();
@@ -2536,6 +2541,8 @@ fn apple_validate_closure_files(
     canon_buf: &mut Buffer,
     io_buf: &mut Buffer,
 ) -> bool {
+    const trace_scope = trace.enter("cache_validate");
+    defer trace.leave(trace_scope);
     var jbuf = match strings.heap(heap, 0) { Result.Ok(v) => move v, Result.Err(_) => return false };
     defer strings.release(move jbuf);
     const src_path = apple_pool_span_text(&(*cl).pool, (*cl).source_path);
@@ -2589,6 +2596,8 @@ fn apple_validate_topology_only(
     snap: &mut AppleTopologySnapshot,
     canon_buf: &mut Buffer,
 ) -> Result<bool, NativeError> {
+    const trace_scope = trace.enter("cache_validate");
+    defer trace.leave(trace_scope);
     if !(*cl).is_apple { return Result.Ok(true); }
     if !(*cl).editable {
         const src_path = apple_pool_span_text(&(*cl).pool, (*cl).source_path);
@@ -2903,6 +2912,8 @@ fn apple_read_link_cache(
     io_buf: &mut Buffer,
     canon_buf: &mut Buffer,
 ) -> bool {
+    const trace_scope = trace.enter("cache_lookup");
+    defer trace.leave(trace_scope);
     var pbuf = match strings.heap(heap, 0) { Result.Ok(v) => move v, Result.Err(_) => return false };
     defer strings.release(move pbuf);
     const bin_path = match native_join::<comptime 4>(&mut pbuf, [cache_dir, "/links/", key, ".bin"]) { Result.Ok(v) => v, Result.Err(_) => return false };
@@ -2929,56 +2940,60 @@ fn apple_read_link_cache(
     const saved_img_sha = match apple_json_str(&doc, n2) { Option.Some(v) => v, Option.None => return false };
     const saved_dbg = match apple_json_field_str(&doc, n1, "debug_dir") { Option.Some(v) => v, Option.None => return false };
     const saved_body = match apple_json_field_str(&doc, n1, "rec") { Option.Some(v) => v, Option.None => return false };
-    if !equals(saved_dbg, debug_cache_dir) {
-        if explain { native_explain_println(format, "link: debug directory changed"); }
-        return false;
+    {
+        const trace_scope = trace.enter("cache_validate");
+        defer trace.leave(trace_scope);
+        if !equals(saved_dbg, debug_cache_dir) {
+            if explain { native_explain_println(format, "link: debug directory changed"); }
+            return false;
+        }
+        var rec_in = match strings.heap(heap, 0) { Result.Ok(v) => move v, Result.Err(_) => return false };
+        defer strings.release(move rec_in);
+        match strings.append(&mut rec_in, key) { Result.Ok => {}, Result.Err(_) => return false }
+        match strings.append(&mut rec_in, "\n") { Result.Ok => {}, Result.Err(_) => return false }
+        match strings.append(&mut rec_in, saved_body) { Result.Ok => {}, Result.Err(_) => return false }
+        match strings.append(&mut rec_in, "\n") { Result.Ok => {}, Result.Err(_) => return false }
+        match strings.append(&mut rec_in, saved_img_sha) { Result.Ok => {}, Result.Err(_) => return false }
+        match strings.append(&mut rec_in, "\n") { Result.Ok => {}, Result.Err(_) => return false }
+        match strings.append(&mut rec_in, saved_dbg) { Result.Ok => {}, Result.Err(_) => return false }
+        const rec_sum = resolver.native_text_digest(match strings.view(&rec_in) { Result.Ok(v) => v, Result.Err(_) => return false });
+        const rec_hex = match native_digest_text(&rec_sum) { Result.Ok(v) => v, Result.Err(_) => return false };
+        if !equals(rec_hex, saved_rec_sha) { return false; }
+        // Verify absent paths are still missing.
+        const abs_arr = match apple_json_field(&doc, n1, "absent") { Option.Some(v) => v, Option.None => return false };
+        var acur = json.first(&doc, abs_arr);
+        while true {
+            const an = match acur { Option.Some(v) => v, Option.None => break };
+            const ap = match apple_json_str(&doc, an) { Option.Some(v) => v, Option.None => return false };
+            if apple_stat_stamp(ap, true, APPLE_WATCH_TOOL).kind != APPLE_STAT_MISSING { return false; }
+            acur = json.next(&doc, an);
+        }
+        // Verify input files via shared AppleDigestCache.
+        const files_arr = match apple_json_field(&doc, n1, "files") { Option.Some(v) => v, Option.None => return false };
+        var fcur = json.first(&doc, files_arr);
+        while true {
+            const fn_idx = match fcur { Option.Some(v) => v, Option.None => break };
+            const fp = match apple_json_field_str(&doc, fn_idx, "path") { Option.Some(v) => v, Option.None => return false };
+            const ft = match apple_json_field_str(&doc, fn_idx, "target") { Option.Some(v) => v, Option.None => return false };
+            const fd = match apple_json_field_str(&doc, fn_idx, "digest") { Option.Some(v) => v, Option.None => return false };
+            var exp_d: [u8; 64] = [0; 64];
+            if !apple_parse_digest_hex(fd, &mut exp_d) { return false; }
+            const cur_c = match apple_canonical_path(fp, canon_buf) { Option.Some(v) => v, Option.None => return false };
+            if !equals(cur_c, ft) { return false; }
+            const cur_s = match apple_digest_cached(digest_cache, cur_c, io_buf) { Option.Some(v) => v, Option.None => return false };
+            if !apple_digest_hex_eq(&cur_s, &exp_d) { return false; }
+            fcur = json.next(&doc, fn_idx);
+        }
+        // Verify cached binary integrity sidecar AND match against link record's image digest.
+        var raw_sha = match buffers.heap(heap, 0) { Result.Ok(v) => move v, Result.Err(_) => return false };
+        defer buffers.release(move raw_sha);
+        match native_read_text_file(heap, sha_path, &mut raw_sha) { Result.Ok => {}, Result.Err(_) => return false }
+        const sidecar = match core.text.validate(buffers.view(&raw_sha)) { Result.Ok(v) => native_trim_ascii(v), Result.Err(_) => return false };
+        if native_length(sidecar) != 64 || !equals(sidecar, saved_img_sha) { return false; }
+        const actual_bin = match native_digest(bin_path, io_buf) { Result.Ok(v) => v, Result.Err(_) => return false };
+        const actual_hex = match native_digest_text(&actual_bin) { Result.Ok(v) => v, Result.Err(_) => return false };
+        if !equals(actual_hex, saved_img_sha) { return false; }
     }
-    var rec_in = match strings.heap(heap, 0) { Result.Ok(v) => move v, Result.Err(_) => return false };
-    defer strings.release(move rec_in);
-    match strings.append(&mut rec_in, key) { Result.Ok => {}, Result.Err(_) => return false }
-    match strings.append(&mut rec_in, "\n") { Result.Ok => {}, Result.Err(_) => return false }
-    match strings.append(&mut rec_in, saved_body) { Result.Ok => {}, Result.Err(_) => return false }
-    match strings.append(&mut rec_in, "\n") { Result.Ok => {}, Result.Err(_) => return false }
-    match strings.append(&mut rec_in, saved_img_sha) { Result.Ok => {}, Result.Err(_) => return false }
-    match strings.append(&mut rec_in, "\n") { Result.Ok => {}, Result.Err(_) => return false }
-    match strings.append(&mut rec_in, saved_dbg) { Result.Ok => {}, Result.Err(_) => return false }
-    const rec_sum = resolver.native_text_digest(match strings.view(&rec_in) { Result.Ok(v) => v, Result.Err(_) => return false });
-    const rec_hex = match native_digest_text(&rec_sum) { Result.Ok(v) => v, Result.Err(_) => return false };
-    if !equals(rec_hex, saved_rec_sha) { return false; }
-    // Verify absent paths are still missing.
-    const abs_arr = match apple_json_field(&doc, n1, "absent") { Option.Some(v) => v, Option.None => return false };
-    var acur = json.first(&doc, abs_arr);
-    while true {
-        const an = match acur { Option.Some(v) => v, Option.None => break };
-        const ap = match apple_json_str(&doc, an) { Option.Some(v) => v, Option.None => return false };
-        if apple_stat_stamp(ap, true, APPLE_WATCH_TOOL).kind != APPLE_STAT_MISSING { return false; }
-        acur = json.next(&doc, an);
-    }
-    // Verify input files via shared AppleDigestCache.
-    const files_arr = match apple_json_field(&doc, n1, "files") { Option.Some(v) => v, Option.None => return false };
-    var fcur = json.first(&doc, files_arr);
-    while true {
-        const fn_idx = match fcur { Option.Some(v) => v, Option.None => break };
-        const fp = match apple_json_field_str(&doc, fn_idx, "path") { Option.Some(v) => v, Option.None => return false };
-        const ft = match apple_json_field_str(&doc, fn_idx, "target") { Option.Some(v) => v, Option.None => return false };
-        const fd = match apple_json_field_str(&doc, fn_idx, "digest") { Option.Some(v) => v, Option.None => return false };
-        var exp_d: [u8; 64] = [0; 64];
-        if !apple_parse_digest_hex(fd, &mut exp_d) { return false; }
-        const cur_c = match apple_canonical_path(fp, canon_buf) { Option.Some(v) => v, Option.None => return false };
-        if !equals(cur_c, ft) { return false; }
-        const cur_s = match apple_digest_cached(digest_cache, cur_c, io_buf) { Option.Some(v) => v, Option.None => return false };
-        if !apple_digest_hex_eq(&cur_s, &exp_d) { return false; }
-        fcur = json.next(&doc, fn_idx);
-    }
-    // Verify cached binary integrity sidecar AND match against link record's image digest.
-    var raw_sha = match buffers.heap(heap, 0) { Result.Ok(v) => move v, Result.Err(_) => return false };
-    defer buffers.release(move raw_sha);
-    match native_read_text_file(heap, sha_path, &mut raw_sha) { Result.Ok => {}, Result.Err(_) => return false }
-    const sidecar = match core.text.validate(buffers.view(&raw_sha)) { Result.Ok(v) => native_trim_ascii(v), Result.Err(_) => return false };
-    if native_length(sidecar) != 64 || !equals(sidecar, saved_img_sha) { return false; }
-    const actual_bin = match native_digest(bin_path, io_buf) { Result.Ok(v) => v, Result.Err(_) => return false };
-    const actual_hex = match native_digest_text(&actual_bin) { Result.Ok(v) => v, Result.Err(_) => return false };
-    if !equals(actual_hex, saved_img_sha) { return false; }
     if native_length(image) != 0 {
         match native_copy_file(heap, bin_path, image) { Result.Ok => {}, Result.Err(_) => return false }
     }
@@ -2998,6 +3013,8 @@ fn apple_write_link_cache(
     io_buf: &mut Buffer,
     canon_buf: &mut Buffer,
 ) -> Result<void, NativeError> {
+    const trace_scope = trace.enter("cache_publish");
+    defer trace.leave(trace_scope);
     const img_sum = try native_digest(image, io_buf);
     const img_hex = try native_digest_text(&img_sum);
     var pbuf = try strings.heap(heap, 0).map_err(native_alloc);
@@ -3252,6 +3269,8 @@ fn apple_capture_closure(
     is_static_out: &mut bool,
     is_transcript_out: &mut bool,
 ) -> Result<bool, NativeError> {
+    const trace_scope = trace.enter("cache_validate");
+    defer trace.leave(trace_scope);
     var dep_paths = try apple_new_text_set(heap);
     defer apple_release_text_set(move dep_paths);
     try apple_capture_raw_dep_paths(heap, raw_depfile, base_dir, &mut dep_paths);
@@ -3377,9 +3396,13 @@ fn apple_capture_closure(
     // Fall back to preprocessor transcript capture.
     var pp_out = try buffers.heap(heap, 0).map_err(native_alloc);
     defer buffers.release(move pp_out);
-    const rc = try apple_run_capture_set(pp_compiler, pp_args, base_dir, &mut pp_out, false);
-    if rc != 0 {
-        return Result.Ok(false);
+    {
+        const preprocess = trace.enter("preprocess");
+        defer trace.leave(preprocess);
+        const rc = try apple_run_capture_set(pp_compiler, pp_args, base_dir, &mut pp_out, false);
+        if rc != 0 {
+            return Result.Ok(false);
+        }
     }
     (*out).is_preprocessor = true;
     (*out).editable = false;
@@ -3400,6 +3423,8 @@ fn apple_replay_preprocessor(
     pp_args: &AppleTextSet,
     base_dir: Text,
 ) -> Result<bool, NativeError> {
+    const trace_scope = trace.enter("preprocess");
+    defer trace.leave(trace_scope);
     if (*cl).checkout_root.len > 0 {
         const co = apple_pool_span_text(&(*cl).pool, (*cl).checkout_root);
         if !equals(co, checkout_root) {

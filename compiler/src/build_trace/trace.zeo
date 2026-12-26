@@ -1,0 +1,119 @@
+use core;
+use intrinsic;
+
+static ACTIVE: AtomicI32 = intrinsic.atomic.i32(0);
+
+extern C fn zdev_trace_start() -> u32;
+extern C fn zdev_trace_enter(phase: RawPointer, length: usize, unit: RawPointer, unit_length: usize) -> usize;
+extern C fn zdev_trace_leave(token: usize) -> void;
+extern C fn zdev_trace_child_begin(pid: i32) -> u64;
+extern C fn zdev_trace_child_end(token: u64) -> void;
+extern C fn zdev_trace_child_usage(cpu: u64) -> void;
+extern C fn zdev_trace_generated(bytes: u64) -> void;
+extern C fn zdev_trace_counter(counter: u32, value: u64) -> void;
+extern C fn zdev_trace_stage(path: RawPointer, length: usize) -> void;
+extern C fn zdev_trace_scratch(force: u32) -> void;
+extern C fn zdev_trace_storage(directory: u32, path: RawPointer, length: usize) -> void;
+extern C fn zdev_trace_finish(success: u32) -> void;
+
+pub fn start() -> void {
+    var enabled: u32 = 0;
+    // SAFETY: The driver starts each trace on its main thread before opening any scopes.
+    unsafe { enabled = zdev_trace_start(); }
+    intrinsic.atomic.store(&ACTIVE, if enabled != 0 { 1 } else { 0 });
+}
+
+pub fn active() -> bool {
+    return intrinsic.atomic.load(&ACTIVE) != 0;
+}
+
+pub fn enter(phase: Text) -> usize {
+    return enter_unit(phase, "");
+}
+
+pub fn enter_unit(phase: Text, unit: Text) -> usize {
+    if !active() { return 0; }
+    const name = core.text.bytes(phase);
+    const label = core.text.bytes(unit);
+    // SAFETY: The adapter reads and copies the live slices within the call.
+    unsafe { return zdev_trace_enter(core.mem.raw_slice(name), core.mem.len(name), core.mem.raw_slice(label), core.mem.len(label)); }
+}
+
+pub fn leave(token: usize) -> void {
+    if token != 0 {
+        // SAFETY: Drivers close a scope on the same thread in reverse entry order.
+        unsafe { zdev_trace_leave(token); }
+    }
+}
+
+pub fn child_begin(pid: i32) -> u64 {
+    // SAFETY: The caller holds the spawned child and registers child_end before waiting.
+    unsafe { return zdev_trace_child_begin(pid); }
+}
+
+pub fn child_end(token: u64) -> void {
+    // SAFETY: The token belongs to this synchronous wait and is consumed once.
+    unsafe { zdev_trace_child_end(token); }
+}
+
+pub fn child_usage(cpu: u64) -> void {
+    // SAFETY: The synchronous tool adapter supplies its CPU sample or the unavailable sentinel.
+    unsafe { zdev_trace_child_usage(cpu); }
+}
+
+pub fn generated(bytes: usize) -> void {
+    if active() {
+        // SAFETY: The adapter uses a value copy from the main emitter thread.
+        unsafe { zdev_trace_generated(core.num.assert_exact(u64, bytes)); }
+    }
+}
+
+pub enum Event { FrontendHit, FrontendMiss, ObjectHit, ObjectMiss, LinkHit, LinkMiss }
+
+pub fn count(event: Event) -> void {
+    if !active() { return; }
+    const key: u32 = match event {
+        Event.FrontendHit => 0,
+        Event.FrontendMiss => 1,
+        Event.ObjectHit => 2,
+        Event.ObjectMiss => 3,
+        Event.LinkHit => 4,
+        Event.LinkMiss => 5,
+    };
+    // SAFETY: The exhaustive mapping supplies a defined C adapter counter.
+    unsafe { zdev_trace_counter(key, 1); }
+}
+
+pub fn stage(path: Text) -> void {
+    if !active() { return; }
+    const bytes = core.text.bytes(path);
+    // SAFETY: The adapter copies the live path within the call.
+    unsafe { zdev_trace_stage(core.mem.raw_slice(bytes), core.mem.len(bytes)); }
+}
+
+pub enum ScratchSample { Periodic, Force }
+
+pub fn scratch(sample: ScratchSample) -> void {
+    if !active() { return; }
+    const force: u32 = match sample { ScratchSample.Periodic => 0, ScratchSample.Force => 1 };
+    // SAFETY: The adapter reads a copy of the last stage path on the driver thread.
+    unsafe { zdev_trace_scratch(force); }
+}
+
+pub enum Storage { Cache, Executable }
+
+pub fn storage(kind: Storage, path: Text) -> void {
+    if !active() { return; }
+    const directory: u32 = match kind { Storage.Cache => 1, Storage.Executable => 0 };
+    const bytes = core.text.bytes(path);
+    // SAFETY: The adapter reads the live path within this synchronous call.
+    unsafe { zdev_trace_storage(directory, core.mem.raw_slice(bytes), core.mem.len(bytes)); }
+}
+
+pub fn finish(status: i32) -> void {
+    if active() {
+        // SAFETY: Command scopes have exited before the driver serializes the trace.
+        unsafe { zdev_trace_finish(if status == 0 { 1 } else { 0 }); }
+        intrinsic.atomic.store(&ACTIVE, 0);
+    }
+}

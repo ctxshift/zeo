@@ -95,6 +95,10 @@ int main(int argc, char **argv) {
         out[0] != 'X' || out[sizeof(out) - 1] != 'X' ||
         err[0] != 'Y' || err[sizeof(err) - 1] != 'Y') return 20;
 
+    uint64_t cpu_ns = UINT64_MAX;
+    result = zdev_run_toolchain_probe(output, sizeof(output), out, err, sizeof(out), (uint8_t *)&cpu_ns);
+    if (result.kind != PROCESS_EXITED || result.code != 0 || cpu_ns == UINT64_MAX) return 25;
+
     InterlockedExchange(&fail_next_read, 1);
     result = zdev_run_test_case(output, sizeof(output), out, err, sizeof(out));
     if (result.kind != PROCESS_FAILED || GetFileAttributesA("writer-timed-out") != INVALID_FILE_ATTRIBUTES) return 21;

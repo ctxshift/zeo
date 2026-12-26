@@ -1,3 +1,4 @@
+use build_trace as trace;
 use core;
 use core.vector as vectors;
 use lexer;
@@ -23,6 +24,8 @@ resource struct Parser<'a> {
 }
 
 pub fn parse<'a>(input: Text, heap: &'a HeapAllocator) -> Result<Tree<'a>, Error> {
+    const trace_scope = trace.enter("parse");
+    defer trace.leave(trace_scope);
     const lexical = try first_lexical_error(input, heap);
     const tree = try empty(heap, 0);
     var scanner = lexer.Scanner.new(input);

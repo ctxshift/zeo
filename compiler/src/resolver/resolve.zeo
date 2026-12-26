@@ -1,3 +1,4 @@
+use build_trace as trace;
 use core;
 use core.string_builder as strings;
 use core.vector as vectors;
@@ -579,6 +580,8 @@ pub fn analyze_program<'a>(
     format: diagnostic.Format,
     heap: &'a HeapAllocator,
 ) -> Result<Program<'a>, Error> {
+    const trace_scope = trace.enter("load");
+    defer trace.leave(trace_scope);
     return resolve_with_visibility(request, HiddenFunctions.Retain, Option.Some(format), Option.None(), false, false, false, "", heap);
 }
 

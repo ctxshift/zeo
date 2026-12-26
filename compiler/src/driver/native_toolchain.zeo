@@ -1,3 +1,4 @@
+use build_trace as trace;
 use checker;
 use core;
 use core.buffer as buffers;
@@ -122,6 +123,8 @@ fn native_stage<'a>(scratch: &'a mut strings.StringBuilder, parent: Text, heap: 
 }
 
 fn native_cleanup(heap: &HeapAllocator, stage: Text) -> void {
+    const trace_scope = trace.enter("cleanup");
+    defer trace.leave(trace_scope);
     _ = native_remove_files(heap, stage);
     _ = file.remove_directory(stage);
 }
@@ -235,6 +238,8 @@ fn native_tool_wait(command: &process.Command, mode: NativeToolOutput) -> Result
         process.ChildStdio { stdin: process.Stdio.Null, stdout: process.Stdio.Piped, stderr: process.Stdio.Inherit }
     };
     var child = try command.spawn(stdio).map_err(native_process_error);
+    const traced_child = native_trace_child(&child);
+    defer native_trace_child_end(traced_child);
     const output = if preprocessing { child.take_stderr() } else { child.take_stdout() };
     match native_tool_output(move output, progress) {
         Result.Err(problem) => {
@@ -457,15 +462,20 @@ fn native_include_validated(heap: &HeapAllocator, environment: &mut Buffer) -> b
     return true;
 }
 
+derive(Eq) enum NativeCaptureStream { Stdout, Stderr }
+
 fn native_link_wait(
-    command: &process.Command, captured: &mut buffers.ByteBuffer, stderr: bool,
+    command: &process.Command, captured: &mut buffers.ByteBuffer, stream: NativeCaptureStream,
 ) -> Result<i32, NativeError> {
+    const stderr = stream == NativeCaptureStream.Stderr;
     const stdio = if stderr {
         process.ChildStdio { stdin: process.Stdio.Null, stdout: process.Stdio.Inherit, stderr: process.Stdio.Piped }
     } else { process.ChildStdio {
         stdin: process.Stdio.Null, stdout: process.Stdio.Piped, stderr: process.Stdio.Inherit,
     }};
     var child = try command.spawn(stdio).map_err(native_process_error);
+    const traced_child = native_trace_child(&child);
+    defer native_trace_child_end(traced_child);
     const output = if stderr { child.take_stderr() } else { child.take_stdout() };
     var pipe = match move output {
         Option.Some(value) => move value,
@@ -1109,13 +1119,7 @@ fn native_run_custom_cc(
     const out = core.mem.slice_mut(&mut stdout);
     const err = core.mem.slice_mut(&mut stderr);
     const outcome: NativeTestOutcome;
-    // SAFETY: The adapter runs synchronously and bounds output writes to the supplied buffers.
-    unsafe {
-        outcome = zdev_run_test_case(
-            core.mem.raw_slice(args), core.mem.len(args),
-            core.mem.raw_slice_mut(&out), core.mem.raw_slice_mut(&err), TEST_TAIL_LIMIT,
-        );
-    }
+    outcome = native_run_toolchain_probe(args, &out, &err, TEST_TAIL_LIMIT);
     if outcome.kind == TEST_PROCESS_EXITED && outcome.code == 0 {
         return Result.Ok();
     } else {}
@@ -1151,6 +1155,8 @@ fn native_try_load_msvc_cache(
     orig_path: Text,
     bin_path: &mut strings.StringBuilder,
 ) -> bool {
+    const trace_scope = trace.enter("cache_lookup");
+    defer trace.leave(trace_scope);
     if !native_exists(cache_file) {
         return false;
     } else {}
@@ -1302,13 +1308,7 @@ fn native_ensure_msvc(
         const args = core.text.bytes(try strings.view(&packed).map_err(native_text));
         const out = core.mem.slice_mut(&mut stdout);
         const err = core.mem.slice_mut(&mut stderr);
-        // SAFETY: Runs vswhere synchronously into the provided buffers.
-        unsafe {
-            outcome = zdev_run_test_case(
-                core.mem.raw_slice(args), core.mem.len(args),
-                core.mem.raw_slice_mut(&out), core.mem.raw_slice_mut(&err), 32 * 1024,
-            );
-        }
+        outcome = native_run_toolchain_probe(args, &out, &err, 32 * 1024);
     }
     if outcome.kind != TEST_PROCESS_EXITED || outcome.code != 0 || outcome.stdout_size == 0 {
         return Result.Err(NativeError.Toolchain);
@@ -1360,13 +1360,7 @@ fn native_ensure_msvc(
         const args = core.text.bytes(try strings.view(&packed).map_err(native_text));
         const out = core.mem.slice_mut(&mut stdout);
         const err = core.mem.slice_mut(&mut stderr);
-        // SAFETY: Runs PowerShell synchronously into the provided buffers.
-        unsafe {
-            outcome = zdev_run_test_case(
-                core.mem.raw_slice(args), core.mem.len(args),
-                core.mem.raw_slice_mut(&out), core.mem.raw_slice_mut(&err), 128 * 1024,
-            );
-        }
+        outcome = native_run_toolchain_probe(args, &out, &err, 128 * 1024);
     }
     if outcome.kind != TEST_PROCESS_EXITED || outcome.code != 0 || outcome.stdout_size == 0 {
         return Result.Err(NativeError.Toolchain);
@@ -1499,6 +1493,8 @@ fn native_read_link_meta(
     stage_implib: Text, archive: bool, shared: bool, format: diagnostic.Format, explain: bool,
     bytes: &mut Buffer,
 ) -> Result<bool, NativeError> {
+    const trace_scope = trace.enter("cache_lookup");
+    defer trace.leave(trace_scope);
     var meta_path_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move meta_path_buf);
     var img_path_buf = try strings.heap(heap, 0).map_err(native_alloc);
@@ -1553,47 +1549,51 @@ fn native_read_link_meta(
         }
         return Result.Ok(false);
     }
-    if saved_has_pdb {
-        const pdb_path = try native_join::<comptime 4>(&mut pdb_path_buf, [cache, "/links/", link_key, ".pdb"]);
-        var pdb_ok = false;
-        if native_exists(pdb_path) && native_length(saved_pdb_sha) == 64 {
-            match native_digest(pdb_path, bytes) {
-                Result.Ok(sum) => {
-                    pdb_ok = equals(try native_digest_text(&sum), saved_pdb_sha);
-                },
-                Result.Err(_) => {},
-            }
-        }
-        if !pdb_ok {
-            if explain {
-                native_explain_println(format, "link: PDB missing or failed integrity");
-            }
-            return Result.Ok(false);
-        }
-    }
-    if !archive {
-        const libs_path = try native_join::<comptime 4>(&mut libs_path_buf, [cache, "/links/", link_key, ".libs"]);
-        if !(try native_verify_implicit_libs(heap, libs_path, bytes)) {
-            return Result.Ok(false);
-        }
-    }
     const img_path = try native_join::<comptime 4>(&mut img_path_buf, [cache, "/links/", link_key, ".img"]);
-    if !native_exists(img_path) {
-        return Result.Ok(false);
-    }
-    const actual_img = match native_digest(img_path, bytes) {
-        Result.Ok(sum) => sum,
-        Result.Err(_) => return Result.Ok(false),
-    };
-    if !equals(try native_digest_text(&actual_img), saved_img_sha) {
-        return Result.Ok(false);
-    }
-    if shared {
-        const imp_path = try native_join::<comptime 4>(&mut imp_path_buf, [cache, "/links/", link_key, ".implib"]);
-        if !native_exists(imp_path) {
+    {
+        const trace_scope = trace.enter("cache_validate");
+        defer trace.leave(trace_scope);
+        if saved_has_pdb {
+            const pdb_path = try native_join::<comptime 4>(&mut pdb_path_buf, [cache, "/links/", link_key, ".pdb"]);
+            var pdb_ok = false;
+            if native_exists(pdb_path) && native_length(saved_pdb_sha) == 64 {
+                match native_digest(pdb_path, bytes) {
+                    Result.Ok(sum) => {
+                        pdb_ok = equals(try native_digest_text(&sum), saved_pdb_sha);
+                    },
+                    Result.Err(_) => {},
+                }
+            }
+            if !pdb_ok {
+                if explain {
+                    native_explain_println(format, "link: PDB missing or failed integrity");
+                }
+                return Result.Ok(false);
+            }
+        }
+        if !archive {
+            const libs_path = try native_join::<comptime 4>(&mut libs_path_buf, [cache, "/links/", link_key, ".libs"]);
+            if !(try native_verify_implicit_libs(heap, libs_path, bytes)) {
+                return Result.Ok(false);
+            }
+        }
+        if !native_exists(img_path) {
             return Result.Ok(false);
         }
-        try native_copy_file(heap, imp_path, stage_implib);
+        const actual_img = match native_digest(img_path, bytes) {
+            Result.Ok(sum) => sum,
+            Result.Err(_) => return Result.Ok(false),
+        };
+        if !equals(try native_digest_text(&actual_img), saved_img_sha) {
+            return Result.Ok(false);
+        }
+        if shared {
+            const imp_path = try native_join::<comptime 4>(&mut imp_path_buf, [cache, "/links/", link_key, ".implib"]);
+            if !native_exists(imp_path) {
+                return Result.Ok(false);
+            }
+            try native_restore_cached_file(heap, imp_path, stage_implib);
+        }
     }
     try native_copy_file(heap, img_path, image);
     if saved_has_pdb {
@@ -1608,6 +1608,8 @@ fn native_write_link_meta(
     stage_pdb: Text, stage_implib: Text, want_pdb: bool, archive: bool, shared: bool,
     verbose_raw: &buffers.ByteBuffer, bytes: &mut Buffer,
 ) -> Result<void, NativeError> {
+    const trace_scope = trace.enter("cache_publish");
+    defer trace.leave(trace_scope);
     var path_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move path_buf);
     var tmp_buf = try strings.heap(heap, 0).map_err(native_alloc);
@@ -1669,6 +1671,8 @@ fn native_link(
     program: Option<&resolver.Program>, inputs: Option<&resolver.NativeInputs>, units: &NativeUnitList, output: Text, cache: Text, image: Text, import_path: Text,
     check_reused: bool, force_recompile: bool, timings: &mut NativeTimings,
 ) -> Result<void, NativeError> {
+    var setup = trace.enter("toolchain");
+    defer { trace.leave(setup); }
     // A Windows environment value can occupy up to 32,767 UTF-16 units.
     // Reserve enough space for its UTF-8 representation.
     var environment = try core.mem.allocate_heap(heap, 3 * 32767, 0).map_err(native_alloc);
@@ -1793,6 +1797,8 @@ fn native_link(
     } else {
         try native_join::<comptime 2>(&mut linker_path, [bin, if archive { "/lib.exe" } else { "/link.exe" }])
     };
+    trace.leave(setup);
+    setup = 0;
     var link = try process.Command.new(linker).map_err(native_process_error);
     defer process.Command.close(move link);
     try link.working_directory(stage).map_err(native_process_error);
@@ -1960,7 +1966,7 @@ fn native_link(
         (*timings).link_input_digest_ns += time.now().ticks_ns - ld_start;
         (*timings).has_link_input_digest = true;
     } else if request.cache && !use_lld {
-        const linker_sum = try native_digest(linker, &mut bytes);
+        const linker_sum = try native_linker_digest(linker, &mut bytes);
         try strings.append(&mut link_key_buf, build.cache.identity).map_err(native_alloc);
         try strings.append(&mut link_key_buf, native_kind_tag(request.kind)).map_err(native_alloc);
         try strings.append(&mut link_key_buf, "sys:").map_err(native_alloc);
@@ -1977,6 +1983,7 @@ fn native_link(
     } else {}
     var verbose_raw = try buffers.heap(heap, 0).map_err(native_alloc);
     defer buffers.release(move verbose_raw);
+    if link_reused { trace.count(trace.Event.LinkHit); }
     const link_start = time.now().ticks_ns;
     var active_image = image;
     var active_implib = stage_implib;
@@ -2033,7 +2040,7 @@ fn native_link(
         try inc_link.arg("delayimp.lib").map_err(native_process_error);
         try inc_link.arg("/DELAYLOAD:ws2_32.dll").map_err(native_process_error);
         try inc_link.arg("/IGNORE:4199").map_err(native_process_error);
-        const inc_status = try native_link_wait(&inc_link, &mut verbose_raw, false);
+        const inc_status = try native_link_timed(&inc_link, &mut verbose_raw, NativeCaptureStream.Stdout);
         if inc_status != 0 {
             native_remove_dir_recursive(heap, slot_dir);
             return Result.Err(try native_link_failure(heap, request.path, program, format, buffers.view(&verbose_raw)));
@@ -2084,7 +2091,7 @@ fn native_link(
         if !archive && request.cache && !use_lld {
             try link.arg("/VERBOSE:LIB").map_err(native_process_error);
         }
-        const link_status = try native_link_wait(&link, &mut verbose_raw, use_lld);
+        const link_status = try native_link_timed(&link, &mut verbose_raw, if use_lld { NativeCaptureStream.Stderr } else { NativeCaptureStream.Stdout });
         if link_status != 0 {
             return Result.Err(try native_link_failure(heap, request.path, program, format, buffers.view(&verbose_raw)));
         } else {}
@@ -2135,6 +2142,9 @@ fn native_link(
         }
     } else {}
     if request.kind == NativeKind.Shared {
+        trace.scratch(trace.ScratchSample.Force);
+        const trace_scope = trace.enter("publish");
+        defer trace.leave(trace_scope);
         const pub_start = time.now().ticks_ns;
         var pub_img_buf = try strings.heap(heap, 0).map_err(native_alloc);
         defer strings.release(move pub_img_buf);
@@ -2169,6 +2179,9 @@ fn native_link(
             active_image
         };
         try native_libraries(heap, build, &mut link, NativePass.Verify, &mut link_state);
+        trace.scratch(trace.ScratchSample.Force);
+        const trace_scope = trace.enter("publish");
+        defer trace.leave(trace_scope);
         const pub_start = time.now().ticks_ns;
         const pub_bytes = native_file_size(publication);
         try file.rename(publication, output).map_err(native_file_error);
@@ -2360,6 +2373,12 @@ fn native_libraries(heap: &HeapAllocator, build: NativeBuild, link: &mut process
     return Result.Ok();
 }
 
+fn native_linker_digest(linker: Text, bytes: &mut Buffer) -> Result<[u8; 64], NativeError> {
+    const trace_scope = trace.enter("toolchain");
+    defer trace.leave(trace_scope);
+    return native_digest(linker, bytes);
+}
+
 fn native_verify_library(original: Text, snapshot: Text, bytes: &mut Buffer) -> Result<void, NativeError> {
     const expected = try native_digest(snapshot, &mut *bytes);
     const observed = match native_digest(original, bytes) {
@@ -2408,14 +2427,7 @@ fn native_unit_labeled(
     const standard = native_standard_for(build.inputs, owner);
     if pass == NativePass.Verify {
         try native_preprocess(heap, build, source, "verify.i", owner, standard);
-        const probe = try native_join::<comptime 2>(&mut scratch, [build.stage, "/verify.i"]);
-        const observed = try native_digest(probe, &mut bytes);
-        const snapshot = try native_join::<comptime 3>(&mut scratch, [build.stage, "/", preprocessed]);
-        const expected = try native_digest(snapshot, &mut bytes);
-        if !equals(try native_digest_text(&observed), try native_digest_text(&expected)) {
-            return Result.Err(NativeError.ChangedInputs);
-        }
-        return Result.Ok();
+        return native_verify_preprocessed(build.stage, preprocessed, &mut scratch, &mut bytes);
     }
     try native_preprocess(heap, build, source, preprocessed, owner, standard);
     var object_name = try strings.heap(heap, 0).map_err(native_alloc);
@@ -2469,6 +2481,7 @@ fn native_object(
                     (*link_state).has_native_dependency_validation = true;
                     (*link_state).static_dependency_validations += 1;
                     native_cache_report(build.format, build.cache, true, label);
+                    trace.count(trace.Event.ObjectHit);
                     (*link_state).reused += 1;
                     const obj_sum = try native_digest(absolute, bytes);
                     const obj_sha = try native_digest_text(&obj_sum);
@@ -2527,7 +2540,7 @@ fn native_object(
         try compile.arg(try native_join::<comptime 2>(&mut scratch, ["/Fo", object])).map_err(native_process_error);
         try compile.arg(try native_join::<comptime 2>(&mut scratch, [if cpp_unit { "/Tp" } else { "/Tc" }, preprocessed])).map_err(native_process_error);
     }
-    if try native_tool_wait(&compile, NativeToolOutput.Compile(native_basename(preprocessed))) != 0 {
+    if try native_compile_wait(&compile, NativeToolOutput.Compile(native_basename(preprocessed)), label) != 0 {
         return Result.Err(NativeError.Compile);
     }
     (*link_state).native_compile_ns += time.now().ticks_ns - nc_start;
@@ -2895,14 +2908,7 @@ fn native_source_unit(
     const preprocessed = try native_index(&mut name, "", stage_idx, ".i");
     if pass == NativePass.Verify {
         try native_preprocess_ext(heap, build, source, "verify.i", Option.Some(owner), cpp_std, c_std);
-        const probe = try native_join::<comptime 2>(&mut scratch, [build.stage, "/verify.i"]);
-        const observed = try native_digest(probe, &mut bytes);
-        const snapshot = try native_join::<comptime 3>(&mut scratch, [build.stage, "/", preprocessed]);
-        const expected = try native_digest(snapshot, &mut bytes);
-        if !equals(try native_digest_text(&observed), try native_digest_text(&expected)) {
-            return Result.Err(NativeError.ChangedInputs);
-        }
-        return Result.Ok();
+        return native_verify_preprocessed(build.stage, preprocessed, &mut scratch, &mut bytes);
     }
     try native_preprocess_ext(heap, build, source, preprocessed, Option.Some(owner), cpp_std, c_std);
     var object_name = try strings.heap(heap, 0).map_err(native_alloc);
@@ -2953,7 +2959,11 @@ fn native_source_unit(
     const cache_meta = try native_join::<comptime 4>(&mut cache_meta_buf, [build.cache.directory, bucket, slot_key, ".meta"]);
     var hit = false;
     if build.request.cache && !build.reuse_disabled && !build.force_recompile {
+        const lookup = trace.enter("cache_lookup");
+        defer trace.leave(lookup);
         if native_exists(cache_obj) && native_exists(cache_meta) {
+            const validation = trace.enter("cache_validate");
+            defer trace.leave(validation);
             var mraw = try buffers.heap(heap, 0).map_err(native_alloc);
             defer buffers.release(move mraw);
             match native_read_text_file(heap, cache_meta, &mut mraw) {
@@ -2975,7 +2985,7 @@ fn native_source_unit(
                         match native_digest(cache_obj, &mut bytes) {
                             Result.Ok(actual) => {
                                 if equals(try native_digest_text(&actual), stored_obj) {
-                                    try native_copy_file(heap, cache_obj, absolute);
+                                    try native_restore_cached_file(heap, cache_obj, absolute);
                                     const copied = try native_digest(absolute, &mut bytes);
                                     hit = equals(try native_digest_text(&copied), stored_obj);
                                 } else {}
@@ -2989,6 +2999,7 @@ fn native_source_unit(
         }
     }
     if hit {
+        trace.count(trace.Event.ObjectHit);
         (*link_state).native_source_objects_reused += 1;
         if cpp_unit { (*link_state).cpp_source_objects_reused += 1; }
     } else {
@@ -3010,10 +3021,12 @@ fn native_source_unit(
             try compile.arg(try native_join::<comptime 2>(&mut scratch, ["/Fo", object])).map_err(native_process_error);
             try compile.arg(try native_join::<comptime 2>(&mut scratch, [if cpp_unit { "/Tp" } else { "/Tc" }, preprocessed])).map_err(native_process_error);
         }
-        if try native_tool_wait(&compile, NativeToolOutput.Compile(native_basename(preprocessed))) != 0 {
+        if try native_compile_wait(&compile, NativeToolOutput.Compile(native_basename(preprocessed)), rel) != 0 {
             return Result.Err(NativeError.Compile);
         }
         if build.request.cache && !build.reuse_disabled && !build.force_recompile {
+            const publish = trace.enter("cache_publish");
+            defer trace.leave(publish);
             var tmp_buf = try strings.heap(heap, 0).map_err(native_alloc);
             defer strings.release(move tmp_buf);
             const stage_base = native_basename(build.stage);
@@ -3094,6 +3107,19 @@ fn native_command_flags_ext(
     return command.arg(if build.request.fast_float { "/fp:fast" } else { "/fp:strict" }).map_err(native_process_error);
 }
 
+fn native_verify_preprocessed(stage: Text, preprocessed: Text, scratch: &mut strings.StringBuilder, bytes: &mut Buffer) -> Result<void, NativeError> {
+    const validation = trace.enter("cache_validate");
+    defer trace.leave(validation);
+    const probe = try native_join::<comptime 2>(&mut *scratch, [stage, "/verify.i"]);
+    const observed = try native_digest(probe, &mut *bytes);
+    const snapshot = try native_join::<comptime 3>(&mut *scratch, [stage, "/", preprocessed]);
+    const expected = try native_digest(snapshot, &mut *bytes);
+    if !equals(try native_digest_text(&observed), try native_digest_text(&expected)) {
+        return Result.Err(NativeError.ChangedInputs);
+    }
+    return Result.Ok();
+}
+
 fn native_preprocess(heap: &HeapAllocator, build: NativeBuild, source: Text, preprocessed: Text, owner: Option<usize>, standard: resolver.NativeCppStandard) -> Result<void, NativeError> {
     return native_preprocess_ext(heap, build, source, preprocessed, owner, standard, resolver.NativeCStandard.C17);
 }
@@ -3102,6 +3128,8 @@ fn native_preprocess_ext(
     heap: &HeapAllocator, build: NativeBuild, source: Text, preprocessed: Text,
     owner: Option<usize>, standard: resolver.NativeCppStandard, c_standard: resolver.NativeCStandard,
 ) -> Result<void, NativeError> {
+    const trace_scope = trace.enter("preprocess");
+    defer trace.leave(trace_scope);
     var command = try process.Command.new(build.compiler).map_err(native_process_error);
     defer process.Command.close(move command);
     const cpp_unit = native_cpp_unit(source);
@@ -3158,4 +3186,59 @@ fn native_includes(assets: &resolver.NativeInputs, command: &mut process.Command
 
 fn native_length(text: Text) -> usize {
     return core.mem.len(core.text.bytes(text));
+}
+
+fn native_trace_child(child: &process.Child) -> Option<u64> {
+    if trace.active() { return Option.Some(trace.child_begin(child.id())); }
+    return Option.None();
+}
+
+fn native_trace_child_end(token: Option<u64>) -> void {
+    match token {
+        Option.Some(value) => trace.child_end(value),
+        Option.None => {},
+    }
+}
+
+fn native_compile_wait(command: &process.Command, mode: NativeToolOutput, unit: Text) -> Result<i32, NativeError> {
+    defer trace.scratch(trace.ScratchSample.Periodic);
+    const scope = trace.enter_unit("compile_c", unit);
+    defer trace.leave(scope);
+    trace.count(trace.Event.ObjectMiss);
+    return native_tool_wait(command, mode);
+}
+
+fn native_link_timed(command: &process.Command, captured: &mut buffers.ByteBuffer, stream: NativeCaptureStream) -> Result<i32, NativeError> {
+    defer trace.scratch(trace.ScratchSample.Force);
+    const scope = trace.enter("link");
+    defer trace.leave(scope);
+    trace.count(trace.Event.LinkMiss);
+    return native_link_wait(command, captured, stream);
+}
+
+extern C fn zdev_run_toolchain_probe(
+    packed: RawPointer, size: usize, out: RawPointer, err: RawPointer, limit: usize, cpu: RawPointer,
+) -> NativeTestOutcome;
+
+fn native_run_toolchain_probe(args: Slice, out: &SliceMut, err: &SliceMut, limit: usize) -> NativeTestOutcome {
+    const size = core.mem.len(args);
+    const packed: RawPointer;
+    const stdout: RawPointer;
+    const stderr: RawPointer;
+    // SAFETY: The raw views are used immediately while the caller-owned launch buffers are live.
+    unsafe {
+        packed = core.mem.raw_slice(args);
+        stdout = core.mem.raw_slice_mut(out);
+        stderr = core.mem.raw_slice_mut(err);
+    }
+    if !trace.active() {
+        // SAFETY: The caller supplies the live launch payload and bounded output slices.
+        unsafe { return zdev_run_test_case(packed, size, stdout, stderr, limit); }
+    }
+    var cpu: u64 = 0;
+    var outcome: NativeTestOutcome;
+    // SAFETY: The launch buffers are caller-owned and the additional output slot holds one u64.
+    unsafe { outcome = zdev_run_toolchain_probe(packed, size, stdout, stderr, limit, core.mem.raw_ref_mut(&mut cpu)); }
+    trace.child_usage(cpu);
+    return outcome;
 }

@@ -1,3 +1,4 @@
+use build_trace as trace;
 use core;
 use core.buffer as buffers;
 use core.bytes;
@@ -332,12 +333,14 @@ fn posix_driver_family(version_text: Text) -> u8 {
 }
 
 fn posix_tool_version(heap: &HeapAllocator, tool: Text, out: &mut strings.StringBuilder) -> Result<u8, NativeError> {
+    const trace_scope = trace.enter("toolchain");
+    defer trace.leave(trace_scope);
     var cmd = try process.Command.new(tool).map_err(native_process_error);
     defer process.Command.close(move cmd);
     try cmd.arg("--version").map_err(native_process_error);
     var captured = try buffers.heap(heap, 0).map_err(native_alloc);
     defer buffers.release(move captured);
-    const rc = native_link_wait(&cmd, &mut captured, false);
+    const rc = native_link_wait(&cmd, &mut captured, NativeCaptureStream.Stdout);
     match rc {
         Result.Ok(code) if code == 0 => {
             match core.text.validate(buffers.view(&captured)) {
@@ -358,13 +361,15 @@ fn posix_tool_version(heap: &HeapAllocator, tool: Text, out: &mut strings.String
 }
 
 fn posix_probe_lld(heap: &HeapAllocator, tool: Text) -> Result<bool, NativeError> {
+    const trace_scope = trace.enter("toolchain");
+    defer trace.leave(trace_scope);
     var cmd = try process.Command.new(tool).map_err(native_process_error);
     defer process.Command.close(move cmd);
     try cmd.arg("-fuse-ld=lld").map_err(native_process_error);
     try cmd.arg("-Wl,--version").map_err(native_process_error);
     var captured = try buffers.heap(heap, 0).map_err(native_alloc);
     defer buffers.release(move captured);
-    const rc = native_link_wait(&cmd, &mut captured, false);
+    const rc = native_link_wait(&cmd, &mut captured, NativeCaptureStream.Stdout);
     match rc {
         Result.Ok(code) if code == 0 => {
             match core.text.validate(buffers.view(&captured)) {
@@ -606,6 +611,8 @@ fn posix_build_identity(
     cc_family_out: &mut u8,
     cxx_family_out: &mut u8,
 ) -> Result<void, NativeError> {
+    const trace_scope = trace.enter("toolchain");
+    defer trace.leave(trace_scope);
     try strings.append(identity, "posix-v2-").map_err(native_alloc);
     try strings.append(identity, native_profile_tag(request.profile)).map_err(native_alloc);
     try strings.append(identity, "-").map_err(native_alloc);
@@ -777,6 +784,8 @@ fn posix_validate_depfile(
     deps_path: Text,
     bytes_buf: &mut Buffer,
 ) -> Result<bool, NativeError> {
+    const trace_scope = trace.enter("cache_validate");
+    defer trace.leave(trace_scope);
     if !native_exists(deps_path) {
         return Result.Ok(false);
     }
@@ -1083,6 +1092,8 @@ fn posix_record_depfile(
 fn posix_write_object_record_ext(
     heap: &HeapAllocator, cache_dir: Text, bucket: Text, ext: Text, stage_base: Text, key: Text, object: Text, bytes: &mut Buffer,
 ) -> Result<void, NativeError> {
+    const trace_scope = trace.enter("cache_publish");
+    defer trace.leave(trace_scope);
     const hash = try native_digest(object, bytes);
     const hash_text = try native_digest_text(&hash);
     var obj_path_buf = try strings.heap(heap, 0).map_err(native_alloc);
@@ -1150,6 +1161,8 @@ fn posix_read_object_cache(
     bytes_buf: &mut Buffer,
     deps_size_out: &mut u64,
 ) -> Result<bool, NativeError> {
+    const trace_scope = trace.enter("cache_lookup");
+    defer trace.leave(trace_scope);
     var obj_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move obj_buf);
     var sha_buf = try strings.heap(heap, 0).map_err(native_alloc);
@@ -1162,37 +1175,41 @@ fn posix_read_object_cache(
     if !native_exists(obj_path) || !native_exists(sha_path) {
         return Result.Ok(false);
     }
-    *deps_size_out = native_file_size(deps_path);
-    if !(try posix_validate_depfile(heap, checkout_root, expected_incdirs, expected_envinc, deps_path, bytes_buf)) {
-        return Result.Ok(false);
-    }
-    var raw = try buffers.heap(heap, 0).map_err(native_alloc);
-    defer buffers.release(move raw);
-    match native_read_text_file(heap, sha_path, &mut raw) {
-        Result.Ok => {},
-        Result.Err(_) => return Result.Ok(false),
-    }
-    const text = match core.text.validate(buffers.view(&raw)) {
-        Result.Ok(v) => native_trim_ascii(v),
-        Result.Err(_) => return Result.Ok(false),
-    };
-    const saved_key = match native_line(text, 0) {
-        Option.Some(v) => native_trim_ascii(v),
-        Option.None => return Result.Ok(false),
-    };
-    const expected_sha = match native_line(text, 1) {
-        Option.Some(v) => native_trim_ascii(v),
-        Option.None => return Result.Ok(false),
-    };
-    if !equals(saved_key, key) || native_length(expected_sha) != 64 {
-        return Result.Ok(false);
-    }
-    const actual = match native_digest(obj_path, bytes_buf) {
-        Result.Ok(sum) => sum,
-        Result.Err(_) => return Result.Ok(false),
-    };
-    if !equals(try native_digest_text(&actual), expected_sha) {
-        return Result.Ok(false);
+    {
+        const trace_scope = trace.enter("cache_validate");
+        defer trace.leave(trace_scope);
+        *deps_size_out = native_file_size(deps_path);
+        if !(try posix_validate_depfile(heap, checkout_root, expected_incdirs, expected_envinc, deps_path, bytes_buf)) {
+            return Result.Ok(false);
+        }
+        var raw = try buffers.heap(heap, 0).map_err(native_alloc);
+        defer buffers.release(move raw);
+        match native_read_text_file(heap, sha_path, &mut raw) {
+            Result.Ok => {},
+            Result.Err(_) => return Result.Ok(false),
+        }
+        const text = match core.text.validate(buffers.view(&raw)) {
+            Result.Ok(v) => native_trim_ascii(v),
+            Result.Err(_) => return Result.Ok(false),
+        };
+        const saved_key = match native_line(text, 0) {
+            Option.Some(v) => native_trim_ascii(v),
+            Option.None => return Result.Ok(false),
+        };
+        const expected_sha = match native_line(text, 1) {
+            Option.Some(v) => native_trim_ascii(v),
+            Option.None => return Result.Ok(false),
+        };
+        if !equals(saved_key, key) || native_length(expected_sha) != 64 {
+            return Result.Ok(false);
+        }
+        const actual = match native_digest(obj_path, bytes_buf) {
+            Result.Ok(sum) => sum,
+            Result.Err(_) => return Result.Ok(false),
+        };
+        if !equals(try native_digest_text(&actual), expected_sha) {
+            return Result.Ok(false);
+        }
     }
     if copy_out {
         try native_copy_file(heap, obj_path, object_abs);
@@ -1220,6 +1237,8 @@ fn posix_write_object_cache(
     uncacheable_out: &mut bool,
     checkout_specific_out: &mut bool,
 ) -> Result<void, NativeError> {
+    const trace_scope = trace.enter("cache_publish");
+    defer trace.leave(trace_scope);
     var deps_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move deps_buf);
     const deps_path = try native_join::<comptime 4>(&mut deps_buf, [cache_dir, "/deps/", key, ".deps"]);
@@ -1240,6 +1259,8 @@ fn posix_read_link_cache(
     explain: bool,
     bytes_buf: &mut Buffer,
 ) -> Result<bool, NativeError> {
+    const trace_scope = trace.enter("cache_lookup");
+    defer trace.leave(trace_scope);
     var bin_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move bin_buf);
     var sha_buf = try strings.heap(heap, 0).map_err(native_alloc);
@@ -1249,43 +1270,47 @@ fn posix_read_link_cache(
     if !native_exists(bin_path) || !native_exists(sha_path) {
         return Result.Ok(false);
     }
-    var raw = try buffers.heap(heap, 0).map_err(native_alloc);
-    defer buffers.release(move raw);
-    match native_read_text_file(heap, sha_path, &mut raw) {
-        Result.Ok => {},
-        Result.Err(_) => return Result.Ok(false),
-    }
-    const text = match core.text.validate(buffers.view(&raw)) {
-        Result.Ok(v) => native_trim_ascii(v),
-        Result.Err(_) => return Result.Ok(false),
-    };
-    const saved_key = match native_line(text, 0) {
-        Option.Some(v) => native_trim_ascii(v),
-        Option.None => return Result.Ok(false),
-    };
-    const expected_sha = match native_line(text, 1) {
-        Option.Some(v) => native_trim_ascii(v),
-        Option.None => return Result.Ok(false),
-    };
-    const saved_cache = match native_line(text, 2) {
-        Option.Some(v) => native_trim_ascii(v),
-        Option.None => "",
-    };
-    if !equals(saved_key, key) || native_length(expected_sha) != 64 {
-        return Result.Ok(false);
-    }
-    if !equals(saved_cache, debug_cache_dir) {
-        if explain {
-            native_explain_println(format, "link: debug directory changed");
+    {
+        const trace_scope = trace.enter("cache_validate");
+        defer trace.leave(trace_scope);
+        var raw = try buffers.heap(heap, 0).map_err(native_alloc);
+        defer buffers.release(move raw);
+        match native_read_text_file(heap, sha_path, &mut raw) {
+            Result.Ok => {},
+            Result.Err(_) => return Result.Ok(false),
         }
-        return Result.Ok(false);
-    }
-    const actual = match native_digest(bin_path, bytes_buf) {
-        Result.Ok(sum) => sum,
-        Result.Err(_) => return Result.Ok(false),
-    };
-    if !equals(try native_digest_text(&actual), expected_sha) {
-        return Result.Ok(false);
+        const text = match core.text.validate(buffers.view(&raw)) {
+            Result.Ok(v) => native_trim_ascii(v),
+            Result.Err(_) => return Result.Ok(false),
+        };
+        const saved_key = match native_line(text, 0) {
+            Option.Some(v) => native_trim_ascii(v),
+            Option.None => return Result.Ok(false),
+        };
+        const expected_sha = match native_line(text, 1) {
+            Option.Some(v) => native_trim_ascii(v),
+            Option.None => return Result.Ok(false),
+        };
+        const saved_cache = match native_line(text, 2) {
+            Option.Some(v) => native_trim_ascii(v),
+            Option.None => "",
+        };
+        if !equals(saved_key, key) || native_length(expected_sha) != 64 {
+            return Result.Ok(false);
+        }
+        if !equals(saved_cache, debug_cache_dir) {
+            if explain {
+                native_explain_println(format, "link: debug directory changed");
+            }
+            return Result.Ok(false);
+        }
+        const actual = match native_digest(bin_path, bytes_buf) {
+            Result.Ok(sum) => sum,
+            Result.Err(_) => return Result.Ok(false),
+        };
+        if !equals(try native_digest_text(&actual), expected_sha) {
+            return Result.Ok(false);
+        }
     }
     try native_copy_file(heap, bin_path, image);
     return Result.Ok(true);
@@ -1300,6 +1325,8 @@ fn posix_write_link_cache(
     image: Text,
     bytes_buf: &mut Buffer,
 ) -> Result<void, NativeError> {
+    const trace_scope = trace.enter("cache_publish");
+    defer trace.leave(trace_scope);
     const hash = try native_digest(image, bytes_buf);
     const hash_text = try native_digest_text(&hash);
     var bin_buf = try strings.heap(heap, 0).map_err(native_alloc);
@@ -1834,13 +1861,14 @@ fn native_link_posix(
         };
     }
     const link_start = time.now().ticks_ns;
+    if link_reused { trace.count(trace.Event.LinkHit); }
     if !link_reused {
         if native_length(link_dep_path) != 0 {
             try link.arg(try native_join::<comptime 2>(&mut link_dep_opt_buf, ["-Wl,-dependency_info,", link_dep_path])).map_err(native_process_error);
         }
         var captured = try buffers.heap(heap, 0).map_err(native_alloc);
         defer buffers.release(move captured);
-        if try native_link_wait(&link, &mut captured, true) != 0 {
+        if try native_link_timed(&link, &mut captured, NativeCaptureStream.Stderr) != 0 {
             return Result.Err(try native_link_failure(heap, request.path, program, format, buffers.view(&captured)));
         }
         if use_lld {
@@ -2166,6 +2194,8 @@ fn posix_unit(
     const use_direct_native_oso = is_macos_dbg && equals(bucket, "/native-objects/");
     const use_persistent_oso = use_debug_copy || use_direct_native_oso;
     if use_apple_unit && !build.force_recompile && !uncacheable {
+        const lookup = trace.enter("cache_lookup");
+        defer trace.leave(lookup);
         const int_start = time.now().ticks_ns;
         const obj_cache_path = try native_join::<comptime 4>(&mut scratch, [build.cache.directory, bucket, key, ext]);
         var sha_p_buf = try strings.heap(heap, 0).map_err(native_alloc);
@@ -2176,6 +2206,8 @@ fn posix_unit(
         var apple_hit = false;
         var hit_is_static = false;
         if native_exists(obj_cache_path) && native_exists(sha_cache_path) && native_exists(json_path) {
+            const validation = trace.enter("cache_validate");
+            defer trace.leave(validation);
             var raw_sha = try buffers.heap(heap, 0).map_err(native_alloc);
             defer buffers.release(move raw_sha);
             var sha_ok = false;
@@ -2246,9 +2278,11 @@ fn posix_unit(
             }
             try posix_push_apple_reused(&mut (*state).apple_reused, json_path, json_wrapped, is_zeo_unit, owner);
             if is_native_source {
+                trace.count(trace.Event.ObjectHit);
                 (*state).native_source_objects_reused += 1;
             } else {
                 native_cache_report(build.format, build.cache, true, label);
+                trace.count(trace.Event.ObjectHit);
                 (*state).reused += 1;
             }
             var linked_obj = object_abs;
@@ -2333,10 +2367,12 @@ fn posix_unit(
             (*state).has_native_dependency_validation = true;
             (*state).static_dependency_validations += 1;
             if is_native_source {
+                trace.count(trace.Event.ObjectHit);
                 (*state).native_source_objects_reused += 1;
                 if cpp_unit { (*state).cpp_source_objects_reused += 1; }
             } else {
                 native_cache_report(build.format, build.cache, true, label);
+                trace.count(trace.Event.ObjectHit);
                 (*state).reused += 1;
             }
             var linked_obj = object_abs;
@@ -2461,7 +2497,7 @@ fn posix_unit(
     try command.arg("-o").map_err(native_process_error);
     try command.arg(if is_abs_source || native_length(apple_gen_t) != 0 { object_abs } else { object }).map_err(native_process_error);
     const nc_start = time.now().ticks_ns;
-    const rc = try native_tool_wait(&command, NativeToolOutput.Diagnostics);
+    const rc = try native_compile_wait(&command, NativeToolOutput.Diagnostics, label);
     if rc != 0 {
         strings.clear(&mut scratch);
         if rc >= 0 {
@@ -2589,6 +2625,8 @@ fn posix_publish(
     output: Text,
     mode: BuildMode,
 ) -> Result<void, NativeError> {
+    const trace_scope = trace.enter("publish");
+    defer trace.leave(trace_scope);
     if mode == BuildMode.Build {
         return file.rename(image, output).map_err(native_file_error);
     }

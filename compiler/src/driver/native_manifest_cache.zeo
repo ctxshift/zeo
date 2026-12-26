@@ -1,3 +1,4 @@
+use build_trace as trace;
 use checker;
 use core;
 use core.buffer as buffers;
@@ -527,6 +528,8 @@ fn native_atomic_tmp_path<'a>(
 }
 
 fn manifest_write_atomic(heap: &HeapAllocator, path: Text, stage_base: Text, content: Text) -> Result<void, NativeError> {
+    const trace_scope = trace.enter("cache_publish");
+    defer trace.leave(trace_scope);
     var tmp_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move tmp_buf);
     const tmp = try native_atomic_tmp_path(&mut tmp_buf, path, stage_base);
@@ -556,6 +559,8 @@ fn manifest_col<'a>(line: Text<'a>, col: usize) -> Text<'a> {
 }
 
 fn manifest_verify_envelope<'a>(text: Text<'a>, magic: Text) -> Option<Text<'a>> {
+    const trace_scope = trace.enter("cache_validate");
+    defer trace.leave(trace_scope);
     const b = core.text.bytes(text);
     const n = core.mem.len(b);
     var nl: usize = 0;
@@ -636,6 +641,8 @@ fn manifest_check_cached(
         Option.Some(v) => v,
         Option.None => return Result.Ok(),
     };
+    const validation = trace.enter("cache_validate");
+    defer trace.leave(validation);
     var io_buf = try native_buffer(heap);
     defer core.mem.release(move io_buf);
     var dir_sum = try strings.heap(heap, 0).map_err(native_alloc);
@@ -976,6 +983,8 @@ fn manifest_restore_codegen(
     heap: &HeapAllocator, cache: Text, codegen_key: Text, stage: Text, units: &mut NativeUnitList,
     io_buf: &mut Buffer, timings: &mut NativeTimings,
 ) -> Result<ManifestLookup, NativeError> {
+    const trace_scope = trace.enter("cache_validate");
+    defer trace.leave(trace_scope);
     var cg_path_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move cg_path_buf);
     const cg_path = try native_join::<comptime 4>(&mut cg_path_buf, [cache, "/observed/cg-index-", codegen_key, ".txt"]);
@@ -1135,6 +1144,8 @@ fn manifest_repair_generated(
     heap: &HeapAllocator, cache: Text, stage: Text, stage_base: Text, units: &NativeUnitList,
     timings: &mut NativeTimings,
 ) -> Result<void, NativeError> {
+    const trace_scope = trace.enter("cache_publish");
+    defer trace.leave(trace_scope);
     var io_buf = try native_buffer(heap);
     defer core.mem.release(move io_buf);
     var src_path_buf = try strings.heap(heap, 0).map_err(native_alloc);
@@ -1231,6 +1242,8 @@ fn manifest_repair_codegen_units(
     request: BuildRequest, program: Option<&resolver.Program>, stage: Text, units: &NativeUnitList,
     timings: &mut NativeTimings,
 ) -> Result<void, NativeError> {
+    const trace_scope = trace.enter("cache_publish");
+    defer trace.leave(trace_scope);
     if try native_has_header_units(heap, stage) {
         return Result.Ok();
     }
@@ -1460,6 +1473,8 @@ fn manifest_save_failure(
     heap: &HeapAllocator, cwd: Text, cache: Text, manifest_key: Text, exe_digest: Text,
     request: BuildRequest, program: Option<&resolver.Program>, stage: Text,
 ) -> Result<void, NativeError> {
+    const trace_scope = trace.enter("cache_publish");
+    defer trace.leave(trace_scope);
     try native_create_cache_dirs(heap, cache);
     const stage_base = native_basename(stage);
     var io_buf = try native_buffer(heap);
@@ -1736,6 +1751,8 @@ fn manifest_save_success(
     request: BuildRequest, format: diagnostic.Format, program: Option<&resolver.Program>, stage: Text, units: &NativeUnitList,
     timings: &mut NativeTimings,
 ) -> Result<void, NativeError> {
+    const trace_scope = trace.enter("cache_publish");
+    defer trace.leave(trace_scope);
     try native_create_cache_dirs(heap, cache);
     const stage_base = native_basename(stage);
     var io_buf = try native_buffer(heap);
@@ -1872,6 +1889,8 @@ fn manifest_transfer_program(
 fn manifest_transfer_digest(
     heap: &HeapAllocator, cwd: Text, request_path: Text, program: Option<&resolver.Program>, out: &mut strings.StringBuilder,
 ) -> Result<void, NativeError> {
+    const trace_scope = trace.enter("cache_validate");
+    defer trace.leave(trace_scope);
     strings.clear(out);
     var tokens = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move tokens);

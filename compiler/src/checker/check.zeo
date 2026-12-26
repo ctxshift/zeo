@@ -1,3 +1,4 @@
+use build_trace as trace;
 use core;
 use core.fmt as formatting;
 use core.string_builder as strings;
@@ -155,6 +156,8 @@ fn run_check_body(
     inspection: Inspection,
     graph: &mut strings.StringBuilder,
 ) -> Result<bool, Problem> {
+    const trace_scope = trace.enter("check");
+    defer trace.leave(trace_scope);
     (*state).proof = proof_mode(mode);
     var buffer = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move buffer);
@@ -944,6 +947,8 @@ fn report_expanded_function(
     var count = failures;
     (*instances).bodies = END;
     if requires_generic_expansion(s, tree) {
+        const trace_scope = trace.enter("specialize");
+        defer trace.leave(trace_scope);
         try discover_eq_instances(s, tree, function, function, instances, state);
     }
     if phase == ExpansionWalk.Rewrite {
@@ -1033,6 +1038,8 @@ fn check_package_instance(
     arguments: usize,
     state: &mut State,
 ) -> Result<void, Problem> {
+    const trace_scope = trace.enter("specialize");
+    defer trace.leave(trace_scope);
     const substitutions = vectors.len::<Substitution>(&(*state).substitutions);
     defer restore::<Substitution>(&mut (*state).substitutions, substitutions);
     const rows = vectors.len::<Row>(&(*state).rows);

@@ -1,3 +1,4 @@
+use build_trace as trace;
 use core;
 use core.vector as vectors;
 use parser;
@@ -714,6 +715,8 @@ struct EqInstances {
 const MAX_EQ_INSTANCES: usize = 4096;
 
 fn ordered_eq_instances(bodies: usize, state: &mut State) -> Result<usize, Problem> {
+    const trace_scope = trace.enter("specialize");
+    defer trace.leave(trace_scope);
     var ordered = END;
     var pending = bodies;
     while pending != END {

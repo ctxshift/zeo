@@ -1,3 +1,4 @@
+use build_trace as trace;
 use core;
 use core.string_builder as strings;
 use core.vector as vectors;
@@ -1883,6 +1884,8 @@ fn header_raw_function(state: &State, node: usize) -> Option<usize> {
 }
 
 fn lower_header_functions(tree: &parser.Tree, state: &mut State) -> Result<void, Problem> {
+    const trace_scope = trace.enter("lower");
+    defer trace.leave(trace_scope);
     for index in 0..vectors.len::<HeaderBinding>(&(*state).headers.functions) {
         const function = *vectors.get::<HeaderBinding>(&(*state).headers.functions, index);
         const span = tree.node(function.selection).span;

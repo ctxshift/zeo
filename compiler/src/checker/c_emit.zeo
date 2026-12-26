@@ -1,3 +1,4 @@
+use build_trace as trace;
 use core;
 use core.string_builder as strings;
 use core.vector as vectors;
@@ -351,6 +352,7 @@ fn c_save(w: &mut CWriter, path: Text) -> Result<void, Problem> {
     }
     try file.write_all(&mut output, core.text.bytes(text)).map_err(c_output_error);
     try file.flush(&mut output).map_err(c_output_error);
+    trace.generated(core.mem.len(core.text.bytes(text)));
     strings.clear(&mut (*w).text);
     return Result.Ok();
 }
@@ -458,6 +460,8 @@ fn emit_checked_c(
     heap: &HeapAllocator,
     output: COutput,
 ) -> Result<void, Problem> {
+    const trace_scope = trace.enter("emit_c");
+    defer trace.leave(trace_scope);
     const floating = (*state).checked.floating;
     const wasm = output.wasm != WasmOutput.None;
     var has_header_functions = false;

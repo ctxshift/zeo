@@ -1,3 +1,4 @@
+use build_trace as trace;
 use core;
 use core.buffer as buffers;
 use core.bytes;
@@ -225,6 +226,8 @@ fn native_seen_line(haystack: Text, needle: Text) -> bool {
 }
 
 fn native_verify_implicit_libs(heap: &HeapAllocator, deps_path: Text, bytes: &mut Buffer) -> Result<bool, NativeError> {
+    const trace_scope = trace.enter("cache_validate");
+    defer trace.leave(trace_scope);
     if !native_exists(deps_path) {
         return Result.Ok(false);
     } else {}
@@ -416,9 +419,18 @@ fn native_record_contents(input: &mut file.File, output: &mut file.File, hash: &
     return native_copy(input, output, bytes);
 }
 
+// Certain hits require a staging copy between two validation steps.
+fn native_restore_cached_file(heap: &HeapAllocator, source: Text, staged: Text) -> Result<void, NativeError> {
+    const lookup = trace.enter("cache_lookup");
+    defer trace.leave(lookup);
+    return native_copy_file(heap, source, staged);
+}
+
 fn native_read_object_record(
     heap: &HeapAllocator, cache_dir: Text, bucket: Text, key: Text, object: Text, bytes: &mut Buffer,
 ) -> Result<bool, NativeError> {
+    const trace_scope = trace.enter("cache_lookup");
+    defer trace.leave(trace_scope);
     var obj_path_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move obj_path_buf);
     var sha_path_buf = try strings.heap(heap, 0).map_err(native_alloc);
@@ -428,32 +440,36 @@ fn native_read_object_record(
     if !native_exists(obj_path) || !native_exists(sha_path) {
         return Result.Ok(false);
     }
-    var raw = try buffers.heap(heap, 0).map_err(native_alloc);
-    defer buffers.release(move raw);
-    match native_read_text_file(heap, sha_path, &mut raw) {
-        Result.Ok => {},
-        Result.Err(_) => return Result.Ok(false),
-    }
-    const text = match core.text.validate(buffers.view(&raw)) {
-        Result.Ok(v) => native_trim_ascii(v),
-        Result.Err(_) => return Result.Ok(false),
-    };
-    const tb = core.text.bytes(text);
-    const tlen = core.mem.len(tb);
-    var nl: usize = 0;
-    while nl < tlen && tb[nl] != b'\n' { nl += 1; }
-    if nl == tlen { return Result.Ok(false); }
-    const stored_key = native_trim_ascii(native_part(text, 0, nl));
-    const expected_hash = native_trim_ascii(native_part(text, nl + 1, tlen));
-    if !equals(stored_key, key) || native_length(expected_hash) != 64 {
-        return Result.Ok(false);
-    }
-    const actual = match native_digest(obj_path, bytes) {
-        Result.Ok(sum) => sum,
-        Result.Err(_) => return Result.Ok(false),
-    };
-    if !equals(try native_digest_text(&actual), expected_hash) {
-        return Result.Ok(false);
+    {
+        const validation = trace.enter("cache_validate");
+        defer trace.leave(validation);
+        var raw = try buffers.heap(heap, 0).map_err(native_alloc);
+        defer buffers.release(move raw);
+        match native_read_text_file(heap, sha_path, &mut raw) {
+            Result.Ok => {},
+            Result.Err(_) => return Result.Ok(false),
+        }
+        const text = match core.text.validate(buffers.view(&raw)) {
+            Result.Ok(v) => native_trim_ascii(v),
+            Result.Err(_) => return Result.Ok(false),
+        };
+        const tb = core.text.bytes(text);
+        const tlen = core.mem.len(tb);
+        var nl: usize = 0;
+        while nl < tlen && tb[nl] != b'\n' { nl += 1; }
+        if nl == tlen { return Result.Ok(false); }
+        const stored_key = native_trim_ascii(native_part(text, 0, nl));
+        const expected_hash = native_trim_ascii(native_part(text, nl + 1, tlen));
+        if !equals(stored_key, key) || native_length(expected_hash) != 64 {
+            return Result.Ok(false);
+        }
+        const actual = match native_digest(obj_path, bytes) {
+            Result.Ok(sum) => sum,
+            Result.Err(_) => return Result.Ok(false),
+        };
+        if !equals(try native_digest_text(&actual), expected_hash) {
+            return Result.Ok(false);
+        }
     }
     try native_copy_file(heap, obj_path, object);
     return Result.Ok(true);
@@ -462,6 +478,8 @@ fn native_read_object_record(
 fn native_write_object_record(
     heap: &HeapAllocator, cache_dir: Text, bucket: Text, stage_base: Text, key: Text, object: Text, bytes: &mut Buffer,
 ) -> Result<void, NativeError> {
+    const trace_scope = trace.enter("cache_publish");
+    defer trace.leave(trace_scope);
     const hash = try native_digest(object, bytes);
     const hash_text = try native_digest_text(&hash);
     var obj_path_buf = try strings.heap(heap, 0).map_err(native_alloc);
@@ -583,6 +601,8 @@ fn native_cache_identity(
     effective_lto: resolver.VerificationLto, request: BuildRequest,
     path: &mut strings.StringBuilder, identity: &mut strings.StringBuilder,
 ) -> Result<void, NativeError> {
+    const trace_scope = trace.enter("toolchain");
+    defer trace.leave(trace_scope);
     var bytes = try core.mem.allocate_heap(heap, 32 * 1024, 0).map_err(native_alloc);
     defer core.mem.release(move bytes);
     try strings.append(identity, if is_gnu_clang {

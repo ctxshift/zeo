@@ -1,3 +1,4 @@
+use build_trace as trace;
 use core;
 use std;
 
@@ -43,6 +44,8 @@ fn close_windows(file: WindowsSource) -> i32 {
 }
 
 pub fn load<'a>(path: Text, heap: &'a HeapAllocator) -> Result<SourceBuffer<'a>, LoadError> {
+    const trace_scope = trace.enter("load");
+    defer trace.leave(trace_scope);
     comptime if std.comptime.is_windows() {
         const bytes = core.text.bytes(path);
         var handle = core.mem.raw_null();

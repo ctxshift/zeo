@@ -134,6 +134,18 @@ run = "node scripts/dev.ts bench self-build"
 description = "Exercise self-build benchmark timing, identity and failure controls"
 run = "node scripts/dev.ts test test:bench:self-build"
 
+[tasks."bench:build-trace"]
+description = "Trace phases in a self-hosted native compiler build"
+run = "mise run toolchain -- node benchmarks/build_trace.ts"
+
+[tasks."test:bench:build-trace"]
+description = "Check trace reporting, failures, timeouts and overhead controls"
+run = "node scripts/dev.ts test test:bench:build-trace"
+
+[tasks."test:build-trace"]
+description = "Verify build tracing with a supplied self-hosted compiler"
+run = "mise run toolchain -- node benchmarks/build_trace_test.ts"
+
 [tasks.toolchain]
 description = "Run a command with the native C toolchain configured"
 run = "node scripts/dev.ts toolchain"

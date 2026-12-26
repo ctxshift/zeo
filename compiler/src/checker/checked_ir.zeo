@@ -1,3 +1,4 @@
+use build_trace as trace;
 use core;
 use core.vector as vectors;
 use lexer;
@@ -208,6 +209,8 @@ fn lower_function(
     returns: usize,
     state: &mut State,
 ) -> Result<void, Problem> {
+    const trace_scope = trace.enter("lower");
+    defer trace.leave(trace_scope);
     const name = name_node(s, tree, declaration);
     const prefix = fragment(s, tree.node(declaration).span.start, tree.node(name).span.start);
     const foreign = foreign_function(s, tree, declaration);
@@ -286,6 +289,8 @@ fn lower_parameters(s: Text, tree: &parser.Tree, declaration: usize, cx: Lowerin
 }
 
 fn lower_law(s: Text, tree: &parser.Tree, declaration: usize, requires: usize, ensures: usize, facts: usize, rows: usize, state: &mut State) -> Result<void, Problem> {
+    const trace_scope = trace.enter("lower");
+    defer trace.leave(trace_scope);
     const cx = Lowering {
         facts, rows, returns: BOOL, function: declaration, function_body: declaration,
         cleanup: Option.None(),

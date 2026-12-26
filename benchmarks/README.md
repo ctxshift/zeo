@@ -313,6 +313,93 @@ work outside the listed phases, including generating the Lean inputs,
 validating the pin, manipulating cache files and publishing verification
 artifacts. Compare the phase and wall times on each host with its own baseline.
 
+## Self-hosted native build trace
+
+Run from the repository root with a self-hosted `zeo-dev` built from the
+revision under measurement. Append `.exe` on Windows. Supply a locked package
+store with `--package-cache` when tracing a manifest that needs dependencies.
+
+```sh
+mise run bench:build-trace -- --compiler target/zeo-dev --output artifacts/atomics-trace --resources --progress -- examples/atomics.zeo --profile iteration --runtime-checks on
+mise run bench:build-trace -- --compiler target/zeo-dev --output artifacts/trace-overhead --overhead --samples 5 -- examples/atomics.zeo --profile iteration --runtime-checks on
+mise run test:bench:build-trace
+mise run test:build-trace -- --compiler target/zeo-dev --output artifacts/trace-regression
+```
+
+The benchmark creates a new cache and output path for each sample and mode.
+The cold build starts with an empty Zeo cache. The warm build restarts the same
+compiler against that populated cache and the same inputs. Both use the normal
+OS filesystem cache. `--overhead` runs a trace-disabled control with its own
+similarly primed cache and alternates which mode goes first. Keep progress and
+resource sampling off when isolating timing overhead. Add them explicitly to
+measure their cost. Add `--baseline-compiler PATH` to measure the parent
+revision in a separate trace-disabled mode. Compare that baseline with the
+candidate control to estimate the cost of dormant instrumentation. Compare
+cold and warm process-wall medians separately.
+The toolchain setup, executable check and log analysis occur outside the timer.
+The process-wall measurement includes compiler startup, diagnostics and trace
+serialization. `--timeout` sets the deadline per invocation in seconds
+(default 300). The task reports starts and elapsed time and preserves
+`stdout.log`, `stderr.log` and `summary.json`. At the deadline it terminates
+the process group on Unix and uses `taskkill /T /F` on Windows. When `taskkill`
+fails or times out, the Windows fallback kills the compiler process, and its
+descendants can continue running.
+`--progress` also records rate-limited compiler phase updates in stderr. Run an
+appropriate executable oracle separately for each workload. The regression task
+uses exit-status oracles for traced and trace-disabled cold and warm builds,
+an edit to a native source file, and a failure that preserves the previous
+executable. It keeps the same evidence streams.
+
+For an individual native `build` or `emit-c INPUT -o OUTPUT` invocation, set `ZEO_BUILD_TRACE=1`
+in the current shell. `ZEO_BUILD_TRACE_PROGRESS=1` and
+`ZEO_BUILD_TRACE_RESOURCES=1` enable the additional measurements independently.
+The self-hosted compiler emits one `zeo.build.trace.v1` JSON line to stderr on
+normal success or failure. Abrupt termination can leave only the diagnostic and
+progress log. `--timings` still emits the inclusive `zeo.timings.v1` record.
+The phase names and counters of the two records have different boundaries.
+Use the detailed trace for the host native C pipeline. Cross and Wasm backends
+can perform backend-specific work in `other`.
+
+| Trace phase | Boundary |
+| --- | --- |
+| `load`, `parse` | Resolver and source I/O, with syntax construction charged separately each time it runs. |
+| `check`, `specialize`, `lower` | Semantic checking, generic instance discovery and checking, and checked IR construction including header bindings and layout collection. Semantic rechecking for lowering is charged to `check`. |
+| `emit_c` | C emission including the writes that emit C, headers and emission metadata. `generated_files` and `generated_bytes` count those writes, including files later replaced using the cache. |
+| `cache_lookup`, `cache_validate`, `cache_publish` | Finding candidate records and staging verified hits, verifying records and their dependencies, and writing cache entries. Dependency verification includes absent paths and MSVC preprocessor replay digest comparisons. |
+| `toolchain`, `preprocess`, `compile_c`, `link` | Tool discovery and compiler and linker identity checks, standalone preprocessor and replay invocations, native compiler invocation, and linker or archiver invocation. Integrated preprocessing within a GCC or Clang compile remains part of `compile_c`. |
+| `publish`, `cleanup`, `instrumentation`, `other` | Final output installation, staging cleanup, optional footprint scans, and remaining driver work such as argument parsing and phase setup. |
+
+The driver waits synchronously for each native tool. The critical path is its
+elapsed wall interval from trace start through the measured invocation. Every
+interval is charged to its innermost phase, so all phase wall times sum to the
+critical path even when phases call one another. `compiler_cpu_ns` measures the
+compiler process across those same intervals. `child_cpu_ns` measures native
+tools observed at the process wait boundary. Windows samples the direct tool
+process and POSIX uses reaped child usage, which can include descendants reaped
+by the tool. `child_samples` and `child_missing` report accounting coverage.
+CPU values measure work on any core and can exceed wall time. `slow_units`
+contains the ten longest native compile invocations with portable unit labels,
+compile-attempt IDs, start offsets and CPU measurements. Attempt IDs distinguish
+repeated labels within a build. Those intervals are already included in the
+phase totals.
+
+Frontend hits count restored checked outputs. Object hits count reused units.
+Object and link misses count compiler and linker attempts respectively,
+including builds with cache reuse disabled. A process can report completed
+lookups and attempted tools before a later failure.
+
+`sampled_peak_scratch_bytes` is the largest logical staging-directory size
+observed before publication, at native tool boundaries and before cleanup.
+Short-lived files between samples can escape observation. `scratch_samples`
+and `scratch_failed_samples` describe coverage. `retained_cache_bytes` is the
+logical size of the configured cache after staging cleanup. Both directory
+measures count regular files and omit symlinks and external toolchain caches.
+`executable_bytes` is the published native executable size.
+`peak_compiler_resident_bytes` is the OS high-water resident set or working set
+of the compiler process. It excludes tool subprocess memory. `null` indicates
+an unavailable or disabled resource measurement. Keep the output and cache
+paths private to the sample for consistent disk observations.
+
 ## Phase measurements
 
 `--timings` emits one `zeo.timings.v1` JSON record on stderr, including failures.

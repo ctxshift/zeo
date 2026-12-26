@@ -156,9 +156,9 @@ async function prepare(id: string, args: string[], group: Group): Promise<Execut
         env = { ...env, ZEO_TEST_CONCURRENCY: "precommit:" + (env.ZEO_TEST_CONCURRENCY ?? env.MISE_JOBS ?? "default") };
         return () => execute("mise", ["run", "fmt:check", ":::", "clippy", ":::", "editor:check"], { env });
     }
-    if (id === "test:bench:self-build") {
-        return () => execute(process.execPath, ["--test", "--test-reporter=tap", ...args,
-            "scripts/benchmarks/self_build.test.ts"], { format: "node" });
+    if (id === "test:bench:self-build" || id === "test:bench:build-trace") {
+        const file = id === "test:bench:self-build" ? "scripts/benchmarks/self_build.test.ts" : "benchmarks/test_build_trace.ts";
+        return () => execute(process.execPath, ["--test", "--test-reporter=tap", ...args, file], { format: "node" });
     }
     if (id === "test:scripts") {
         const { globSync } = await import("node:fs");

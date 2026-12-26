@@ -1,3 +1,4 @@
+use build_trace as trace;
 use core;
 use core.decimal;
 use core.string_builder as strings;
@@ -6,6 +7,8 @@ use lexer;
 use parser;
 
 fn collect_checked_layouts(s: Text, tree: &parser.Tree, state: &mut State) -> Result<void, Problem> {
+    const trace_scope = trace.enter("lower");
+    defer trace.leave(trace_scope);
     for index in 0..(*state).checked.function_count() {
         const row = (*state).checked.function_row(index);
         match row.flow {

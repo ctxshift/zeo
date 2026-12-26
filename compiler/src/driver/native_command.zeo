@@ -1,3 +1,4 @@
+use build_trace as trace;
 use checker;
 use core;
 use core.bytes;
@@ -659,16 +660,19 @@ struct BuildRequest<'a> {
 }
 
 fn native_command(heap: &HeapAllocator, arguments: Arguments, format: diagnostic.Format, mode: BuildMode) -> Exit {
+    if mode == BuildMode.Build || mode == BuildMode.EmitC { trace.start(); }
     var timings = new_native_timings();
     const emit_timings = mode != BuildMode.Test && native_has_timings_flag(heap, arguments);
     if !emit_timings {
-        return match native_arguments(heap, arguments, format, mode, &mut timings) {
+        const exit = match native_arguments(heap, arguments, format, mode, &mut timings) {
             Result.Ok(value) => value,
             Result.Err(problem) => match problem {
                 NativeError.Reported => Exit.Failure,
                 _ => error(heap, problem.message(), format),
             },
         };
+        trace.finish(exit.status());
+        return exit;
     } else {}
     const capture = diagnostic.capture_open();
     defer diagnostic.capture_close(capture);
@@ -709,6 +713,7 @@ fn native_command(heap: &HeapAllocator, arguments: Arguments, format: diagnostic
             _ => { _ = error(heap, problem.message(), format); },
         },
     }
+    trace.finish(exit_val.status());
     return exit_val;
 }
 
@@ -1502,7 +1507,13 @@ fn native_output_inner(
     var stage_data = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move stage_data);
     const stage = try native_stage(&mut stage_data, parent, heap);
-    defer native_cleanup(heap, stage);
+    trace.stage(stage);
+    defer trace.storage(trace.Storage.Cache, cache);
+    defer {
+        trace.scratch(trace.ScratchSample.Force);
+        native_cleanup(heap, stage);
+        trace.stage("");
+    }
     const emission = if mixed { try wasm_mixed_emission(heap, request) } else { wasm_output(request) };
     const report = match format {
         diagnostic.Format.Human if request.mode == BuildMode.Test => diagnostic.Format.Test,
@@ -1530,6 +1541,8 @@ fn native_output_inner(
     var codegen_key = "";
     var exe_digest = "";
     if use_manifest_cache {
+        const trace_scope = trace.enter("cache_lookup");
+        defer trace.leave(trace_scope);
         match program {
             Option.Some(pkg) => {
                 try manifest_sync_host_steps(heap, cache, native_basename(stage), pkg, format, request.explain);
@@ -1565,6 +1578,9 @@ fn native_output_inner(
         try manifest_check_cached(heap, cache, manifest_key, codegen_key, exe_digest, request.path, cwd, program, stage, &mut units, &mut mstatus, timings);
     }
     const check_reused = use_manifest_cache && mstatus.lookup == ManifestLookup.Hit;
+    if use_manifest_cache {
+        trace.count(if check_reused { trace.Event.FrontendHit } else { trace.Event.FrontendMiss });
+    }
     if check_reused {
         (*timings).source_manifest_hits = 1;
         (*timings).c_units = unit_list_count(&units);
@@ -1680,6 +1696,9 @@ fn native_output_inner(
         }
     }
     if request.mode == BuildMode.EmitC {
+        trace.scratch(trace.ScratchSample.Force);
+        const trace_scope = trace.enter("publish");
+        defer trace.leave(trace_scope);
         if !use_manifest_cache {
             try cross_generated(heap, stage, cache);
         } else {
@@ -1740,6 +1759,7 @@ fn native_output_inner(
         try link_freestanding(heap, request, stage, runtime, inputs, output, source);
         return Result.Ok(Exit.Success);
     }
+    trace.scratch(trace.ScratchSample.Force);
     const image_name = cross_image_name(request.cross.selected(), request.kind);
     var image_data = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move image_data);
@@ -1795,6 +1815,7 @@ fn native_output_inner(
         if use_manifest_cache {
             _ = native_prune_cache(heap, cache, "", timings);
         }
+        trace.scratch(trace.ScratchSample.Force);
         const pub_start = time.now().ticks_ns;
         const pub_bytes = native_file_size(image);
         try posix_publish(heap, image, stage, output, request.mode);
@@ -1805,6 +1826,7 @@ fn native_output_inner(
         (*timings).final_image_bytes = pub_bytes;
     }}
     if request.mode == BuildMode.Build {
+        if request.kind != NativeKind.Static && request.kind != NativeKind.Shared { trace.storage(trace.Storage.Executable, output); }
         return Result.Ok(Exit.Success);
     }
     if request.mode == BuildMode.Test {

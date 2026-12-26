@@ -867,7 +867,8 @@ static int windows_process_path(uint8_t *path, uintptr_t length, wchar_t output[
 #endif
 
 static NativeProcessOutcome run_redirected(uint8_t *packed, uintptr_t size, uint32_t timeout_ms,
-                                           uint32_t lean, ProcessTail *capture) {
+                                           uint32_t lean, ProcessTail *capture, uint64_t *cpu_ns) {
+    if (cpu_ns) *cpu_ns = UINT64_MAX;
     char *args[48];
     const NativeProcessOutcome failed = {0, PROCESS_FAILED};
     if (!proof_args((char *)packed, size, args, 48)) return failed;
@@ -915,6 +916,14 @@ static NativeProcessOutcome run_redirected(uint8_t *packed, uintptr_t size, uint
         TerminateProcess(child.hProcess, 1);
         WaitForSingleObject(child.hProcess, INFINITE);
         if (waited == WAIT_TIMEOUT) result = (NativeProcessOutcome){0, PROCESS_TIMEOUT};
+    }
+    if (cpu_ns) {
+        FILETIME created, exited, kernel, user;
+        if (GetProcessTimes(child.hProcess, &created, &exited, &kernel, &user)) {
+            uint64_t k = ((uint64_t)kernel.dwHighDateTime << 32) | kernel.dwLowDateTime;
+            uint64_t u = ((uint64_t)user.dwHighDateTime << 32) | user.dwLowDateTime;
+            *cpu_ns = (k + u) * 100;
+        }
     }
     CloseHandle(child.hProcess);
 #else
@@ -986,7 +995,7 @@ static NativeProcessOutcome run_redirected(uint8_t *packed, uintptr_t size, uint
 }
 
 int32_t zdev_proof_run(uint8_t *packed, uintptr_t size, uint32_t timeout_ms, uint32_t lean) {
-    const NativeProcessOutcome outcome = run_redirected(packed, size, timeout_ms, lean, NULL);
+    const NativeProcessOutcome outcome = run_redirected(packed, size, timeout_ms, lean, NULL, NULL);
     if (outcome.kind == PROCESS_EXITED) return (int32_t)outcome.code;
     return outcome.kind == PROCESS_TIMEOUT ? -2 : -1;
 }
@@ -998,8 +1007,8 @@ typedef struct {
     int32_t stdout_truncated, stderr_truncated;
 } NativeTestOutcome;
 
-NativeTestOutcome zdev_run_test_case(uint8_t *packed, uintptr_t size,
-                                    uint8_t *stdout_bytes, uint8_t *stderr_bytes, uintptr_t limit) {
+static NativeTestOutcome run_test_capture(uint8_t *packed, uintptr_t size,
+                                          uint8_t *stdout_bytes, uint8_t *stderr_bytes, uintptr_t limit, uint64_t *cpu_ns) {
     if (!limit) return (NativeTestOutcome){.kind = PROCESS_FAILED};
     ProcessTail tails[2] = {{.bytes = stdout_bytes, .limit = limit}, {.bytes = stderr_bytes, .limit = limit}};
 #ifdef _WIN32
@@ -1007,11 +1016,24 @@ NativeTestOutcome zdev_run_test_case(uint8_t *packed, uintptr_t size,
 #else
     tails[0].input = tails[1].input = -1;
 #endif
-    const NativeProcessOutcome outcome = run_redirected(packed, size, UINT32_MAX, 0, tails);
+    const NativeProcessOutcome outcome = run_redirected(packed, size, UINT32_MAX, 0, tails, cpu_ns);
     return (NativeTestOutcome){outcome.code, outcome.kind, tails[0].size, tails[1].size,
                                tails[0].truncated, tails[1].truncated};
 }
 
+
+NativeTestOutcome zdev_run_test_case(uint8_t *packed, uintptr_t size,
+                                    uint8_t *stdout_bytes, uint8_t *stderr_bytes, uintptr_t limit) {
+    return run_test_capture(packed, size, stdout_bytes, stderr_bytes, limit, NULL);
+}
+
+NativeTestOutcome zdev_run_toolchain_probe(uint8_t *packed, uintptr_t size,
+                                          uint8_t *stdout_bytes, uint8_t *stderr_bytes, uintptr_t limit, uint8_t *cpu_bytes) {
+    uint64_t cpu = UINT64_MAX;
+    NativeTestOutcome outcome = run_test_capture(packed, size, stdout_bytes, stderr_bytes, limit, &cpu);
+    memcpy(cpu_bytes, &cpu, sizeof(cpu));
+    return outcome;
+}
 
 #ifdef _WIN32
 #include <bcrypt.h>
