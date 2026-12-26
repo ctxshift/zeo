@@ -1,6 +1,6 @@
 # Checked Zeo semantics in Lean
 
-This Lake package implements the value semantics in [ADR 0043](../../docs/adr/0043-checked-source-verification.md). It uses Lean `leanprover/lean4:v4.24.0` and has no external Lake packages. The source revision pins the library itself. The ordinary Zeo build and test tasks do not invoke Lean.
+This Lake package implements the value semantics in [source verification contract](../../docs/reference/source-verification.md). It uses Lean `leanprover/lean4:v4.24.0` and has no external Lake packages. The source revision pins the library itself. The ordinary Zeo build and test tasks do not invoke Lean.
 
 ## Library
 
@@ -10,7 +10,7 @@ Import `Zeo` and open the `Zeo` namespace to use the model.
 - `Word.binary`, `Word.neg` and `Word.shift` take an overflow mode. The corresponding `checkedBinary`, `checkedNeg` and `checkedShift` take already evaluated values and return `Option`. Use `Word.exact`, `Word.assertExact` and `Word.truncate` for integer conversions. For folded conversions use the already checked destination value and flag. Comparisons return `Bool`, and bit operations preserve the input type.
 - Use Lean `Bool`, `Unit`, `Option`, records and inductives for the plain values. Record projection and record update implement field access. Lean pattern matching implements variant selection and payload binding. `Option.isSome` and `Option.getD` implement numeric option inspection and selection after operand evaluation.
 - `FixedArray` stores a sequence with a statically fixed length. `ReadOnlySlice` stores the contents of a valid stable view and bounds its length by the target's `usize`. Their `get` operations, `FixedArray.set`, and `ReadOnlySlice.sub` return checked bounds failures. Slice laws can use `items` and `length`. See the [first-match proof](../../examples/verified-sequences/proofs/law-search.lean).
-- `Memory.Allocation owner α` represents an initialized borrowed stack slot. Its owner index stays fixed when `replace` updates the contents. The checked Zeo bindings identify the live slots and authorize each access. See the [borrowed update proof](../../examples/verified-borrows/proofs/law-update.lean) and the [local borrow rules](../../docs/adr/0043-checked-source-verification.md#local-borrows-and-stack-storage).
+- `Memory.Allocation owner α` represents an initialized borrowed stack slot. Its owner index stays fixed when `replace` updates the contents. The checked Zeo bindings identify the live slots and authorize each access. See the [borrowed update proof](../../examples/verified-borrows/proofs/law-update.lean) and the [local borrow rules](../../docs/reference/source-verification.md#local-borrows-and-stack-storage).
 - `Eval` sequences operands left to right with `bind`. Store types may change as writes initialize fields. Use `Cell.empty` for an uninitialized leaf and `Cell.ready` after a write. `Cell.read` requires the initialized type. Put partially initialized fields in their own slots and construct the whole record once its fields are available. The translated program chooses slot and field identities and supplies getters, setters, and scope entry and exit mappings.
 - `Eval.branch`, `andThen` and `orElse` evaluate only the selected computation. If the two paths have different local initialization states, use `branch` with continuations that produce a common store type. Use `matchOn` to evaluate the scrutinee once, then Lean patterns and `guarded` to choose arms. Pass the same scrutinee to later arms when a guard is false. Keep outer writes in the store leaving the guard or scope.
 - `Eval.run` seals a function body into an `Outcome`, preserving the first checked failure and accepting either a normal completion or an explicit return. For a call, sequence arguments with `bind`, invoke the callee with those values, then lift its sealed outcome into the caller. A return or failure during argument evaluation bypasses the call.
@@ -46,7 +46,7 @@ The exporter writes models and a provenance manifest under `target/lean-export-t
 
 ## Check laws against generated Zeo definitions
 
-Follow the [source verification guide](../../docs/source-verification.md) for
+Follow the [source verification guide](../../docs/guides/source-verification.md) for
 a runnable example, the pinned installation, and successful and failing checks.
 Use the CLI with the same source or package target you would pass to `zeo build`.
 Both commands default to the `iteration` profile and require checked, hosted
@@ -70,7 +70,7 @@ paths. Verify only law and proof inputs you trust to elaborate locally.
 
 The checker regenerates the model and obligations, elaborates every proof and
 precondition witness, and checks the expected theorem identities and Lean
-assumptions. It also checks the [scalar translation certificates](../../docs/source-verification.md#check-the-translation-of-scalar-definitions)
+assumptions. It also checks the [scalar translation certificates](../../docs/guides/source-verification.md#check-the-translation-of-scalar-definitions)
 against `Zeo.CheckedIR`, whose interpreter imports no exporter semantics.
 The report records the selected roots and laws, checked closure,
 resolved options, module and input hashes, trust boundaries, and axioms used

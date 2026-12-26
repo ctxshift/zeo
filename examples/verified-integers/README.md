@@ -21,7 +21,7 @@ separate precondition witness.
 ## Run the native examples
 
 From the repository root, put the Zeo compiler from this checkout on
-`PATH` using the [source verification guide](../../docs/source-verification.md).
+`PATH` using the [source verification guide](../../docs/guides/source-verification.md).
 These commands use the native toolchain and work without Lean.
 
 ```sh
@@ -72,6 +72,6 @@ The driver requires exit 1, a `failed` report, and a single Lean error showing
 that exact type mismatch. An unrelated setup or proof error fails the driver.
 
 The proofs concern the checked source model for the reported host target.
-The [verification trust contract](../../docs/source-verification.md#scope-and-trust)
+The [verification trust contract](../../docs/guides/source-verification.md#scope-and-trust)
 covers source checking, export and Lean. The native runs independently sample
 the compiled program's behavior on the host.

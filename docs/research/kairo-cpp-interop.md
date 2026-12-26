@@ -58,7 +58,7 @@ These are primary-source comparisons, not performance rankings.
 
 ## Fit for our language
 
-**Assessment and recommendation, not a new accepted decision:** provide convenient generated C++ bridges first. The current [C++ boundary decision](../adr/0003-c-boundary-for-cpp.md) already permits wrapper tooling. The [initial C backend](../adr/0012-c-output-first.md) need not change.
+**Assessment and recommendation, not a new accepted decision:** provide convenient generated C++ bridges first. The current [C++ boundary decision](../adrs/0003-c-boundary-for-cpp.md) already permits wrapper tooling. The [initial C backend](../adrs/0012-c-output-first.md) need not change.
 
 A possible build arrangement is:
 

@@ -350,7 +350,7 @@ observations, not a confidence interval.
 To eliminate per-unit `cl.exe /P` preprocessor replay from incremental native
 builds without weakening soundness, MSVC compile closures now prove static
 include resolution (`zeo-msvc-context-v4`, `zeo-msvc-dependency-closure-v5`,
-see [ADR-0037](../adr/0037-static-include-closure-proof-for-native-reuse.md)).
+see [ADR-0037](../adrs/0037-static-include-closure-proof-for-native-reuse.md)).
 During `/Zs /sourceDependencies` discovery, Zeo scans the generated `.c` unit
 and all unique dependencies once per batch (`compile_many_static`), verifies an
 anchored prefix/suffix/ordered-substring token-paste taint fixed point across

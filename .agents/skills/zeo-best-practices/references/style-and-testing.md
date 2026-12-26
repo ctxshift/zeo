@@ -1,7 +1,7 @@
 # Style, Idioms, and Testing in Zeo
 
 Patterns for `Z-RANGE-LOOPS`, `Z-NAMING`, `Z-PORTABLE-TESTS`, and formatting rules
-aligned with `docs/formatting-style.md` and `docs/testing.md`.
+aligned with `docs/reference/formatting-style.md` and `docs/guides/testing.md`.
 
 ## 1. Formatting and layout (`zeo fmt`)
 

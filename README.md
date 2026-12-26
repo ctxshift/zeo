@@ -48,7 +48,7 @@ Native programs need a C toolchain:
 
 Building the compiler and ordinary host-native programs requires no Zig installation.
 If you use the released `zeo` to build for a different OS or architecture
-(for example, Windows to Linux), [install Zig on the build machine](docs/native-cross.md#using-a-released-compiler).
+(for example, Windows to Linux), [install Zig on the build machine](docs/guides/native-cross.md#using-a-released-compiler).
 
 For projects that import C or C++ headers on Windows, also install LLVM and point `LIBCLANG_PATH` at the directory containing `libclang.dll`. The [LZ4 Inspector example](examples/lz4-inspector/README.md) walks through a native build with fixed byte buffers and explicit handle cleanup.
 
@@ -64,7 +64,7 @@ zeo run
 it, `use std;` makes its APIs available in a source file. A portable package
 can declare `zeo-core` as `core`. The standalone examples in this repository
 use `use intrinsic;` when they need compiler primitives without a package.
-See [CLI and packages](docs/cli-and-packages.md) for manifests and build commands.
+See [CLI and packages](docs/guides/cli-and-packages.md) for manifests and build commands.
 
 ## Build Zeo from source
 
@@ -93,18 +93,18 @@ To see how the return value reaches your shell, change `42` to `41` in [rectangl
 
 ## Learn the language
 
-- Start with the [language tour](docs/language-tour.md) for functions, structs, enums, pattern matching, and error handling.
-- Learn how [ownership and memory](docs/memory-and-regions.md) work when a program borrows storage or releases a resource.
-- Explore [generics and compile-time execution](docs/generics-and-comptime.md), [async tasks](docs/async.md), and [runnable examples](examples/).
-- Try [source verification with Lean](docs/source-verification.md) to check a law about a runnable Zeo function.
+- Start with the [language tour](docs/guides/language-tour.md) for functions, structs, enums, pattern matching, and error handling.
+- Learn how [ownership and memory](docs/language/memory-and-regions.md) work when a program borrows storage or releases a resource.
+- Explore [generics and compile-time execution](docs/language/generics-and-comptime.md), [async tasks](docs/language/async.md), and [runnable examples](examples/).
+- Try [source verification with Lean](docs/guides/source-verification.md) to check a law about a runnable Zeo function.
 
 ## Project status
 
-The [language tour](docs/language-tour.md#implemented-source-subset) describes the implemented language. The compiler supports native [C](docs/c-interop.md) and [C++](docs/cpp-interop.md) interoperation. For WebAssembly, see the [supported component workflows](docs/wasi-components.md) and [remaining async work](docs/wasi-async-open-issues.md). On Apple Silicon, a source build supports native executables with Apple Clang and the pinned WASI command toolchain. The [package guide](docs/cli-and-packages.md#package-commands-and-tests) describes the macOS standard library requirement.
+The [language tour](docs/guides/language-tour.md#implemented-source-subset) describes the implemented language. The compiler supports native [C](docs/reference/c-interop.md) and [C++](docs/reference/cpp-interop.md) interoperation. For WebAssembly, see the [supported component workflows](docs/reference/wasi-components.md) and [WASI async bindings](docs/reference/wasi-async.md). On Apple Silicon, a source build supports native executables with Apple Clang and the pinned WASI command toolchain. The [package guide](docs/guides/cli-and-packages.md#package-commands-and-tests) describes the macOS standard library requirement.
 
 ## Contribute
 
-Follow the [contributor guide](docs/contributing.md) to build the editor, run a focused compiler test, or find the source for a feature. Read the [core values](docs/core-values.md) for the principles that guide design decisions, and browse the [documentation index](docs/README.md) for language references, compiler internals, and ADRs.
+Follow the [contributor guide](docs/development/contributing.md) to build the editor, run a focused compiler test, or find the source for a feature. Read the [core values](docs/core-values.md) for the principles that guide design decisions, and browse the [documentation index](docs/README.md) for language references, compiler internals, and ADRs.
 
 ## Check the examples
 

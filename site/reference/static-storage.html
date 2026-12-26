@@ -20,6 +20,15 @@ rules. Local bindings can shadow their names.</p>
 <span class="tok-keyword">pub</span> <span class="tok-keyword">static</span> <span class="tok-variable">GUARDED</span>: <span class="tok-type">SpinLock</span>&lt;<span class="tok-type">u32</span>&gt; = <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">sync</span>.<span class="tok-function">spinlock</span>(<span class="tok-constant">0</span>);
 <span class="tok-keyword">static</span> <span class="tok-keyword">mut</span> <span class="tok-variable">DEVICE_FLAGS</span>: <span class="tok-type">u32</span> = <span class="tok-constant">0</span>;
 </code></pre>
+<p>A static can be read by an ordinary function. The checker accepts this
+program because the index is in bounds and the array requires no runtime
+initialization.</p>
+<pre><code class="language-zeo"><span class="tok-keyword">static</span> <span class="tok-variable">TABLE</span>: [<span class="tok-type">i32</span>; <span class="tok-constant">3</span>] = [<span class="tok-constant">20</span>, <span class="tok-constant">21</span>, <span class="tok-constant">42</span>];
+
+<span class="tok-keyword">fn</span> <span class="tok-function">main</span>() -&gt; <span class="tok-type">i32</span> {
+    <span class="tok-keyword">return</span> <span class="tok-variable">TABLE</span>[<span class="tok-constant">2</span>];
+}
+</code></pre>
 <p>The compiler evaluates integer, boolean, and <code>f32</code>/<code>f64</code> float expressions,
 deterministic <code>intrinsic.num.*</code> primitives, and eligible scalar function calls using
 its bounded comptime evaluator. Structured literals, array repeats, enum

@@ -3,18 +3,27 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import MarkdownIt from "markdown-it";
 import { decodeHTML, escapeText } from "entities";
 import { root } from "../cli/runtime.ts";
-import { highlight } from "./highlight.ts";
 
-export const guides: readonly string[] = [
-    "language-tour", "cli-and-packages", "memory-and-regions", "async",
-    "generics-and-comptime", "cpp-interop", "core-values", "interior-mutability",
-    "static-storage", "thread-permissions", "c-interop", "toolchain-internals",
-];
+export const guides: Readonly<Record<string, string>> = {
+    "language-tour": "guides/language-tour.md",
+    "cli-and-packages": "guides/cli-and-packages.md",
+    "memory-and-regions": "language/memory-and-regions.md",
+    async: "language/async.md",
+    "generics-and-comptime": "language/generics-and-comptime.md",
+    "cpp-interop": "reference/cpp-interop.md",
+    "core-values": "core-values.md",
+    "interior-mutability": "language/interior-mutability.md",
+    "static-storage": "language/static-storage.md",
+    "thread-permissions": "language/thread-permissions.md",
+    "c-interop": "reference/c-interop.md",
+    "toolchain-internals": "architecture/toolchain-internals.md",
+};
 const corePages = {
     start: "Getting started", tour: "Syntax tour", features: "Language features", values: "Core values",
 };
 const site = join(root, "site");
 const docs = join(root, "docs");
+const publishedSources = new Map(Object.entries(guides).map(([slug, path]) => [resolve(docs, path), slug]));
 const template = read(join(import.meta.dirname, "page.html"));
 function read(path: string) {
     return readFileSync(path, "utf8").replaceAll("\r\n", "\n");
@@ -54,8 +63,9 @@ export function renderLlmsTxt(guideSummaries: readonly GuideSummary[]) {
     ].join("\n");
 }
 
-export function renderer(examples: Set<string>) {
+export function renderer(sourcePath: string, examples: Set<string>) {
     const md = new MarkdownIt();
+    const sourceDirectory = dirname(resolve(docs, sourcePath));
     md.core.ruler.after("inline", "reference-links", state => {
         const ids = new Set<string>();
         for (const [index, block] of state.tokens.entries()) {
@@ -78,12 +88,12 @@ export function renderer(examples: Set<string>) {
                 const href = token.attrGet("href")!;
                 if (/^(?:[a-z][a-z0-9+.-]*:|\/|#)/i.test(href)) continue;
                 const [path, fragment] = href.split("#");
-                const source = resolve(docs, decodeURIComponent(path.split("?")[0]));
-                const name = basename(source, ".md");
+                const source = resolve(sourceDirectory, decodeURIComponent(path.split("?")[0]));
                 const local = relative(root, source).split(sep).join("/");
-                if (local.startsWith("../")) throw Error("Outside repository: " + href);
-                if (dirname(source) === docs && guides.includes(name)) {
-                    token.attrSet("href", name + ".html" + (fragment ? "#" + fragment : ""));
+                if (local === ".." || local.startsWith("../")) throw Error("Outside repository: " + href);
+                const slug = publishedSources.get(source);
+                if (slug) {
+                    token.attrSet("href", slug + ".html" + (fragment ? "#" + fragment : ""));
                 } else if (source.endsWith(".zeo") && existsSync(source)) {
                     examples.add(source);
                     token.attrSet("href", basename(source, ".zeo") + ".html");
@@ -106,10 +116,10 @@ export async function build() {
         pages.set(join(site, file), read(join(site, file)));
     }
     const examples = new Set([join(root, "examples/transfer.zeo")]);
-    const md = renderer(examples);
     const guideSummaries: GuideSummary[] = [];
-    for (const guide of guides) {
-        const source = read(join(docs, guide + ".md"));
+    for (const [guide, path] of Object.entries(guides)) {
+        const md = renderer(path, examples);
+        const source = read(join(docs, path));
         const title = source.split("\n")[0].replace(/^# /, "");
         const env = {};
         const tokens = md.parse(source, env);
@@ -136,6 +146,7 @@ export async function build() {
             blocks.set(key, [lang, decodeHTML(body.replace(/<span class="tok-[a-z]+">|<\/span>/g, ""))]);
         }
     }
+    const { highlight } = await import("./highlight.ts");
     const spans = await highlight([...blocks.values()]);
     if (spans.length !== blocks.size) throw Error("Incomplete syntax highlighting");
     const rendered = new Map([...blocks.keys()].map((key, i) => [key, spans[i]]));

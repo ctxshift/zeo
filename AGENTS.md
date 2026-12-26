@@ -44,7 +44,7 @@ These tasks configure installed x64 MSVC tools on Windows before launching the
 command. Start from an ordinary shell; a previously initialized developer shell
 is not required. Unix uses the existing `CC` or `cc` environment. For repeated
 direct Zeo invocations without task startup overhead, follow the current-shell
-setup in [the CLI guide](docs/cli-and-packages.md#quick-compile-and-run). Keep environment setup and building
+setup in [the CLI guide](docs/guides/cli-and-packages.md#quick-compile-and-run). Keep environment setup and building
 the Rust compiler outside Zeo compilation measurements. C and C++ interop tests
 require `libclang`; on Windows, set `LIBCLANG_PATH` to a standard LLVM `bin`
 directory such as `C:\Program Files\LLVM\bin` if another `clang` is on `PATH`.
@@ -69,7 +69,7 @@ external constraints and reasons a simpler implementation would be wrong.
 ## Incremental compilation
 
 Apply [Core Value 3](docs/core-values.md#3-fast-sound-incremental-compilation)
-and [ADR 0044](docs/adr/0044-incremental-compilation.md) when designing,
+and [ADR 0044](docs/adrs/0044-incremental-compilation.md) when designing,
 implementing or reviewing changes to language dependencies, compiler stages,
 standard library reuse, build inputs or caching. State what an ordinary
 private edit invalidates and why. Update the owning ADR in the same change

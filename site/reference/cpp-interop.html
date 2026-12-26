@@ -236,7 +236,7 @@ the base pointer before passing it across the boundary.</p>
 <p>Give overloaded selections a C++ parameter type list and distinct Zeo names.
 <code>operator() as call;</code> selects by name, while <code>operator()() const as call_zero;</code>
 selects the zero-parameter const overload. A lone <code>void</code> means zero parameters.
-<code>operator[](int) const as at;</code> selects a const indexing overload. Check bounds
+<code>operator[](../int) const as at;</code> selects a const indexing overload. Check bounds
 according to the C++ API before calling the adapter. Nested classes and type
 aliases can be selected through concrete types, including specializations such
 as <code>Outer&lt;int&gt;::Inner</code>.</p>

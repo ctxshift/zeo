@@ -13,7 +13,7 @@
 <p>This guide covers bounded compile-time evaluation, compile-time reflection and
 code generation, constrained generics, methods, operators, and associated items
 in Zeo. See the <a href="language-tour.html">Language Tour</a> for core types, ownership,
-and error handling, and the <span>Source Grammar — <code>docs/source-grammar.md</code></span> for syntax
+and error handling, and the <span>Source Grammar — <code>docs/reference/source-grammar.md</code></span> for syntax
 details.</p>
 <h2 id="bounded-compile-time-execution">Bounded compile-time execution</h2>
 <p><code>std.comptime.eval(expression)</code> executes checked integer, <code>f32</code>/<code>f64</code> float, and
@@ -158,7 +158,11 @@ copyable value types without owned resources, borrowed fields/references, or
 pending <code>Result</code>s, allowing by-value copies and <code>std.storage.clear</code> inside
 generic code. Concrete type
 arguments can be scalars, aggregates, or borrow-bearing <code>Slice</code>, <code>SliceMut</code>, and <code>Text</code> values, but cannot currently contain raw <code>&amp;T</code>/<code>&amp;mut T</code> fields or pending Results. Lifetime parameters on types, implementations, and functions are supported and inferred at calls.</p>
-<p>The subset supports function templates, generic <code>struct</code> and <code>enum</code> types, and generic <code>impl</code> blocks. Interface bounds (<code>T: Measure</code>), <code>comptime</code> value parameters (<code>comptime N: usize</code>), and lifetime parameters (<code>'a</code>) are supported symmetrically on <code>fn</code>, <code>struct</code>, <code>enum</code>, and <code>impl</code> declarations. Generic interface methods, arbitrary comptime expressions, and value-dependent types remain outside this subset. Comptime parameters keep their declared types inside specialized bodies. Generic-parameter shadowing is rejected, and each compilation is limited to 256 concrete specializations.</p>
+<p>The subset supports function templates, generic <code>struct</code> and <code>enum</code> types, and generic <code>impl</code> blocks. Interface bounds (<code>T: Measure</code>), <code>comptime</code> value parameters (<code>comptime N: usize</code>), and lifetime parameters (<code>'a</code>) are supported symmetrically on <code>fn</code>, <code>struct</code>, <code>enum</code>, and <code>impl</code> declarations. Generic interface methods, arbitrary comptime expressions, and value-dependent types remain outside this subset. Comptime parameters keep their declared types inside specialized bodies. Generic-parameter shadowing is rejected.</p>
+<p>The Rust reference allows up to 256 concrete function specializations per
+compilation. The self-hosted checker has a separate limit of 4,096 distinct
+function instances in its equality-driven specialization pass. The limits
+count work in their respective compiler passes.</p>
 <p>Value declarations accept type, bound, comptime, and lifetime parameters: <code>struct Pair&lt;T, U&gt; { first: T, second: U }</code>, <code>struct Fixed&lt;T, comptime N: usize&gt;</code>, <code>struct RefBox&lt;'a, T: Measure&gt;</code>, and <code>enum Maybe&lt;T&gt; { None, Some(T) }</code>. Instantiate a record with <code>Pair::&lt;i32, bool&gt; { first: 42, second: true }</code> (or <code>TuplePair::&lt;i32, bool&gt;(42, true)</code> for a tuple struct). Enum variants use the expected instantiated type, for example <code>const value: Maybe&lt;i32&gt; = Maybe.Some(42);</code>. Every specialization has its own layout, and a generic type without its arguments is an error.</p>
 <h3 id="methods-and-operators">Methods and operators</h3>
 <p>A method whose first parameter is <code>Self</code>, <code>&amp;Self</code>, or <code>&amp;mut Self</code> also supports

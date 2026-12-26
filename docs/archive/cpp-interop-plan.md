@@ -1,10 +1,10 @@
 # Direct C++ interoperability plan
 
-Status: completed / archived implementation plan — see [C++ interop](../cpp-interop.md) for the current implemented guide. This document originally developed the [C++ interop research](../research/cpp-interop-design-comparison.md) and [C++ binding ADR](../adr/0036-cached-cpp-bindings-with-explicit-contracts.md), extending the accepted [C boundary](../adr/0003-c-boundary-for-cpp.md) with optional automatic tooling.
+Status: completed / archived implementation plan — see [C++ interop](../reference/cpp-interop.md) for the current implemented guide. This document originally developed the [C++ interop research](../research/cpp-interop-design-comparison.md) and [C++ binding ADR](../adrs/0036-cached-cpp-bindings-with-explicit-contracts.md), extending the accepted [C boundary](../adrs/0003-c-boundary-for-cpp.md) with optional automatic tooling.
 
 ## Developer experience
 
-A package records C++ build settings in its manifest; Zeo source selects headers and fully qualified declarations near their uses. Zeo discovers signatures, methods, constructors, and explicitly requested template specializations from those headers. The package author does **not** repeat C++ signatures in Zeo or write an `extern "C"` wrapper. The import names a generated Zeo module. See the [working guide](../cpp-interop.md) for a complete project.
+A package records C++ build settings in its manifest; Zeo source selects headers and fully qualified declarations near their uses. Zeo discovers signatures, methods, constructors, and explicitly requested template specializations from those headers. The package author does **not** repeat C++ signatures in Zeo or write an `extern "C"` wrapper. The import names a generated Zeo module. See the [working guide](../reference/cpp-interop.md) for a complete project.
 
 ```toml
 [cpp]

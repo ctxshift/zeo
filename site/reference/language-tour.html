@@ -14,13 +14,13 @@
 conversions, structured values, variants, typed errors, ownership, references,
 and UTF-8 text. For related topics, see:</p>
 <ul>
-<li><span>Source Grammar — <code>docs/source-grammar.md</code></span> — lexical structure and syntax</li>
+<li><span>Source Grammar — <code>docs/reference/source-grammar.md</code></span> — lexical structure and syntax</li>
 <li><a href="generics-and-comptime.html">Generics, Interfaces, and Compile-Time Execution</a> — <code>std.comptime.eval</code>, reflection builders, generics, and interfaces</li>
 <li><a href="memory-and-regions.html">Memory, Byte Buffers, and Typed Regions</a> — <code>Buffer</code>, <code>FixedAllocator</code>, <code>VectorStorage</code>, <code>Region</code>, and typed owner slots</li>
 </ul>
 <h2 id="implemented-source-subset">Implemented source subset</h2>
-<p>The <span>source grammar — <code>docs/source-grammar.md</code></span> supplies the spellings. This
-bootstrap supports:</p>
+<p>The <span>source grammar — <code>docs/reference/source-grammar.md</code></span> supplies the spellings.
+This tour covers the following language constructs:</p>
 <ul>
 <li>Ordinary named functions with explicit parameter and return types, direct
 calls, forward references, and recursion, plus explicit cross-unit inlining
@@ -51,18 +51,25 @@ a text literal.</li>
 <li>UTF-8 files, an optional initial BOM, ASCII identifiers, comments, and trailing
 commas in parameter and argument lists.</li>
 </ul>
-<p>The bootstrap entry convention is <code>fn main() -&gt; i32</code>; its result becomes the
-host process exit status (whose observable range is platform-dependent). This
-is a bootstrap convention, not a completed application/runtime API. C lowering
+<p>For a standalone native executable, <code>fn main() -&gt; i32</code> returns the host
+process exit status. The observable range depends on the platform. C lowering
 sequences call arguments and non-short-circuit operands left to right using
 local temporaries; logical right operands execute only when required.</p>
-<p>This is a subset, not full 0.1 conformance. Several deferred design features
-remain unimplemented. Non-void functions
+<p>Non-void functions
 need a structurally guaranteed return; the checker conservatively assumes a
 loop may terminate. Floating-point and explicit numeric conversions are supported.
 Language execution here uses stack locals and direct calls with
 explicit heap allocation when a program requests it and no implicit cleanup. The hosted Rust compiler uses
 its own standard-library allocations.</p>
+<p>An integer literal must fit its annotated destination type. This program
+is rejected because 256 exceeds the range of <code>u8</code>.</p>
+<pre><code class="language-zeo"><span class="tok-keyword">const</span> <span class="tok-variable">COUNT</span>: <span class="tok-type">u8</span> = <span class="tok-constant">256</span>;
+
+<span class="tok-keyword">fn</span> <span class="tok-function">main</span>() -&gt; <span class="tok-type">i32</span> {
+    _ = COUNT;
+    <span class="tok-keyword">return</span> <span class="tok-constant">0</span>;
+}
+</code></pre>
 <h3 id="floating-point-arithmetic">Floating-point arithmetic</h3>
 <p><code>f32</code> and <code>f64</code> support decimal/exponent literals, arithmetic, negation, and
 comparisons. Context rounds a literal directly to its destination using
@@ -417,7 +424,7 @@ error. <code>std.text.copy</code> and <code>std.text.c_string</code> explicitly 
 storage for <code>OwnedString</code> and zero-terminated <code>CString</code> owners. Owners require
 explicit release, and borrowed views keep their storage alive. Validation and
 allocation failures remain active with runtime checks off.</p>
-<p>See <span>text operations and lifetime contracts — <code>docs/text.md</code></span> and the runnable
+<p>See <span>text operations and lifetime contracts — <code>docs/language/text.md</code></span> and the runnable
 <a href="text.html"><code>examples/text.zeo</code></a> example.</p>
 <h2 id="concurrency-and-synchronization">Concurrency and synchronization</h2>
 <p><code>std.sync</code> provides explicit-cleanup OS/single-threaded synchronization and typed
@@ -450,8 +457,8 @@ heap dependencies) and lock-free scalar cells (<code>AtomicBool</code>, <code>At
 <p>Zeo's self-hosted compiler lives in <code>compiler/</code> and can rebuild itself from
 source. The generated-C bootstrap snapshot lets a supported C toolchain build
 the initial Zeo compiler. The Rust compiler remains available as a bootstrap
-seed and independent behavioral reference. See <span>how Zeo builds itself — <code>docs/self-hosting.md</code></span>
-and <span>project commands with the self-hosted compiler — <code>docs/self-hosted-cli.md</code></span>.</p>
+seed and independent behavioral reference. See <span>how Zeo builds itself — <code>docs/architecture/bootstrap.md</code></span>
+and <span>project commands with the self-hosted compiler — <code>docs/guides/self-hosted-cli.md</code></span>.</p>
 <h2 id="nonblocking-tcp-connections">Nonblocking TCP connections</h2>
 <p><code>std.net.connect_nonblocking(host, port)</code> resolves the host synchronously before
 starting a nonblocking TCP connection. When a caller already has an IPv4 address,

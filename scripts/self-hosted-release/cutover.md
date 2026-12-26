@@ -30,7 +30,7 @@ against every gate below before changing the default.
    the rehearsal evidence alongside the offline and fixed-point receipts.
 5. Have an independent reviewer verify parity against the Rust reference on
    the same full candidate revision. Follow the
-   [release gates](../../docs/self-hosting.md#release-gates-and-trust).
+   [release gates](../../docs/development/self-hosting.md#release-gates-and-trust).
    Cover positive and negative cases, runtime, interop, verification,
    source tools, editor, SDK consumers, and clean and warm self-build
    performance. Resolve unexplained differences before acceptance.
@@ -225,7 +225,7 @@ dependency preparation, add `--offline` with the verified locked cache.
 Keep the published rollback release `v0.3.5` (commit
 `d1699a710474c234e16ef85348c30c487fae3fea`) distinct from the historical
 seed and archive its checksum manifest and binaries. See
-[reference inputs](../../docs/self-hosting.md#reference-inputs) for the
+[reference inputs](../../docs/development/rust-reference.md#historical-seed-inputs) for the
 seed's remaining pins.
 
 The initial generated C depends on the seed lineage, Zeo and support

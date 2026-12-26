@@ -9,7 +9,7 @@ compile-time generation, C boundaries, runtime views, explicit closures, builtin
 come from your VS Code theme. Windows x64 and Linux x64 packages include the native language
 server; no Rust, Node, C compiler or activation-time download is required.
 
-The [language server plan](../../docs/language-server.md) describes a bundled Rust
+The [language server plan](../../docs/architecture/language-server.md) describes a bundled Rust
 server sharing the compiler's analysis. Unsaved buffers receive syntax, type and
 ownership diagnostics. Semantic colors follow your theme and supplement the
 TextMate grammar, which remains available when analysis is disabled or unavailable.

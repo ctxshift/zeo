@@ -537,10 +537,10 @@ program while reusing native artifacts only when all of those backend inputs
 match.
 
 The small fixture is infrastructure validation. It does not establish the
-aggregate corpus performance targets in [the benchmark plan](../docs/benchmark-plan.md).
+aggregate corpus performance targets in [Core Value 3](../docs/core-values.md#3-fast-sound-incremental-compilation).
 
 For the experimental freestanding Wasm32 emitter and the default C backend,
-see the [direct Wasm comparison and measured fixtures](../docs/toolchain-internals.md#spike-measurements).
+see the [direct Wasm comparison and measured fixtures](../docs/architecture/toolchain-internals.md#spike-measurements).
 The harness runs each Wasm oracle in a Node worker. Use `--timeout SECONDS`
 to change the default 300-second deadline per invocation.
 

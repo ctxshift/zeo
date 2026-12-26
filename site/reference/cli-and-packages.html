@@ -94,7 +94,7 @@ the <a href="toolchain-internals.html#experimental-direct-wasm-backend">supporte
 </tr>
 <tr>
 <td><code>zeo verify export</code> / <code>zeo verify check</code> / <code>zeo verify suggest</code></td>
-<td>Export source laws, check proofs, or <span>generate Lean proof candidates — <code>docs/source-verification.md</code></span></td>
+<td>Export source laws, check proofs, or <span>generate Lean proof candidates — <code>docs/guides/source-verification.md</code></span></td>
 <td><code>iteration</code></td>
 </tr>
 <tr>
@@ -186,17 +186,17 @@ checked source from CI.</li>
 <li><code>zeo lint package.toml</code> adds warnings for trailing whitespace (<code>W0001</code>) and
 indentation tabs (<code>W0002</code>); <code>--deny-warnings</code> makes warnings fail CI. Both
 <code>check</code> and <code>lint</code> accept <code>--diagnostic-format=compact|json</code>. Packages with
-<span>host build steps — <code>docs/host-build-steps.md</code></span> still require a full build because
+<span>host build steps — <code>docs/reference/host-build-steps.md</code></span> still require a full build because
 their generated source must first be produced.</li>
 <li><code>zeo fmt</code> formats the current package (<code>zeo fmt --check</code> is a read-only CI
-gate). It applies the <span>Zeo formatting style — <code>docs/formatting-style.md</code></span>, including
+gate). It applies the <span>Zeo formatting style — <code>docs/reference/formatting-style.md</code></span>, including
 four-space indentation, block layout, and multiline lists, while preserving
 tokens (except safe trailing commas), comments, and literal text. Pass a source
 file or directory to format only that path; symlinks are not followed.</li>
 <li><code>zeo test package.toml --list</code> shows discovered test cases; <code>--target NAME</code>
 selects a target, <code>--filter TEXT</code> selects matching case names, and <code>--profile iteration</code> selects optimized builds. Test executables and their cache live
 under <code>build/tests/</code>. A compile failure never runs an older test executable.
-See the <span>test layout guide — <code>docs/testing.md</code></span> and <span>test visibility model — <code>docs/testing-model.md</code></span>.</li>
+See the <span>test layout guide — <code>docs/guides/testing.md</code></span> and <span>test visibility model — <code>docs/reference/testing-model.md</code></span>.</li>
 <li><code>zeo build</code> in a package directory selects its sole ordinary target (or sole
 executable alongside libraries), defaults to the <code>iteration</code> profile, and
 writes <code>build/TARGET</code> (or <code>.exe</code> on Windows, <code>.wasm</code> for components).</li>
@@ -388,8 +388,7 @@ linked executables and shared libraries. Apple linker reuse requires a complete
 continued absence of the paths where its searches failed. The next identical build
 reports <code>link: reused</code> and <code>links: 0</code> with <code>--explain --timings</code>. Other linker
 modes and incomplete reports conservatively relink. See <span>toolchain validation measurements — <code>benchmarks/toolchain-validation.md</code></span>
-and <span>ADR-0038 — <code>docs/adr/0038-parallel-depfile-native-object-caching.md</code></span> for measured latency
-and corpus details. After publishing new frontend or native artifacts, cached
+and <span>ADR-0038 — <code>docs/adrs/0038-parallel-depfile-native-object-caching.md</code></span> for dependency validation rules. After publishing new frontend or native artifacts, cached
 entries outside active session locks and <code>observed/</code> state are automatically
 pruned oldest-first once total managed cache size exceeds <code>512 MiB</code> or <code>16,384</code>
 entries (configurable via <code>ZEO_CACHE_MAX_BYTES</code> and <code>ZEO_CACHE_MAX_ENTRIES</code>).</p>
@@ -420,7 +419,7 @@ selected automatically. The manifest supports:</p>
 <span class="tok-property">lto</span> = <span class="tok-string">"</span><span class="tok-string">off</span><span class="tok-string">"</span>
 </code></pre>
 <p>Declare verification-only suites under
-<span><code>[law-targets.NAME]</code> — <code>docs/source-verification.md</code></span>.
+<span><code>[law-targets.NAME]</code> — <code>docs/guides/source-verification.md</code></span>.
 These suites use their own root modules and are selected by <code>zeo verify</code>.</p>
 <table>
 <thead>
@@ -467,7 +466,7 @@ recording their bodies in caller cache inputs) and <code>allowed</code> for ship
 Unsupported keys, profile names, conflicting profile boundaries, and unknown
 manifest versions fail explicitly. Manifests support <code>executable</code>,
 <code>static-library</code>, <code>shared-library</code>, and <code>component</code> targets, <code>[dependencies]</code>,
-<code>package.lock</code>, and <code>[build-steps]</code> (see <span>host build steps — <code>docs/host-build-steps.md</code></span>);
+<code>package.lock</code>, and <code>[build-steps]</code> (see <span>host build steps — <code>docs/reference/host-build-steps.md</code></span>);
 arbitrary build scripts and freestanding machine targets remain future work.
 <code>--profile</code> also works for direct source inputs (<code>zeo emit-c</code> and <code>zeo test</code>
 default to <code>debug</code>; <code>zeo build</code>, <code>zeo run</code>, and <code>zeo serve</code> default to <code>iteration</code>).</p>

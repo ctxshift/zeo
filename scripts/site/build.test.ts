@@ -7,8 +7,8 @@ import { root } from "../cli/runtime.ts";
 
 test("headings and links match the published reference URLs", () => {
     const examples = new Set<string>();
-    const md = renderer(examples);
-    const input = "# A *simple* guide\n\n## A simple guide\n\n[Other](async.md#top) [Sample](../examples/transfer.zeo)";
+    const md = renderer("guides/language-tour.md", examples);
+    const input = "# A *simple* guide\n\n## A simple guide\n\n[Other](../language/async.md#top) [Sample](../../examples/transfer.zeo)";
     const html = md.render(input);
     assert.match(html, /id="a-simple-guide"/);
     assert.match(html, /id="a-simple-guide_1"/);
@@ -16,7 +16,7 @@ test("headings and links match the published reference URLs", () => {
     assert.match(html, /href="transfer.html"/);
     assert.deepEqual([...examples], [join(root, "examples/transfer.zeo")]);
     assert.equal(md.render(input), html);
-    assert.throws(() => md.render("[Outside](../../outside.zeo)"), /Outside repository/);
+    assert.throws(() => md.render("[Outside](../../../outside.zeo)"), /Outside repository/);
 });
 
 test("local reference links resolve to a page and an existing fragment", () => {
@@ -59,9 +59,9 @@ test("the published llms.txt lists every guide and core page with valid links", 
     const dir = join(root, "site");
     const index = readFileSync(join(dir, "llms.txt"), "utf8").replaceAll("\r\n", "\n");
     const reference = index.split("## Reference Guides\n\n")[1].split("\n\n## Core Pages")[0];
-    assert.equal(reference.split("\n").length, guides.length);
-    for (const slug of guides) {
-        const title = readFileSync(join(root, "docs", slug + ".md"), "utf8").split(/\r?\n/, 1)[0].slice(2);
+    assert.equal(reference.split("\n").length, Object.keys(guides).length);
+    for (const [slug, path] of Object.entries(guides)) {
+        const title = readFileSync(join(root, "docs", path), "utf8").split(/\r?\n/, 1)[0].slice(2);
         const entry = `- [${title}](reference/${slug}.html): `;
         assert.ok(reference.split("\n").some(line => line.startsWith(entry) && line.length > entry.length), entry);
     }

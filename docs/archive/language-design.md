@@ -1,6 +1,6 @@
 # Language design interview
 
-Runtime safety policy update: [ADR-0035](../adr/0035-explicit-unchecked-builds.md) supersedes the historical all-profile runtime-check requirement recorded below. Checks still default on; an explicit build-wide opt-out is independent of optimization and preserves compile-time checks and explicit numeric contracts.
+Runtime safety policy update: [ADR-0035](../adrs/0035-explicit-unchecked-builds.md) supersedes the historical all-profile runtime-check requirement recorded below. Checks still default on; an explicit build-wide opt-out is independent of optimization and preserves compile-time checks and explicit numeric contracts.
 
 ## Status
 
@@ -192,7 +192,7 @@ The candidate specification records the accepted requirement and proposed diagno
 
 ## Documentation policy
 
-Capture confirmed project-specific vocabulary in CONTEXT.md when terms are settled. Record consequential architectural tradeoffs in docs/adr/ after agreement. Keep requirements, proposals, verified external facts, and accepted decisions distinguishable.
+Capture confirmed project-specific vocabulary in CONTEXT.md when terms are settled. Record consequential architectural tradeoffs in docs/adrs/ after agreement. Keep requirements, proposals, verified external facts, and accepted decisions distinguishable.
 
 ## External findings informing the interview
 

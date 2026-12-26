@@ -15,7 +15,7 @@ both branches of a return inside a nested array element.
 
 ## Run from a clean checkout
 
-Install the repository's [development prerequisites](../../docs/contributing.md).
+Install the repository's [development prerequisites](../../docs/development/contributing.md).
 Run qualification from the repository root.
 
 ```sh
@@ -79,7 +79,7 @@ contracts or add native runtime contract checks. The direct-call obligation
 covers call sites in the selected checked program. A caller outside that
 program gets no guarantee from this run. The example uses checked hosted
 native semantics, acyclic scalar calls and a total contract. The full
-[verified subset](../../docs/adr/0043-checked-source-verification.md#supported-checked-constructs)
+[verified subset](../../docs/reference/source-verification.md#supported-checked-constructs)
 and its resource limits govern other programs. Each proof check has a
 120-second Lean deadline and a 128 KiB output limit per captured stream.
 

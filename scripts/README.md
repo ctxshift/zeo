@@ -105,7 +105,7 @@ after regenerating the reference pages.
 - `node scripts/dev.ts examples vendor --manifest PATH --verify-only`
   validates the pinned vendor sources. Run package commands from the
   example directory for package-relative paths.
-- See the [self-hosting guide](../docs/self-hosting.md) for bootstrap and
+- See the [self-hosting guide](../docs/development/self-hosting.md) for bootstrap and
   compiler verification, and the [cutover guide](self-hosted-release/cutover.md)
   for release checks.
 

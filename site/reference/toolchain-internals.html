@@ -10,7 +10,8 @@
 <a href="../features.html">Language features</a>
 <a href="../values.html">Core values</a></aside><article class="reference">
 <h1 id="toolchain-internals-and-bootstrap-notes">Toolchain internals and bootstrap notes</h1>
-<p>Host compiler discovery, pinned WASI component tooling, and runtime bootstrap notes.</p>
+<p>The self-hosted driver and Rust reference share platform and runtime
+requirements. Their native cache and backend capabilities differ.</p>
 <h2 id="host-toolchains">Host toolchains</h2>
 <p>The repository pins Rust and helper tools in <code>.mise.toml</code> and
 <code>rust-toolchain.toml</code>:</p>
@@ -39,9 +40,14 @@
 <td>Uses <code>CC</code> or system <code>cc</code></td>
 </tr>
 <tr>
-<td>WASI target tools</td>
-<td><code>wasi-sdk</code>, <code>wasm-tools</code>, <code>wac</code>, <code>wasmtime</code></td>
-<td>Installed/checked via <code>zeo setup wasm</code> / <code>zeo doctor wasm</code></td>
+<td>Managed WASI target tools</td>
+<td><code>wasi-sdk</code>, <code>wasm-tools</code>, <code>wasmtime</code>, <code>wit-bindgen</code></td>
+<td>Selected by <code>setup wasm</code> and checked by <code>doctor wasm</code> with the chosen compiler</td>
+</tr>
+<tr>
+<td>Test component composer</td>
+<td>Patched WAC</td>
+<td>Built separately and selected with <code>ZEO_WAC</code></td>
 </tr>
 </tbody>
 </table>
@@ -61,30 +67,44 @@ Developer Command Prompt. Discovered paths are cached under
 <pre><code class="language-bash"><span class="tok-comment">#</span><span class="tok-comment"> POSIX / WSL</span>
 <span class="tok-property">CC</span><span class="tok-keyword">=</span><span class="tok-string">c</span><span class="tok-string">l</span><span class="tok-string">a</span><span class="tok-string">n</span><span class="tok-string">g</span> <span class="tok-function">zeo</span> <span class="tok-string">build</span> <span class="tok-string">app.zeo</span>
 </code></pre>
-<p>Multi-unit MSVC builds batch compilation units with <code>/MP</code> (up to 8 workers) and
-response files to stay under Windows command-line length limits.</p>
+<p>The Rust reference batches eligible MSVC units with <code>/MP</code> and response
+files, and implements validated persistent native object caches for supported
+drivers. Its linker modes and reuse contracts are described by the
+<span>native build decisions — <code>docs/adrs/0038-parallel-depfile-native-object-caching.md</code></span>
+and <span>linking decision — <code>docs/adrs/0040-fast-incremental-linking-and-thinlto.md</code></span>.
+The self-hosted driver has its own
+<span>native compilation and reuse paths — <code>compiler/src/driver</code></span> in
+<code>native_manifest_cache.zeo</code> and the target-specific native drivers.
+Use the candidate binary for current self-hosted coverage.</p>
 <h2 id="component-map-composition-tool">Component map composition tool</h2>
-<p>The pinned WAC release rejects Component Model <code>map&lt;K,V&gt;</code> during composition.
-Until upstream ships map support, build a patched WAC from upstream commit
-<code>700ef6a32dddf6834ad4e6817010905fb3409be6</code> (2026-09-11) and
-<span>the local patch — <code>scripts/wac-map.patch</code></span>. The patch SHA-256 is
-<code>11ff6f0c98c45eb2b1f4b9c2b85b55a5481e51d3ffd5c0e08dc239c9aec032af</code>.
-It adds map parsing, type matching, remapping, and encoding; it changes no Zeo
-compiler output.</p>
-<p>From a normal Windows shell:</p>
-<pre><code class="language-powershell">git clone https:<span class="tok-keyword">/</span><span class="tok-keyword">/</span><span class="tok-function">github.com</span><span class="tok-keyword">/</span>bytecodealliance<span class="tok-keyword">/</span>wac.git ..<span class="tok-keyword">/</span>wac<span class="tok-keyword">-</span>map
+<p>The WASI integration tests use WAC to compose independently built
+components. <code>setup wasm</code> manages the SDK, runtime, validator, and binding
+generator. Set <code>ZEO_WAC</code> separately, or pass the WAC path as <code>--wac</code> to the
+<span>compiler comparison — <code>docs/development/compiler-differential.md</code></span>.
+The pinned upstream source rejects Component Model <code>map&lt;K,V&gt;</code> during
+composition. Apply the <span>map patch — <code>scripts/wac-map.patch</code></span> to upstream
+commit <code>700ef6a32dddf6834ad4e6817010905fb3409be6</code>. The patch adds map parsing,
+type matching, remapping, and encoding. Its LF-normalized SHA-256 is
+<code>11ff6f0c98c45eb2b1f4b9c2b85b55a5481e51d3ffd5c0e08dc239c9aec032af</code>.</p>
+<p>From the Zeo repository root in PowerShell:</p>
+<pre><code class="language-powershell"><span class="tok-property">$</span><span class="tok-property">wacPatch</span> <span class="tok-keyword">=</span> <span class="tok-namespace">(</span><span class="tok-function">Resolve-Path</span> <span class="tok-string">'</span><span class="tok-string">scripts/wac-map.patch</span><span class="tok-string">'</span> <span class="tok-keyword">-</span>ErrorAction Stop<span class="tok-namespace">)</span>.Path
+git clone https:<span class="tok-keyword">/</span><span class="tok-keyword">/</span><span class="tok-function">github.com</span><span class="tok-keyword">/</span>bytecodealliance<span class="tok-keyword">/</span>wac.git ..<span class="tok-keyword">/</span>wac<span class="tok-keyword">-</span>map
+<span class="tok-keyword">if</span> <span class="tok-namespace">(</span><span class="tok-property">$</span><span class="tok-property">LASTEXITCODE</span> <span class="tok-keyword">-ne</span> <span class="tok-constant">0</span><span class="tok-namespace">)</span> <span class="tok-namespace">{</span> <span class="tok-keyword">throw</span> <span class="tok-string">'</span><span class="tok-string">WAC clone failed</span><span class="tok-string">'</span> <span class="tok-namespace">}</span>
 git <span class="tok-keyword">-</span>C ..<span class="tok-keyword">/</span>wac<span class="tok-keyword">-</span>map checkout 700ef6a32dddf6834ad4e6817010905fb3409be6
-git <span class="tok-keyword">-</span>C ..<span class="tok-keyword">/</span>wac<span class="tok-keyword">-</span>map apply ..<span class="tok-keyword">/</span>zeo<span class="tok-keyword">/</span>scripts<span class="tok-keyword">/</span>wac<span class="tok-keyword">-</span>map.patch
+<span class="tok-keyword">if</span> <span class="tok-namespace">(</span><span class="tok-property">$</span><span class="tok-property">LASTEXITCODE</span> <span class="tok-keyword">-ne</span> <span class="tok-constant">0</span><span class="tok-namespace">)</span> <span class="tok-namespace">{</span> <span class="tok-keyword">throw</span> <span class="tok-string">'</span><span class="tok-string">WAC checkout failed</span><span class="tok-string">'</span> <span class="tok-namespace">}</span>
+git <span class="tok-keyword">-</span>C ..<span class="tok-keyword">/</span>wac<span class="tok-keyword">-</span>map apply <span class="tok-string">"</span><span class="tok-string">$</span><span class="tok-string">wacPatch</span><span class="tok-string">"</span>
+<span class="tok-keyword">if</span> <span class="tok-namespace">(</span><span class="tok-property">$</span><span class="tok-property">LASTEXITCODE</span> <span class="tok-keyword">-ne</span> <span class="tok-constant">0</span><span class="tok-namespace">)</span> <span class="tok-namespace">{</span> <span class="tok-keyword">throw</span> <span class="tok-string">'</span><span class="tok-string">WAC patch failed</span><span class="tok-string">'</span> <span class="tok-namespace">}</span>
 cargo build <span class="tok-keyword">-</span><span class="tok-keyword">-</span>manifest<span class="tok-keyword">-</span>path ..<span class="tok-keyword">/</span>wac<span class="tok-keyword">-</span>map<span class="tok-keyword">/</span>Cargo.toml <span class="tok-keyword">-</span><span class="tok-keyword">-</span>locked <span class="tok-keyword">-</span><span class="tok-keyword">-</span>release <span class="tok-keyword">-</span>p wac<span class="tok-keyword">-</span>cli
-<span class="tok-property">$</span><span class="tok-property">env:</span><span class="tok-property">ZEO_WAC</span> <span class="tok-keyword">=</span> <span class="tok-namespace">(</span><span class="tok-function">Resolve-Path</span> ..<span class="tok-keyword">/</span>wac<span class="tok-keyword">-</span>map<span class="tok-keyword">/</span>target<span class="tok-keyword">/</span>release<span class="tok-keyword">/</span><span class="tok-function">wac.exe</span><span class="tok-namespace">)</span>.Path
+<span class="tok-keyword">if</span> <span class="tok-namespace">(</span><span class="tok-property">$</span><span class="tok-property">LASTEXITCODE</span> <span class="tok-keyword">-ne</span> <span class="tok-constant">0</span><span class="tok-namespace">)</span> <span class="tok-namespace">{</span> <span class="tok-keyword">throw</span> <span class="tok-string">'</span><span class="tok-string">WAC build failed</span><span class="tok-string">'</span> <span class="tok-namespace">}</span>
+<span class="tok-property">$</span><span class="tok-property">env:</span><span class="tok-property">ZEO_WAC</span> <span class="tok-keyword">=</span> <span class="tok-namespace">(</span><span class="tok-function">Resolve-Path</span> <span class="tok-string">'</span><span class="tok-string">../wac-map/target/release/wac.exe</span><span class="tok-string">'</span> <span class="tok-keyword">-</span>ErrorAction Stop<span class="tok-namespace">)</span>.Path
 mise run test <span class="tok-keyword">-</span><span class="tok-keyword">-</span> <span class="tok-keyword">-</span><span class="tok-keyword">-</span>test wasi_wit_async zeo_and_c_components_interoperate_wit_scalar_maps
 </code></pre>
-<p>On WSL, use the same Git and Cargo commands with Unix paths and export
-<code>ZEO_WAC=/path/to/wac-map/target/release/wac</code>. Use a stable Rust toolchain; a
-newer nightly rejects a transitive dependency of this pinned WAC revision.
-The test composes Zeo with independent C producer and consumer components,
-then runs the composition under Wasmtime with its <code>component-model-map</code> feature
-enabled. Other WASI 0.3.0 composition fixtures use the same WAC binary.</p>
+<p>On WSL, start from the Zeo root and pass <code>&quot;$PWD/scripts/wac-map.patch&quot;</code> to
+<code>git -C ../wac-map apply</code>. Set <code>ZEO_WAC</code> to the absolute path of the built
+<code>target/release/wac</code>. Use a stable Rust toolchain for the pinned WAC revision.
+The test composes Zeo with independent C producer and consumer components and
+runs the composition under Wasmtime's <code>component-model-map</code> feature. Other
+WASI 0.3.0 composition fixtures use the same WAC binary.</p>
 <h2 id="wasi-031-command-startup-with-wasi-sdk-34">WASI 0.3.1 command startup with wasi-sdk 34</h2>
 <p>wasi-sdk 34 supplies a WASI 0.3.0 command startup object. Its exported function
 and component type metadata carry <code>0.3.0</code>, even when a Zeo target selects the
@@ -189,8 +209,8 @@ for the native thread and closing its handle remain in the same primitive as
 the platform call. Higher-level cancellation and cleanup still use the checked
 task frame and the existing worker lifetime rules.</p>
 <h2 id="experimental-direct-wasm-backend">Experimental direct Wasm backend</h2>
-<p>Build the byte-scan fixture from the repository root with a Zeo executable on
-your path. This produces a core WebAssembly module using Zeo alone.</p>
+<p>Build the byte-scan fixture from the repository root with the Rust reference
+compiler on your path. This produces a core WebAssembly module using Zeo alone.</p>
 <pre><code class="language-sh"><span class="tok-function">zeo</span> <span class="tok-string">build</span> <span class="tok-string">tests/fixtures/direct_wasm_scan.zeo</span> <span class="tok-string">-</span><span class="tok-string">o</span> <span class="tok-string">build/scan.wasm</span> <span class="tok-string">-</span><span class="tok-string">-platform</span> <span class="tok-string">wasm32-freestanding</span> <span class="tok-string">-</span><span class="tok-string">-kind</span> <span class="tok-string">shared-library</span> <span class="tok-string">-</span><span class="tok-string">-backend</span> <span class="tok-string">direct-wasm</span>
 <span class="tok-function">node</span> <span class="tok-string">-</span><span class="tok-string">e</span> <span class="tok-string">"</span><span class="tok-string">const fs=require('node:fs'); const m=new WebAssembly.Module(fs.readFileSync('build/scan.wasm')); console.log(new WebAssembly.Instance(m).exports.search(0,6,3))</span><span class="tok-string">"</span>
 </code></pre>

@@ -25,7 +25,7 @@ For `map` and `show`, pass `--diagnostic-format=human|compact|json` (also suppor
 - [Static storage](reference/static-storage.html): Static declarations reserve program-lifetime storage with a compile-time initializer.
 - [Thread-transfer permissions](reference/thread-permissions.html): Zeo derives transfer permission (`Send`) for moving values between threads and shared-access permission (`Sync`) for concurrent access through shared references.
 - [Reviewed C boundaries](reference/c-interop.html): This host project imports one function from a C header, compiles its C source, and tests a reviewed Zeo wrapper.
-- [Toolchain internals and bootstrap notes](reference/toolchain-internals.html): Host compiler discovery, pinned WASI component tooling, and runtime bootstrap notes.
+- [Toolchain internals and bootstrap notes](reference/toolchain-internals.html): The self-hosted driver and Rust reference share platform and runtime requirements.
 
 ## Core Pages
 

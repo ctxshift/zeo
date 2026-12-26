@@ -186,7 +186,7 @@ may exceed a practical stack buffer, use
 <code>intrinsic.text.c_string_small(N, &amp;heap, value)</code>. The resulting
 <code>SmallCString&lt;N&gt;</code> spills to the heap as needed. Pass its address with
 <code>intrinsic.text.c_ptr(&amp;owner)</code> and defer <code>intrinsic.text.release(move owner)</code>
-until C has finished reading. See <span>Text and owned strings — <code>docs/text.md</code></span>.</p>
+until C has finished reading. See <span>Text and owned strings — <code>docs/language/text.md</code></span>.</p>
 <h2 id="declarations-and-representation">Declarations and representation</h2>
 <p>For declarations outside <code>c import</code>'s supported subset, write <code>extern C fn</code>
 with the exact C ABI signature and review it against the header. Zeo cannot

@@ -1,6 +1,6 @@
 # Core values
 
-These principles guide the design and implementation of the Zeo programming language, its compiler, and its tooling. They are ordered by tie-breaking precedence: when two goals conflict, earlier values take priority. Architecture Decision Records in [`docs/adr/`](adr/) reference these values when weighing trade-offs.
+These principles guide the design and implementation of the Zeo programming language, its compiler, and its tooling. They are ordered by tie-breaking precedence: when two goals conflict, earlier values take priority. Architecture Decision Records in [`docs/adrs/`](adrs/) reference these values when weighing trade-offs.
 
 ## 1. Soundness and safety by default
 
@@ -20,7 +20,7 @@ Do not force a choice between fast rebuilds and fast binaries. Design language b
 
 Isolate ordinary private function bodies from caller dependencies, deduplicate generic specializations, track comptime and native-header closures soundly, and carry reuse through linking with incremental links and persistent ThinLTO caches. Speed never justifies reusing a stale safety verdict or an unvalidated artifact.
 
-Apply the [incremental compilation decision](adr/0044-incremental-compilation.md)
+Apply the [incremental compilation decision](adrs/0044-incremental-compilation.md)
 to the compiler itself and to user programs. Measure time to diagnostics,
 time to a runnable artifact and the artifact's runtime separately.
 

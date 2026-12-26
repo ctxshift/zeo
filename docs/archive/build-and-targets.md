@@ -2,7 +2,7 @@
 
 ## Status
 
-This is the historical TOML/CLI proposal under Q78. Q60/Q67/Q75–Q77 supply the accepted build, identity, cache, and target policies. The sections below retain proposed capabilities and spellings; consult the [README](../../README.md) and [C interoperability guide](../c-interop.md) for the implemented build driver and library artifacts. Host build steps and device ports remain planned.
+This is the historical TOML/CLI proposal under Q78. Q60/Q67/Q75–Q77 supply the accepted build, identity, cache, and target policies. The sections below retain proposed capabilities and spellings; consult the [README](../../README.md) and [C interoperability guide](../reference/c-interop.md) for the implemented build driver and library artifacts. Host build steps and device ports remain planned.
 
 Use the placeholder executable name `compiler` in these proposal examples. The
 language is now named Zeo and uses `.zeo` source files. The proposed `package.toml`
@@ -176,6 +176,6 @@ TLS, OS threads, interrupt entry conventions, volatile/MMIO access, linker scrip
 
 ## Validation gate
 
-Validate manifest parsing, lock resolution, controlled steps, stable C output, stale-cache rejection, separate object reuse, and target ABI behavior before performance claims. [The benchmark plan](../benchmark-plan.md) retains its provisional two-second/5% goals; this document adds no measured result or clean-build budget.
+Validate manifest parsing, lock resolution, controlled steps, stable C output, stale-cache rejection, separate object reuse, and target ABI behavior before performance claims. [The benchmark plan](../core-values.md#3-fast-sound-incremental-compilation) retains its provisional two-second/5% goals; this document adds no measured result or clean-build budget.
 
-The implemented host generator subset is described in [Host build steps](../host-build-steps.md).
+The implemented host generator subset is described in [Host build steps](../reference/host-build-steps.md).

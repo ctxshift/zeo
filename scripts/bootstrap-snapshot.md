@@ -1,6 +1,6 @@
-# Build Zeo from a C snapshot
+# Replay the v1 C snapshot with its archived script
 
-Use the archive for your native host. You need Python 3.12 or later, CMake
+Use the archive for your native host. For current offline installation, see the [source distribution guide](self-hosted-release/README.md). You need Python 3.12 or later, CMake
 3.20 or later, Ninja, and the C toolchain and SDK named in `snapshot.json`.
 On Windows, use a native MSVC developer shell for your architecture. On Unix,
 use the system `cc` or set `CC` to your native compiler executable.

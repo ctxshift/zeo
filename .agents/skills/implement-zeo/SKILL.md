@@ -76,7 +76,7 @@ Zeo behavior or materially expands scope.
 
 ## Incremental compilation review
 
-Apply the [incremental compilation decision](../../../docs/adr/0044-incremental-compilation.md)
+Apply the [incremental compilation decision](../../../docs/adrs/0044-incremental-compilation.md)
 at scope, review and acceptance. Include the expected invalidation boundary
 in the writer brief. Assign a reviewer to compare expected and observed work
 and verify the owning ADR still matches the design. For a narrow change the

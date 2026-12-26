@@ -191,7 +191,7 @@ cross-unit-inlining = "explicit"
 optimization = "maximum"
 ```
 
-All profiles retain safety guarantees by default. `runtime-checks = false` explicitly selects unchecked execution independently of optimization, including for debug; `--runtime-checks on|off` overrides the root profile for all source dependencies and emitted C. Implicit dynamic guards may be omitted, while compile-time checks, explicit numeric contracts, error returns, and cleanup remain. See [ADR-0035](../adr/0035-explicit-unchecked-builds.md). Build-time host execution and target-semantic comptime are separate activities. Source membership, generated outputs, conditional compilation, and tool environments must be reflected in the dependency graph. The companion build contract proposes filenames, commands, schema, and lockfile entries.
+All profiles retain safety guarantees by default. `runtime-checks = false` explicitly selects unchecked execution independently of optimization, including for debug; `--runtime-checks on|off` overrides the root profile for all source dependencies and emitted C. Implicit dynamic guards may be omitted, while compile-time checks, explicit numeric contracts, error returns, and cleanup remain. See [ADR-0035](../adrs/0035-explicit-unchecked-builds.md). Build-time host execution and target-semantic comptime are separate activities. Source membership, generated outputs, conditional compilation, and tool environments must be reflected in the dependency graph. The companion build contract proposes filenames, commands, schema, and lockfile entries.
 
 **Accepted execution contract (Q76).** Cacheable steps declare file/tool/environment inputs and outputs and run with enforced or validated isolation. Track discovered inputs such as headers. Fetch dependencies separately against the lockfile. Uncontrolled host steps explicitly opt out of step caching and rerun; identical outputs can preserve downstream reuse. Input declarations alone are not proof of isolation.
 
@@ -217,7 +217,7 @@ The bootstrap implements the initial syntax/name/type diagnostic slice. Each lan
 
 ## 12. Acceptance and outstanding work
 
-Use [the accepted benchmark plan](../benchmark-plan.md): i7-11700K/approximately 32 GiB Windows reference, corpus around 100,000 source lines/1,000 files, under-two-second ordinary private-edit iteration including restarted compiler and linking/launch, and a provisional 5% runtime budget against shipping optimization. These targets have not been demonstrated.
+Use [Core Value 3](../core-values.md#3-fast-sound-incremental-compilation): i7-11700K/approximately 32 GiB Windows reference, corpus around 100,000 source lines/1,000 files, under-two-second ordinary private-edit iteration including restarted compiler and linking/launch, and a provisional 5% runtime budget against shipping optimization. These targets have not been demonstrated.
 
 Required conformance examples include move-after-defer rejection; valid errdefer transfer; partial owner construction; borrowed return lifetimes; region handles and reset; early-error task completion; cancellation with owning success; async permission edits with unchanged frame size; same specialization across modules; changed associated implementation; target-dependent comptime; arithmetic boundaries under optimization; and C ABI layout/callback tests.
 

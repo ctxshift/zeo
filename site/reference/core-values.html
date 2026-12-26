@@ -10,7 +10,7 @@
 <a href="../features.html">Language features</a>
 <a href="../values.html">Core values</a></aside><article class="reference">
 <h1 id="core-values">Core values</h1>
-<p>These principles guide the design and implementation of the Zeo programming language, its compiler, and its tooling. They are ordered by tie-breaking precedence: when two goals conflict, earlier values take priority. Architecture Decision Records in <span><code>docs/adr/</code> — <code>docs/adr</code></span> reference these values when weighing trade-offs.</p>
+<p>These principles guide the design and implementation of the Zeo programming language, its compiler, and its tooling. They are ordered by tie-breaking precedence: when two goals conflict, earlier values take priority. Architecture Decision Records in <span><code>docs/adrs/</code> — <code>docs/adrs</code></span> reference these values when weighing trade-offs.</p>
 <h2 id="1-soundness-and-safety-by-default">1. Soundness and safety by default</h2>
 <p>Verify memory, ownership, numeric, and concurrency invariants statically and consistently, and never let optimization silently disable safety. Checked references, non-nullability, bounded slices, checked arithmetic, strict floating-point semantics, definite initialization, and derived thread-transfer permissions are the default across every build profile.</p>
 <p>Escape hatches (<code>unsafe</code>, explicit unchecked builds, and fast-math modes) must be explicit, narrow, and honest about the invariants they hand back to the programmer. They never silently weaken unrelated compile-time checks.</p>
@@ -20,6 +20,9 @@
 <h2 id="3-fast-sound-incremental-compilation">3. Fast, sound incremental compilation</h2>
 <p>Do not force a choice between fast rebuilds and fast binaries. Design language boundaries and persistent, dependency-tracked caches so both routine optimized iteration builds (targeting sub-2-second private-edit rebuilds within a provisional 5% runtime budget of maximum shipping builds) and full release (<code>shipping</code>) builds compile fast and reuse prior work intelligently.</p>
 <p>Isolate ordinary private function bodies from caller dependencies, deduplicate generic specializations, track comptime and native-header closures soundly, and carry reuse through linking with incremental links and persistent ThinLTO caches. Speed never justifies reusing a stale safety verdict or an unvalidated artifact.</p>
+<p>Apply the <span>incremental compilation decision — <code>docs/adrs/0044-incremental-compilation.md</code></span>
+to the compiler itself and to user programs. Measure time to diagnostics,
+time to a runnable artifact and the artifact's runtime separately.</p>
 <h2 id="4-freestanding-foundation-application-owned-policy">4. Freestanding foundation, application-owned policy</h2>
 <p>Require no operating system, heap, garbage collector, or global scheduler in the core language so the same language scales from 32-bit microcontrollers and WebAssembly components to hosted native systems.</p>
 <p>Put mechanisms in the language and leave allocation, scheduling, container growth, and runtime capability policies to libraries and applications. Report target capabilities honestly rather than fabricating unsupported features behind hidden locks or runtime fallbacks.</p>

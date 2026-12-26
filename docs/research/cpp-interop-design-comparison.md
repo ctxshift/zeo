@@ -2,7 +2,7 @@
 
 Research date: 2026-09-15. This is a design assessment, not an adopted language change or a benchmark result. The companion source reviews record pinned revisions and implementation limitations: [Carbon](carbon-cpp-interop.md), [D](d-cpp-interop.md), [Nim](nim-cpp-interop.md). The earlier [Kairo review](kairo-cpp-interop.md) provides additional context.
 
-The resulting [rough ADR](../adr/0036-cached-cpp-bindings-with-explicit-contracts.md) records the proposed direction and open validation work.
+The resulting [rough ADR](../adrs/0036-cached-cpp-bindings-with-explicit-contracts.md) records the proposed direction and open validation work.
 
 ## Conclusions
 
@@ -48,7 +48,7 @@ No comparable cold/debug/release/restarted-cache benchmark across these language
 
 ## 3. Proposed arrangement for our compiler
 
-**Recommendation, not accepted policy:** retain the [C-compatible boundary](../adr/0003-c-boundary-for-cpp.md) and make its binding tooling a first-class optional facility.
+**Recommendation, not accepted policy:** retain the [C-compatible boundary](../adrs/0003-c-boundary-for-cpp.md) and make its binding tooling a first-class optional facility.
 
 1. A declared foreign import selects headers, build configuration and APIs. A host-side importer can use Clang to understand actual C++ declarations.
 2. The importer publishes a compact typed interface plus explicit safety contracts. Normal native checking reads this interface, not the full C++ AST. Ordinary generic code sees its declared constraints and signatures.
@@ -86,7 +86,7 @@ This supports small interop overhead for the common warm edit path, but input va
 
 There are two separate questions: does the machine call match C++'s ABI, and does calling it preserve our language's safety invariants? A matching ABI answers only the first.
 
-Our [raw-memory contract](../adr/0022-checked-references-and-raw-memory.md) permits specific unsafe operations without disabling unrelated checking. A suitable foreign design has:
+Our [raw-memory contract](../adrs/0022-checked-references-and-raw-memory.md) permits specific unsafe operations without disabling unrelated checking. A suitable foreign design has:
 
 - **Raw foreign operations:** calls require an unsafe context when their preconditions are not represented and enforced by the type system.
 - **Reviewed safe wrappers:** an author uses unsafe operations internally and provides an interface whose lifetime, ownership and other rules suffice for every safe caller. The foreign implementation must honor those rules. Incorrect trusted contracts are binding bugs.
