@@ -37,7 +37,7 @@ async function verifyPackage(zeo: string, path: string, name: string) {
         const exe = join(output, name + suffix);
         invoke("build", "package.toml", "-o", exe);
         invoke("test", "package.toml");
-        run("uv", ["run", "--no-project", "--with", "pywinpty==3.1.2", "python", "smoke.py", exe], path);
+        invoke("run", "smoke/package.toml", "--", exe);
         return;
     }
     invoke("run", "package.toml", "--target", "app");

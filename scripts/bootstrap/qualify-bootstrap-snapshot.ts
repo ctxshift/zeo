@@ -191,7 +191,7 @@ verification/proofs/next_code.requires_witness.lean
 verification/proofs/next_code.total_correctness.lean
 verification/proofs/paired_true_bit.lean
 verification/proofs/paired_true_bit.witness.lean
-verification/qualify.py
+verification/qualify.ts
 verification/src/app/main.zeo
 verification/src/decode/flag.zeo
 verification/src/encode/flag.zeo

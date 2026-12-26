@@ -58,14 +58,12 @@ LZ4 API through a selective C import.
 
 ## Reproduce the terminal check
 
-With Python 3.10 or newer and a compatible PyWinPTY wheel, run the smoke script
-against the shipping build. The script copies the executable into a temporary
-directory and launches it with a system-only PATH in Windows ConPTY.
+From this directory, run the Zeo smoke package against the shipping build.
+The test copies the executable into a temporary directory and launches it
+with a system-only PATH in Windows ConPTY.
 
 ```powershell
-python -m pip install --target ./build/pty pywinpty==3.1.2
-$env:PYTHONPATH = (Resolve-Path ./build/pty).Path
-python ./smoke.py ./build/lz4-inspector.exe
+zeo run smoke/package.toml -- ./build/lz4-inspector.exe
 ```
 
 The check drives arrow keys and Enter through repetitive, random, empty, and

@@ -1,0 +1,14 @@
+manifest-version = 1
+
+[package]
+name = "lz4-inspector-smoke"
+version = "0.1.0"
+source-root = "src"
+
+[c]
+sources = ["src/native/conpty.c"]
+include-dirs = ["src/native"]
+
+[targets.smoke]
+kind = "executable"
+root-module = "smoke"

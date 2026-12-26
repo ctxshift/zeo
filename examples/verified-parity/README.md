@@ -15,9 +15,9 @@ both branches of a return inside a nested array element.
 
 ## Run from a clean checkout
 
-Install the repository's [development prerequisites](../../docs/contributing.md)
-and Python 3. Build Zeo from this checkout using the default Cargo target
-directory. Start with Lean off `PATH`.
+Install the repository's [development prerequisites](../../docs/contributing.md).
+Build Zeo from this checkout using the default Cargo target directory. Start
+with Lean off `PATH`.
 
 ```sh
 mise trust
@@ -25,8 +25,9 @@ mise install
 mise run build:release
 ```
 
-The qualification script first typechecks the app, builds with runtime
-checks on, executes the built binary, and runs the package tests. It also
+The qualification script uses the Node version pinned by mise. It first
+typechecks the app, builds with runtime checks on, executes the built binary,
+and runs the package tests. It also
 checks the production module graph and compares all emitted C units byte
 for byte against a copy stripped of contracts, laws and the proof-only
 module. It exports laws and contracts without Lean. Install the
@@ -37,13 +38,13 @@ directory to the child environment after the ordinary checks and exports.
 On POSIX, with `LEAN_BIN` set to the extracted distribution's `bin`:
 
 ```sh
-mise run toolchain -- python3 examples/verified-parity/qualify.py --zeo target/release/zeo --out target/verified-parity --lean-bin "$LEAN_BIN"
+mise run toolchain -- node examples/verified-parity/qualify.ts --zeo target/release/zeo --out target/verified-parity --lean-bin "$LEAN_BIN"
 ```
 
 On Windows, set `$leanBin` to that directory and run:
 
 ```powershell
-mise run toolchain -- python examples/verified-parity/qualify.py --zeo target/release/zeo.exe --out target/verified-parity --lean-bin "$leanBin"
+mise run toolchain -- node examples/verified-parity/qualify.ts --zeo target/release/zeo.exe --out target/verified-parity --lean-bin "$leanBin"
 ```
 
 Choose a new output directory for each run. Omit `--lean-bin` for the native

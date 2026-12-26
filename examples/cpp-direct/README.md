@@ -43,7 +43,7 @@ handwritten `extern "C"` shim or `[cpp].sources`, wrapping
 
 ## Build, test, and run
 
-From the repository root with mise and Python 3.11 or newer:
+From the repository root with mise:
 
 ```sh
 mise run //examples/cpp-direct:fetch

@@ -36,10 +36,10 @@ interior value, maximum unsigned operands, and rounding in both operand orders.
 ## Check the proof corpus
 
 Put the [pinned Lean 4.24.0 distribution](../../docs/source-verification.md#export-supply-a-proof-and-check-it)
-on `PATH`. From the repository root run the Python 3 driver.
+on `PATH`. From the repository root run the driver with the Node version pinned by mise.
 
 ```sh
-python examples/verified-integers/check.py
+node examples/verified-integers/check.ts
 ```
 
 The driver runs the real `zeo verify check` command five times. It retains

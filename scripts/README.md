@@ -7,6 +7,7 @@ command list. The same entry point works as `node scripts/dev.ts` in CI.
 | --- | --- |
 | `mise run example -- examples/rectangle.zeo` | Builds a loose program in a temporary directory and returns its exit code. |
 | `mise run examples:verify` | Discovers examples, builds and runs them and reports every failure. |
+| `mise run dev -- compiler build-identity [--check]` | Updates or checks the self-hosted compiler source fingerprints. |
 | `mise run dev -- build clean --dry-run` | Shows the managed example output directory. Omit the flag to remove it. |
 | `mise run dev -- site build` | Regenerates the reference site using Markdown-it, the editor grammar and the local language server. |
 | `mise run bench -- ...` | Builds the release compiler and records a benchmark using the existing harness. |
@@ -21,9 +22,11 @@ for `rectangle.zeo`, which returns zero.
 
 Package checks require a C/C++ toolchain and libclang.
 The first run fetches native vendor inputs and pinned Zeo packages. The
-Windows inspector also uses uv to run its terminal test. The GUI target is
-checked without opening a window. The verification examples exercise native
-execution here. Their Lean proofs have separate qualification procedures.
+Windows inspector runs a compiled Zeo smoke test in ConPTY. To run it against
+an existing build, use `zeo run smoke/package.toml -- ./build/lz4-inspector.exe`
+from `examples/lz4-inspector`. The GUI target is checked without opening a
+window. The verification examples exercise native execution here. Their Lean
+proofs have separate qualification procedures.
 
 ## Command groups
 
@@ -33,7 +36,7 @@ specifies a package directory.
 
 | Group | Commands |
 | --- | --- |
-| `verify` | `compiler-driver`, `compiler-prerequisites`, `compiler-prerequisite-workload`, `hosted-init`, `native-cross`, `wasi-http-init`, `typhon-wasm` |
+| `verify` | `compiler-driver`, `compiler-prerequisites`, `compiler-prerequisite-workload`, `hosted-init`, `native-cross`, `wasi-http-init` |
 | `bootstrap` | `host-io` stages and verifies inputs, `snapshot` builds or checks a snapshot, `qualify` prepares and replays one, and `package` assembles the bootstrap kit. |
 | `release` | `archive` packages published binaries, `package` assembles the self-hosted source distribution, and `version` prints the package version. |
 | `release` checks | `qualify-fixed-point`, `rehearse-rollback`, `check-cutover` |

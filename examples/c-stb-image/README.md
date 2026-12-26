@@ -32,7 +32,7 @@ headers and their upstream license.
 
 ## Build, test, and run
 
-From the repository root with mise and Python 3.11 or newer:
+From the repository root with mise:
 
 ```sh
 mise run //examples/c-stb-image:fetch

@@ -21,11 +21,11 @@ Import `Zeo` and open the `Zeo` namespace to use the model.
 
 ## Reproduce the checks
 
-From this directory, run `lake build` with the pinned Lean toolchain on PATH or selected by Elan. To also compare the model with hosted native execution, run the following from the repository root with Python 3 on PATH.
+From this directory, run `lake build` with the pinned Lean toolchain on PATH or selected by Elan. To also compare the model with hosted native execution, run the following from the repository root with the Node version pinned by mise.
 
 ```sh
 mise run build:release
-mise run toolchain -- python verification/lean/check.py --zeo target/release/zeo
+mise run toolchain -- node verification/lean/check.ts --zeo target/release/zeo
 ```
 
 On Windows, pass `target/release/zeo.exe`. The check runs the Lean proofs and evaluates the [Lean witnesses](tests/Witnesses.lean). It uses the resulting values and failure categories to check [matching Zeo programs](tests/witnesses.zeo) with runtime checks explicitly enabled. It retains the sources, emitted C, executables and logs under `target/lean-witnesses-*/`.
@@ -38,7 +38,7 @@ From the repository root, generate models through the Rust exporter and run them
 
 ```sh
 mise run test -- --lib verification::tests::generate_comparison_models -- --ignored
-mise run toolchain -- python verification/lean/check.py --zeo target/release/zeo --exported target/lean-export-tests
+mise run toolchain -- node verification/lean/check.ts --zeo target/release/zeo --exported target/lean-export-tests
 ```
 
 Use `target/release/zeo.exe` on Windows. The exporter writes models and a provenance manifest under `target/lean-export-tests/`. The comparison checks the generated numeric witnesses against native execution and exercises records, variants, guarded matches, and early return. Its stress program covers twenty guarded literal arms, a hundred nested checked updates, and a thousand straight-line checked updates.
@@ -97,7 +97,7 @@ From the repository root, use the pinned Lean toolchain and run the generated-la
 mise run test -- --lib verification::tests::law_tests::generate_law_models -- --ignored
 cd verification/lean
 lake build
-lake env python check-laws.py
+lake env node check-laws.ts
 ```
 
 The checks compile the generated model, obligations, and proofs as separate modules. The genuine proofs cover fixed-width arithmetic, a nullary function returning `void`, an enum selected by a multi-argument function, and a conditional law over checked division. Negative cases exercise a false postcondition, a changed Zeo implementation, an unsatisfiable precondition, an ill-typed clause, an unintended binder reference, and trailing input after a clause or proof term. A separate Lean proof refutes the total division law at the input that causes checked failure. The ordinary Rust tests cover bad signatures, unresolved roots, and missing proof inputs without invoking Lean.

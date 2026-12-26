@@ -1,0 +1,165 @@
+use intrinsic;
+
+c import native from "conpty.h" {
+    smoke_open;
+    smoke_close;
+    smoke_expect;
+    smoke_write;
+    smoke_wait;
+}
+
+enum SmokeError {
+    Setup,
+    Output,
+    Input,
+    Exit,
+    Cleanup,
+}
+
+enum Key {
+    Right,
+    Left,
+    Down,
+    Up,
+    Enter,
+    Quit,
+}
+
+impl Key {
+    fn bytes(self: Self) -> Slice<'static> {
+        return match self {
+            Key.Right => b"\x1b[C",
+            Key.Left => b"\x1b[D",
+            Key.Down => b"\x1b[B",
+            Key.Up => b"\x1b[A",
+            Key.Enter => b"\r",
+            Key.Quit => b"q",
+        };
+    }
+}
+
+resource struct Session(private RawPointer);
+
+impl Session {
+    fn open() -> Result<Self,
+    SmokeError> {
+        const handle: RawPointer;
+        // SAFETY: the adapter owns setup and returns a new session or null.
+        unsafe {
+            handle = native.smoke_open();
+        }
+        if intrinsic.mem.raw_is_null(handle) {
+            return Result.Err(SmokeError.Setup);
+        }
+        return Result.Ok(Session(handle));
+    }
+
+    fn close(session: Self) -> bool {
+        const cleaned: i32;
+        // SAFETY: consuming the owner releases the live session exactly once.
+        unsafe {
+            cleaned = native.smoke_close(session.0);
+            intrinsic.ownership.assume_released(move session);
+        }
+        return cleaned != 0;
+    }
+
+    fn expect(self: &Self, text: Slice) -> Result<void,
+    SmokeError> {
+        const length = intrinsic.num.assert_exact(i32, intrinsic.mem.len(text));
+        const found: i32;
+        // SAFETY: the session is live and the adapter reads the literal synchronously.
+        unsafe {
+            found = native.smoke_expect(self.0, intrinsic.mem.raw_slice(text), length);
+        }
+        if found == 0 {
+            return Result.Err(SmokeError.Output);
+        }
+        return Result.Ok;
+    }
+
+    fn send(self: &Self, key: Key) -> Result<void,
+    SmokeError> {
+        const bytes = key.bytes();
+        const length = intrinsic.num.assert_exact(i32, intrinsic.mem.len(bytes));
+        const sent: i32;
+        // SAFETY: the session is live and the adapter joins the writer before returning.
+        unsafe {
+            sent = native.smoke_write(self.0, intrinsic.mem.raw_slice(bytes), length);
+        }
+        if sent == 0 {
+            return Result.Err(SmokeError.Input);
+        }
+        return Result.Ok;
+    }
+
+    fn wait(self: &Self) -> Result<void,
+    SmokeError> {
+        const exited: i32;
+        // SAFETY: the wait uses the process handle owned by this live session.
+        unsafe {
+            exited = native.smoke_wait(self.0);
+        }
+        if exited == 0 {
+            return Result.Err(SmokeError.Exit);
+        }
+        return Result.Ok;
+    }
+}
+
+fn exercise(session: &Session) -> Result<void, SmokeError> {
+    try session.expect(b"repeat.txt");
+    try session.expect(b"Block size: 16 KiB");
+    try session.send(Key.Right);
+    try session.expect(b"Block size: 64 KiB");
+    try session.send(Key.Enter);
+    try session.expect(b"Original: 70000 bytes");
+    try session.expect(b"bytes in 2 blocks");
+    try session.expect(b"Payload saves");
+    try session.send(Key.Down);
+    try session.expect(b"random data.bin");
+    try session.send(Key.Left);
+    try session.expect(b"Block size: 16 KiB");
+    try session.send(Key.Enter);
+    try session.expect(b"Original: 20000 bytes");
+    try session.expect(b"Payload adds");
+    try session.send(Key.Down);
+    try session.expect(b"empty.bin");
+    try session.send(Key.Enter);
+    try session.expect(b"Original: 0 bytes");
+    try session.expect(b"LZ4 payload: 0 bytes in 0 blocks");
+    try session.send(Key.Down);
+    try session.expect(b"missing.bin");
+    try session.send(Key.Enter);
+    try session.expect(b"Cannot open this file.");
+    try session.send(Key.Up);
+    try session.expect(b"empty.bin");
+    try session.send(Key.Quit);
+    try session.expect(b"\x1b[?1049l");
+    return session.wait();
+}
+
+fn drive() -> Result<void, SmokeError> {
+    var cleaned = false;
+    const outcome: Result<void,
+    SmokeError>;
+    {
+        const session = try Session.open();
+        defer {
+            cleaned = Session.close(move session);
+        }
+        outcome = exercise(&session);
+    }
+    try outcome;
+    if !cleaned {
+        return Result.Err(SmokeError.Cleanup);
+    }
+    return Result.Ok;
+}
+
+fn main() -> i32 {
+    return match drive() {
+        Result.Ok => 0,
+        Result.Err(_) => 1,
+    };
+}

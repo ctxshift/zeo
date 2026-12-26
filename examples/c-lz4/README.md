@@ -27,7 +27,7 @@ from upstream, including the BSD-2-Clause license.
 
 ## Build, test, and run
 
-From the repository root with mise and Python 3.11 or newer:
+From the repository root with mise:
 
 ```sh
 mise run //examples/c-lz4:fetch
