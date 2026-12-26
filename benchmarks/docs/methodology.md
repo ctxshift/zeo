@@ -60,10 +60,11 @@ also needs Rust, Go and the native SDK. The
 ## Record and render history
 
 `mise run bench` for native compilation and `mise run bench:acceptance` record
-produced reports in the append-only [history index](../history.jsonl) and
-refresh the [trend tables](../history.md), including failed runs. The specialty
-selectors to `bench` retain their reports in the selected output directory.
-Preserve the named baseline reports for those runs alongside the related change.
+produced reports in the append-only [history index](../evidence/history.jsonl) and
+refresh the [trend tables](../evidence/history.md), including failed runs.
+The specialty selectors to `bench` retain their reports in the selected output
+directory. Preserve selected baselines in [named reports](../evidence/named-reports/)
+alongside the related change.
 
 ```sh
 mise run bench:history -- record build/benchmark/report.json --label "Describe the change" --compiler-revision COMMIT
@@ -76,28 +77,48 @@ recording captures the checkout revision separately from the measured binary's
 hash. Supply a compiler revision when provenance is known.
 
 Commit the history index, rendered tables and named baselines when recording
-new measurements. The hash-named reports are ignored local files. Rendering
-uses the index and the available reports. To reproduce an archived view, keep
-the same report bytes at the paths recorded in the index. Without a local raw
-report, the tables show its short hash and can use the unverified-priming
-series. Use `mise run test:bench:identity` to check history and input identity
-without building a compiler. Saved paths such as `<repo>`, `<home>`,
-`<program-files>` and `<program-files-x86>` stand for local directories when
-replaying a recorded command.
+new measurements. Each indexed `reports/<hash>.json` path is relative to the
+index. The raw archives in `benchmarks/evidence/reports/` are ignored.
+
+The default history also reads an archive from the old `benchmarks/reports/`
+directory when the file is absent from the new directory. You can leave those
+files in place or copy them to `benchmarks/evidence/reports/` without changing
+their names or bytes. Copying makes the checked-in report links usable locally.
+This fallback applies to the repository's default history. With `--history PATH`,
+keep the index and its sibling `reports/` directory together when replaying
+elsewhere.
+
+Rendering verifies the raw bytes against the indexed hash before linking a
+report. A missing archive displays the short hash. An unreadable report,
+hash mismatch or invalid JSON displays an invalid archive marker. Both cases
+retain the indexed samples and use an unverified priming series. Recording an
+already indexed report again restores a missing archive from matching bytes
+and leaves the index intact. A corrupt archive must be set aside before
+restoring it.
+
+Use `mise run test:bench:identity` to check history and input identity without
+building a compiler. Saved paths such as `<repo>`, `<home>`, `<program-files>`
+and `<program-files-x86>` stand for local directories when replaying a recorded
+command.
 
 ## Measurement archive
 
-- [Generated trends](../history.md) and [initial native build fixture](../results/build-windows.md).
-- [Frozen corpus](../acceptance.md), [serializer iteration](../serializer-iteration.md)
-  and [VM iteration](../vm-iteration.md).
-- [Cache observations](../cache-observations.md), [cache publication](../cache-publication.md),
-  [toolchain validation](../toolchain-validation.md), [MSVC link reuse](../msvc-link-reuse.md)
-  and [native link timing](../native-linking.md).
-- [Compiler self-build baseline](../self-build-baseline.md),
-  [matched build graphs](../build-equivalence.md) and [runtime helper migration](../runtime-migration.md).
-- [Parser](../parser.md), [containers](../containers.md), [scoped services](../services.md),
-  [bytecode VM](../vm.md), [C++ imports](../cpp-interop.md) and [game loop](../game-loop.md).
-- [Language server](../lsp.md), [optimizer quality](../optimizer-quality.md),
-  [Wasm policy](../policy-io.md), [WASI commands](../wasi-command.md),
-  [custom WIT](../wasi-custom.md), [HTTP service](../wasi-http-service.md)
-  and [WASI release budget results](../wasi-release-budget.md).
+The evidence directory holds [frozen manifests](../evidence/manifests/),
+[dated observations](../evidence/observations/),
+[generated trends](../evidence/history.md) and
+[tracked reports](../evidence/named-reports/).
+
+- [Initial native build fixture](../evidence/observations/build-windows.md).
+- [Frozen corpus](../evidence/observations/acceptance.md), [serializer iteration](../evidence/observations/serializer-iteration.md)
+  and [VM iteration](../evidence/observations/vm-iteration.md).
+- [Cache observations](../evidence/observations/cache-observations.md), [cache publication](../evidence/observations/cache-publication.md),
+  [toolchain validation](../evidence/observations/toolchain-validation.md), [MSVC link reuse](../evidence/observations/msvc-link-reuse.md)
+  and [native link timing](../evidence/observations/native-linking.md).
+- [Compiler self-build baseline](../evidence/observations/self-build-baseline.md),
+  [matched build graphs](../evidence/observations/build-equivalence.md) and [runtime helper migration](../evidence/observations/runtime-migration.md).
+- [Parser](../evidence/observations/parser.md), [containers](../evidence/observations/containers.md), [scoped services](../evidence/observations/services.md),
+  [bytecode VM](../evidence/observations/vm.md), [C++ imports](../evidence/observations/cpp-interop.md) and [game loop](../evidence/observations/game-loop.md).
+- [Language server](../evidence/observations/lsp.md), [optimizer quality](../evidence/observations/optimizer-quality.md),
+  [Wasm policy](../evidence/observations/policy-io.md), [WASI commands](../evidence/observations/wasi-command.md),
+  [custom WIT](../evidence/observations/wasi-custom.md), [HTTP service](../evidence/observations/wasi-http-service.md)
+  and [WASI release budget results](../evidence/observations/wasi-release-budget.md).

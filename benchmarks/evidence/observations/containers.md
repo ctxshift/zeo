@@ -1,10 +1,10 @@
 # Generic storage, schema generation, and dispatch
 
-See the [current benchmark procedure](docs/containers.md).
+See the [current benchmark procedure](../../docs/containers.md).
 
 ## Initial Windows evidence
 
-Five-sample medians from the [dispatch report](results/containers-dispatch-windows.json),
+Five-sample medians from the [dispatch report](../named-reports/containers-dispatch-windows.json),
 with 30 million rounds, two modules and four fields per record (the separate
 build-edit fixture has sixteen fields):
 
@@ -15,7 +15,7 @@ build-edit fixture has sixteen fields):
 | Dynamic | 0.229685 s | 0.161431 s |
 | Manual table | 0.155914 s | 0.098221 s |
 
-The [serializer report](results/containers-serializer-windows.json) uses 100,000
+The [serializer report](../named-reports/containers-serializer-windows.json) uses 100,000
 rounds: 0.475734 s iteration versus 0.304032 s shipping, about 56% slower in
 iteration. This exceeds the provisional 5% target on this fixture; the report
 does not hide that gap inside an average over dispatch modes.
@@ -34,7 +34,7 @@ not identical whole-program cost. The timings include view construction, caller
 code, and arithmetic; they cannot attribute the remaining difference solely to
 dynamic dispatch. Neither path allocates.
 
-The [edit report](results/containers-build-windows.json) shows 73 objects reused
+The [edit report](../named-reports/containers-build-windows.json) shows 73 objects reused
 unchanged, one compiled after the private edit, two after the generic edit, and three after the
 schema edit. Checking still reevaluates six specializations and two schemas when
 source changes. The 16-field fixture emitted 38 specialization units.

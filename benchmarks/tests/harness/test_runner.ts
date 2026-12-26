@@ -11,6 +11,7 @@ import { generate } from "../../fixtures/generators/generate.ts";
 import type { Workload } from "../../fixtures/generators/generate.ts";
 import { build, command, readJson, root, sourceScale } from "../../src/shared/harness.ts";
 import type { CommandResult } from "../../src/shared/harness.ts";
+import { evidenceRoot } from "../../src/shared/paths.ts";
 import { inventory, measure, measurementTools, summarize } from "../../src/build/run.ts";
 import type { MeasurementTools } from "../../src/build/run.ts";
 import { measure as measureRuntime, oracle, signed } from "../../src/runtime/runtime.ts";
@@ -122,7 +123,7 @@ test("freeze verification rejects changed source and unexpected auxiliary inputs
 });
 
 test("materialized archived corpus matches every checked-in source and auxiliary SHA-256", t => {
-    const frozen = readJson<Frozen>(join(root, "corpus.json"));
+    const frozen = readJson<Frozen>(join(evidenceRoot, "manifests/corpus.json"));
     const actual = materialize(join(scratch(t), "corpus"), workloads, "archived");
     assert.deepEqual(actual, frozen.workloads);
 });

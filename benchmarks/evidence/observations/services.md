@@ -1,17 +1,17 @@
 # Scoped service workload
 
-See the [current benchmark procedure](docs/services.md).
+See the [current benchmark procedure](../../docs/services.md).
 
 ## Initial Windows evidence
 
-The [runtime report](results/services-runtime-windows.json) records five samples
+The [runtime report](../named-reports/services-runtime-windows.json) records five samples
 of 1,000 rounds, two modules, 1,024 recurrence steps per job: 14,000 task instances,
 4,000 worker starts and 4,096,000 CPU steps per sample. Median runtime is 0.264265 s
 iteration and 0.299000 s shipping. Thread scheduling dominates enough that this
 small difference is not evidence of a consistent optimization advantage.
 
-The [build report](results/services-build-windows.json) retains each edit's
-checking, compilation and reuse evidence. The [storage report](results/services-storage-windows.json)
+The [build report](../named-reports/services-build-windows.json) retains each edit's
+checking, compilation and reuse evidence. The [storage report](../named-reports/services-storage-windows.json)
 lists the native layout sizes by stable generated type name.
 
 On the measured x64 ABI, the permission slot is 44 bytes, the service slot

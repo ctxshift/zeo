@@ -52,7 +52,7 @@ Use this as a quick code-generation check. It exercises one scalar kernel.
 Drawing conclusions about a full VM or server workload requires representative
 dispatch, memory accesses, and calls across its C/C++ interface.
 
-See the [historical Wasmtime measurements](../optimizer-quality.md).
+See the [historical Wasmtime measurements](../evidence/observations/optimizer-quality.md).
 
 ## Direct Wasm fixtures
 

@@ -2,7 +2,7 @@
 
 ## Compiler self-build
 
-See [self-build measurements](../self-build-baseline.md) for host budgets,
+See [self-build measurements](../evidence/observations/self-build-baseline.md) for host budgets,
 cache experiments and the most expensive compiler stages.
 
 Run from the repository root with a prebuilt self-hosted `zeo-dev` seed and a
@@ -105,7 +105,7 @@ mise run bench:build-trace -- --compiler build/zeo-dev --output "$OUT" \
 Each invocation measures a cold and unchanged build. Check each resulting
 compiler's build and language identities and use it to build and run
 `examples/atomics.zeo` with exit code 42. Compare warm frontend hits and
-eviction counts with the [historical cache experiment](../self-build-baseline.md#cache-entry-experiment-on-apple-m2-pro).
+eviction counts with the [historical cache experiment](../evidence/observations/self-build-baseline.md#cache-entry-experiment-on-apple-m2-pro).
 
 ## Rust compiler build
 

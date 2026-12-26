@@ -16,4 +16,4 @@ runtime, load client, source, and lock hashes. Use these results for the static
 reply fixture on the same host and filesystem. The fixture exercises neither a
 full application server nor remote network behavior.
 
-See the [historical measurements](../wasi-http-service.md).
+See the [historical measurements](../evidence/observations/wasi-http-service.md).

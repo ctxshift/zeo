@@ -9,7 +9,7 @@ import { freeze, verify } from "../../../src/build/corpus.ts";
 import type { Frozen } from "../../../src/build/corpus.ts";
 import { digest, readJson } from "../../../src/shared/harness.ts";
 import { benchmarkInputs, legacyBenchmarkInputs } from "../../../src/shared/input_identity.ts";
-import { benchmarkRoot } from "../../../src/shared/paths.ts";
+import { benchmarkRoot, evidenceRoot } from "../../../src/shared/paths.ts";
 import { inputContext } from "../../../../scripts/benchmarks/run_benchmark.ts";
 
 function scratch(t: TestContext): string {
@@ -84,9 +84,10 @@ test("benchmark logs, documentation, history and results do not change the inven
     write(checkout, "benchmarks/src/run.ts");
     const baseline = benchmarkInputs(checkout);
     for (const path of [
-        "benchmarks/corpus.json", "benchmarks/history.jsonl", "benchmarks/run.log", "benchmarks/README.md",
+        "benchmarks/evidence/manifests/corpus.json", "benchmarks/evidence/history.jsonl", "benchmarks/run.log", "benchmarks/README.md",
         "benchmarks/fixtures/build/README.md", "benchmarks/fixtures/build/report.json",
-        "benchmarks/results/run.c", "benchmarks/reports/run.ts", "benchmarks/docs/sample.zeo",
+        "benchmarks/evidence/named-reports/run.c", "benchmarks/evidence/reports/run.ts", "benchmarks/reports/run.ts",
+        "benchmarks/docs/sample.zeo",
         "benchmarks/evidence/fixtures/results.json", "scripts/benchmarks/logs/run.ts",
     ]) write(checkout, path);
     assert.deepEqual(benchmarkInputs(checkout), baseline);
@@ -130,7 +131,7 @@ test("unversioned manifests match the legacy input rules and retain archived Pyt
     verify(legacy, generated, compiler);
     assert.throws(() => verify(frozen, generated, compiler), /benchmark implementation differs/);
 
-    const archived = readJson<Frozen>(join(benchmarkRoot, "corpus.json"));
+    const archived = readJson<Frozen>(join(evidenceRoot, "manifests/corpus.json"));
     assert.equal(archived.input_schema, undefined);
     assert.match(archived.input_sha256["run.py"], /^[0-9a-f]{64}$/);
     assert.throws(() => verify({ ...archived, compiler_sha256: digest(compiler) }, generated, compiler),

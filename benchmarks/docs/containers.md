@@ -54,4 +54,4 @@ schema field width with matching typed accessors/construction. The latter keeps
 the tested wire bytes unchanged while changing the observed schema/type input.
 Reports distinguish warm native reuse from frontend rechecking.
 
-See the [historical measurements](../containers.md).
+See the [historical measurements](../evidence/observations/containers.md).

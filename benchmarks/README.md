@@ -36,5 +36,5 @@ Each guide includes commands for a smaller standalone fixture.
 
 Use the [black-box compiler comparison](../docs/development/compiler-differential.md)
 for correctness and cutover checks. Use `mise run bench:history -- render`
-to refresh the [generated trend tables](history.md). The
+to refresh the [generated trend tables](evidence/history.md). The
 [measurement archive](docs/methodology.md#measurement-archive) indexes historical results.

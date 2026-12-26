@@ -1,7 +1,7 @@
 # Initial build-runner evidence
 
 Measured on 2026-09-16 UTC using the release Rust bootstrap on the reference
-Windows workstation. [Raw report](build-windows.json) includes hardware, disks,
+Windows workstation. [Raw report](../named-reports/build-windows.json) includes hardware, disks,
 power plan, compiler hash/version, source hashes, commands, phases and artifacts.
 One sample per case/profile verifies infrastructure; these are not confidence
 intervals or aggregate corpus acceptance results. Checks remain on throughout.

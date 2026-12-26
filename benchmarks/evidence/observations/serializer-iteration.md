@@ -15,7 +15,7 @@ All results below use the unchanged generated fixtures, runtime checks, native
 helpers, seeds, and Python checksum oracles. Runtime medians have five samples
 on Windows x64/MSVC except for the 15-pair alternating services confirmation.
 The
-[frozen corpus](corpus.json) has 80 container modules with 16 fields and 1,000
+[frozen corpus](../manifests/corpus.json) has 80 container modules with 16 fields and 1,000
 rounds; the small fixture has two modules with four fields and 100,000 rounds.
 The occupied-slot verification still checks current and previous records in
 their distinct positions before timing.
@@ -41,10 +41,10 @@ These snapshots are not paired before/after edit-latency estimates.
 
 | Workload | Iteration runtime | Shipping runtime | Ratio | Private edit to launch |
 | --- | ---: | ---: | ---: | ---: |
-| Parser (`bed25d5619b3`) | 0.795336 s | 0.781750 s | 1.017 | [6.176 s](history.md) (`f8d2cc1a2515`) |
-| Containers (`e5d6672dcdfc`) | 0.296766 s | 0.308425 s | 0.962 | [11.653 s](history.md) (`a46387f5b9cf`) |
-| Services (`264d6f6e0aed`) | 0.344422 s | 0.339750 s | 1.014 | [19.742 s](history.md) (`d5762e4b153b`) |
-| VM (`25b7be1080ae`) | 0.159435 s | 0.124923 s | 1.276 | [8.697 s](history.md) (`a4e038f8d3da`) |
+| Parser (`bed25d5619b3`) | 0.795336 s | 0.781750 s | 1.017 | [6.176 s](../history.md) (`f8d2cc1a2515`) |
+| Containers (`e5d6672dcdfc`) | 0.296766 s | 0.308425 s | 0.962 | [11.653 s](../history.md) (`a46387f5b9cf`) |
+| Services (`264d6f6e0aed`) | 0.344422 s | 0.339750 s | 1.014 | [19.742 s](../history.md) (`d5762e4b153b`) |
+| VM (`25b7be1080ae`) | 0.159435 s | 0.124923 s | 1.276 | [8.697 s](../history.md) (`a4e038f8d3da`) |
 
 The five-sample services run, which executed one profile at a time, measured
 0.398749 s iteration and 0.342939 s shipping (report `ce5a2f58f14f`).

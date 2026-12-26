@@ -1,14 +1,15 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
-import { basename, dirname, extname, join, resolve } from "node:path";
+import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { evidenceRoot } from "../../benchmarks/src/shared/paths.ts";
 import {
     compareText, digest, entries, isObject, list, numberValue, object, parseReport, portable,
-    reportJson, root, sha256, string,
+    reportJson, sha256, string,
 } from "./report_data.ts";
 import type { Json, JsonObject } from "./report_data.ts";
 
-export const defaultHistory = join(root, "benchmarks/history.jsonl");
+export const defaultHistory = join(evidenceRoot, "history.jsonl");
 
 type PrimeRelationship = "same" | "distinct" | "unknown" | "unverified";
 type Metric = "compiler_seconds" | "diagnostic_seconds" | "edit_to_launch_seconds" | "runtime_seconds";
@@ -186,15 +187,34 @@ export function loadHistory(history: string): JsonObject[] {
         .map(line => object(JSON.parse(line), "history entry")) ?? [];
 }
 
-export function currentObservations(run: JsonObject, history: string): JsonObject[] {
-    const rows = list(run.observations, "observations").map(row => object(row, "observation"));
-    let relationship: PrimeRelationship = "unverified";
+type Archive =
+    | { status: "verified"; path: string; relationship: PrimeRelationship }
+    | { status: "missing" | "invalid" };
+
+function archivedReport(run: JsonObject, history: string): Archive {
+    const directory = dirname(history);
+    let path = string(run.report, "report path");
     try {
-        const data = fs.readFileSync(resolve(dirname(history), string(run.report, "report path")));
-        if (sha256(data) === run.report_sha256) relationship = primeCompilerRelationship(parseReport(data.toString("utf8")));
+        let data = readIfPresent(resolve(directory, path));
+        if (data === undefined && relative(defaultHistory, history) === "" && /^reports\/[a-f0-9]{64}\.json$/.test(path)) {
+            path = `../${path}`;
+            data = readIfPresent(resolve(directory, path));
+        }
+        if (data === undefined) return { status: "missing" };
+        if (sha256(data) !== run.report_sha256) return { status: "invalid" };
+        return { status: "verified", path, relationship: primeCompilerRelationship(parseReport(data.toString("utf8"))) };
     } catch {
-        // Missing, unreadable, or invalid archives still have indexed evidence.
+        return { status: "invalid" };
     }
+}
+
+export function currentObservations(run: JsonObject, history: string): JsonObject[] {
+    return indexedObservations(run, archivedReport(run, history));
+}
+
+function indexedObservations(run: JsonObject, archive: Archive): JsonObject[] {
+    const rows = list(run.observations, "observations").map(row => object(row, "observation"));
+    const relationship = archive.status === "verified" ? archive.relationship : "unverified";
     if (relationship === "same") return rows;
     return rows.map(row => row.prime_compiler_relationship === relationship ? row : {
         ...row, comparison_key: relationshipKey(string(row.comparison_key, "comparison key"), relationship),
@@ -275,7 +295,7 @@ export function record(reportPath: string, {
     const directory = dirname(history);
     fs.mkdirSync(directory, { recursive: true });
     return locked(history, () => {
-        if (loadHistory(history).some(row => row.report_sha256 === reportHash)) return false;
+        const indexed = loadHistory(history).some(row => row.report_sha256 === reportHash);
         const archivePath = `reports/${reportHash}.json`;
         const archive = join(directory, archivePath);
         fs.mkdirSync(dirname(archive), { recursive: true });
@@ -285,6 +305,7 @@ export function record(reportPath: string, {
         } else {
             publish(archive, data);
         }
+        if (indexed) return false;
         const environment = object(report.environment ?? {}, "environment");
         const frozen = object(report.frozen ?? {}, "frozen");
         const entry = {
@@ -303,7 +324,7 @@ export function record(reportPath: string, {
 }
 
 type Series = { key: string; workload: string; profile: string; scenario: string; metric: string;
-    runs: { run: JsonObject; samples: Json[] }[] };
+    runs: { run: JsonObject; archive: Archive; samples: Json[] }[] };
 
 function fixed(value: number, places: number): string {
     // A decimal midpoint is exact only when scaling by 2^places already
@@ -321,13 +342,14 @@ function fixed(value: number, places: number): string {
 export function render(history = defaultHistory, output = join(dirname(history), `${basename(history, extname(history))}.md`)): void {
     const groups = new Map<string, Series>();
     for (const run of loadHistory(history)) {
-        for (const row of currentObservations(run, history)) {
+        const archive = archivedReport(run, history);
+        for (const row of indexedObservations(run, archive)) {
             const key = string(row.comparison_key, "comparison key");
             const series = groups.get(key) ?? {
                 key, workload: string(row.workload, "workload"), profile: string(row.profile, "profile"),
                 scenario: string(row.scenario, "scenario"), metric: string(row.metric, "metric"), runs: [],
             };
-            series.runs.push({ run, samples: list(row.samples, "samples") });
+            series.runs.push({ run, archive, samples: list(row.samples, "samples") });
             groups.set(key, series);
         }
     }
@@ -345,7 +367,7 @@ export function render(history = defaultHistory, output = join(dirname(history),
             "| Measured (UTC) | Run | Compiler revision | Successful / total | Median (s) | Min–max (s) | Change |",
             "| --- | --- | --- | ---: | ---: | ---: | ---: |");
         let previous: number | undefined;
-        for (const { run, samples } of runs) {
+        for (const { run, archive, samples } of runs) {
             const values = samples.flatMap(value => {
                 const sample = object(value, "sample");
                 const seconds = numberValue(sample.seconds);
@@ -358,9 +380,9 @@ export function render(history = defaultHistory, output = join(dirname(history),
             const label = string(run.label, "run label").replace(/[|\[\]]/g, "\\$&").replaceAll("\n", " ") +
                 (run.partial ? " (partial run)" : "");
             const revision = string(run.compiler_revision || "unknown", "compiler revision").slice(0, 12);
-            const path = string(run.report, "report path");
-            const cell = fs.existsSync(resolve(dirname(history), path)) ? `[${label}](${path})` :
-                `${label} (\`${string(run.report_sha256, "report hash").slice(0, 12)}\`)`;
+            const hash = string(run.report_sha256, "report hash").slice(0, 12);
+            const cell = archive.status === "verified" ? `[${label}](${archive.path})` :
+                `${label} (\`${hash}\`${archive.status === "invalid" ? ", invalid archive" : ""})`;
             const stats = median === undefined ? "unavailable | unavailable" :
                 `${fixed(median, 4)} | ${fixed(values[0], 4)}–${fixed(values[values.length - 1], 4)}`;
             lines.push(`| ${run.measured_utc || "unknown"} | ${cell} | ${revision} | ${values.length} / ${samples.length} | ${stats} | ${delta} |`);

@@ -1,7 +1,7 @@
 # Avoiding unchanged cache metadata writes
 
 Measured on the Windows/MSVC reference workstation on September 16, 2026.
-The [report](results/cache-observations-windows.json) compares the unchanged frozen
+The [report](../named-reports/cache-observations-windows.json) compares the unchanged frozen
 257-file parser workload before and after skipping publication of identical
 observation maps. Source contents, workload parameters, runtime checks and the
 two-second private-edit target are unchanged. Every sample starts from a copy of

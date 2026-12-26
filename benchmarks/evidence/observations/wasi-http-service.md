@@ -1,6 +1,6 @@
 # WASI HTTP service comparison
 
-See the [current benchmark procedure](docs/wasi-http-service.md).
+See the [current benchmark procedure](../../docs/wasi-http-service.md).
 
 September 26, 2026 medians (build/startup in seconds, sizes in bytes, memory
 in KiB, rate in requests per second):

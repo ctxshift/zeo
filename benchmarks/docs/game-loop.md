@@ -55,4 +55,4 @@ wall time is reported separately. This generated fixture exercises one
 specific ECS and C++/archive boundary.
 
 
-See the [historical measurements](../game-loop.md).
+See the [historical measurements](../evidence/observations/game-loop.md).

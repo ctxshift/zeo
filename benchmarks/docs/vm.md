@@ -50,4 +50,4 @@ The layout edit adds a field to VM state and updates all constructors in the
 allocating caller, checking that both affected source units regenerate while
 unrelated modules reuse their objects.
 
-See the [historical measurements](../vm.md).
+See the [historical measurements](../evidence/observations/vm.md).

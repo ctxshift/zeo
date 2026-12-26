@@ -1,6 +1,6 @@
 # WASI command comparison
 
-See the [current benchmark procedure](docs/wasi-command.md).
+See the [current benchmark procedure](../../docs/wasi-command.md).
 
 ## 0.3.1 command results
 

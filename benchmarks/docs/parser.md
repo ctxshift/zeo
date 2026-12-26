@@ -35,4 +35,4 @@ is recorded outside edit-to-launch time. Inspect object and link reuse
 separately when explicit native objects are linked. Use the
 [frozen corpus](acceptance.md) for the aggregate and per-workload runtime gates.
 
-See the [historical measurements](../parser.md).
+See the [historical measurements](../evidence/observations/parser.md).

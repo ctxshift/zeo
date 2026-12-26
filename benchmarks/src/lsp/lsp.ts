@@ -177,7 +177,8 @@ export async function measure(server: string, output: string, notes: string, sam
 
 await runCli(import.meta.main, async () => {
     const args = cli("src/lsp/lsp.ts --server PATH --notes TEXT [--samples N] [--functions N] [--output DIR]", {
-        server: textOption, notes: textOption, samples: countOption(5), functions: countOption(1000), output: option("benchmarks/lsp-history"),
+        server: textOption, notes: textOption, samples: countOption(5), functions: countOption(1000),
+        output: option(join(repo, "artifacts/benchmarks/lsp")),
     });
     if (!args) return 0;
     const { destination, report } = await measure(resolve(args.required("server")), resolve(args.required("output")),

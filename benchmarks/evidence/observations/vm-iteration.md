@@ -34,10 +34,10 @@ individual times, and execution order.
 
 | Workload | Iteration median | Shipping median | Ratio | Paired samples |
 | --- | ---: | ---: | ---: | --- |
-| Parser | 1.199667 s | 1.171122 s | 1.024 | [raw](results/parser-ref-paired-windows.json) |
-| Serializer | 0.342327 s | 0.380801 s | 0.899 | [raw](results/containers-ref-paired-windows.json) |
-| Services | 0.363009 s | 0.379035 s | 0.958 | [raw](results/services-ref-paired-windows.json) |
-| VM | 0.109838 s | 0.104812 s | 1.048 | [raw](results/vm-ref-paired-windows.json) |
+| Parser | 1.199667 s | 1.171122 s | 1.024 | [raw](../named-reports/parser-ref-paired-windows.json) |
+| Serializer | 0.342327 s | 0.380801 s | 0.899 | [raw](../named-reports/containers-ref-paired-windows.json) |
+| Services | 0.363009 s | 0.379035 s | 0.958 | [raw](../named-reports/services-ref-paired-windows.json) |
+| VM | 0.109838 s | 0.104812 s | 1.048 | [raw](../named-reports/vm-ref-paired-windows.json) |
 
 All four ratios meet the provisional 1.05 ceiling in this run. The VM result
 has little margin, and repeated short runs do vary with system load. The
@@ -57,10 +57,10 @@ are the larger cost.
 
 | Workload | Edit to launch | Native link | Toolchain identity | Report |
 | --- | ---: | ---: | ---: | --- |
-| Parser | 13.939 s | 0.575 s | 11.914 s | [history](history.md) (`200f5383c817`) |
-| Serializer | 12.381 s | 0.491 s | 9.798 s | [history](history.md) (`12ada8ae17ba`) |
-| Services | 29.037 s | 0.551 s | 25.988 s | [history](history.md) (`d788b51e23db`) |
-| VM | 15.593 s | 1.432 s | 11.849 s | [history](history.md) (`3d5c9673755b`) |
+| Parser | 13.939 s | 0.575 s | 11.914 s | [history](../history.md) (`200f5383c817`) |
+| Serializer | 12.381 s | 0.491 s | 9.798 s | [history](../history.md) (`12ada8ae17ba`) |
+| Services | 29.037 s | 0.551 s | 25.988 s | [history](../history.md) (`d788b51e23db`) |
+| VM | 15.593 s | 1.432 s | 11.849 s | [history](../history.md) (`3d5c9673755b`) |
 
 The frozen VM and serializer private-edit metadata predate explicit `std.num`
 imports and generate an invalid unqualified call. For these two edit runs only,

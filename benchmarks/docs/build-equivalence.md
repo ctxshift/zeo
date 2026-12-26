@@ -71,4 +71,4 @@ and the pinned Rust and Go tools.
 The resulting `report.json` from a measurement is the complete raw artifact. Runtime-equivalence
 measurements remain a separate experiment in
 [the Rust/Go runtime research](../../docs/research/rust-go-performance-equivalence.md).
-See the [historical measurements](../build-equivalence.md).
+See the [historical measurements](../evidence/observations/build-equivalence.md).

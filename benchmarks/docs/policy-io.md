@@ -29,4 +29,4 @@ is the elapsed batch time divided by 128. The large workload opens one 8 MiB
 file and reads it through EOF in 16 KiB chunks. Both verify the byte count.
 These are warm filesystem-cache workloads using host-local temporary files.
 
-See the [historical measurements](../policy-io.md).
+See the [historical measurements](../evidence/observations/policy-io.md).

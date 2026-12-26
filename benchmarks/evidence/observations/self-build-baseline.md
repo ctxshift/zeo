@@ -1,6 +1,6 @@
 # Compiler self-build bottlenecks
 
-The [sample data](self-build-baseline.json) covers Windows x64 and macOS
+The [sample data](../named-reports/self-build-baseline.json) covers Windows x64 and macOS
 arm64. Linux and WSL2 still need isolated measurements. Use these numbers
 to select a focused experiment on the same host. The machines differ in
 CPU, operating system, SDK and compiler.
@@ -10,14 +10,14 @@ CPU, operating system, SDK and compiler.
 1. **Windows native compilation.** Reusing all but one object on a private
    edit saved 662 seconds compared with a fresh build (difference of medians).
    The median fresh native compilation counter was 657 seconds. A separate
-   [build trace](docs/build-trace.md) found one MSVC optimization
+   [build trace](../../docs/build-trace.md) found one MSVC optimization
    hotspot. The unit for `checker/wasm_fma.zeo` took 315 of 823 C compilation
    seconds. One generated function, `wasm_fma_bits`, occupied 17,027 of
    20,972 lines. Time that unit in isolation when testing a split, with
    optimization, runtime checks and floating-point behavior unchanged.
 2. **Windows unchanged builds.** The median was 380 seconds with no C
    compilation. A separate 379-second warm trace measured 243 seconds
-   preprocessing and 83 validating the cache. [The Windows driver](../compiler/src/driver/native_toolchain.zeo)
+   preprocessing and 83 validating the cache. [The Windows driver](../../../compiler/src/driver/native_toolchain.zeo)
    preprocesses before object lookup and again in `NativePass.Verify`.
    This accounted for 3,254 invocations for 1,627 object hits. The second
    pass rejects changed inputs before publication. Test dependency-based
@@ -34,7 +34,7 @@ Its phase times identify costs, not projected savings. Never add inclusive
 
 ## Cache entry experiment on Apple M2 Pro
 
-The [cache limit experiment](docs/compiler-builds.md#vary-the-frontend-cache-entry-limit)
+The [cache limit experiment](../../docs/compiler-builds.md#vary-the-frontend-cache-entry-limit)
 measured one cold and one unchanged build per limit, in three pairs.
 
 | Entry limit | Cold median | Warm median | Warm frontend hits | Warm evictions per run |
@@ -49,7 +49,7 @@ self-hosted default. The experiment applies the same byte cap to both limits.
 
 ## Controlled series
 
-Run [bench:self-build](docs/compiler-builds.md#compiler-self-build) three times per host
+Run [bench:self-build](../../docs/compiler-builds.md#compiler-self-build) three times per host
 with independent output directories, one native worker, strict floating
 point and checks enabled. No other builds ran on each machine during
 measurement. The OS file cache was left intact. Setup and executable
@@ -80,7 +80,7 @@ report's JSON inputs excluding the host-specific harness hashes.
 
 ## Optional Rust reference
 
-The [Rust task](docs/compiler-builds.md#rust-compiler-build) measures a different job.
+The [Rust task](../../docs/compiler-builds.md#rust-compiler-build) measures a different job.
 Cargo uses one worker, release optimization level 3 and no debug assertions
 or overflow checks. It builds the Rust compiler library and executable,
 without the LSP binary. The self-hosted compiler consumes installed package

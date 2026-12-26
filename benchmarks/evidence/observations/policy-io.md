@@ -1,6 +1,6 @@
 # Single-module read-only policy cost
 
-See the [current benchmark procedure](docs/policy-io.md).
+See the [current benchmark procedure](../../docs/policy-io.md).
 
 ## Historical Wasmtime measurements
 

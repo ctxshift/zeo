@@ -24,8 +24,8 @@ executable returned the expected value.
 | Unchanged, restarted compiler | 5.259 s | 0.751 s | 0.758 s |
 | Private implementation edit | 5.629 s | 1.056 s | 1.093 s |
 
-Sources: [earlier report](results/build-windows.json) and
-[updated report](results/toolchain-validation-windows.json). These are workstation
+Sources: [earlier report](../named-reports/build-windows.json) and
+[updated report](../named-reports/toolchain-validation-windows.json). These are workstation
 observations, with the editor open and no concurrent test/benchmark processes
 during the new measurements, not population estimates. The old report has one
 sample per scenario, so the comparison is indicative rather than a controlled
@@ -38,7 +38,7 @@ phase times must not be added to `toolchain_identity` again.
 
 ## Frozen-corpus private-edit retry
 
-The [retry report](results/toolchain-frozen-private-windows.json) verifies the
+The [retry report](../named-reports/toolchain-frozen-private-windows.json) verifies the
 original frozen source and benchmark-harness hashes, records the new compiler
 hash separately, and retries the iteration baseline needed for private edits.
 Workload sizes, safety settings, and the two-second budget are unchanged. Each
@@ -62,8 +62,8 @@ linker and reflection-limit work is unchanged by this optimization.
 This experiment compared the whole-tree validator with exact used-header
 and component digests plus a replay of the controlled MSVC preprocessor
 transcript. The measured implementation disabled final-image reuse when
-the linker report omitted implicit libraries. See the [static closure decision](../docs/adrs/0037-static-include-closure-proof-for-native-reuse.md) and the
-[linked-image decision](../docs/adrs/0031-explicit-linked-image-boundaries.md)
+the linker report omitted implicit libraries. See the [static closure decision](../../../docs/adrs/0037-static-include-closure-proof-for-native-reuse.md) and the
+[linked-image decision](../../../docs/adrs/0031-explicit-linked-image-boundaries.md)
 for the maintained contracts.
 
 The fixed two-file fixture was measured before and after on the reference host
@@ -88,7 +88,7 @@ relinked for the documented incomplete-linker-report reason. Raw reports,
 commands, source and harness hashes, counters, explanations, and environment
 notes are preserved in the
 baseline (`89011839cdef`) and final replay-bracketed (`e76216fc5902`)
-entries in the append-only [benchmark history](history.md).
+entries in the append-only [benchmark history](../history.md).
 
 No supported OS cache-flush or reboot measurement was available during this
 run. The filesystem cache was not flushed, so these samples are warm/unknown

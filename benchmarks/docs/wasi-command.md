@@ -20,4 +20,4 @@ completion of the small edited command, which must print the expected line.
 Peak memory is Wasmtime's peak resident set on Linux and peak working set
 on Windows. These metrics include the host runtime.
 
-See the [historical measurements](../wasi-command.md).
+See the [historical measurements](../evidence/observations/wasi-command.md).

@@ -332,7 +332,7 @@ linked executables and shared libraries. Apple linker reuse requires a complete
 `-dependency_info` report, matching contents for the libraries it opened, and
 continued absence of the paths where its searches failed. The next identical build
 reports `link: reused` and `links: 0` with `--explain --timings`. Other linker
-modes and incomplete reports conservatively relink. See [toolchain validation measurements](../../benchmarks/toolchain-validation.md)
+modes and incomplete reports conservatively relink. See [toolchain validation measurements](../../benchmarks/evidence/observations/toolchain-validation.md)
 and [ADR-0038](../adrs/0038-parallel-depfile-native-object-caching.md) for dependency validation rules. After publishing new frontend or native artifacts, cached
 entries outside active session locks and `observed/` state are automatically
 pruned oldest-first once total managed cache size exceeds `512 MiB` or the

@@ -5,7 +5,7 @@
 The corpus models dependency scale with four synthetic programs. Every
 generated module executes. See the [parser](parser.md), [containers](containers.md),
 [services](services.md) and [VM](vm.md) for their workload definitions.
-The [archived frozen manifest](../corpus.json) records the source hashes,
+The [archived frozen manifest](../evidence/manifests/corpus.json) records the source hashes,
 template lines and generated scale below. A new manifest records the scale
 of its own source format and generator.
 
@@ -99,4 +99,4 @@ corpus as `--fixture` in the [edit-to-launch runner](compilation.md#edit-to-exec
 For example, use `--profiles iteration --samples 1 --cases private` to
 diagnose one private edit. Use the full restored-cache protocol above for
 acceptance evidence.
-See the [historical measurements](../acceptance.md).
+See the [historical measurements](../evidence/observations/acceptance.md).

@@ -2,7 +2,7 @@
 
 ## Windows measurement
 
-The [focused report](results/cache-publication-windows.json) compares the same
+The [focused report](../named-reports/cache-publication-windows.json) compares the same
 frozen inputs on September 16, 2026, after native batching and before/after the
 cache publication change. Debug cold compilation fell from 14.122 to 6.539
 seconds for the parser and from 97.998 to 45.867 seconds for containers. Both

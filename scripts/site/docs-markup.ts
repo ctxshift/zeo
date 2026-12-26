@@ -244,8 +244,8 @@ export function checkDocuments(files: ReadonlySet<string>, read: (file: string) 
         const resolved = pathname ? path.join(rootRelative ? "." : path.dirname(file), pathname.replace(/^\/+/, "")).replace(/\/$/, "") : file;
         if (resolved === ".." || resolved.startsWith("../")) return fail("path leaves the repository");
         if (!files.has(resolved) && !directories.has(resolved)) {
-            // The benchmark generator links to ignored local raw reports.
-            if (file === "benchmarks/history.md" && /^benchmarks\/reports\/[a-f0-9]{64}\.json$/.test(resolved)) return;
+            if (kind === "link" && file === "benchmarks/evidence/history.md" &&
+                /^benchmarks\/(?:evidence\/)?reports\/[a-f0-9]{64}\.json$/.test(resolved)) return;
             return fail(`missing repository path ${resolved}`);
         }
         if (kind === "file reference" && directories.has(resolved)) return fail(`expected a file but found directory ${resolved}`);

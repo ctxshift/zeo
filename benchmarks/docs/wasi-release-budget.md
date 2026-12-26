@@ -31,4 +31,4 @@ requests per second with zero errors. HTTP Zeo/C ratio must also be at least
 | HTTP Windows | 2.0 build | 2.0 build | 130,000 / 130,000 | 0.60 | 40,000 | 40,000 |
 | HTTP WSL | 2.5 build | 2.5 build | 130,000 / 130,000 | 0.20 | 45,000 | 20,000 |
 
-See the [archived gate result](../wasi-release-budget.md).
+See the [archived gate result](../evidence/observations/wasi-release-budget.md).

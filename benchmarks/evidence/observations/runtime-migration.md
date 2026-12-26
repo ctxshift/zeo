@@ -40,7 +40,7 @@ runs per build gave the following median elapsed times, including launch.
 | Windows x64 | 10.83 ms | 7.52 ms |
 | Linux x64 (WSL2) | 2.00 ms | 1.56 ms |
 
-See the [runtime byte suite](docs/runtime-bytes.md) to reproduce the comparison.
+See the [runtime byte suite](../../docs/runtime-bytes.md) to reproduce the comparison.
 
 ## Existing workload coverage
 

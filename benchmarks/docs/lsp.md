@@ -10,8 +10,9 @@ mise exec -- node benchmarks/src/lsp/lsp.ts --server target/editor/release/zeo-l
 On Windows append `.exe` to the server path.
 Use `--functions` to change the default corpus size of 1000 functions and
 `--output` to select a report directory. By default the runner creates new
-JSON files in `benchmarks/lsp-history/`, including failed runs and their partial
-samples. Keep the raw reports with their [measurement history](../lsp.md).
+JSON files in `artifacts/benchmarks/lsp/`, including failed runs and their partial
+samples. Selected baselines are linked from the
+[measurement history](../evidence/observations/lsp.md).
 Invalid command-line configuration fails before measurement. Version/metadata
 probes have ten-second timeouts. Protocol waits have thirty-second timeouts.
 Ctrl+C preserves partial results, while a forced process kill cannot. Check the
@@ -47,4 +48,4 @@ Use the binary hash to identify the measured executable. Compare matching
 corpus, harness, host and timing definitions, and inspect load notes. Windows
 and WSL are separate series. The five-sample median describes this baseline.
 
-See the [historical measurements](../lsp.md).
+See the [historical measurements](../evidence/observations/lsp.md).

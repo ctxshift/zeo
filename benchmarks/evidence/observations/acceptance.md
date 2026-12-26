@@ -1,6 +1,6 @@
 # Frozen corpus evaluation
 
-See the [current corpus method and reproduction steps](docs/acceptance.md).
+See the [current corpus method and reproduction steps](../../docs/acceptance.md).
 
 ## Windows and Linux results (2026-11-24)
 
@@ -19,8 +19,8 @@ remains `2.5747s` to `5.4934s` due to NTFS `object_integrity` (`0.6752s` to
 | `vm` | `16.9257s` / `37.8662s` / `37.9335s` | `2.6790s` | `3.8843s` (`3.8949s`) | `0.099623s` / `0.101414s` (`0.9823`) | `10.6622s` / `15.4132s` / `35.5554s` | `0.5063s` | `1.0746s` (`1.1024s`) | `0.121654s` / `0.109894s` (`1.1070`) |
 
 - **Environment & identity metadata:**
-  - Windows (`zeo-396-acceptance-windows` in [history.jsonl](history.jsonl)): compiler rev `2237dc3`, `compiler_sha256` `849109eb3f340592012d9fb8a305893e02070c35acb605a29e6dc5f3bdd9d55a`, `cc: cl`, `started_utc: 2026-11-24T06:35:54Z`, weighted aggregate runtime ratio `0.9871`.
-  - Linux WSL2 ext4 (`zeo-396-acceptance-linux` in [history.jsonl](history.jsonl)): compiler rev `2237dc3`, `compiler_sha256` `042a10c85cda674868ab915c0c4a368ac080b5ef0127d565479c9a616e44fb1c`, `cc: cc`, `started_utc: 2026-11-24T07:13:06Z`, weighted aggregate runtime ratio `1.2021` (all four `private_edit_pass: true`).
+  - Windows (`zeo-396-acceptance-windows` in [history.jsonl](../history.jsonl)): compiler rev `2237dc3`, `compiler_sha256` `849109eb3f340592012d9fb8a305893e02070c35acb605a29e6dc5f3bdd9d55a`, `cc: cl`, `started_utc: 2026-11-24T06:35:54Z`, weighted aggregate runtime ratio `0.9871`.
+  - Linux WSL2 ext4 (`zeo-396-acceptance-linux` in [history.jsonl](../history.jsonl)): compiler rev `2237dc3`, `compiler_sha256` `042a10c85cda674868ab915c0c4a368ac080b5ef0127d565479c9a616e44fb1c`, `cc: cc`, `started_utc: 2026-11-24T07:13:06Z`, weighted aggregate runtime ratio `1.2021` (all four `private_edit_pass: true`).
 - **Private-edit compiler counters & dominant phases (median sample):**
   - Windows `parser` (`parsed_ast_hits=256`, `parsed_source_files=2`, `semantic_units_reused=260`, `semantic_units_rechecked=2`, `c_units_reused=256`, `c_units_emitted=1`): `object_integrity` `0.7536s`, `load` `0.6653s`, `native_link` `0.311s`, `toolchain_identity` `0.2386s`, `native_compile` `0.1455s`, `fingerprint_hash` `0.1428s`, `native_dependency_discovery` `0.0818s`, `check` `0.0806s`, `cache_publish` `0.0592s`, `emit_c` `0.0233s`.
   - Windows `containers` (`parsed_ast_hits=240`, `parsed_source_files=1`, `semantic_units_reused=2490`, `semantic_units_rechecked=1`, `c_units_reused=480`, `c_units_emitted=1`): `object_integrity` `2.4949s`, `load` `0.7897s`, `check` `0.6467s`, `native_link` `0.4053s`, `toolchain_identity` `0.3299s`, `fingerprint_hash` `0.1652s`, `cache_publish` `0.1441s`, `expanded_check` `0.1032s`, `native_compile` `0.0987s`, `semantic_plan` `0.079s`, `generics` `0.0689s`, `emit_c` `0.0631s`, `reflection` `0.0463s`.
@@ -34,7 +34,7 @@ remains `2.5747s` to `5.4934s` due to NTFS `object_integrity` (`0.6752s` to
 
 ## First complete Windows result (2026-09-16)
 
-The [benchmark history](history.md) entry for report `9186c0747f3c`
+The [benchmark history](../history.md) entry for report `9186c0747f3c`
 records the first successful functional run of the entire frozen corpus:
 **12 cold builds, 42 edit/diagnostic samples, and 80 runtime samples** all produce
 the expected results. Measurement started at 14:18:05 UTC on September 16, 2026,
@@ -75,7 +75,7 @@ Response files fix native invocation limits, independent reflection roots receiv
 separate bounded budgets, and MSVC's existing `/MP` scheduler compiles independent
 units concurrently. Unchanged observation records avoid writes, and rebuildable
 cache files use buffered atomic publication. The
-[backend research](../docs/research/c-backends-and-clang-interop.md) records the
+[backend research](../../../docs/research/c-backends-and-clang-interop.md) records the
 existing compiler mechanisms behind these choices. Tests finished before this
 measurement; the editor was open, with no competing compilation, test or benchmark
 process, on the same Windows/MSVC workstation and Balanced power plan.
@@ -86,14 +86,14 @@ outside the currently named phases; filesystem/metadata work needs a focused
 measurement before selecting a change. Serialization and VM runtime gaps also
 remain unresolved. None of these results justifies relaxing the targets.
 
-The append-only [history and trend tables](history.md) retain the original failed
+The append-only [history and trend tables](../history.md) retain the original failed
 run, completed observations from interrupted diagnostic runs, and this full run.
 Earlier partial timings are labeled explicitly; failures are never counted as
 successful-build improvements.
 
 ## Initial result: acceptance not established
 
-The [Windows report](results/acceptance-windows.json) records the complete attempted
+The [Windows report](../named-reports/acceptance-windows.json) records the complete attempted
 run. The manifest was frozen at 04:07:57 UTC on September 16, 2026; measurement
 started at 04:11:00 UTC. One of twelve clean builds produced a verified executable.
 Every optimized-iteration baseline failed, so full-scale warm-edit samples,
@@ -128,10 +128,10 @@ and parameters; they are **not substitutes** for missing frozen-corpus data:
 
 | Workload | Iteration | Shipping | Evidence |
 | --- | ---: | ---: | --- |
-| Parser | 0.349907 s | 0.359405 s | [Report](results/parser-runtime-windows.json) |
-| Container serializer | 0.475734 s | 0.304032 s | [Report](results/containers-serializer-windows.json) |
-| Scoped services | 0.264265 s | 0.299000 s | [Report](results/services-runtime-windows.json) |
-| VM | 0.118683 s | 0.117376 s | [Report](results/vm-runtime-windows.json) |
+| Parser | 0.349907 s | 0.359405 s | [Report](../named-reports/parser-runtime-windows.json) |
+| Container serializer | 0.475734 s | 0.304032 s | [Report](../named-reports/containers-serializer-windows.json) |
+| Scoped services | 0.264265 s | 0.299000 s | [Report](../named-reports/services-runtime-windows.json) |
+| VM | 0.118683 s | 0.117376 s | [Report](../named-reports/vm-runtime-windows.json) |
 
 The small serializer exceeds the 5% goal by a substantial margin: iteration is
 about 56% slower. At that revision, small private edits also took over five seconds,
@@ -149,12 +149,12 @@ The earlier small fixtures remain separate infrastructure evidence:
 
 | Category | Recorded evidence |
 | --- | --- |
-| Restart, unchanged, private body, public signature | [Build harness results](results/build-windows.json) |
-| Parser implementation | [Parser build cases](results/parser-build-windows.json) |
-| Generic body and reflected schema input | [Container build cases](results/containers-build-windows.json) |
-| Async frame layout and changed transfer permission | [Service build cases](results/services-build-windows.json) |
-| Rejected transfer after a successful assertion-bearing baseline | [Service diagnostics](results/services-build-windows.json) |
-| Guest-state layout and allocating caller | [VM build cases](results/vm-build-windows.json) |
+| Restart, unchanged, private body, public signature | [Build harness results](../named-reports/build-windows.json) |
+| Parser implementation | [Parser build cases](../named-reports/parser-build-windows.json) |
+| Generic body and reflected schema input | [Container build cases](../named-reports/containers-build-windows.json) |
+| Async frame layout and changed transfer permission | [Service build cases](../named-reports/services-build-windows.json) |
+| Rejected transfer after a successful assertion-bearing baseline | [Service diagnostics](../named-reports/services-build-windows.json) |
+| Guest-state layout and allocating caller | [VM build cases](../named-reports/vm-build-windows.json) |
 
 These reports retain rechecks, specialization/schema counts, native compilation,
 reuse explanations, artifact changes and launch timings. Compiler regression tests

@@ -1,6 +1,6 @@
 # Direct C++ import measurements
 
-See the [current benchmark procedure](docs/cpp-interop.md).
+See the [current benchmark procedure](../../docs/cpp-interop.md).
 
 Results from 2026-09-27, three samples per variant, medians in seconds:
 
@@ -32,8 +32,8 @@ ran from the NTFS-mounted checkout, so host times should not be compared as
 native Windows versus native Linux results. The measurements used compiler
 revision `9c4cc5103aa3dd1eeab95582dd790af353388d30`; the release binary
 hashes, source hashes, commands, counters, phase timings, RSS samples, and
-per-run results are in [Windows raw data](reports/cpp-interop-20260927-windows.json)
-and [WSL raw data](reports/cpp-interop-20260927-wsl.json).
+per-run results are in [Windows raw data](../named-reports/cpp-interop-20260927-windows.json)
+and [WSL raw data](../named-reports/cpp-interop-20260927-wsl.json).
 
 The separate WSL `node scripts/dev.ts test tsan` gate instruments Rust code
 while concurrent imports and cache reuse run. It passes, including the

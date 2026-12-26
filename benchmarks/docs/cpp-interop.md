@@ -25,4 +25,4 @@ This scalar `noexcept` workload measures the complete paths, including startup
 and adapters. It gives no isolated per-call estimate or coverage for classes,
 exceptions or larger foreign libraries.
 
-See the [historical measurements](../cpp-interop.md).
+See the [historical measurements](../evidence/observations/cpp-interop.md).

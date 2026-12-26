@@ -1,3 +1,7 @@
 scripts/**/*.ts text eol=lf
 compiler/** text eol=lf
 tests/fixtures/compiler-prerequisites/** text eol=lf
+/benchmarks/evidence/manifests/**/*.json text eol=lf
+/benchmarks/evidence/named-reports/**/*.json text eol=lf
+/benchmarks/evidence/history.jsonl text eol=lf
+/benchmarks/evidence/history.md text eol=lf

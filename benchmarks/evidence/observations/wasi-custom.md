@@ -1,6 +1,6 @@
 # Custom WIT component comparison
 
-See the [current benchmark procedure](docs/wasi-custom.md).
+See the [current benchmark procedure](../../docs/wasi-custom.md).
 
 September 26, 2026 medians (seconds, except startup in milliseconds; sizes in
 bytes; peak memory in KiB):

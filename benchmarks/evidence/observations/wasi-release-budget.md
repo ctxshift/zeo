@@ -1,6 +1,6 @@
 # WASI 0.3.1 preview release gate result
 
-See the [gate procedure and thresholds](docs/wasi-release-budget.md).
+See the [gate procedure and thresholds](../../docs/wasi-release-budget.md).
 
 The archived two-host reports pass this gate. A synthetic Windows command
 cold-build value of 99 seconds failed it. This gate catches large regressions;

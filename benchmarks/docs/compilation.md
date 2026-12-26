@@ -29,7 +29,7 @@ with the host's normal filesystem cache. The timer starts after the source edit 
 stops after executable process creation, including required linking and output
 publication. The executable must then return its expected result. Process launch
 time ends at the operating system's process-creation event. See the
-[initial fixture results](../results/build-windows.md) for infrastructure
+[initial fixture results](../evidence/observations/build-windows.md) for infrastructure
 evidence and the [frozen corpus](acceptance.md) for full-scale acceptance.
 
 Reports record host/disk/power information, native compiler version, compiler

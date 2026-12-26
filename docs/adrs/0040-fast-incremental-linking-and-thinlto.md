@@ -24,5 +24,5 @@ Use portable machine-code archives where the supported toolchain permits it.
 Modes depend on the C/C++ driver and linker. Full and incremental linking use
 different reuse proofs, and toolchain changes can force a fresh link. See
 [CLI profiles](../guides/cli-and-packages.md) for the supported options and
-the [link timing experiment](../../benchmarks/native-linking.md) for
+the [link timing experiment](../../benchmarks/evidence/observations/native-linking.md) for
 Rust-reference measurements.

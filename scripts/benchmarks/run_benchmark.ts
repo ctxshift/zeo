@@ -2,8 +2,9 @@ import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { constants } from "node:os";
-import { command, root as benchmarks } from "../../benchmarks/src/shared/harness.ts";
+import { command, relativePath, root as benchmarks } from "../../benchmarks/src/shared/harness.ts";
 import { benchmarkInputs, fixtureInputs, inputSchema } from "../../benchmarks/src/shared/input_identity.ts";
+import { repositoryRoot } from "../../benchmarks/src/shared/paths.ts";
 import { defaultHistory, incompleteAcceptance, record, render } from "./benchmark_history.ts";
 import { digest, parseReport, string } from "./report_data.ts";
 import type { JsonObject } from "./report_data.ts";
@@ -121,7 +122,7 @@ export async function runBenchmark(args: string[], { history = defaultHistory, l
         }
         record(report, { history, label: basename(resolve(output)), checkoutRevision, partial, context });
         render(history);
-        console.log(`Benchmark report preserved in ${history === defaultHistory ? "benchmarks/history.jsonl" : history}`);
+        console.log(`Benchmark report preserved in ${history === defaultHistory ? relativePath(repositoryRoot, history) : history}`);
     }
     return code;
 }

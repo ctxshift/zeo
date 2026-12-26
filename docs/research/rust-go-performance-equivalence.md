@@ -13,7 +13,7 @@ small fixed-size state, tagged failures, and function boundaries. It is not a
 general ranking of the languages. The existing VM already has an exact instruction
 contract, a JavaScript oracle that derives the result algebraically rather than running
 the interpreter, and Windows measurements. See the repository's
-[VM description](../../benchmarks/vm.md), [engine template](../../benchmarks/fixtures/templates/vm.zeo),
+[VM description](../../benchmarks/docs/vm.md), [engine template](../../benchmarks/fixtures/templates/vm.zeo),
 [generator](../../benchmarks/fixtures/generators/vm.ts), and [oracle](../../benchmarks/src/runtime/runtime.ts).
 
 Do **not** use the frozen 150-module VM source graph unchanged for the language
@@ -27,7 +27,7 @@ The bounded parser is the best second workload after the VM. It adds UTF-8
 validation, byte scanning, typed errors, and decimal accumulation, but Go strings
 do not themselves promise validated UTF-8, so a Go port must explicitly call
 `utf8.Valid` if Zeo's `text.validate` and Rust's `str::from_utf8` remain in the
-timed path. The repository's [parser contract](../../benchmarks/parser.md) is
+timed path. The repository's [parser contract](../../benchmarks/docs/parser.md) is
 precise enough to port ([Go string types](https://go.dev/ref/spec#String_types)).
 
 A direct SHA-256 implementation is a useful **language-neutral control** if a
@@ -64,7 +64,7 @@ The generated implementations must satisfy all of these constraints:
    canonical fixture hash must be recorded.
 2. **Identical VM.** Use the nine opcodes, four `i32` stack slots, eight `i32`
    cells, eight allocation flags, monotonically advancing byte program counter,
-   and halt rules in [the VM contract](../../benchmarks/vm.md). Do not add jumps,
+   and halt rules in [the VM contract](../../benchmarks/docs/vm.md). Do not add jumps,
    host pointers, heap allocation, exceptions/panics, or a garbage-collected guest
    heap.
 3. **Identical failures.** Before timing, run the existing ten negative programs
@@ -145,7 +145,7 @@ and matching policy exist. Do not mix native-CPU tuning into the portable baseli
 
 These commands remain the proposed workflow for the separate runtime-equivalence
 fixture. The repository now has a different, implemented
-[matched build corpus](../../benchmarks/build-equivalence.md) for compiler latency;
+[matched build corpus](../../benchmarks/evidence/observations/build-equivalence.md) for compiler latency;
 do not substitute its multi-package result for this one-engine runtime study.
 
 Once the runtime-equivalence generator and runner exist, generate the three
@@ -220,7 +220,7 @@ sample sets do not imply statistical confidence
 ([benchmark method](../../benchmarks/docs/methodology.md)).
 
 Compilation measurements belong in a separate report. The implemented
-[build-equivalence corpus](../../benchmarks/build-equivalence.md) now supplies a
+[build-equivalence corpus](../../benchmarks/evidence/observations/build-equivalence.md) now supplies a
 hashed 129-node graph, matched edit scenarios, isolated language caches, restarted
 commands, and a Windows baseline. Zeo's generated C/MSVC
 pipeline, Cargo/rustc, and Go's package cache have different units and cache

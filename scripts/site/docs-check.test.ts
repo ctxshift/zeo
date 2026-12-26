@@ -106,11 +106,17 @@ test("rejects broken local links, paths, anchors, HTML and file references", () 
 test("permits only the generated benchmark history's optional raw report links", () => {
     const report = `reports/${"a1".repeat(32)}.json`;
     const result = check({
-        "benchmarks/history.md": `[Raw report](${report})\n\n[Named report](reports/baseline.json)`,
-        "benchmarks/guide.md": `[Raw report](${report})`,
+        "benchmarks/evidence/history.md": [
+            `[Raw report](${report})`, `[Legacy raw report](../${report})`,
+            "[Named report](named-reports/baseline.json)", "[Malformed raw path](reports/short.json)",
+            `\`repo:benchmarks/evidence/${report}\``,
+        ].join("\n\n"),
+        "benchmarks/evidence/guide.md": `[Raw report](${report})`,
+        "benchmarks/history.md": `[Raw report](${report})`,
     });
     assert.deepEqual(result.problems.map(problem => [problem.file, problem.line]), [
-        ["benchmarks/history.md", 3], ["benchmarks/guide.md", 1],
+        ["benchmarks/evidence/history.md", 5], ["benchmarks/evidence/history.md", 7],
+        ["benchmarks/evidence/history.md", 9], ["benchmarks/evidence/guide.md", 1], ["benchmarks/history.md", 1],
     ]);
 });
 

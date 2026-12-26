@@ -1,10 +1,10 @@
 # Matched cross-language build baseline
 
-See the [current benchmark procedure](docs/build-equivalence.md).
+See the [current benchmark procedure](../../docs/build-equivalence.md).
 
-The [earlier Windows report](results/build-equivalence-windows.json) and the
-November [Windows](results/build-equivalence-windows-zeo396.json) and
-[Linux](results/build-equivalence-linux-zeo396.json) reports compare compiler
+The [earlier Windows report](../named-reports/build-equivalence-windows.json) and the
+November [Windows](../named-reports/build-equivalence-windows-zeo396.json) and
+[Linux](../named-reports/build-equivalence-linux-zeo396.json) reports compare compiler
 latency on a generated build graph rather than reusing the runtime-equivalence VM.
 All 36 measured builds and executable oracles passed. These three-sample results
 are observations of this workstation, not confidence claims or general language
@@ -97,7 +97,7 @@ the repair therefore cannot change these recorded measurements. The TypeScript r
 
 The first completed run used `-trimpath=false`, contrary to the fixed method, and
 allowed ambient Rust/Go build configuration. It is retained byte-for-byte as
-[historical evidence](results/build-equivalence-windows-trimpath-off.json), SHA-256
+[historical evidence](../named-reports/build-equivalence-windows-trimpath-off.json), SHA-256
 `8fe63eabe3b1c4b493fb1d76d41c977ea0bed803b24f4658e4e9e9b4aef2e169`.
 It is not part of the table above and must not be compared as the controlled
 baseline.

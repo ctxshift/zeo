@@ -23,8 +23,9 @@ four frozen workloads from meeting the two-second private-edit target.
 
 The current compiler at checkout `d2bfa34` was measured on the Windows reference
 workstation with three iteration-profile samples per case. The run is
-[preserved in benchmark history](../../benchmarks/history.md) (report `bef5a8d60338`,
-raw hash-named JSON dumps under `benchmarks/reports/` are gitignored).
+[preserved in benchmark history](../../benchmarks/evidence/history.md) (report `bef5a8d60338`).
+See the [history workflow](../../benchmarks/docs/methodology.md#record-and-render-history)
+for local report storage.
 The editor and Codex were open, the Balanced power plan was active, and the
 samples are observations rather than confidence intervals.
 
@@ -42,7 +43,7 @@ seconds to launch, with 5.61 seconds in toolchain content hashing; the following
 samples took about 1.1 seconds after Windows had cached the file contents. This is
 an OS-filesystem-cache distinction, not a Zeo-cache distinction.
 
-The existing [toolchain validation investigation](../../benchmarks/toolchain-validation.md)
+The existing [toolchain validation investigation](../../benchmarks/evidence/observations/toolchain-validation.md)
 records the closure size as roughly 2.4 GB read across both passes. Parallel
 hashing already removed most of the original five-second warm cost, but the
 remaining scan is nearly the entire unchanged time for a small project.
@@ -52,7 +53,7 @@ remaining scan is nearly the entire unchanged time for a small project.
 The latest complete frozen-corpus run predates the editor changes at current
 head, but the relevant cache implementation differs only in the comptime settings
 value used for the checked-program key. Its
-[benchmark history](../../benchmarks/history.md) entry (report `9186c0747f3c`)
+[benchmark history](../../benchmarks/evidence/history.md) entry (report `9186c0747f3c`)
 contains three independently restored-cache samples per warm case.
 
 The table reports median compiler seconds. `Residual` is total time minus the
@@ -164,7 +165,7 @@ the history does not merge incomparable runs.
 
 The frozen container fixture was measured again with compiler SHA-256
 `e2e92a3a841208c2c704065a3902eac739ed9e8d7d8a33f7972f214b3320a108`.
-The timed run ([benchmark history](../../benchmarks/history.md), report `31549a3d0d73`)
+The timed run ([benchmark history](../../benchmarks/evidence/history.md), report `31549a3d0d73`)
 retains three independently primed, restarted-compiler samples for only the
 unchanged and private cases. It uses the frozen variant-4 serializer oracle,
 iteration profile, runtime checks on, unchanged source/native inputs, and the
@@ -191,7 +192,7 @@ phase read and published one 4,071,424-byte executable. The final publication
 outliers and the remaining uninstrumented total need more samples before they
 can be treated as stable costs.
 
-The matching untimed run ([benchmark history](../../benchmarks/history.md), report `4d5b09289bee`)
+The matching untimed run ([benchmark history](../../benchmarks/evidence/history.md), report `4d5b09289bee`)
 uses the same compiler, fixture, profile, checks, native inputs, serializer oracle,
 and immediate-prime/restarted-compiler method. Its three compiler times are
 7.059, 3.805, and 4.457 seconds, versus 4.099, 7.565, and 5.221 seconds with
@@ -222,7 +223,7 @@ content digest in one pass; the link key consumes that digest directly. Generate
 C and per-object observation files are opened only after an object miss, where
 they are needed to compile and explain the invalidation.
 
-The focused run ([benchmark history](../../benchmarks/history.md), report `ad60e3a3894a`)
+The focused run ([benchmark history](../../benchmarks/evidence/history.md), report `ad60e3a3894a`)
 uses the same frozen 241-file, 2,491-unit container serializer, variant 4,
 iteration profile, runtime checks, three independently primed persistent caches,
 120-second timeout, and restarted compiler method as the attribution run. The
@@ -277,7 +278,7 @@ The median observation decreased by 0.282 seconds (28.5%). Three samples do not
 establish statistical confidence. Raw commands, explanations, artifact changes,
 phase counters, environment details, and failures are preserved in the
 baseline (`114b2d0d2aaa`) and changed (`be56f82f4aa0`) runs in the append-only
-[benchmark history](../../benchmarks/history.md).
+[benchmark history](../../benchmarks/evidence/history.md).
 
 ## MSVC closure validation
 
@@ -316,7 +317,7 @@ to 0.525 seconds, despite the conservative relink. The new validation probed
 and read 182 files (136.8 MB) during reuse instead of visiting
 11,876 paths. The raw
 baseline (`89011839cdef`) and final changed (`e76216fc5902`) runs in
-[benchmark history](../../benchmarks/history.md) retain the compiler hashes, per-sample ranges, counters, and exit-42
+[benchmark history](../../benchmarks/evidence/history.md) retain the compiler hashes, per-sample ranges, counters, and exit-42
 oracle. The OS filesystem cache was not flushed; true OS-cold behavior remains
 unavailable rather than being approximated by an empty Zeo cache.
 
@@ -330,7 +331,7 @@ reconstructs the minimal project view needed by C emission. Any missing,
 malformed, incomplete, unknown-schema, or inconsistent record falls back to the
 ordinary deterministic loader and checker; mtimes are not an authority.
 
-The focused VM run ([benchmark history](../../benchmarks/history.md), report `8b1e1aef9863`)
+The focused VM run ([benchmark history](../../benchmarks/evidence/history.md), report `8b1e1aef9863`)
 uses a newly generated 150-module, size-48 fixture with 301 source files and
 69,165 generated lines. Each of three iteration-profile samples independently
 primed a persistent cache, restarted the compiler, kept runtime checks on, and
@@ -381,7 +382,7 @@ after (`3668f31d6296`) the change using the same frozen fixtures:
 
 Across all three final runs (`build`: `5f314d3deb5d` vs `fafcbd009eb1`;
 `parser`: `303d45632569` vs `e22c63298bb1`; `services`: `a63dbd363c54` vs
-`17b6bb5d7a9e` in [benchmark history](../../benchmarks/history.md)),
+`17b6bb5d7a9e` in [benchmark history](../../benchmarks/evidence/history.md)),
 `dependency_validations`, `transcript_dependency_captures`, and
 `native_dependency_validation` dropped to zero (`0` `/P` replays), with
 `static_dependency_validations` equal to `2`, `257`, and `201` respectively —

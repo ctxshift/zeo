@@ -54,4 +54,4 @@ It records source/probe hashes and commands. It relies on the backend declaratio
 boundary and fails explicitly if that boundary changes. Sizes describe declared
 native ABI storage. Parent frame sizes already include children.
 
-See the [historical measurements](../services.md).
+See the [historical measurements](../evidence/observations/services.md).

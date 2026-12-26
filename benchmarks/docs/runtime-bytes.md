@@ -36,4 +36,4 @@ To compare the fill helper from two such result directories, run
 The helper extracts the single generated C unit from the first cold shipping
 sample in each directory. A separate C translation unit verifies the endpoint
 values on each of 50,000 4 KiB fills. The median of seven runs includes process
-launch. See the [historical results](../runtime-migration.md).
+launch. See the [historical results](../evidence/observations/runtime-migration.md).

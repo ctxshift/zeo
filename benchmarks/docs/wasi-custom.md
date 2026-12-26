@@ -15,4 +15,4 @@ processes per sample by default. Startup includes launch through completion of
 the small invocation. A separate memory run records peak working set on Windows
 or peak resident set on Linux for the Wasmtime process.
 
-See the [historical measurements](../wasi-custom.md).
+See the [historical measurements](../evidence/observations/wasi-custom.md).

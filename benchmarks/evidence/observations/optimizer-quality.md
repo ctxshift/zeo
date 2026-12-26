@@ -1,6 +1,6 @@
 # Compare Clang, wasm-opt and Node WebAssembly
 
-See the [current benchmark procedure](docs/optimizer-quality.md).
+See the [current benchmark procedure](../../docs/optimizer-quality.md).
 
 ### Historical Wasmtime measurements
 

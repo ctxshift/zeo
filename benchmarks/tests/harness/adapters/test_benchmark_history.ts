@@ -6,8 +6,9 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
+import { benchmarkRoot } from "../../../src/shared/paths.ts";
 import {
-    currentObservations, environmentKey, loadHistory, main as historyMain, observations,
+    currentObservations, defaultHistory, environmentKey, loadHistory, main as historyMain, observations,
     record, relationshipKey, render,
 } from "../../../../scripts/benchmarks/benchmark_history.ts";
 import { digest, list, object, parseReport, sha256, string } from "../../../../scripts/benchmarks/report_data.ts";
@@ -58,12 +59,13 @@ test("canonical identity preserves Python JSON key order, Unicode escapes, and n
     assert.notEqual(digest(data), digest(parseReport(canonical.replace("1.0", "1"))));
 });
 
-for (const corrupt of [false, true]) {
-    test(`${corrupt ? "a hash mismatch" : "a missing archive"} keeps observations in an unverified series`, t => {
+for (const state of ["missing archive", "hash mismatch", "invalid JSON"]) {
+    test(`archive lookup keeps observations in an unverified series for ${state}`, t => {
         const { dir, history, markdown } = paths(t);
-        const expected = JSON.stringify(report());
-        const archive = "reports/archived.json";
-        if (corrupt) {
+        const expected = state === "invalid JSON" ? "corrupt archived report" : JSON.stringify(report());
+        const hash = sha256(expected);
+        const archive = `reports/${hash}.json`;
+        if (state !== "missing archive") {
             fs.mkdirSync(join(dir, dirname(archive)));
             fs.writeFileSync(join(dir, archive), "corrupt archived report");
         }
@@ -71,7 +73,7 @@ for (const corrupt of [false, true]) {
             { seconds: null, failure: "timed out", pointer: "/records/1" }];
         const run = {
             schema: 1, recorded_utc: "2026-09-17T00:00:00+00:00", measured_utc: "2026-09-17T00:00:00+00:00",
-            label: "historical", report: archive, report_sha256: sha256(expected), partial: false, compiler_revision: null,
+            label: "historical", report: archive, report_sha256: hash, partial: false, compiler_revision: null,
             observations: [{ comparison_key: "verified-same-key", workload: "fixture", profile: "iteration",
                 scenario: "private", metric: "edit_to_launch_seconds", samples }],
         };
@@ -83,10 +85,47 @@ for (const corrupt of [false, true]) {
         assert.notEqual(current.comparison_key, relationshipKey("verified-same-key", "distinct"));
         assert.deepEqual(current.samples, samples);
         render(history);
-        assert.match(fs.readFileSync(markdown, "utf8"), /1 \/ 2/);
+        const rendered = fs.readFileSync(markdown, "utf8");
+        const status = state === "missing archive" ? "" : ", invalid archive";
+        assert.ok(rendered.includes(`historical (\`${hash.slice(0, 12)}\`${status})`));
+        assert.ok(!rendered.includes(archive));
+        assert.match(rendered, /1 \/ 2/);
         assert.deepEqual(fs.readFileSync(history), before);
     });
 }
+
+test("default history links valid legacy reports and prefers the canonical archive", t => {
+    const { dir, history, source, markdown } = paths(t);
+    write(source, { ...report(), prime_compiler: { sha256: "compiler-zero" } });
+    record(source, { history });
+    const [entry] = loadHistory(history);
+    const path = string(entry.report, "archive path");
+    assert.equal(defaultHistory, join(benchmarkRoot, "evidence", "history.jsonl"));
+    const canonical = join(benchmarkRoot, "evidence", path);
+    const legacy = join(benchmarkRoot, path);
+    const canonicalFixture = join(dir, "canonical.json");
+    const read = fs.readFileSync;
+    t.mock.method(fs, "readFileSync", (file: fs.PathLike) => {
+        if (file === defaultHistory) return read(history);
+        if (file === canonical) return read(canonicalFixture);
+        if (file === legacy) return read(join(dir, path));
+        return read(file);
+    });
+
+    const [expected] = list(entry.observations, "observations");
+    assert.deepEqual(currentObservations(entry, defaultHistory), [expected]);
+    render(defaultHistory, markdown);
+    assert.ok(read(markdown, "utf8").includes(`](../${path})`));
+
+    fs.writeFileSync(canonicalFixture, "corrupt archived report");
+    assert.equal(currentObservations(entry, defaultHistory)[0].prime_compiler_relationship, "unverified");
+    render(defaultHistory, markdown);
+    assert.match(read(markdown, "utf8"), /invalid archive/);
+
+    fs.copyFileSync(join(dir, path), canonicalFixture);
+    render(defaultHistory, markdown);
+    assert.ok(read(markdown, "utf8").includes(`](${path})`));
+});
 
 test("Unix host identity keeps hardware and ignores free memory and metadata duration", () => {
     const original = { host: { cpu: { stdout: "cpu model", seconds: 1 }, ram: "MemTotal: 100\nMemFree: 50" } };
@@ -178,6 +217,22 @@ test("record preserves regressions, failed samples, and immutable reports", t =>
     const rendered = fs.readFileSync(markdown, "utf8");
     assert.match(rendered, /\+100\.0%/);
     assert.match(rendered, /1 \/ 2/);
+});
+
+test("re-recording restores a missing archive and rejects a corrupt archive without changing the index", t => {
+    const { dir, history, source } = paths(t);
+    write(source, report());
+    assert.equal(record(source, { history }), true);
+    const before = fs.readFileSync(history);
+    const [entry] = loadHistory(history);
+    const archive = join(dir, string(entry.report, "archive path"));
+    fs.unlinkSync(archive);
+    assert.equal(record(source, { history }), false);
+    assert.deepEqual(fs.readFileSync(archive), fs.readFileSync(source));
+    fs.writeFileSync(archive, "corrupt archived report");
+    assert.throws(() => record(source, { history }), /archived report content does not match its hash/);
+    assert.equal(fs.readFileSync(archive, "utf8"), "corrupt archived report");
+    assert.deepEqual(fs.readFileSync(history), before);
 });
 
 test("render reindexes archived reports without rewriting history", t => {

@@ -14,4 +14,5 @@ function findRepositoryRoot(start: string): string {
 
 export const repositoryRoot = findRepositoryRoot(import.meta.dirname);
 export const benchmarkRoot = join(repositoryRoot, "benchmarks");
+export const evidenceRoot = join(benchmarkRoot, "evidence");
 export const fixtureRoot = join(benchmarkRoot, "fixtures");

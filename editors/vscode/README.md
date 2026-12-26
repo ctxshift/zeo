@@ -98,7 +98,7 @@ scenario, and ship only the tested platform artifacts. Adding a platform to the
 manifest requires its native validation before release; cross-compiling alone
 is insufficient. Unsupported hosts keep the grammar and a clear analysis status
 when using the development extension; platform VSIX installation itself is
-restricted by VS Code. See [performance measurements](../../benchmarks/lsp.md)
+restricted by VS Code. See [performance measurements](../../benchmarks/evidence/observations/lsp.md)
 for the release baseline and repeatable measurement command.
 
 ## Language analysis

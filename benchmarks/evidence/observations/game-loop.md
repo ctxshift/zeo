@@ -1,8 +1,8 @@
 # Mixed C++/float game-loop benchmark
 
-See the [current benchmark procedure](docs/game-loop.md).
+See the [current benchmark procedure](../../docs/game-loop.md).
 
-The [Windows](reports/game-loop-windows.json) and [Linux](reports/game-loop-linux.json) reports cover build latency and frame-loop parity.
+The [Windows](../named-reports/game-loop-windows.json) and [Linux](../named-reports/game-loop-linux.json) reports cover build latency and frame-loop parity.
 
 ## Results (2026-11-24)
 
