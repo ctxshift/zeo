@@ -74,6 +74,20 @@ pre-existing dirty paths are explicit. Derive missing technical details from
 repository contracts; pause for user input only when the remaining choice changes
 Zeo behavior or materially expands scope.
 
+## Incremental compilation review
+
+Apply the [incremental compilation decision](../../../docs/adr/0044-incremental-compilation.md)
+at scope, review and acceptance. Include the expected invalidation boundary
+in the writer brief. Assign a reviewer to compare expected and observed work
+and verify the owning ADR still matches the design. For a narrow change the
+same reviewer can cover this alongside correctness.
+
+Record the workload, compiler identity, host, profile, cache state, command,
+clean oracle, reused and recomputed work, and timings in Bees. Use the smallest
+representative fixture. Check both a stable result and a changed dependency.
+Reject evidence from a harness that bypasses the path being measured. If
+reuse is unaffected, record the reason and skip performance runs.
+
 ## Sol High implementation
 
 Spawn one Sol High implementation delegate in an isolated worktree starting from

@@ -51,6 +51,24 @@ directory such as `C:\Program Files\LLVM\bin` if another `clang` is on `PATH`.
 
 # Development workflow
 
+## Incremental compilation
+
+Apply [Core Value 3](docs/core-values.md#3-fast-sound-incremental-compilation)
+and [ADR 0044](docs/adr/0044-incremental-compilation.md) when designing,
+implementing or reviewing changes to language dependencies, compiler stages,
+standard library reuse, build inputs or caching. State what an ordinary
+private edit invalidates and why. Update the owning ADR in the same change
+when an architectural boundary or trade-off changes.
+
+Before closing affected work, show a warm reuse control and a change that
+must invalidate, with clean results as the oracle. Report affected work and
+latency separately for checking and building where applicable. Block closure
+on stale results, unexplained extra work or regressions beyond measured noise.
+Use focused fixtures during development and reserve full self-build comparisons
+for qualification. For changes with no effect on reuse, explain why in review.
+
+## Workspace and delivery
+
 Treat the root `build/` directory as disposable. Keep persistent local Git
 checkouts in the ignored `worktrees/` directory when choosing their location.
 Keep retained local evidence in `artifacts/`. Record conclusions needed by

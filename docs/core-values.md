@@ -20,6 +20,10 @@ Do not force a choice between fast rebuilds and fast binaries. Design language b
 
 Isolate ordinary private function bodies from caller dependencies, deduplicate generic specializations, track comptime and native-header closures soundly, and carry reuse through linking with incremental links and persistent ThinLTO caches. Speed never justifies reusing a stale safety verdict or an unvalidated artifact.
 
+Apply the [incremental compilation decision](adr/0044-incremental-compilation.md)
+to the compiler itself and to user programs. Measure time to diagnostics,
+time to a runnable artifact and the artifact's runtime separately.
+
 ## 4. Freestanding foundation, application-owned policy
 
 Require no operating system, heap, garbage collector, or global scheduler in the core language so the same language scales from 32-bit microcontrollers and WebAssembly components to hosted native systems.

@@ -45,6 +45,7 @@ For current behavior, use the guides above. The records here explain design choi
 - [Documentation Alignment Plan](documentation-alignment-plan.md) — completed documentation alignment checklist
 
 - [Core Values](core-values.md): ordered design principles that guide Zeo and inform ADRs
-- [Architecture Decision Records (`docs/adr/`)](adr/) — numbered ADRs (`0001`–`0040`) documenting core design choices
+- [Architecture Decision Records](adr/) explain design choices and their trade-offs.
+  See [incremental compilation](adr/0044-incremental-compilation.md) for reuse boundaries and performance evidence.
 - [Research Notes (`docs/research/`)](research/) — interoperability, backend, WASI 0.3, and Windows build studies
 - [Design Archive (`docs/archive/`)](archive/) — frozen v0.1 Q1–Q80 design package, v0.1 grammar draft, and completed `cpp-interop` / `wasi-components` implementation plans
