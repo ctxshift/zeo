@@ -7,16 +7,20 @@ From the repository root, follow the [quickstart](../README.md#quickstart) to bu
 The [self-hosting plan](self-hosting.md) defines the Rust reference, bootstrap
 hosts, and evidence required before switching the default compiler.
 
+Use `mise run test:catalog` to choose checks by compiler, coverage and
+prerequisites. See [repository test suites and timing history](test-suites.md)
+for the timing boundaries and timeout recommendations.
+
 Run the full Rust and end-to-end suite with `mise run test`. To run a single test by name:
 
 ```sh
-mise run test -- --test cli_help lists_current_commands_and_version -- --exact
+mise run test -- --test cli_help lists_current_commands_in_order -- --exact
 ```
 
 From Windows, run the same test inside WSL2 with:
 
 ```powershell
-mise run test:linux -- --test cli_help lists_current_commands_and_version -- --exact
+mise run test:linux -- --test cli_help lists_current_commands_in_order -- --exact
 ```
 
 The Windows launcher uses Ubuntu by default. Set `ZEO_WSL_DISTRO` to choose another installed distribution. Install the pinned Rust toolchain and a C compiler inside that distribution. The launcher keeps Cargo output on the Linux filesystem in a per-checkout directory under `~/.cache/zeo/wsl-targets` (or `$XDG_CACHE_HOME/zeo/wsl-targets`). Set `CARGO_TARGET_DIR` in the Linux environment to override it. On Linux, run the test task directly.
@@ -35,8 +39,8 @@ After the pinned packages are published and before releasing the hosted template
 run `mise run test:hosted-quickstart` on Windows and Linux (including WSL2). It
 builds the release compiler, creates a fresh project and package cache, fetches
 the published dependencies, and checks that the generated test passes and the
-program prints `Hello from Zeo!`. The check needs Python, network access,
-and GitHub CLI access to the standard-library repository for private releases.
+program prints `Hello from Zeo!`. The check needs the native compiler
+prerequisites and network access to the published packages.
 
 ## Editor development and precommit
 

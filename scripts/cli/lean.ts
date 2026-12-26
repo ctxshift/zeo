@@ -12,6 +12,7 @@ import { pipeline } from "node:stream/promises";
 import { parseArgs } from "node:util";
 import { createZstdDecompress } from "node:zlib";
 import { compiler, configureNativeTools, root } from "./runtime.ts";
+import { classifyResult, execute as executeTest } from "./test-process.ts";
 
 const hosts = {
     "linux-x64": "linux-x64",
@@ -458,6 +459,12 @@ function leanExec(args: string[]) {
     return execute(command, rest, childEnv, process.cwd());
 }
 
+export function leanTestEnv() {
+    const { binDir } = resolveLeanBin();
+    configureNativeTools();
+    return leanCliTestEnv(prependPath(process.env, binDir, process.platform));
+}
+
 function selectSuites(only: string | undefined) {
     if (only === undefined) return suiteNames;
     const names = nonempty(only, "--only").split(",");
@@ -481,45 +488,69 @@ export function leanCliTestEnv(env: NodeJS.ProcessEnv, platform = process.platfo
     return result;
 }
 
-function leanVerify(suites: readonly Suite[], zeo: string | undefined, crlf: boolean) {
+export function prepareLeanVerify(args: string[]) {
+    const { values } = parseArgs({
+        args, options: {
+            help: { type: "boolean", short: "h" }, zeo: { type: "string" },
+            only: { type: "string", multiple: true }, crlf: { type: "boolean" },
+        },
+    });
+    if (values.help) {
+        console.log(`Usage: ${usage.verify}`);
+        return;
+    }
+    const zeo = values.zeo === undefined ? undefined : nonempty(values.zeo, "--zeo");
+    if (values.only && values.only.length > 1) throw Error("Use --only once with a comma-separated list of Lean suites");
+    const suites = selectSuites(values.only?.[0]);
     const { binDir, lakePath } = resolveLeanBin();
     const needsCompiler = suites.some(suite => suite === "integers" || suite === "parity" || suite === "witnesses");
     const zeoPath = zeo !== undefined ? requireFile(resolve(zeo)) : needsCompiler ? requireFile(compiler()) : undefined;
     configureNativeTools();
     const env = prependPath(process.env, binDir, process.platform);
     const lakeProject = join(root, "verification/lean");
-    function step(command: string, args: string[], cwd = root, stepEnv = env) {
-        const status = execute(command, args, stepEnv, cwd);
-        if (status !== 0) throw Error(`${[command, ...args].join(" ")} exited with status ${status}`);
+    async function step(command: string, args: string[], cwd = root, stepEnv = env) {
+        const cargo = command === "cargo";
+        const result = await executeTest(command, args, { cwd, env: stepEnv, format: cargo ? "cargo" : undefined });
+        const invocation = [command, ...args].join(" ");
+        const status = classifyResult(result);
+        if (status.status === "empty") throw Error(`${invocation} ran zero tests`);
+        if (status.exitCode !== 0) throw Error(`${invocation} exited with status ${status.exitCode}`);
+        if (cargo && !result.counts) throw Error(`${invocation} did not report test counts`);
     }
-    const steps: Record<Suite, () => void> = {
+    const steps: Record<Suite, () => Promise<void>> = {
         cli: () => step("cargo", ["test", "--locked", "--test", "verify_cli", "--", "--ignored"], root, leanCliTestEnv(env, process.platform)),
         integers: () => step(process.execPath, ["examples/verified-integers/check.ts", "--zeo", zeoPath!]),
         parity: () => step(process.execPath, ["examples/verified-parity/qualify.ts", "--zeo", zeoPath!,
             "--out", join(root, "target", `verified-parity-${Date.now()}-${process.pid}`),
-            "--lean-bin", binDir, ...(crlf ? ["--crlf"] : [])], root, stripLeanFromPath(env, process.platform)),
-        witnesses: () => {
-            step("cargo", ["test", "--locked", "--lib", "verification::tests::generate_comparison_models", "--", "--ignored"]);
-            step(process.execPath, ["verification/lean/check.ts", "--zeo", zeoPath!, "--exported", "target/lean-export-tests"]);
+            "--lean-bin", binDir, ...(values.crlf ? ["--crlf"] : [])], root, stripLeanFromPath(env, process.platform)),
+        witnesses: async () => {
+            await step("cargo", ["test", "--locked", "--lib", "verification::tests::generate_comparison_models", "--", "--ignored"]);
+            await step(process.execPath, ["verification/lean/check.ts", "--zeo", zeoPath!, "--exported", "target/lean-export-tests"]);
         },
-        laws: () => {
-            step("cargo", ["test", "--locked", "--lib", "verification::tests::law_tests::generate_law_models", "--", "--ignored"]);
-            step(lakePath, ["build"], lakeProject);
-            step(lakePath, ["env", process.execPath, "check-laws.ts"], lakeProject);
+        laws: async () => {
+            await step("cargo", ["test", "--locked", "--lib", "verification::tests::law_tests::generate_law_models", "--", "--ignored"]);
+            await step(lakePath, ["build"], lakeProject);
+            await step(lakePath, ["env", process.execPath, "check-laws.ts"], lakeProject);
         },
     };
-    const passed: Suite[] = [];
-    for (const suite of suites) {
-        console.log(`Running Lean suite ${suite}`);
-        try {
-            steps[suite]();
-            passed.push(suite);
-        } catch (error) {
-            console.error(`Lean suite ${suite} failed: ${error.message}`);
+    return async () => {
+        const passed: Suite[] = [];
+        const timings: { name: string; seconds: number }[] = [];
+        for (const suite of suites) {
+            console.log(`Running Lean suite ${suite}`);
+            const start = performance.now();
+            try {
+                await steps[suite]();
+                passed.push(suite);
+            } catch (error) {
+                console.error(`Lean suite ${suite} failed: ${error.message}`);
+            } finally {
+                timings.push({ name: suite, seconds: (performance.now() - start) / 1000 });
+            }
         }
-    }
-    console.log(`Lean suites passed (${passed.length}/${suites.length}): ${passed.join(", ") || "none"}`);
-    return Number(passed.length !== suites.length);
+        console.log(`Lean suites passed (${passed.length}/${suites.length}): ${passed.join(", ") || "none"}`);
+        return { counts: { passed: passed.length, failed: suites.length - passed.length, skipped: 0 }, timings };
+    };
 }
 
 export async function main(command: string | undefined, args: string[]) {
@@ -528,21 +559,19 @@ export async function main(command: string | undefined, args: string[]) {
     }
     if (!Object.hasOwn(usage, command)) throw Error(`Unknown Lean command ${command}. Run lean --help`);
     if (command === "exec") return leanExec(args);
+    if (command === "verify") {
+        const result = await prepareLeanVerify(args)?.();
+        return result && Number(result.counts.failed > 0);
+    }
     const { values } = parseArgs({
         args,
         options: {
             help: { type: "boolean", short: "h" },
             ...(command === "setup" ? { archive: { type: "string" }, force: { type: "boolean" } } as const : {}),
-            ...(command === "verify" ? { zeo: { type: "string" }, only: { type: "string", multiple: true }, crlf: { type: "boolean" } } as const : {}),
         },
     });
     if (values.help) return console.log(`Usage: ${usage[command as keyof typeof usage]}`);
     if (command === "setup") return setupLean({ archive: values.archive, force: values.force });
-    if (command === "verify") {
-        const zeo = values.zeo === undefined ? undefined : nonempty(values.zeo, "--zeo");
-        if (values.only && values.only.length > 1) throw Error("Use --only once with a comma-separated list of Lean suites");
-        return leanVerify(selectSuites(values.only?.[0]), zeo, values.crlf ?? false);
-    }
     const lean = resolveLeanBin();
     if (command === "bin") return console.log(lean.binDir);
     printLean(lean);

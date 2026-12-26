@@ -274,7 +274,7 @@ export function projectEmission(original: string, target: string, std: Pick<Snap
     const old = octal(std.published_id + "/");
     const replacement = octal(std.id + "/");
     const diagnostic = new RegExp('^([ \\t]*zdev_(?:bound|number_check|require)\\([^\\r\\n]*, ")'
-        + RegExp.escape(old) + '((?:\\\\[0-3][0-7]{2})+", [0-9]+\\);\\r?$)', "gm");
+        + old.replaceAll("\\", "\\\\") + '((?:\\\\[0-3][0-7]{2})+", [0-9]+\\);\\r?$)', "gm");
     const replacements: Record<string, number> = {};
     mkdir(target);
     for (const name of Object.keys(published).sort()) {

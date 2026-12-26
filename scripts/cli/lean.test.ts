@@ -425,6 +425,43 @@ function fakeLean(dir: string) {
     return { leanBin, mockProbes };
 }
 
+test("Lean verification refuses empty Cargo steps before checking proofs", t => {
+    if (!nativeHost) return t.skip("Lean release does not support this host");
+    const dir = scratch(t);
+    const { leanBin, mockProbes } = fakeLean(dir);
+    const preload = write(join(dir, "verify-probes.mjs"), `
+        import ${JSON.stringify(pathToFileURL(mockProbes).href)};
+        import cp from "node:child_process";
+        import { syncBuiltinESMExports } from "node:module";
+        const spawn = cp.spawn;
+        cp.spawn = (command, args, options) => {
+            const code = Number(process.env.ZEO_LEAN_FIXTURE_STATUS);
+            const text = command === "cargo"
+                ? "test result: ok. " + process.env.ZEO_LEAN_FIXTURE_PASSES + " passed; 0 failed; 0 ignored; 0 measured; 12 filtered out;"
+                : "proof step ran";
+            return spawn(process.execPath, ["-e", "console.log(process.argv[1]); process.exit(Number(process.argv[2]))",
+                text, command === "cargo" ? String(code) : "0"], options);
+        };
+        syncBuiltinESMExports();
+    `);
+    const args = ["lean", "verify", "--only", "cli,witnesses,laws", "--zeo", process.execPath];
+    for (const [passes, status, expected] of [["0", "0", 1], ["0", "19", 1], ["1", "0", 0]] as const) {
+        const env = { ...process.env, ZEO_LEAN_BIN: leanBin,
+            ZEO_LEAN_FIXTURE_STATUS: status, ZEO_LEAN_FIXTURE_PASSES: passes };
+        const result = cli(args, env, preload);
+        assert.equal(result.status, expected, result.stderr);
+        if (expected === 0) {
+            assert.match(result.stdout, /Lean suites passed \(3\/3\)/);
+            assert.equal(result.stdout.match(/proof step ran/g)?.length, 3);
+        } else {
+            const diagnostic = status === "0" ? /ran zero tests/g : /exited with status 19/g;
+            assert.equal(result.stderr.match(diagnostic)?.length, 3);
+            assert.match(result.stdout, /Lean suites passed \(0\/3\)/);
+            assert.doesNotMatch(result.stdout, /proof step ran/);
+        }
+    }
+});
+
 test("Windows PATH discovery finds lean.exe when PATHEXT omits .EXE", { skip: process.platform !== "win32" }, t => {
     if (!nativeHost) return t.skip("Lean release does not support this host");
     const dir = scratch(t);
@@ -488,7 +525,7 @@ test("Lean exec forwards argument boundaries, help and exit code to a real child
 });
 
 test("leanCliTestEnv bounds default Cargo test threads without overriding explicit values", () => {
-    for (const platform of ["win32", "linux"]) {
+    for (const platform of ["win32", "linux"] as const) {
         assert.equal(leanCliTestEnv({}, platform).RUST_TEST_THREADS, "4");
         assert.equal(leanCliTestEnv({ RUST_TEST_THREADS: "  " }, platform).RUST_TEST_THREADS, "4");
         assert.equal(leanCliTestEnv({ RUST_TEST_THREADS: " 2 " }, platform).RUST_TEST_THREADS, "2");

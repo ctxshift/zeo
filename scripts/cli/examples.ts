@@ -46,11 +46,10 @@ async function verifyPackage(zeo: string, path: string, name: string) {
     invoke("test", "package.toml", "--target", "app");
 }
 
-export async function verify(filter?: string) {
-    configureNativeTools();
-    const zeo = compiler();
+export async function verify(zeo: string, filter?: string) {
     mkdirSync(output, {recursive: true});
     let passed = 0;
+    let skipped = 0;
     const failures: string[] = [];
     for (const entry of readdirSync(examples, {withFileTypes: true})) {
         const name = entry.name;
@@ -59,6 +58,7 @@ export async function verify(filter?: string) {
         if (name === "build" || name.startsWith(".") || (!entry.isDirectory() && !name.endsWith(".zeo"))) continue;
         if (name === "lz4-inspector" && !windows) {
             console.log("SKIP Windows-only inspector");
+            skipped++;
             continue;
         }
         const path = join(examples, name);
@@ -82,7 +82,7 @@ export async function verify(filter?: string) {
         }
     }
     console.log(passed, "passed,", failures.length, "failed", failures.join(", "));
-    if (!passed || failures.length) process.exitCode = 1;
+    return { passed, failed: failures.length, skipped };
 }
 
 function hostTest(zeo: string, cwd: string, step?: string) {

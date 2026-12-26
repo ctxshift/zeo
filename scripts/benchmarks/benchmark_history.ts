@@ -65,7 +65,11 @@ function timing(value: unknown, failure: unknown, pointer: string, unavailable: 
     if (seconds !== null && (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds < 0)) {
         throw new Error(`invalid timing at ${pointer}`);
     }
-    return { seconds, failure: failure ? string(failure, `${pointer}/failure`) : seconds === null ? unavailable : null, pointer };
+    return {
+        seconds: typeof seconds === "number" ? seconds : null,
+        failure: failure ? string(failure, `${pointer}/failure`) : seconds === null ? unavailable : null,
+        pointer,
+    };
 }
 
 type TimingGroup = { identity: JsonObject; profile: string; scenario: string; metric: Metric; samples: Sample[] };

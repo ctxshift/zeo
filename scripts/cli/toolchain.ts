@@ -23,14 +23,13 @@ export function environment() {
     console.log(JSON.stringify({...values, PATH: paths, Path: paths}));
 }
 
-export function linux(args: string[]) {
-    if (!windows) return execute("cargo", ["test", "--locked", ...args]);
+export function wslCommand(script: string, args: string[] = []) {
     // Resolve Linux home and cache paths inside WSL. Forward the argument vector unchanged.
-    return execute("wsl.exe", ["--distribution", process.env.ZEO_WSL_DISTRO || "Ubuntu",
+    return ["--distribution", process.env.ZEO_WSL_DISTRO || "Ubuntu",
         "--cd", root, "--exec", "sh", "-eu", "-c",
         'export PATH="$HOME/.cargo/bin:/usr/local/bin:/usr/bin:/bin"; ' +
         'export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/zeo/wsl-targets$(pwd -P)}"; ' +
-        'exec cargo test --locked "$@"', "zeo-test", ...args]);
+        script, "zeo-test", ...args];
 }
 
 export function tsan() {

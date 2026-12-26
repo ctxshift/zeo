@@ -16,20 +16,19 @@ run = "cargo fmt --all"
 
 [tasks."fmt:check"]
 description = "Check Rust formatting without changing files"
-run = "cargo fmt --all -- --check"
+run = "node scripts/dev.ts test fmt:check"
 
 [tasks.clippy]
 description = "Lint all Rust targets and features, denying warnings"
-run = "cargo clippy --locked --workspace --all-targets --all-features -- -D warnings"
+run = "node scripts/dev.ts test clippy"
 
 [tasks.precommit]
 description = "Check Rust formatting and Clippy, and run VS Code editor tests"
-depends = ["fmt:check", "clippy", "editor:check"]
+run = "node scripts/dev.ts test precommit"
 
 [tasks."editor:check"]
 description = "Build and test the VS Code client (run npm ci in editors/vscode first)"
-dir = "editors/vscode"
-run = "npm test"
+run = "node scripts/dev.ts test editor:check"
 
 [tasks."editor:package"]
 description = "Build the VS Code extension VSIX for this host"
@@ -44,16 +43,34 @@ run = "node scripts/install.mjs"
 
 [tasks.test]
 description = "Run Rust and end-to-end tests with the native toolchain configured"
-run = "cargo test --locked"
-run_windows = "node scripts/dev.ts toolchain cargo test --locked"
+run = "node scripts/dev.ts test test"
 
 [tasks."test:verify"]
 description = "Exercise verification CLI and failure handling without Lean"
-run = "mise run test -- --test verify_cli"
+run = "node scripts/dev.ts test test:verify"
 
 [tasks."test:verify-lean"]
 description = "Check real Lean proofs through the CLI with the pinned installation"
-run = "node scripts/dev.ts lean exec --toolchain --default-test-threads -- cargo test --locked --test verify_cli -- --ignored"
+run = "node scripts/dev.ts test test:verify-lean"
+
+[tasks."test:scripts"]
+description = "Run repository Node command tests"
+depends = ["deps:bootstrap"]
+run = "node scripts/dev.ts test test:scripts"
+
+[tasks."deps:bootstrap"]
+description = "Install locked Node dependencies for bootstrap and release scripts"
+sources = ["scripts/bootstrap/package.json", "scripts/bootstrap/package-lock.json"]
+outputs = ["scripts/bootstrap/node_modules/.package-lock.json"]
+run = "npm ci --prefix scripts/bootstrap --ignore-scripts"
+
+[tasks."test:catalog"]
+description = "Show repository test suites, prerequisites, coverage and budgets"
+run = "node scripts/dev.ts test catalog"
+
+[tasks."test:history"]
+description = "Show test timings, recommended timeouts and slowdowns"
+run = "node scripts/dev.ts test history"
 
 [tasks."lean:setup"]
 description = "Install the pinned Lean toolchain"
@@ -65,12 +82,11 @@ run = "node scripts/dev.ts lean doctor"
 
 [tasks."verify:lean"]
 description = "Run the live Lean proof suites"
-run = "node scripts/dev.ts lean verify"
+run = "node scripts/dev.ts test verify:lean"
 
 [tasks."test:linux"]
 description = "Run Rust and end-to-end tests in Linux (WSL2 Ubuntu from Windows)"
-run = "cargo test --locked"
-run_windows = "node scripts/dev.ts test linux"
+run = "node scripts/dev.ts test test:linux"
 
 [tasks."build:release"]
 description = "Build the release Zeo compiler"
@@ -78,10 +94,8 @@ run = "cargo build --release --locked"
 
 [tasks."test:hosted-quickstart"]
 description = "Fetch the published std and exercise a fresh hosted project"
-depends = ["build:release"]
 env.CARGO_TARGET_DIR = "{{ env.CARGO_TARGET_DIR | default(value='target') }}"
-run = 'node scripts/dev.ts verify hosted-init --zeo "$CARGO_TARGET_DIR/release/zeo"'
-run_windows = 'node scripts/dev.ts verify hosted-init --zeo "%CARGO_TARGET_DIR%/release/zeo.exe"'
+run = "node scripts/dev.ts test test:hosted-quickstart"
 
 [tasks.bench]
 description = "Run compilation benchmarks with the native toolchain configured"
@@ -138,7 +152,7 @@ run = "node scripts/dev.ts examples run"
 
 [tasks."examples:verify"]
 description = "Build and exercise the examples with the checkout compiler"
-run = "node scripts/dev.ts examples verify"
+run = "node scripts/dev.ts test examples:verify"
 
 [tasks.env]
 description = "Export the compiler environment as JSON for Nushell"

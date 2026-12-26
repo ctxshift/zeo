@@ -1,9 +1,8 @@
-import { globSync } from "node:fs";
 import { join } from "node:path";
 import { wasi } from "./cli/wasi.ts";
-import { configureNativeTools, root, run, suffix } from "./cli/runtime.ts";
+import { configureNativeTools, root, suffix } from "./cli/runtime.ts";
 import { clean } from "./cli/build.ts";
-import { environment, linux, toolchain, tsan } from "./cli/toolchain.ts";
+import { environment, toolchain, tsan } from "./cli/toolchain.ts";
 import { manageSkills } from "./cli/skills.ts";
 
 // Load only the requested workflow. Bootstrap bundles and ordinary builds don't
@@ -31,7 +30,7 @@ const help = [
     "  lean setup|doctor|bin|exec|verify",
     "  release version",
     "  verify wasm-clang|wasi-explicit",
-    "  test scripts|linux|tsan",
+    "  test catalog|history|scripts|linux|tsan",
     "  skills sync|check [--dest PATH]",
     "  site build",
     "  bench run|acceptance|build-equivalence|optimizer [OPTIONS]",
@@ -48,16 +47,11 @@ async function main([group, command, ...args]: string[]) {
     if (group === "toolchain") return toolchain(command ? [command, ...args] : []);
     if (group === "env" && !command) return environment();
     if (group === "lean") return (await import("./cli/lean.ts")).main(command, args);
-    if (group === "test" && command === "scripts" && !args.length) {
-        // Site tests use the editor grammars and run in the documentation job.
-        const tests = globSync(["scripts/*/test_*.ts", "scripts/*/*.test.ts"], {
-            cwd: root, exclude: ["scripts/site/**"],
-        }).sort();
-        if (!tests.length) throw Error("No repository command tests found");
-        return run(process.execPath, ["--test", ...tests]);
-    }
-    if (group === "test" && command === "linux") return linux(args);
     if (group === "test" && command === "tsan" && !args.length) return tsan();
+    if (group === "test" && command) {
+        const { testCommand } = await import("./cli/test-runner.ts");
+        return testCommand({ scripts: "test:scripts", linux: "test:linux" }[command] ?? command, args);
+    }
     if (group === "skills" && (command === "sync" || command === "check")) return manageSkills(command, args);
     if (group === "build" && command === "clean" &&
         (!args.length || (args.length === 1 && args[0] === "--dry-run"))) return clean(args.length === 1);
@@ -91,8 +85,8 @@ async function main([group, command, ...args]: string[]) {
             ...(command === "acceptance" ? ["--acceptance"] : []), "--compiler", compiler, ...args]);
     }
     if (group === "examples") {
-        const { packageCommand, runFile, verify } = await import("./cli/examples.ts");
-        if (command === "verify" && (!args.length || (args.length === 1 && ["--loose", "--packages"].includes(args[0])))) return verify(args[0]);
+        if (command === "verify") return (await import("./cli/test-runner.ts")).runSuite("examples:verify", args);
+        const { packageCommand, runFile } = await import("./cli/examples.ts");
         if (command === "package" && args.length) return packageCommand(args);
         if (command === "run" && (args.length === 1 || (args.length === 3 && args[1] === "--profile"))) {
             return runFile(args[0], args[2] ?? "debug");

@@ -189,7 +189,7 @@
     ]
   },
   "scripts": {
-    "test": "npm run build && node --test test/*.test.mjs",
+    "test": "npm run build && node --test --test-reporter=tap test/*.test.mjs",
     "package": "npm test && node scripts/package.mjs",
     "build": "tsc --noEmit && node scripts/build.mjs",
     "test:smoke": "node test/run-smoke.mjs"
