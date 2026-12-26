@@ -20,6 +20,54 @@ import { root, suffix } from "./runtime.ts";
 const toolchainFile = "verification/lean/lean-toolchain";
 const archiveFile = "scripts/self-hosted-release/lean.json";
 const commitFile = "src/tools/cli/verify/lean.rs";
+
+test("Lean installation scan tracks in-tree shared library aliases", { skip: process.platform === "win32" }, t => {
+    const dir = resolve(scratch(t));
+    const tool = join(dir, "scan");
+    const build = spawnSync("cc", ["-std=c11", "-pthread", "compiler/src/native/payload_path.c",
+        "-x", "c", "-", "-o", tool], {
+        encoding: "utf8",
+        input: `#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+uint32_t zdev_lean_scan_install(uint8_t *, uintptr_t, uint8_t *, uintptr_t, uint8_t *);
+int main(int argc, char **argv) {
+    uint8_t out[65536] = {0}, meta[16];
+    if (argc != 2 || zdev_lean_scan_install((uint8_t *)argv[1], strlen(argv[1]), out, sizeof out - 1, meta) != 1)
+        return 1;
+    return fputs((char *)out, stdout) < 0;
+}`,
+    });
+    assert.equal(build.status, 0, build.error?.message ?? build.stderr);
+    const install = join(dir, "lean");
+    const lib = join(install, "lib");
+    mkdirSync(join(install, "bin"), { recursive: true });
+    mkdirSync(join(lib, "lean"), { recursive: true });
+    writeFileSync(join(lib, "lean", "Init.olean"), "init");
+    const alias = join(lib, "libexample.so");
+    const scan = () => spawnSync(tool, [install], { encoding: "utf8", timeout: 5000 });
+    function link(target: string) {
+        rmSync(alias, { force: true });
+        fs.symlinkSync(target, alias);
+    }
+    for (const name of ["first", "second"]) writeFileSync(join(lib, name), "same");
+    link("first");
+    const original = scan();
+    assert.equal(original.status, 0);
+    assert.ok(original.stdout.includes("lib/libexample.so\t" + realpathSync(alias) + "\t"));
+    link("second");
+    const retargeted = scan();
+    assert.equal(retargeted.status, 0);
+    assert.notEqual(retargeted.stdout, original.stdout);
+    writeFileSync(join(lib, "second"), "changed");
+    const changed = scan();
+    assert.equal(changed.status, 0);
+    assert.notEqual(changed.stdout, retargeted.stdout);
+    for (const invalid of ["missing", "lean", tool]) {
+        link(invalid);
+        assert.equal(scan().status, 1, invalid);
+    }
+});
 const pins = readLeanPin();
 const nativeHost = (() => {
     try {

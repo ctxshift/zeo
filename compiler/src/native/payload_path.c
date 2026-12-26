@@ -1452,6 +1452,9 @@ static int lean_scan_collect(const char *root, const char *rel, int mode, int de
         }
         int want = (mode == 0) || lean_is_shared_name(name) || (mode == 2 && lean_is_module_name(name));
         if (want) {
+            // Linux distributions ship shared-library aliases in lib/. The hash
+            // worker checks containment and records the resolved path for revalidation.
+            if (mode == 1 && S_ISLNK(st.st_mode) && stat(full, &st) != 0) { ok = 0; break; }
             if (!S_ISREG(st.st_mode)) { ok = 0; break; }
             if (!lean_scan_push(list, child)) { ok = 0; break; }
         }
@@ -1558,8 +1561,14 @@ static void lean_hash_worker_run(LeanHashCtx *ctx) {
             free(resolved);
             goto fail;
         }
-        int fd = open(resolved, O_RDONLY | O_CLOEXEC);
+        int fd = open(resolved, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
         if (fd < 0) { free(resolved); goto fail; }
+        struct stat opened;
+        if (fstat(fd, &opened) != 0 || !S_ISREG(opened.st_mode)) {
+            close(fd);
+            free(resolved);
+            goto fail;
+        }
         unsigned char digest[32];
         int ok = 1;
 #ifdef __APPLE__
