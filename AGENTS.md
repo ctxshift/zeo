@@ -59,6 +59,13 @@ the affected topics in [the docs index](docs/README.md). Update their
 canonical pages and verify examples in the same change, or record why no
 documentation changes are needed in the review.
 
+ADRs must never link to source code. In other living documentation, avoid
+source line numbers and line links. Describe the contract and link to its
+canonical topic. Keep any essential explanation of a particular operation
+beside it in code. Omit comments an agent can infer from the code alone.
+Prefer clear names and structure. Preserve non-obvious safety obligations,
+external constraints and reasons a simpler implementation would be wrong.
+
 ## Incremental compilation
 
 Apply [Core Value 3](docs/core-values.md#3-fast-sound-incremental-compilation)

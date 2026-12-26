@@ -35,13 +35,15 @@ aligned with `docs/formatting-style.md` and `docs/testing.md`.
 
 ## 3. Comments and documentation
 
-- `///` doc comments on public functions, structs, enums, constants, and interfaces:
-  state preconditions, failure modes, ownership transfers, and thread-safety invariants.
-  Do not restate the identifier (`/// Computes digest.` on `compute_digest` adds no value).
+- Omit comments that an agent can easily infer from the code. Prefer clearer
+  names and types. Use `///` on public declarations for caller obligations,
+  failure modes or ownership rules that the signature leaves implicit.
+- Keep a non-obvious reason beside the operation it constrains. For example,
+  explain why a buffer must outlive a foreign call if the API hides that fact.
 - Put `// SAFETY: ...` immediately before every `unsafe { ... }` block, stating why
   pointers, alignments, lifetimes, lengths, and thread access are valid.
-- Document every `const` magic number or policy limit with its authoritative source (RFC,
-  OS SDK constant name, protocol spec) and impact of changing it.
+- Cite an external specification beside a constant when the reason for its
+  exact value would otherwise be lost.
 - Keep code comments timeless: explain **why** (invariants, non-obvious protocol rules),
   not temporary PR/task history or issue tracker IDs.
 

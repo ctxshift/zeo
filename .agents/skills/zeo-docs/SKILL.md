@@ -33,6 +33,21 @@ the root. Reserve `archive/` for frozen material with lasting historical
 value. Retire superseded checklists after reconciling any remaining facts.
 Track pending work in Bees. Keep proposals clearly labeled in research.
 
+## Choose a durable reference
+
+- Never link an ADR to code, including source files, implementation
+  directories, snippets hosted elsewhere or specific lines. Explain the
+  invariant in the decision and link to related decisions or contracts.
+- In guides and references, describe behavior and use a named operation or
+  example when readers need a starting point. Avoid line references such as
+  a source path followed by a line number. Research may cite lines in a
+  fixed third-party revision when the exact excerpt is evidence.
+- If a detail matters only at one operation, put the reason beside that
+  operation. First ask whether an agent reading the code could easily infer
+  it. If so, omit the comment. Prefer a clearer name or expression where
+  possible. A hidden lifetime constraint or platform workaround can merit
+  a short explanation. Do not turn removed links into routine comments.
+
 ## Decision template
 
 Use a stable four-digit number and descriptive slug. Update the decision

@@ -45,6 +45,10 @@ diagnostic codes, inspect public signatures, and trace checked call sites.
 
 ## 3. Priority checklist
 
+Flag comments that restate readable code. Ask for a local explanation when
+an invariant, external constraint or safety obligation would otherwise be
+hidden. Check that ADRs do not link to code and guides avoid source lines.
+
 Examine code in this priority order (real soundness/safety bugs first, then brittle magic
 numbers and design smells):
 

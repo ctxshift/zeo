@@ -103,8 +103,8 @@ zeo test
 
 - **Name domain constants (`Z-NAMED-CONST`).** Every protocol constant, OS/ABI flag
   bitmask, buffer capacity, or upper limit (anything outside universal `0`/`1`) must
-  be a `const SCREAMING_SNAKE_CASE: Type = ...;` with a comment explaining where the
-  value comes from and what changing it affects. Use digit separators for readability
+  be a `const SCREAMING_SNAKE_CASE: Type = ...;`. Comment only when the source
+  or consequence of the value is unclear from the code. Use digit separators for readability
   (`0x0000_0008`, `1_000_000`). Module `const` bindings are evaluated at compile time
   with zero runtime static cost.
 - **No `bool` parameters in public or shared signatures (`Z-NO-BOOL-PARAM`).**
