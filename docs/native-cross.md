@@ -1,9 +1,35 @@
 # Cross-compile hosted targets
 
 Build the compiler and host-native programs with MSVC on Windows, Clang on
-macOS, or GCC or Clang on Linux. Zig is optional. The self-hosted driver
-requires `CC="zig cc"` for a native target that differs from the host,
-including a change of architecture on the same OS.
+macOS, or GCC or Clang on Linux. Both the released compiler and the
+self-hosted driver require Zig for native builds targeting a different OS
+or CPU architecture. Running the resulting executable does not require Zig.
+
+## Using a released compiler
+
+Install Zig on the build machine and put its directory on PATH. You can
+use the released `zeo` directly without a source checkout or mise.
+For example, in Windows PowerShell, build a Linux x64 executable from
+`app.zeo` and restore the previous compiler setting afterward:
+
+```powershell
+zig version
+$previousCC = $env:CC
+try {
+    $env:CC = "zig cc"
+    zeo build app.zeo --native-target x86_64-linux -o app
+} finally {
+    $env:CC = $previousCC
+}
+```
+
+In a POSIX shell, set `CC` for the build command alone:
+
+```sh
+CC="zig cc" zeo build app.zeo --native-target aarch64-linux -o app
+```
+
+## Using a source checkout
 
 From the repository root on Windows, Linux (including WSL2), or macOS,
 install the pinned Zig version once. With the self-hosted driver on PATH,
@@ -19,19 +45,15 @@ Replace `zeo-dev` with the path to your driver if needed. The task selects
 Zig and sets `CC` only for that command. Run the resulting program on the
 target platform. On Linux Arm64, choose `x86_64-linux` to exercise a cross build.
 
+## Supported cross targets
+
 | Zeo target | Zig target for cross compilation | Executable format |
 | --- | --- | --- |
 | `x86_64-linux` | `x86_64-linux-gnu` | x64 ELF |
 | `aarch64-linux` | `aarch64-linux-gnu` | Arm64 ELF |
 | `aarch64-macos` | `aarch64-macos` | Arm64 macOS Mach-O |
 
-Outside this checkout, put Zig on PATH and set `CC` to `zig cc` in the build
-environment. The driver also accepts a quoted path to Zig followed by `cc`.
-For example:
-
-```text
-zeo-dev build app.zeo --native-target aarch64-linux -o build/app
-```
+The driver also accepts a quoted path to Zig followed by `cc` in `CC`.
 
 Use `--kind shared-library` or `--kind static-library` with loose source.
 Package builds take the artifact kind from the selected manifest target. The

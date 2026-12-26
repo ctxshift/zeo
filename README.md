@@ -47,7 +47,8 @@ Native programs need a C toolchain:
 - On **Apple Silicon macOS**, install the Xcode Command Line Tools with `xcode-select --install`.
 
 Building the compiler and ordinary host-native programs requires no Zig installation.
-For a different OS or architecture, see [optional Zig cross compilation](docs/native-cross.md).
+If you use the released `zeo` to build for a different OS or architecture
+(for example, Windows to Linux), [install Zig on the build machine](docs/native-cross.md#using-a-released-compiler).
 
 For projects that import C or C++ headers on Windows, also install LLVM and point `LIBCLANG_PATH` at the directory containing `libclang.dll`. The [LZ4 Inspector example](examples/lz4-inspector/README.md) walks through a native build with fixed byte buffers and explicit handle cleanup.
 
