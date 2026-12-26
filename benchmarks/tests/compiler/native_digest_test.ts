@@ -1,0 +1,151 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { repositoryRoot } from "../../src/shared/paths.ts";
+import { capture, validBuild } from "../../src/build/build_trace.ts";
+import { cli, integer, newDirectory, runCli, UsageError } from "../../src/shared/harness.ts";
+
+function extract(source: string, first: string, next?: string) {
+    const start = source.indexOf(first);
+    const end = next === undefined ? source.length : source.indexOf(next, start + first.length);
+    assert.ok(start >= 0 && end > start, "Missing digest probe source boundary " + first);
+    return source.slice(start, end);
+}
+
+function prepareProbe(repo: string, root: string) {
+    const compiler = join(repo, "compiler");
+    const read = (path: string) => readFileSync(join(compiler, path), "utf8");
+    for (const dir of ["src/driver", "src/resolver", "src/native"]) mkdirSync(join(root, dir), { recursive: true });
+    const manifest = read("package.toml")
+        .replace(/^common-sources = .*$/m, 'common-sources = ["src/native/digest_probe.c"]')
+        .replace(/\[c\.windows-[^\]]+\]\r?\nsources = .*\r?\n/g, "");
+    writeFileSync(join(root, "package.toml"), manifest);
+    copyFileSync(join(compiler, "package.lock"), join(root, "package.lock"));
+    copyFileSync(join(compiler, "src/native/payload_path.c"), join(root, "src/native/payload_path.c"));
+    copyFileSync(join(repo, "benchmarks/fixtures/native-cache/digest_probe.c"), join(root, "src/native/digest_probe.c"));
+
+    // Exercise the production adapter and portable resolver reader in a
+    // small package, using the compiler's existing locked dependencies.
+    const payload = read("src/resolver/payload.zeo");
+    const portable = extract(read("src/resolver/digest.zeo"), "use core;", "// The single-source type checker")
+        .replace("use core.string_builder as strings;", "use std.file;");
+    writeFileSync(join(root, "src/resolver/main.zeo"), portable
+        + extract(payload, "pub fn native_file_digest(", "pub fn native_text_digest(")
+        + extract(payload, "\nfn file_digest(")
+        + "\npub enum Error { Read }\nfn read_error(_: file.FileError) -> Error { return Error.Read; }\n");
+
+    const adapter = extract(read("src/driver/native_cache.zeo"), "extern C fn zdev_proof_file_hash(", "fn native_digest_text");
+    writeFileSync(join(root, "src/driver/main.zeo"), `
+use core;
+use resolver;
+use std.console;
+use std.process;
+
+enum NativeError { Read }
+fn resolver_message(_: resolver.Error) -> NativeError { return NativeError.Read; }
+extern C fn zdev_digest_probe_opens() -> u32;
+extern C fn zdev_digest_probe_consumed() -> u32;
+extern C fn zdev_digest_probe_pipe() -> i32;
+` + adapter + `
+fn main() -> i32 {
+    var heap = core.mem.heap();
+    defer core.mem.end(move heap);
+    var arg = match core.mem.allocate_heap(&heap, 4096, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return 4,
+    };
+    defer core.mem.release(move arg);
+    var bytes = match core.mem.allocate_heap(&heap, 32 * 1024, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return 4,
+    };
+    defer core.mem.release(move bytes);
+    const path = match process.argument(1, &mut arg) {
+        Result.Ok(value) => match value {
+            Option.Some(text) => text,
+            Option.None => return 5,
+        },
+        Result.Err(_) => return 5,
+    };
+    if core.bytes.equal(core.text.bytes(path), b"--pipe-control") {
+        unsafe { return zdev_digest_probe_pipe(); }
+    }
+    match native_digest(path, &mut bytes) {
+        Result.Ok(digest) => {
+            const text = match core.text.validate(core.mem.slice_from_array(&digest)) {
+                Result.Ok(value) => value,
+                Result.Err(_) => return 6,
+            };
+            _ = console.println(text);
+        },
+        Result.Err(_) => { _ = console.println("read-error"); },
+    }
+    const opens: u32;
+    const consumed: u32;
+    unsafe {
+        opens = zdev_digest_probe_opens();
+        consumed = zdev_digest_probe_consumed();
+    }
+    _ = console.println(match opens { 0 => "not opened", 1 => "opened once", _ => "reopened" });
+    _ = console.println(if consumed == 0 { "no fault injected" } else { "fault after consumption" });
+    return 0;
+}
+`);
+}
+
+async function main(): Promise<number> {
+    const config = cli("tests/compiler/native_digest_test.ts --compiler PATH --package-cache DIR --output DIR [--timeout SECONDS]", {
+        compiler: { type: "string" }, "package-cache": { type: "string" }, output: { type: "string" },
+        timeout: { type: "string", default: "60" },
+    });
+    if (!config) return 0;
+    if (process.platform !== "win32") throw new UsageError("This probe uses Win32 file and provider fault injection");
+    const compiler = resolve(config.required("compiler"));
+    const packages = resolve(config.required("package-cache"));
+    const output = resolve(config.required("output"));
+    const timeout = integer(config.required("timeout"));
+    if (timeout < 1 || timeout > 2_147_483) throw new UsageError("invalid timeout");
+    const repo = repositoryRoot;
+    const probe = join(output, "probe");
+    const executable = join(output, "probe.exe");
+    newDirectory(output);
+    prepareProbe(repo, probe);
+    const build = await capture([compiler, "build", join(probe, "package.toml"), "--target", "zeo-dev",
+        "--no-cache", "--locked", "--package-cache", packages, "--runtime-root", repo,
+        "--profile", "debug", "-o", executable], output, timeout, process.env, repo);
+    assert.ok(validBuild(build), build.stderr);
+
+    const data = Buffer.alloc(131089);
+    for (let i = 0; i < data.length; ++i) data[i] = (i * 73 + Math.floor(i / 3)) & 255;
+    const input = join(output, "binary \u03b2.bin");
+    writeFileSync(input, data);
+    const digest = createHash("sha256").update(data).digest("hex");
+    const cases = [
+        { label: "host", path: input, expected: digest, opens: "opened once" },
+        { label: "unavailable", path: input, expected: digest, opens: "not opened" },
+        { label: "open", path: input, expected: "read-error", opens: "opened once" },
+        { label: "read", path: input, expected: "read-error", opens: "opened once", consumed: true },
+        { label: "close", path: input, expected: "read-error", opens: "opened once" },
+        { label: "missing", path: join(output, "missing.bin"), expected: "read-error", opens: "not opened" },
+        { label: "directory", path: output, expected: "read-error", opens: "not opened" },
+    ];
+    for (const check of cases) {
+        const evidence = join(output, check.label);
+        newDirectory(evidence);
+        const env = { ...process.env, ZEO_DIGEST_TEST_FAULT: check.label };
+        const result = await capture([executable, check.path], evidence, timeout, env);
+        assert.ok(validBuild(result), result.stderr);
+        assert.deepEqual(readFileSync(result.stdout, "utf8").trimEnd().split(/\r?\n/),
+            [check.expected, check.opens, check.consumed ? "fault after consumption" : "no fault injected"], check.label);
+        console.log("Native digest " + check.label + " passed");
+    }
+    const pipe = join(output, "pipe");
+    newDirectory(pipe);
+    const result = await capture([executable, "--pipe-control"], pipe, timeout, process.env);
+    assert.ok(validBuild(result), `Named pipe must remain available to its sole reader (exit ${result.exit})`);
+    console.log("Native digest named pipe passed");
+    return 0;
+}
+
+await runCli(import.meta.main, main);

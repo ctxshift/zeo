@@ -13,8 +13,8 @@ small fixed-size state, tagged failures, and function boundaries. It is not a
 general ranking of the languages. The existing VM already has an exact instruction
 contract, a JavaScript oracle that derives the result algebraically rather than running
 the interpreter, and Windows measurements. See the repository's
-[VM description](../../benchmarks/vm.md), [engine template](../../benchmarks/templates/vm.zeo),
-[generator](../../benchmarks/vm.ts), and [oracle](../../benchmarks/runtime.ts).
+[VM description](../../benchmarks/vm.md), [engine template](../../benchmarks/fixtures/templates/vm.zeo),
+[generator](../../benchmarks/fixtures/generators/vm.ts), and [oracle](../../benchmarks/src/runtime/runtime.ts).
 
 Do **not** use the frozen 150-module VM source graph unchanged for the language
 comparison. Its repeated engine translation units intentionally model Zeo build
@@ -262,8 +262,7 @@ from this runtime-equivalence design.
 ## Recommended implementation sequence
 
 1. Add a canonical equivalence generator and manifest; have it emit one engine and
-   two bytecode arrays in Zeo, Rust, and Go from the existing `benchmarks/vm.ts` instruction
-   model.
+   two bytecode arrays in Zeo, Rust, and Go from the [existing VM instruction model](../../benchmarks/fixtures/generators/vm.ts).
 2. Port the engine with the constraints above and add cross-language tests for all
    negative cases plus several seeds/round counts against the existing JavaScript
    oracle.

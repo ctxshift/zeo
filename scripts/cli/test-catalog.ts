@@ -166,8 +166,17 @@ export const catalog = [
     suite("bench:rust-compiler", rust, "Paired empty-target and dependency-warm release builds of the Rust compiler.",
         "Measuring the Rust compiler build comparator.", "Pinned Node and Rust, Git, a populated Cargo source cache and a native SDK",
         12000, "mise run bench:rust-compiler -- --help"),
-    suite("benchmark-scripts", none, "Benchmark workload generation, sample validation and report handling.",
-        "Benchmark harness and report changes.", "Pinned Node", 180, "node --test benchmarks/test_*.ts benchmarks/*.test.ts"),
+    suite("test:bench", none, "Benchmark workload generation, sample validation, routing and report handling.",
+        "Benchmark harness and report changes.", "Pinned Node, Git and tar", 180),
+    suite("test:bench:identity", none, "Benchmark input inventory, frozen manifest compatibility and report history.",
+        "Benchmark input identity or history changes.", "Pinned Node and Git", 60,
+        "mise run test:bench:identity"),
+    suite("test:bench:workloads", rust, "Generated workloads and rejected edits with asserted diagnostics.",
+        "Workload source or generation changes.", "Supplied Rust-reference --compiler and host C SDK", 180,
+        "mise run test:bench:workloads -- --compiler PATH"),
+    suite("test:bench:build-equivalence", rust, "One matched native build and executable oracle per language.",
+        "Matched build graph or toolchain selection changes.", "Supplied Rust-reference --compiler, pinned Rust and Go, host C SDK", 1200,
+        "mise run test:bench:build-equivalence -- --compiler PATH"),
     suite("test:bench:build-trace", none, "Trace reporting, failure handling, deadlines and overhead controls.",
         "Trace harness or report changes.", "Pinned Node", 60),
     suite("test:build-trace", selfHosted, "Native compiler phase, cache-state and executable oracles.",
@@ -185,9 +194,10 @@ export const catalog = [
 ];
 
 export function getSuite(id: string) {
-    const result = catalog.find(entry => entry.id === id);
+    const suiteId = id === "benchmark-scripts" ? "test:bench" : id;
+    const result = catalog.find(entry => entry.id === suiteId);
     if (!result) throw Error(`Unknown test suite "${id}". See mise run test:catalog.`);
-    return result;
+    return id === suiteId ? result : { ...result, id, recorded: false };
 }
 
 export function initialBudget(id: string, selection: string[]) {

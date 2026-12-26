@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { globSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -156,16 +157,21 @@ async function prepare(id: string, args: string[], group: Group): Promise<Execut
         env = { ...env, ZEO_TEST_CONCURRENCY: "precommit:" + (env.ZEO_TEST_CONCURRENCY ?? env.MISE_JOBS ?? "default") };
         return () => execute("mise", ["run", "fmt:check", ":::", "clippy", ":::", "editor:check"], { env });
     }
-    if (id === "test:bench:self-build" || id === "test:bench:build-trace") {
-        const file = id === "test:bench:self-build" ? "scripts/benchmarks/self_build.test.ts" : "benchmarks/test_build_trace.ts";
-        return () => execute(process.execPath, ["--test", "--test-reporter=tap", ...args, file], { format: "node" });
+    const benchmarkCases = {
+        "test:bench:self-build": "benchmarks/tests/harness/adapters/self_build.test.ts",
+        "test:bench:build-trace": "benchmarks/tests/harness/test_build_trace.ts",
+    };
+    const benchmarkCase = benchmarkCases[id as keyof typeof benchmarkCases];
+    if (benchmarkCase) {
+        return () => execute(process.execPath, ["--test", "--test-reporter=tap", ...args, benchmarkCase], { format: "node" });
     }
-    if (id === "test:scripts") {
-        const { globSync } = await import("node:fs");
-        const tests = globSync(["scripts/*/test_*.ts", "scripts/*/*.test.ts"], {
+    if (id === "test:scripts" || id === "test:bench") {
+        const harness = "benchmarks/tests/harness";
+        const directories = id === "test:bench" ? [harness + "/**"] : ["scripts/*", harness + "/adapters"];
+        const tests = globSync(directories.flatMap(dir => [dir + "/test_*.ts", dir + "/*.test.ts"]), {
             cwd: root, exclude: ["scripts/site/**"],
         }).sort();
-        if (!tests.length) throw Error("No repository command tests found");
+        if (!tests.length) throw Error(`No repository command tests found for ${id}`);
         return () => execute(process.execPath, ["--test", "--test-reporter=tap", ...args, ...tests], { format: "node" });
     }
     if (id === "verify:lean") {

@@ -10,7 +10,7 @@ mise run bench -- --output build/bench-build --notes "Describe background load a
 
 The task selects the Rust reference it builds before measurement. To measure an
 existing executable, use
-`mise run toolchain -- node benchmarks/run.ts --compiler PATH --output NEW_DIRECTORY --notes DESCRIPTION`.
+`mise run toolchain -- node benchmarks/src/build/run.ts --compiler PATH --output NEW_DIRECTORY --notes DESCRIPTION`.
 
 The runner checkpoints a JSON report and exits nonzero for a compiler,
 executable or launch failure. Invalid configuration aborts setup.
@@ -71,7 +71,7 @@ otherwise idle host.
 
 ```sh
 mise run build:release
-mise run toolchain -- node benchmarks/native_warm_curve.ts --compiler target/release/zeo --output build/native-warm-curve --notes "Describe background load and power conditions"
+mise run toolchain -- node benchmarks/src/build/native_warm_curve.ts --compiler target/release/zeo --output build/native-warm-curve --notes "Describe background load and power conditions"
 ```
 
 On Windows use `target/release/zeo.exe`. On Apple Silicon pass
@@ -94,7 +94,7 @@ otherwise idle host.
 
 ```sh
 mise run build:release
-mise run toolchain -- node benchmarks/zeo_test_scaling.ts --compiler target/release/zeo --output build/test-scaling --notes "Describe background load and power conditions"
+mise run toolchain -- node benchmarks/src/build/zeo_test_scaling.ts --compiler target/release/zeo --output build/test-scaling --notes "Describe background load and power conditions"
 ```
 
 On Windows use `target/release/zeo.exe`. The output directory must be new.

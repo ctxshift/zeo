@@ -6,7 +6,7 @@ SDK 34 and Wasmtime 49.0.1 on Windows x64 and WSL Linux x64. Repeat each
 benchmark with three samples before a preview release and retain the raw JSON.
 
 ```sh
-mise exec -- node benchmarks/check_wasi_budget.ts --host windows --command COMMAND.json --custom CUSTOM.json --http HTTP.json
+mise exec -- node benchmarks/src/wasi/check_wasi_budget.ts --host windows --command COMMAND.json --custom CUSTOM.json --http HTTP.json
 ```
 
 Use `--host wsl` for the WSL2 reports and `--version 0.3.1` when measuring the

@@ -2,15 +2,15 @@ import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { constants } from "node:os";
-import { command, root as benchmarks } from "../../benchmarks/harness.ts";
-import { benchmarkInputs, fixtureInputs, inputSchema } from "../../benchmarks/input_identity.ts";
+import { command, root as benchmarks } from "../../benchmarks/src/shared/harness.ts";
+import { benchmarkInputs, fixtureInputs, inputSchema } from "../../benchmarks/src/shared/input_identity.ts";
 import { defaultHistory, incompleteAcceptance, record, render } from "./benchmark_history.ts";
 import { digest, parseReport, string } from "./report_data.ts";
 import type { JsonObject } from "./report_data.ts";
 
 const directRunners = new Map([
-    ["--direct-wasm", "direct_wasm.ts"], ["--cpp-interop", "cpp_interop.ts"], ["--game-loop", "game_loop.ts"],
-    ["--wasi-http-service", "wasi_http_service.ts"], ["--wasi-custom", "wasi_custom.ts"], ["--wasi-command", "wasi_command.ts"],
+    ["--direct-wasm", "src/interop/direct_wasm.ts"], ["--cpp-interop", "src/interop/cpp_interop.ts"], ["--game-loop", "src/interop/game_loop.ts"],
+    ["--wasi-http-service", "src/wasi/wasi_http_service.ts"], ["--wasi-custom", "src/wasi/wasi_custom.ts"], ["--wasi-command", "src/wasi/wasi_command.ts"],
 ]);
 
 function options(args: string[], names: string[]): Map<string, string> {
@@ -85,7 +85,7 @@ export async function runBenchmark(args: string[], { history = defaultHistory, l
     }
     const acceptance = args[0] === "--acceptance";
     if (acceptance) args = args.slice(1);
-    const runner = join(benchmarks, acceptance ? "acceptance.ts" : "run.ts");
+    const runner = join(benchmarks, acceptance ? "src/build/acceptance.ts" : "src/build/run.ts");
     let output: string | undefined;
     try {
         output = options(args, ["--output"]).get("--output");

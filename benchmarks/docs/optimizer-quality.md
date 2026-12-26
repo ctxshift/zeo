@@ -12,7 +12,7 @@ Binaryen's `wasm-opt`. Use `--clang PATH`, `--wasm-clang PATH`, or
 `--wasm-opt PATH` when the toolchains are installed separately, or set
 `CLANG`, `WASM_CLANG`, and `WASM_OPT` once in your shell. By default
 the runner tries the same Clang for both targets. The task builds Zeo and runs
-`benchmarks/optimizer_quality.ts` with Node. Each run gets a fresh directory under
+`benchmarks/src/interop/optimizer_quality.ts` with Node. Each run gets a fresh directory under
 `build/optimizer`. Use `--output DIRECTORY` to choose a new directory explicitly.
 
 ## Optimization paths

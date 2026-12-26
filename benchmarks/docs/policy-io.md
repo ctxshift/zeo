@@ -6,8 +6,8 @@ From the repository root, with a release Zeo executable on PATH and the
 pinned Node tools:
 
 ```sh
-zeo build benchmarks/policy-io/package.toml --backend direct-wasm --profile shipping -o build/policy-io.wasm
-mise exec -- node tools/zeo-policy/benchmark.ts build/policy-io.wasm build/policy-results.json
+zeo build benchmarks/fixtures/policy-io/package.toml --backend direct-wasm --profile shipping -o build/policy-io.wasm
+mise exec -- node benchmarks/src/runtime/policy_io.ts build/policy-io.wasm build/policy-results.json
 ```
 
 Use a fresh JSON output filename for each run. The report preserves the raw

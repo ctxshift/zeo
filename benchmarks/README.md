@@ -6,8 +6,8 @@ for setup, comparison rules and report handling. Each suite guide lists required
 | Suite | Root command | Compiler exercised |
 | --- | --- | --- |
 | [Native compilation and edit-to-launch](docs/compilation.md#edit-to-executable-launch) | `mise run bench -- --output NEW_DIRECTORY --notes DESCRIPTION` | Rust reference |
-| [Warm native scaling](docs/compilation.md#warm-native-scaling) | `mise run toolchain -- node benchmarks/native_warm_curve.ts …` | Supplied Zeo, documented with the Rust reference |
-| [Native test scaling](docs/compilation.md#native-test-scaling) | `mise run toolchain -- node benchmarks/zeo_test_scaling.ts …` | Supplied Zeo, documented with the Rust reference |
+| [Warm native scaling](docs/compilation.md#warm-native-scaling) | `mise run toolchain -- node benchmarks/src/build/native_warm_curve.ts …` | Supplied Zeo, documented with the Rust reference |
+| [Native test scaling](docs/compilation.md#native-test-scaling) | `mise run toolchain -- node benchmarks/src/build/zeo_test_scaling.ts …` | Supplied Zeo, documented with the Rust reference |
 | [Frozen corpus acceptance](docs/acceptance.md) | `mise run bench:acceptance -- …` | Rust reference |
 | [Matched Zeo, Rust and Go build graph](docs/build-equivalence.md) | `mise run bench:build-equivalence -- …` | Rust reference, rustc and Go |
 | [Compiler self-build](docs/compiler-builds.md#compiler-self-build) | `mise run bench:self-build -- …` | Supplied self-hosted seed and its rebuilt executables |
@@ -18,11 +18,17 @@ for setup, comparison rules and report handling. Each suite guide lists required
 | [Mixed C++ and floating-point game loop](docs/game-loop.md) | `mise run bench -- --game-loop …` | Rust reference and host C/C++ tools |
 | [Clang and Binaryen optimization](docs/optimizer-quality.md) | `mise run bench:optimizer -- …` | Rust reference, Clang and Binaryen |
 | [Freestanding Wasm and C backend](docs/optimizer-quality.md#direct-wasm-fixtures) | `mise run bench -- --direct-wasm …` | Rust reference |
-| [Read-only Wasm policy and I/O](docs/policy-io.md) | `mise exec -- node tools/zeo-policy/benchmark.ts …` | Supplied Zeo builds the guest before measurement |
+| [Read-only Wasm policy and I/O](docs/policy-io.md) | `mise exec -- node benchmarks/src/runtime/policy_io.ts …` | Supplied Zeo builds the guest before measurement |
 | [WASI command](docs/wasi-command.md), [custom WIT](docs/wasi-custom.md), [HTTP service](docs/wasi-http-service.md) | `mise run bench -- --wasi-command …`, `--wasi-custom` or `--wasi-http-service` | Rust reference and wasi-sdk Clang |
-| [WASI release budget](docs/wasi-release-budget.md) and [socket readiness control](docs/wasi-tcp.md) | `mise exec -- node benchmarks/check_wasi_budget.ts …` for the budget | Saved reports for the budget, rustc for the socket control |
-| [Language server](docs/lsp.md) | `mise exec -- node benchmarks/lsp.ts …` | Supplied prebuilt language server |
-| [Runtime byte helpers](docs/runtime-bytes.md) | `mise run toolchain -- node benchmarks/runtime_map.ts …` for map lookups | Supplied Zeo or the host C compiler, depending on the workload |
+| [WASI release budget](docs/wasi-release-budget.md) and [socket readiness control](docs/wasi-tcp.md) | `mise exec -- node benchmarks/src/wasi/check_wasi_budget.ts …` for the budget | Saved reports for the budget, rustc for the socket control |
+| [Language server](docs/lsp.md) | `mise exec -- node benchmarks/src/lsp/lsp.ts …` | Supplied prebuilt language server |
+| [Runtime byte helpers](docs/runtime-bytes.md) | `mise run toolchain -- node benchmarks/src/runtime/runtime_map.ts …` for map lookups | Supplied Zeo or the host C compiler, depending on the workload |
+
+Run `mise run test:bench` for harness checks and frozen fixture reproduction with
+Node. Run `mise run test:bench:workloads -- --compiler PATH` with an existing
+Rust reference compiler for generated source checks and expected diagnostics.
+See the [test catalog](../docs/development/test-suites.md) and
+[benchmark validation](docs/methodology.md#validate-the-harness) for more checks.
 
 The frozen corpus uses the [parser](docs/parser.md), [containers and serializer](docs/containers.md),
 [scoped services](docs/services.md), and [bytecode VM](docs/vm.md) workloads.

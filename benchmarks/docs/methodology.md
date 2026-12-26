@@ -42,6 +42,21 @@ and runs primed by a byte-distinct executable form separate series. When a
 priming report is missing or fails its content-hash check, its samples and
 failures render under an unverified-priming identity.
 
+## Validate the harness
+
+Suite runners and shared code are in `benchmarks/src/`. Workload inputs,
+generators, native helpers and oracle patches are in `benchmarks/fixtures/`.
+
+`mise run test:bench` exercises fixture generation, routing, validation and
+reporting without building or invoking Zeo. It reproduces the archived corpus
+sources and auxiliary inputs against the frozen hashes.
+
+With a prebuilt Rust reference compiler, run
+`mise run test:bench:workloads -- --compiler PATH` to check current sources and
+the rejected edit fixtures. The [matched build smoke check](build-equivalence.md#run)
+also needs Rust, Go and the native SDK. The
+[build trace check](build-trace.md) uses a supplied self-hosted Zeo executable.
+
 ## Record and render history
 
 `mise run bench` for native compilation and `mise run bench:acceptance` record

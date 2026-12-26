@@ -2,7 +2,7 @@
 
 ## Corpus and method
 
-`benchmarks/build_equivalence.ts` is the single canonical generator and runner. It creates
+`benchmarks/src/build/build_equivalence.ts` is the single canonical generator and runner. It creates
 128 non-root semantic nodes as eight layers of 16, plus one executable root. Each
 node after the base layer consumes two deterministic nodes from the previous
 layer. The root consumes all 16 final-layer nodes. Zeo modules, Rust workspace
@@ -62,8 +62,12 @@ and uses a new output directory:
 mise run bench:build-equivalence -- --output build/build-equivalence --notes "Describe background load and power conditions"
 ```
 
-Use `mise exec -- node benchmarks/build_equivalence.ts generate --output NEW_DIRECTORY`
+Use `mise exec -- node benchmarks/src/build/build_equivalence.ts generate --output NEW_DIRECTORY`
 to generate the matching sources without the native toolchains.
+Use `mise run test:bench:build-equivalence -- --compiler PATH` to build and
+run one cold fixture per language using the selected Rust reference compiler
+and the pinned Rust and Go tools.
+
 The resulting `report.json` from a measurement is the complete raw artifact. Runtime-equivalence
 measurements remain a separate experiment in
 [the Rust/Go runtime research](../../docs/research/rust-go-performance-equivalence.md).

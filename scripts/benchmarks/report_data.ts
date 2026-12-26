@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
-import { repositoryRoot as root } from "../../benchmarks/paths.ts";
+import { repositoryRoot as root } from "../../benchmarks/src/shared/paths.ts";
 
 export { root };
 

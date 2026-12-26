@@ -78,14 +78,14 @@ async function main([group, command, ...args]: string[]) {
     if (group === "bench" && command === "self-build") {
         if (!args.includes("--help") && !args.includes("-h")) configureNativeTools();
         const { runHarness } = await import("./benchmarks/run_benchmark.ts");
-        return runHarness(join(root, "benchmarks/self_build.ts"), args, root);
+        return runHarness(join(root, "benchmarks/src/self-host/self_build.ts"), args, root);
     }
     if (group === "bench" && ["run", "acceptance", "build-equivalence", "optimizer"].includes(command)) {
         configureNativeTools();
         const compiler = (process.env.CARGO_TARGET_DIR || "target") + "/release/zeo" + suffix;
         const { main: benchmark, runHarness } = await import("./benchmarks/run_benchmark.ts");
-        if (command === "optimizer") return runHarness(join(root, "benchmarks/optimizer_quality.ts"), ["--compiler", compiler, ...args], root);
-        if (command === "build-equivalence") return runHarness(join(root, "benchmarks/build_equivalence.ts"), ["run", "--compiler", compiler, ...args], root);
+        if (command === "optimizer") return runHarness(join(root, "benchmarks/src/interop/optimizer_quality.ts"), ["--compiler", compiler, ...args], root);
+        if (command === "build-equivalence") return runHarness(join(root, "benchmarks/src/build/build_equivalence.ts"), ["run", "--compiler", compiler, ...args], root);
         return benchmark([
             ...(command === "acceptance" ? ["--acceptance"] : []), "--compiler", compiler, ...args]);
     }

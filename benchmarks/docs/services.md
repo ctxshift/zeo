@@ -1,10 +1,10 @@
 # Scoped service workload
 
 ```sh
-mise exec -- node benchmarks/generate.ts services --output build/services-fixture --modules 2 --size 1024
-mise run toolchain -- node benchmarks/runtime.ts --compiler target/release/zeo.exe --fixture build/services-fixture --output build/services-runtime --rounds 1000 --samples 5 --notes "Describe load/power"
-mise run toolchain -- node benchmarks/run.ts --compiler target/release/zeo.exe --fixture build/services-fixture --output build/services-build --profiles iteration --samples 1 --notes "Describe load/power"
-mise run toolchain -- node benchmarks/storage.ts --compiler target/release/zeo.exe --fixture build/services-fixture --output build/services-storage
+mise exec -- node benchmarks/fixtures/generators/generate.ts services --output build/services-fixture --modules 2 --size 1024
+mise run toolchain -- node benchmarks/src/runtime/runtime.ts --compiler target/release/zeo.exe --fixture build/services-fixture --output build/services-runtime --rounds 1000 --samples 5 --notes "Describe load/power"
+mise run toolchain -- node benchmarks/src/build/run.ts --compiler target/release/zeo.exe --fixture build/services-fixture --output build/services-build --profiles iteration --samples 1 --notes "Describe load/power"
+mise run toolchain -- node benchmarks/src/runtime/storage.ts --compiler target/release/zeo.exe --fixture build/services-fixture --output build/services-storage
 ```
 
 Each request borrows a validated three-byte `Text` and a three-byte response

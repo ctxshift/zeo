@@ -1,11 +1,11 @@
 # Storage, serialization and dispatch workloads
 
 ```sh
-mise exec -- node benchmarks/generate.ts containers --output build/containers-fixture --modules 2 --size 4
-mise run toolchain -- node benchmarks/runtime.ts --compiler target/release/zeo.exe --fixture build/containers-fixture --output build/dispatch-runtime --rounds 30000000 --samples 5 --variants 0 1 2 3 --notes "Describe load/power"
-mise run toolchain -- node benchmarks/runtime.ts --compiler target/release/zeo.exe --fixture build/containers-fixture --output build/serializer-runtime --rounds 100000 --samples 5 --variants 4 --notes "Describe load/power"
-mise exec -- node benchmarks/generate.ts containers --output build/containers-build-fixture --modules 2 --size 16
-mise run toolchain -- node benchmarks/run.ts --compiler target/release/zeo.exe --fixture build/containers-build-fixture --output build/containers-build --profiles iteration --samples 1 --notes "Build smoke cases"
+mise exec -- node benchmarks/fixtures/generators/generate.ts containers --output build/containers-fixture --modules 2 --size 4
+mise run toolchain -- node benchmarks/src/runtime/runtime.ts --compiler target/release/zeo.exe --fixture build/containers-fixture --output build/dispatch-runtime --rounds 30000000 --samples 5 --variants 0 1 2 3 --notes "Describe load/power"
+mise run toolchain -- node benchmarks/src/runtime/runtime.ts --compiler target/release/zeo.exe --fixture build/containers-fixture --output build/serializer-runtime --rounds 100000 --samples 5 --variants 4 --notes "Describe load/power"
+mise exec -- node benchmarks/fixtures/generators/generate.ts containers --output build/containers-build-fixture --modules 2 --size 16
+mise run toolchain -- node benchmarks/src/build/run.ts --compiler target/release/zeo.exe --fixture build/containers-build-fixture --output build/containers-build --profiles iteration --samples 1 --notes "Build smoke cases"
 ```
 
 Each generated module has a distinct record schema, concrete implementations,

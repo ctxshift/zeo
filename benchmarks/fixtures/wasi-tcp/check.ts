@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
-import { UsageError, cli, runCli } from "../../harness.ts";
-import { deadline, httpProbe, liveProcess } from "../../live_process.ts";
-import { checked } from "../../specialty.ts";
+import { UsageError, cli, runCli } from "../../src/shared/harness.ts";
+import { deadline, httpProbe, liveProcess } from "../../src/shared/live_process.ts";
+import { checked } from "../../src/shared/specialty.ts";
 
 await runCli(import.meta.main, async () => {
     const args = cli("fixtures/wasi-tcp/check.ts MODULE", {}, true);

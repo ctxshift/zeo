@@ -4,7 +4,7 @@ Supply a prebuilt native release server. The measurement starts with the server
 subprocess and excludes tool setup, building and VS Code startup.
 
 ```sh
-mise exec -- node benchmarks/lsp.ts --server target/editor/release/zeo-lsp --samples 5 --notes "Describe host load and power conditions"
+mise exec -- node benchmarks/src/lsp/lsp.ts --server target/editor/release/zeo-lsp --samples 5 --notes "Describe host load and power conditions"
 ```
 
 On Windows append `.exe` to the server path.
@@ -18,7 +18,7 @@ Ctrl+C preserves partial results, while a forced process kill cannot. Check the
 harness's failure-reporting contract with:
 
 ```sh
-mise exec -- node --test benchmarks/test_lsp.ts
+mise exec -- node --test benchmarks/tests/harness/test_lsp.ts
 ```
 
 The deterministic corpus is one 56,851-byte unsaved document: a Unicode comment,

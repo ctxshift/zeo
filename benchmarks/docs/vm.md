@@ -1,9 +1,9 @@
 # Bounded bytecode VM workload
 
 ```sh
-mise exec -- node benchmarks/generate.ts vm --output build/vm-fixture --modules 2 --size 32
-mise run toolchain -- node benchmarks/runtime.ts --compiler target/release/zeo.exe --fixture build/vm-fixture --output build/vm-runtime --rounds 100000 --samples 5 --notes "Describe load/power"
-mise run toolchain -- node benchmarks/run.ts --compiler target/release/zeo.exe --fixture build/vm-fixture --output build/vm-build --profiles iteration --samples 1 --notes "Describe load/power"
+mise exec -- node benchmarks/fixtures/generators/generate.ts vm --output build/vm-fixture --modules 2 --size 32
+mise run toolchain -- node benchmarks/src/runtime/runtime.ts --compiler target/release/zeo.exe --fixture build/vm-fixture --output build/vm-runtime --rounds 100000 --samples 5 --notes "Describe load/power"
+mise run toolchain -- node benchmarks/src/build/run.ts --compiler target/release/zeo.exe --fixture build/vm-fixture --output build/vm-build --profiles iteration --samples 1 --notes "Describe load/power"
 ```
 
 This interpreter has a four-element i32 operand stack and eight i32 guest cells,
@@ -39,7 +39,7 @@ All modules execute each round. `--size` chooses recurrence blocks per program,
 each with six instructions and ten bytes. Source arrays print one complete
 executed instruction per line.
 
-The [engine template](../templates/vm.zeo) is handwritten. Each generated module
+The [engine template](../fixtures/templates/vm.zeo) is handwritten. Each generated module
 instantiates it for its bounded program size and owns a distinct program/caller.
 Reports classify emitted source as generated, record program bytes, instructions,
 guest storage, source hashes and compiler phases. Distinct generated programs

@@ -127,9 +127,21 @@ run = "node scripts/dev.ts bench acceptance"
 description = "Record an existing benchmark report or render timing history"
 run = "node scripts/dev.ts bench history"
 
+[tasks."test:bench"]
+description = "Run benchmark harness, fixture generation and report tests without a Zeo compiler"
+run = "node scripts/dev.ts test test:bench"
+
+[tasks."test:bench:workloads"]
+description = "Check generated workloads and expected diagnostics with a supplied Rust reference compiler"
+run = "mise run toolchain -- node benchmarks/tests/compiler/workloads.ts"
+
+[tasks."test:bench:build-equivalence"]
+description = "Build and run one matched Zeo, Rust and Go fixture per language"
+run = "mise run toolchain -- node benchmarks/tests/compiler/build_equivalence.ts"
+
 [tasks."test:bench:identity"]
 description = "Check benchmark inputs, frozen manifest compatibility and report history"
-run = "node --test scripts/benchmarks/test_input_identity.ts scripts/benchmarks/test_benchmark_history.ts benchmarks/test_report_paths.ts"
+run = "node --test benchmarks/tests/harness/adapters/test_input_identity.ts benchmarks/tests/harness/adapters/test_benchmark_history.ts benchmarks/tests/harness/test_report_paths.ts"
 
 [tasks."bench:build-equivalence"]
 description = "Measure matched Zeo, Rust and Go build graphs on Windows"
@@ -144,7 +156,7 @@ run = "node scripts/dev.ts bench optimizer"
 
 [tasks."bench:verify-lean"]
 description = "Measure cold and warm Lean proof checks with Rust and self-hosted Zeo"
-run = "mise run toolchain -- node benchmarks/verify_lean.ts"
+run = "mise run toolchain -- node benchmarks/src/verification/verify_lean.ts"
 
 [tasks."bench:self-build"]
 description = "Measure fresh and incremental zeo-dev builds using a pinned self-hosted seed"
@@ -152,7 +164,7 @@ run = "node scripts/dev.ts bench self-build"
 
 [tasks."bench:rust-compiler"]
 description = "Measure paired empty-target and dependency-warm Rust zeo builds"
-run = "mise run toolchain -- node benchmarks/rust_compiler.ts"
+run = "mise run toolchain -- node benchmarks/src/self-host/rust_compiler.ts"
 
 [tasks."test:bench:self-build"]
 description = "Exercise self-build benchmark timing, identity and failure controls"
@@ -160,7 +172,7 @@ run = "node scripts/dev.ts test test:bench:self-build"
 
 [tasks."bench:build-trace"]
 description = "Trace phases in a self-hosted native compiler build"
-run = "mise run toolchain -- node benchmarks/build_trace.ts"
+run = "mise run toolchain -- node benchmarks/src/build/build_trace.ts"
 
 [tasks."test:bench:build-trace"]
 description = "Check trace reporting, failures, timeouts and overhead controls"
@@ -168,15 +180,15 @@ run = "node scripts/dev.ts test test:bench:build-trace"
 
 [tasks."test:build-trace"]
 description = "Verify build tracing with a supplied self-hosted compiler"
-run = "mise run toolchain -- node benchmarks/build_trace_test.ts"
+run = "mise run toolchain -- node benchmarks/tests/compiler/build_trace_test.ts"
 
 [tasks."test:native-cache"]
 description = "Check MSVC closure reuse and native output recovery with a self-hosted compiler"
-run = "mise run toolchain -- node benchmarks/native_cache_test.ts"
+run = "mise run toolchain -- node benchmarks/tests/compiler/native_cache_test.ts"
 
 [tasks."test:native-digest"]
 description = "Check host file digest error handling with a small compiler probe"
-run = "mise run toolchain -- node benchmarks/native_digest_test.ts"
+run = "mise run toolchain -- node benchmarks/tests/compiler/native_digest_test.ts"
 
 [tasks.toolchain]
 description = "Run a command with the native C toolchain configured"

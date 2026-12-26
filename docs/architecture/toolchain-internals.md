@@ -246,7 +246,7 @@ a missing SDK directory, then check the C reference when its SDK is available.
 The scan covers every subslice of a six-byte input, including empty slices, a
 zero byte, a high-bit byte, and a missing key.
 
-The [WASI TCP control](../../benchmarks/fixtures/wasi-tcp/README.md) exercises
+The [WASI TCP control](../../benchmarks/docs/wasi-tcp.md) exercises
 the standard socket and poll interfaces on Wasmtime.
 
 ### Spike measurements

@@ -76,7 +76,7 @@ Windows):
 
 ```sh
 mise run build:release
-mise exec -- node benchmarks/corpus.ts --root build/acceptance-repeat-corpus --compiler target/release/zeo.exe --manifest build/acceptance-repeat-manifest.json
+mise exec -- node benchmarks/src/build/corpus.ts --root build/acceptance-repeat-corpus --compiler target/release/zeo.exe --manifest build/acceptance-repeat-manifest.json
 mise run bench:acceptance -- --root build/acceptance-repeat-corpus --manifest build/acceptance-repeat-manifest.json --output build/acceptance-repeat --notes "Describe load/power"
 ```
 
