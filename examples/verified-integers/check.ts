@@ -26,7 +26,9 @@ function withControlProof(scratch: string, name: string) {
     return destination;
 }
 
-function check(zeo: string, scratch: string, source: string, laws: string, proofs: string, rejected?: string) {
+type Refutation = { file: string; proposition: string };
+
+function check(zeo: string, scratch: string, source: string, laws: string, proofs: string, rejected?: Refutation) {
     const out = join(scratch, "check");
     const args = ["verify", "check", source, "--laws", laws, "--proofs", proofs, "-o", out];
     const run = spawnSync(zeo, args, {
@@ -43,14 +45,15 @@ function check(zeo: string, scratch: string, source: string, laws: string, proof
     }
     if (rejected) {
         const diagnostics = report.failure?.diagnostics ?? [];
-        const proposition = RegExp.escape(rejected);
+        const proofFile = RegExp.escape(rejected.file);
+        const proposition = RegExp.escape(rejected.proposition);
         const expected = new RegExp(
             String.raw`^Lean Proofs\.lean failed \(exit (?:code|status): 1\)\s+` +
-            String.raw`Proofs\.lean:\d+:\d+: error: Type mismatch\s+refutation\s+has type\s+` +
+            String.raw`Proofs\.lean:\d+:\d+: error: ${proofFile}: Type mismatch\s+refutation\s+has type\s+` +
             String.raw`¬\s*${proposition}\s+but is expected to have type\s+${proposition}(?![\s\S])`,
         );
         if (diagnostics.length !== 1 || !expected.test(diagnostics[0].message)) {
-            throw Error(`${basename(scratch)}: expected one Lean error with a checked refutation of ${rejected}. See ${log}`);
+            throw Error(`${basename(scratch)}: expected one Lean error with a checked refutation of ${rejected.proposition}. See ${log}`);
         }
     }
     console.log(`${basename(scratch)}: ${expectedState}`);
@@ -85,17 +88,17 @@ function main() {
     const overflow = scratch("total-naive");
     const totalLaw = mutate(naiveLaw, join(overflow, "laws.toml"), 'mode = "conditional"', 'mode = "total"');
     check(values.zeo, overflow, naive, totalLaw, withControlProof(overflow, "law-naive.lean"),
-        "ZeoLaws.law_naive.property");
+        { file: "law-naive.lean", proposition: "ZeoLaws.law_naive.property" });
 
     const wrong = scratch("wrong-clamp");
     const wrongSource = mutate(algorithms, join(wrong, basename(algorithms)), "if value > upper", "if value > lower");
     check(values.zeo, wrong, wrongSource, laws, withControlProof(wrong, "law-clamp.lean"),
-        "ZeoLaws.law_clamp.property");
+        { file: "law-clamp.lean", proposition: "ZeoLaws.law_clamp.property" });
 
     const vacuous = scratch("vacuous-average");
     const vacuousLaw = mutate(laws, join(vacuous, "laws.toml"), 'requires = "True"', 'requires = "False"');
     check(values.zeo, vacuous, algorithms, vacuousLaw, withControlProof(vacuous, "law-average.witness.lean"),
-        "ZeoLaws.law_average.hasInput");
+        { file: "law-average.witness.lean", proposition: "ZeoLaws.law_average.hasInput" });
 }
 
 try {

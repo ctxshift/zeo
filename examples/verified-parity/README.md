@@ -16,13 +16,13 @@ both branches of a return inside a nested array element.
 ## Run from a clean checkout
 
 Install the repository's [development prerequisites](../../docs/contributing.md).
-Build Zeo from this checkout using the default Cargo target directory. Start
-with Lean off `PATH`.
+Run qualification from the repository root.
 
 ```sh
 mise trust
 mise install
-mise run build:release
+mise run lean:setup
+mise run verify:lean -- --only parity
 ```
 
 The qualification script uses the Node version pinned by mise. It first
@@ -30,27 +30,21 @@ typechecks the app, builds with runtime checks on, executes the built binary,
 and runs the package tests. It also
 checks the production module graph and compares all emitted C units byte
 for byte against a copy stripped of contracts, laws and the proof-only
-module. It exports laws and contracts without Lean. Install the
-[pinned Lean 4.24.0 distribution](../../docs/source-verification.md#export-supply-a-proof-and-check-it)
-and pass its `bin` directory for the second stage. The script adds that
-directory to the child environment after the ordinary checks and exports.
+module. The runner keeps Lean off PATH for the ordinary checks and exports,
+then the script adds the verified `bin` directory for the proof stage.
+The runner builds the locked release compiler, or takes an existing compiler
+via `--zeo PATH`, and retains each run under `target/verified-parity-*/`.
 
-On POSIX, with `LEAN_BIN` set to the extracted distribution's `bin`:
+Add `--crlf` after `--only parity` to replay with CRLF package inputs. To
+run just the native and export stages, start with Lean off PATH and invoke
+the script directly with a fresh output directory.
 
 ```sh
-mise run toolchain -- node examples/verified-parity/qualify.ts --zeo target/release/zeo --out target/verified-parity --lean-bin "$LEAN_BIN"
+mise run toolchain -- node examples/verified-parity/qualify.ts --zeo target/release/zeo --out target/verified-parity
 ```
 
-On Windows, set `$leanBin` to that directory and run:
-
-```powershell
-mise run toolchain -- node examples/verified-parity/qualify.ts --zeo target/release/zeo.exe --out target/verified-parity --lean-bin "$leanBin"
-```
-
-Choose a new output directory for each run. Omit `--lean-bin` for the native
-and export stages alone. Add `--crlf` to replay qualification with CRLF
-package inputs. Command logs and the verifier's manifests, reports and Lean
-artifacts stay in the output directory.
+Use `target/release/zeo.exe` on Windows. Command logs and the verifier's
+manifests, reports and Lean artifacts stay in the output directory.
 
 ## Read the evidence
 

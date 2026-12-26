@@ -28,6 +28,7 @@ const help = [
     "Usage: mise run dev -- COMMAND [OPTIONS]",
     "  toolchain COMMAND [ARGS...]",
     "  env",
+    "  lean setup|doctor|bin|exec|verify",
     "  release version",
     "  verify wasm-clang|wasi-explicit",
     "  test scripts|linux|tsan",
@@ -46,6 +47,7 @@ async function main([group, command, ...args]: string[]) {
     if (!group || group === "--help" || group === "-h") return console.log(help);
     if (group === "toolchain") return toolchain(command ? [command, ...args] : []);
     if (group === "env" && !command) return environment();
+    if (group === "lean") return (await import("./cli/lean.ts")).main(command, args);
     if (group === "test" && command === "scripts" && !args.length) {
         // Site tests use the editor grammars and run in the documentation job.
         const tests = globSync(["scripts/*/test_*.ts", "scripts/*/*.test.ts"], {

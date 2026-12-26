@@ -21,27 +21,28 @@ Import `Zeo` and open the `Zeo` namespace to use the model.
 
 ## Reproduce the checks
 
-From this directory, run `lake build` with the pinned Lean toolchain on PATH or selected by Elan. To also compare the model with hosted native execution, run the following from the repository root with the Node version pinned by mise.
+From the repository root, install the pinned toolchain and run the live proof
+suites with the Node version pinned by mise.
 
 ```sh
-mise run build:release
-mise run toolchain -- node verification/lean/check.ts --zeo target/release/zeo
+mise run lean:setup
+mise run verify:lean
 ```
 
-On Windows, pass `target/release/zeo.exe`. The check runs the Lean proofs and evaluates the [Lean witnesses](tests/Witnesses.lean). It uses the resulting values and failure categories to check [matching Zeo programs](tests/witnesses.zeo) with runtime checks explicitly enabled. It retains the sources, emitted C, executables and logs under `target/lean-witnesses-*/`.
+The witness suite runs the Lean proofs and evaluates the [Lean witnesses](tests/Witnesses.lean). It uses the resulting values and failure categories to check [matching Zeo programs](tests/witnesses.zeo) with runtime checks explicitly enabled. It retains the sources, emitted C, executables and logs under `target/lean-witnesses-*/`.
 
 The comparison covers the hosted native iteration profile. It tests selected boundaries and evaluation orders under that configuration. The model and proofs concern the source semantics defined in the package. Native agreement depends on Zeo's lowering, native toolchain and runtime.
 
 ## Check generated models
 
-From the repository root, generate models through the Rust exporter and run them with the same pinned Lean toolchain.
+From the repository root, run just the witness suite to generate comparison
+models through the Rust exporter and check them with the pinned toolchain.
 
 ```sh
-mise run test -- --lib verification::tests::generate_comparison_models -- --ignored
-mise run toolchain -- node verification/lean/check.ts --zeo target/release/zeo --exported target/lean-export-tests
+mise run verify:lean -- --only witnesses
 ```
 
-Use `target/release/zeo.exe` on Windows. The exporter writes models and a provenance manifest under `target/lean-export-tests/`. The comparison checks the generated numeric witnesses against native execution and exercises records, variants, guarded matches, and early return. Its stress program covers twenty guarded literal arms, a hundred nested checked updates, and a thousand straight-line checked updates.
+The exporter writes models and a provenance manifest under `target/lean-export-tests/`. The comparison checks the generated numeric witnesses against native execution and exercises records, variants, guarded matches, and early return. Its stress program covers twenty guarded literal arms, a hundred nested checked updates, and a thousand straight-line checked updates.
 
 ## Check laws against generated Zeo definitions
 
@@ -60,8 +61,9 @@ zeo verify check INPUT --laws LAWS.toml --proofs DIR -o OUT
 Use a dedicated output directory. Export writes `Model.lean`,
 `Obligations.lean`, the independent translation artifacts, `manifest.json`,
 and `report.json` with state `exported`.
-It works without a Lean installation. For checking, put the `bin` directory
-of the trusted Lean 4.24.0 distribution first on PATH. Zeo uses the
+It works without a Lean installation. For checking, run `zeo verify check`
+through `node scripts/dev.ts lean exec --` or put the pinned distribution
+first on PATH. Zeo uses the
 distribution's bundled libraries and the semantic modules embedded in its own
 binary. It uses a private import directory and discards inherited Lean search
 paths. Verify only law and proof inputs you trust to elaborate locally.
@@ -94,10 +96,7 @@ Review the law and its proofs together. For a nullary function, the witness prov
 From the repository root, use the pinned Lean toolchain and run the generated-law checks.
 
 ```sh
-mise run test -- --lib verification::tests::law_tests::generate_law_models -- --ignored
-cd verification/lean
-lake build
-lake env node check-laws.ts
+mise run verify:lean -- --only laws
 ```
 
 The checks compile the generated model, obligations, and proofs as separate modules. The genuine proofs cover fixed-width arithmetic, a nullary function returning `void`, an enum selected by a multi-argument function, and a conditional law over checked division. Negative cases exercise a false postcondition, a changed Zeo implementation, an unsatisfiable precondition, an ill-typed clause, an unintended binder reference, and trailing input after a clause or proof term. A separate Lean proof refutes the total division law at the input that causes checked failure. The ordinary Rust tests cover bad signatures, unresolved roots, and missing proof inputs without invoking Lean.

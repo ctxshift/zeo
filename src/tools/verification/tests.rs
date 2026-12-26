@@ -301,6 +301,9 @@ fn generate_comparison_models() {
          \x20   | .divisionByZero => \"division by zero\"\n\
          \x20   | .invalidShiftCount => \"invalid shift count\"\n\
          \x20   | .numericConversionFailed => \"numeric conversion failed\"\n\
+         \x20   | .arrayIndexOutOfBounds => \"array index out of bounds\"\n\
+         \x20   | .sliceIndexOutOfBounds => \"slice index out of bounds\"\n\
+         \x20   | .subsliceOutOfBounds => \"subslice out of bounds\"\n\
          \x20   IO.println (name ++ \"\\t\" ++ message)\n\n\
          def main : IO Unit := do\n",
     );

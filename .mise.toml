@@ -52,8 +52,20 @@ description = "Exercise verification CLI and failure handling without Lean"
 run = "mise run test -- --test verify_cli"
 
 [tasks."test:verify-lean"]
-description = "Check real Lean proofs through the CLI with the pinned installation on PATH"
-run = "mise run test -- --test verify_cli -- --ignored"
+description = "Check real Lean proofs through the CLI with the pinned installation"
+run = "node scripts/dev.ts lean exec --toolchain --default-test-threads -- cargo test --locked --test verify_cli -- --ignored"
+
+[tasks."lean:setup"]
+description = "Install the pinned Lean toolchain"
+run = "node scripts/dev.ts lean setup"
+
+[tasks."lean:doctor"]
+description = "Verify the pinned Lean and Lake binaries"
+run = "node scripts/dev.ts lean doctor"
+
+[tasks."verify:lean"]
+description = "Run the live Lean proof suites"
+run = "node scripts/dev.ts lean verify"
 
 [tasks."test:linux"]
 description = "Run Rust and end-to-end tests in Linux (WSL2 Ubuntu from Windows)"

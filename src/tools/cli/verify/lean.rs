@@ -4,7 +4,7 @@ use crate::{Scratch, diagnostics::Failure, fingerprint, project::Project};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fmt::Write as _,
+    fmt::{self, Write as _},
     fs,
     io::{self, Read},
     path::{Path, PathBuf},
@@ -452,24 +452,22 @@ impl Checker {
         let _ = writeln!(proofs, "set_option maxHeartbeats {SEARCH_HEARTBEATS}");
         target.render(&mut proofs, text);
         let theorem = target.theorem.to_owned();
-        let (source, expected) = audit([target], "Proofs", "Obligations");
-        if let Err(error) = self.compile("Proofs", &proofs) {
-            let mut errors = error
-                .lines()
-                .filter(|line| line.contains(": error:") || line.contains(": error("));
-            if error.starts_with("Lean Proofs.lean failed (")
-                && errors.next().is_some_and(|line| {
-                    line.starts_with("Proofs.lean:")
-                        && line
-                            .split_once(": error: ")
-                            .is_some_and(|(_, message)| message == SEARCH_EXHAUSTED)
-                })
-                && errors.next().is_none()
-            {
+        // Lean can include multiline warnings and the goal in a diagnostic.
+        if let Err(error) = self.compile_module("Proofs", &proofs, &["--json"]) {
+            if is_search_exhausted(&error, &target.filename, target.proposition) {
                 return Ok(None);
             }
-            return Err(error);
+            let mut rendered = String::new();
+            for line in error.lines() {
+                if let Some(message) = parse_lean_message(line) {
+                    let _ = writeln!(rendered, "{message}");
+                } else {
+                    let _ = writeln!(rendered, "{line}");
+                }
+            }
+            return Err(rendered.trim_end().to_owned());
         }
+        let (source, expected) = audit([target], "Proofs", "Obligations");
         let mut axioms =
             self.audit_proofs(artifacts.clone(), "Proofs", "Audit", &source, &expected)?;
         Ok(Some(axioms.remove(&theorem).expect("audited theorem")))
@@ -623,6 +621,24 @@ struct LeanMessage {
     data: String,
 }
 
+fn parse_lean_message(line: &str) -> Option<LeanMessage> {
+    let value = serde_json::from_str::<serde_json::Value>(line).ok()?;
+    if !value.is_object() || !value.get("pos").is_some_and(serde_json::Value::is_object) {
+        return None;
+    }
+    serde_json::from_str(line).ok()
+}
+
+impl fmt::Display for LeanMessage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{}:{}:{}: {}: {}",
+            self.file_name, self.pos.line, self.pos.column, self.severity, self.data
+        )
+    }
+}
+
 fn source_proof_failure(
     error: &str,
     export: &LawExport,
@@ -634,15 +650,11 @@ fn source_proof_failure(
     let mut unresolved_laws = BTreeSet::new();
     let lines: Vec<_> = proofs.lean.lines().collect();
     for line in error.lines() {
-        let Ok(message) = serde_json::from_str::<LeanMessage>(line) else {
+        let Some(message) = parse_lean_message(line) else {
             let _ = writeln!(rendered, "{line}");
             continue;
         };
-        let _ = writeln!(
-            rendered,
-            "{}:{}:{}: {}: {}",
-            message.file_name, message.pos.line, message.pos.column, message.severity, message.data
-        );
+        let _ = writeln!(rendered, "{message}");
         if message.severity != "error" {
             continue;
         }
@@ -712,6 +724,64 @@ fn capture(pipe: impl Read, send: &mpsc::Sender<(Stream, io::Result<Vec<u8>>)>, 
             }
         });
     let _ = send.send((stream, output));
+}
+
+fn is_search_exhausted(error: &str, filename: &str, proposition: &str) -> bool {
+    let mut lines = error.lines();
+    if !matches!(
+        lines.next(),
+        Some("Lean Proofs.lean failed (exit code: 1)" | "Lean Proofs.lean failed (exit status: 1)")
+    ) {
+        return false;
+    }
+    let expected = format!("{filename}: {SEARCH_EXHAUSTED}");
+    let goal = format!("\n⊢ {proposition}");
+    let mut found = false;
+    for line in lines.filter(|line| !line.trim().is_empty()) {
+        let message;
+        let (severity, data) = if let Some(location) = line.strip_prefix("Proofs.lean:") {
+            let mut fields = location.splitn(3, ':');
+            if !(0..2).all(|_| {
+                fields.next().is_some_and(|digits| {
+                    !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+                })
+            }) {
+                return false;
+            }
+            let Some(diagnostic) = fields.next().and_then(|field| field.strip_prefix(' ')) else {
+                return false;
+            };
+            let Some((severity, data)) = diagnostic.split_once(": ") else {
+                return false;
+            };
+            if severity
+                .strip_prefix("warning(")
+                .and_then(|rest| rest.strip_suffix(')'))
+                .is_some_and(|name| !name.is_empty())
+            {
+                continue;
+            }
+            (severity, data)
+        } else {
+            let Some(decoded) = parse_lean_message(line) else {
+                return false;
+            };
+            message = decoded;
+            if message.file_name != "Proofs.lean" || message.pos.line == 0 {
+                return false;
+            }
+            (
+                message.severity.as_str(),
+                message.data.strip_suffix(&goal).unwrap_or(&message.data),
+            )
+        };
+        match severity {
+            "error" if !found && data == expected => found = true,
+            "warning" => {}
+            _ => return false,
+        }
+    }
+    found
 }
 
 fn outcome(
@@ -816,4 +886,146 @@ fn read_audit(
         .into_iter()
         .map(|(name, axioms)| (name, axioms.into_iter().collect()))
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_search_exhausted;
+
+    const FAILURE: &str = "Lean Proofs.lean failed (exit code: 1)\n";
+    const EXHAUSTED: &str =
+        "Proofs.lean:9:2: error: law-bump.lean: zeo suggestion search exhausted";
+
+    fn exhausted(error: &str) -> bool {
+        is_search_exhausted(error, "law-bump.lean", "ZeoLaws.law_bump.property")
+    }
+
+    #[test]
+    fn recognizes_search_exhaustion_with_a_proof_filename() {
+        let error = format!("{FAILURE}{EXHAUSTED}\nProofs.lean:9:4: warning: unused argument");
+        assert!(exhausted(&error));
+        assert!(exhausted(&error.replace("exit code:", "exit status:")));
+    }
+
+    #[test]
+    fn rejects_search_exhaustion_for_a_different_proof() {
+        let error =
+            format!("{FAILURE}Proofs.lean:9:2: error: other.lean: zeo suggestion search exhausted");
+        assert!(!exhausted(&error));
+    }
+
+    #[test]
+    fn rejects_search_exhaustion_without_a_proof_filename() {
+        let error = format!("{FAILURE}Proofs.lean:9:2: error: zeo suggestion search exhausted");
+        assert!(!exhausted(&error));
+    }
+
+    #[test]
+    fn rejects_search_exhaustion_from_a_different_module() {
+        let error = format!(
+            "{FAILURE}Audit.lean:1:1: error: law-bump.lean: zeo suggestion search exhausted"
+        );
+        assert!(!exhausted(&error));
+    }
+
+    #[test]
+    fn rejects_search_exhaustion_with_other_errors() {
+        let error = format!(
+            "{FAILURE}{EXHAUSTED}\nProofs.lean:10:2: error(lean.unknownIdentifier): unknown identifier"
+        );
+        assert!(!exhausted(&error));
+    }
+
+    #[test]
+    fn rejects_search_exhaustion_with_a_different_exit_code() {
+        assert!(!exhausted(&format!(
+            "Lean Proofs.lean failed (exit code: 2)\n{EXHAUSTED}"
+        )));
+    }
+
+    #[test]
+    fn rejects_unrecognized_text_after_search_exhaustion() {
+        assert!(!exhausted(&format!(
+            "{FAILURE}{EXHAUSTED}\nmore diagnostic text"
+        )));
+    }
+
+    #[test]
+    fn rejects_duplicate_exhaustion_diagnostics() {
+        assert!(!exhausted(&format!("{FAILURE}{EXHAUSTED}\n{EXHAUSTED}")));
+    }
+
+    #[test]
+    fn recognizes_structured_search_exhaustion_with_its_goal_and_warnings() {
+        let diagnostic = |severity: &str, data: &str| {
+            serde_json::json!({
+                "fileName": "Proofs.lean", "pos": { "line": 9, "column": 2 },
+                "severity": severity, "data": data,
+            })
+        };
+        let warning = diagnostic("warning", "unused argument\n\nHint: remove it");
+        let data = "law-bump.lean: zeo suggestion search exhausted\n⊢ ZeoLaws.law_bump.property";
+        let error = diagnostic("error", data);
+        assert!(exhausted(&format!("{FAILURE}{warning}\n{error}")));
+        let error = diagnostic("error", &format!("{data}\nmore diagnostic text"));
+        assert!(!exhausted(&format!("{FAILURE}{error}")));
+    }
+
+    #[test]
+    fn rejects_positional_json_diagnostic() {
+        let error = serde_json::json!([
+            "Proofs.lean",
+            [3, 2],
+            "error",
+            "law-bump.lean: zeo suggestion search exhausted",
+        ]);
+        assert!(!exhausted(&format!("{FAILURE}{error}")));
+    }
+
+    #[test]
+    fn rejects_json_diagnostic_with_array_position() {
+        let error = serde_json::json!({
+            "fileName": "Proofs.lean", "pos": [3, 2], "severity": "error",
+            "data": "law-bump.lean: zeo suggestion search exhausted",
+        });
+        assert!(!exhausted(&format!("{FAILURE}{error}")));
+    }
+
+    #[test]
+    fn rejects_tagged_json_warning_severities() {
+        let error = serde_json::json!({
+            "fileName": "Proofs.lean", "pos": { "line": 9, "column": 2 }, "severity": "error",
+            "data": "law-bump.lean: zeo suggestion search exhausted",
+        });
+        for severity in ["warning()", "warning(linter.unusedVariables)"] {
+            let warning = serde_json::json!({
+                "fileName": "Proofs.lean", "pos": { "line": 10, "column": 2 },
+                "severity": severity, "data": "unused variable",
+            });
+            assert!(!exhausted(&format!("{FAILURE}{error}\n{warning}")));
+        }
+    }
+
+    #[test]
+    fn accepts_plain_warnings_and_rejects_an_empty_warning_tag() {
+        for severity in ["warning", "warning(linter.unusedVariables)"] {
+            assert!(exhausted(&format!(
+                "{FAILURE}{EXHAUSTED}\nProofs.lean:10:2: {severity}: unused variable"
+            )));
+        }
+        assert!(!exhausted(&format!(
+            "{FAILURE}{EXHAUSTED}\nProofs.lean:10:2: warning(): unused variable"
+        )));
+    }
+
+    #[test]
+    fn rejects_duplicate_json_fields() {
+        for json in [
+            r#"{"fileName":"Proofs.lean","pos":{"line":3,"column":2},"severity":"error","data":"different error","data":"law-bump.lean: zeo suggestion search exhausted"}"#,
+            r#"{"fileName":"Proofs.lean","pos":{"line":3,"column":2},"severity":"warning","severity":"error","data":"law-bump.lean: zeo suggestion search exhausted"}"#,
+            r#"{"fileName":"Proofs.lean","pos":{"line":1,"column":1},"pos":{"line":3,"column":2},"severity":"error","data":"law-bump.lean: zeo suggestion search exhausted"}"#,
+        ] {
+            assert!(!exhausted(&format!("{FAILURE}{json}")), "{json}");
+        }
+    }
 }

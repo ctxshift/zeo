@@ -7,7 +7,7 @@ const cases = {
     true: null,
     false: ["Proofs", "ZeoLaws.law_bump.post"],
     changed: ["Proofs", "unsolved goals"],
-    vacuous: ["Proofs", "law-done.witness.lean"],
+    vacuous: ["Proofs", "ZeoLaws.law_done.hasInput"],
     "total-failure": ["Proofs", "ZeoLaws.law_fails.run"],
     "ill-typed": ["Obligations", "Type mismatch"],
     capture: ["Obligations", "Unknown identifier `args`"],

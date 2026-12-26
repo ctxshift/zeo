@@ -7,6 +7,9 @@ command list. The same entry point works as `node scripts/dev.ts` in CI.
 | --- | --- |
 | `mise run example -- examples/rectangle.zeo` | Builds a loose program in a temporary directory and returns its exit code. |
 | `mise run examples:verify` | Discovers examples, builds and runs them and reports every failure. |
+| `mise run lean:setup` | Checks the archive SHA-256, verifies the pinned Lean version and commit, and checks that Lake reports the same Lean version. |
+| `mise run lean:doctor` | Verifies the pinned Lean version and commit and checks that Lake reports the same Lean version. Prints both banners and the bin directory. |
+| `mise run verify:lean` | Runs the live CLI, integer, parity, witness and law proof suites. |
 | `mise run dev -- compiler build-identity [--check]` | Updates or checks the self-hosted compiler source fingerprints. |
 | `mise run dev -- build clean --dry-run` | Shows the managed example output directory. Omit the flag to remove it. |
 | `mise run dev -- site build` | Regenerates the reference site using Markdown-it, the editor grammar and the local language server. |
@@ -36,6 +39,7 @@ specifies a package directory.
 
 | Group | Commands |
 | --- | --- |
+| `lean` | `setup`, `doctor`, `bin`, `exec`, `verify` |
 | `verify` | `compiler-driver`, `compiler-prerequisites`, `compiler-prerequisite-workload`, `hosted-init`, `native-cross`, `wasi-http-init` |
 | `bootstrap` | `host-io` stages and verifies inputs, `snapshot` builds or checks a snapshot, `qualify` prepares and replays one, and `package` assembles the bootstrap kit. |
 | `release` | `archive` packages published binaries, `package` assembles the self-hosted source distribution, and `version` prints the package version. |
@@ -45,6 +49,25 @@ specifies a package directory.
 The benchmark commands launch the [benchmark runners](../benchmarks/README.md)
 with Node 25 and its standard library.
 The CLI owns argument handling, process setup and history recording.
+
+## Lean proof toolchain
+
+`mise run lean:setup` supports Linux x64 and arm64, macOS arm64, and Windows
+x64 and arm64. Use `--archive PATH` after `mise run lean:setup --` to install
+from an existing copy of the pinned release archive, or `--force` to replace
+the managed installation. The cache defaults to `%LOCALAPPDATA%/zeo-tools`
+on Windows and `$XDG_CACHE_HOME/zeo-tools` or `~/.cache/zeo-tools` on Linux
+and macOS. Set `ZEO_LEAN_TOOLCHAIN_DIR` to change the cache root.
+
+The read-only commands check `ZEO_LEAN_BIN` first when set, then the managed
+installation, then PATH. Use `node scripts/dev.ts lean bin` to print only
+the verified directory. Use `node scripts/dev.ts lean exec -- COMMAND` to
+prepend that directory to PATH for one command. Add `--toolchain` before
+the separator to prepare the native C toolchain as well.
+
+Use `mise run verify:lean -- --only cli,laws` to select suites and
+`--zeo PATH` to select an existing compiler for the integer, parity and
+witness suites. Use `--crlf` to run parity with CRLF fixture inputs.
 
 ## Adding a command
 

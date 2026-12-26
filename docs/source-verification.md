@@ -27,7 +27,7 @@ example. These commands use the default Cargo output directory.
 
 ```sh
 mise trust
-mise install rust
+mise install rust node
 mise run build:release
 ```
 
@@ -76,26 +76,29 @@ source file, so `occupancy.zeo` is its logical source identity in the
    [witness](../examples/verified-occupancy/proofs/law-arrival.witness.lean)
    supplies the input 0 and proves it satisfies the precondition.
 
-3. **Check.** Download the host archive from the
-   [official Lean 4.24.0 release](https://github.com/leanprover/lean4/releases/tag/v4.24.0)
-   and extract the complete distribution to a directory you control. On Windows
-   x64 use `lean-4.24.0-windows.zip` with SHA-256
-   `c2fcf1cba1089e526e184de2a6f6763a6e15596a2991f096dfacd4a6e3ce2cdd`.
-   Prepend its `bin` directory to `PATH`, keeping the bundled libraries in
-   place. `lean --version` should show 4.24.0 and commit
-   `797c613eb9b6d4ec95db23e3e00af9ac6657f24b`. The Zeo semantic library is
-   embedded in the compiler from the checkout you built. There are no external
-   Lake dependencies. For the library pin and maintainer checks, see the
-   [semantic library README](../verification/lean/README.md).
+3. **Check.** Install Lean 4.24.0 with the repository command. It verifies the
+   host archive against the [release checksums](../scripts/self-hosted-release/lean.json)
+   and verifies the installed Lean version and commit. It also checks that
+   Lake reports the same pinned Lean version. The Zeo semantic library is
+   embedded in the compiler from the checkout you built. The Lake
+   package has no external dependencies. See the
+   [semantic library README](../verification/lean/README.md) for maintainer checks.
 
    ```sh
-   zeo verify check examples/verified-occupancy/src/app/occupancy.zeo --laws examples/verified-occupancy/laws.toml --proofs examples/verified-occupancy/proofs -o target/occupancy-verified
+   mise run lean:setup
+   mise run lean:doctor
+   node scripts/dev.ts lean exec -- zeo verify check examples/verified-occupancy/src/app/occupancy.zeo --laws examples/verified-occupancy/laws.toml --proofs examples/verified-occupancy/proofs -o target/occupancy-verified
    ```
 
    The checker regenerates the model from current inputs, elaborates each
    property proof and precondition witness, and audits the Lean environment.
    Expect exit 0, a `verified:` summary, and `state: "verified"` in
    `target/occupancy-verified/report.json`.
+
+The following examples show the Zeo commands directly. If you use the
+managed installation, prefix commands that check or suggest proofs with
+`node scripts/dev.ts lean exec --`, or add the directory printed by
+`node scripts/dev.ts lean bin` to your shell's PATH.
 
 ## Check inline laws
 
@@ -808,4 +811,4 @@ C compiler and linker, the ABI, runtime and execution environment.
 
 For focused compiler regression checks, run `mise run test:verify` with
 ordinary Zeo dependencies and `mise run test:verify-lean` with the pinned
-Lean installation on `PATH`.
+Lean installation. Use `mise run verify:lean` for the full live proof suite.

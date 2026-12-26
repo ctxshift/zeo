@@ -5,7 +5,10 @@ import { parseArgs } from "node:util";
 
 export const packageDir = import.meta.dirname;
 export const target = resolve(packageDir, "../../target");
-const failures = new Set(["integer overflow", "division by zero", "invalid shift count", "numeric conversion failed"]);
+const failures = new Set([
+    "integer overflow", "division by zero", "invalid shift count", "numeric conversion failed",
+    "array index out of bounds", "slice index out of bounds", "subslice out of bounds",
+]);
 const checked = ["--profile", "iteration", "--runtime-checks", "on"];
 
 export function run([command, ...args]: string[], cwd: string, log: string, env?: NodeJS.ProcessEnv) {

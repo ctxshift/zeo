@@ -35,22 +35,24 @@ interior value, maximum unsigned operands, and rounding in both operand orders.
 
 ## Check the proof corpus
 
-Put the [pinned Lean 4.24.0 distribution](../../docs/source-verification.md#export-supply-a-proof-and-check-it)
-on `PATH`. From the repository root run the driver with the Node version pinned by mise.
+From the repository root, install the pinned toolchain and select the integer
+suite with the Node version pinned by mise.
 
 ```sh
-node examples/verified-integers/check.ts
+mise run lean:setup
+mise run verify:lean -- --only integers
 ```
 
 The driver runs the real `zeo verify check` command five times. It retains
 logs and verifier reports under a new `target/verified-integers-*/` directory.
 It prints the directory and returns exit 0 only when both positive checks and
 all three rejection checks behave as expected. Use `--zeo` to select a compiler
-binary and `--output-dir` to place the run directory elsewhere. To check just
-the two total laws directly, run the following command.
+binary. When invoking `check.ts` directly, use `--output-dir` to place
+the run directory elsewhere. To check just the two total laws directly, run
+the following command with Zeo on PATH.
 
 ```sh
-zeo verify check examples/verified-integers/src/app/algorithms.zeo --laws examples/verified-integers/laws.toml --proofs examples/verified-integers/proofs -o target/verified-integers-total
+node scripts/dev.ts lean exec -- zeo verify check examples/verified-integers/src/app/algorithms.zeo --laws examples/verified-integers/laws.toml --proofs examples/verified-integers/proofs -o target/verified-integers-total
 ```
 
 The conditional check proves the exact-result law for every successful return
