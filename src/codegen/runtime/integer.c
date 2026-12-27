@@ -115,7 +115,7 @@ ZEO_ALWAYS_INLINE zeo_number ZEO_CALCULATE(unsigned op, uint64_t a, uint64_t b,
         }
         case 3:
         case 4:
-            if (ZEO_CHECK(b == 0)) { error = 2; break; }
+            if (ZEO_CHECK(!b)) { error = 2; break; }
             if (op == 3) {
                 uint64_t quotient = magnitude_a / magnitude_b;
                 result = ((negative_a != negative_b) ? UINT64_C(0) - quotient : quotient) & mask;
