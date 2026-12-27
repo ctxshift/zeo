@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { repositoryRoot } from "../../src/shared/paths.ts";
 import { capture, validBuild } from "../../src/build/build_trace.ts";
@@ -14,6 +14,7 @@ function extract(source: string, first: string, next?: string) {
 }
 
 function prepareProbe(repo: string, root: string) {
+    const linux = process.platform === "linux";
     const compiler = join(repo, "compiler");
     const read = (path: string) => readFileSync(join(compiler, path), "utf8");
     for (const dir of ["src/driver", "src/resolver", "src/native"]) mkdirSync(join(root, dir), { recursive: true });
@@ -23,7 +24,9 @@ function prepareProbe(repo: string, root: string) {
     writeFileSync(join(root, "package.toml"), manifest);
     copyFileSync(join(compiler, "package.lock"), join(root, "package.lock"));
     copyFileSync(join(compiler, "src/native/payload_path.c"), join(root, "src/native/payload_path.c"));
-    copyFileSync(join(repo, "benchmarks/fixtures/native-cache/digest_probe.c"), join(root, "src/native/digest_probe.c"));
+    copyFileSync(join(compiler, "src/native/native_compile_scope.h"), join(root, "src/native/native_compile_scope.h"));
+    const fixture = linux ? "digest_linux_probe.c" : "digest_probe.c";
+    copyFileSync(join(repo, "benchmarks/fixtures/native-cache", fixture), join(root, "src/native/digest_probe.c"));
 
     // Exercise the production adapter and portable resolver reader in a
     // small package, using the compiler's existing locked dependencies.
@@ -112,7 +115,8 @@ async function main(): Promise<number> {
         timeout: { type: "string", default: "60" },
     });
     if (!config) return 0;
-    if (process.platform !== "win32") throw new UsageError("This probe uses Win32 file and provider fault injection");
+    const linux = process.platform === "linux";
+    if (!linux && process.platform !== "win32") throw new UsageError("This probe uses Linux or Windows file fault injection");
     const compiler = resolve(config.required("compiler"));
     const packages = resolve(config.required("package-cache"));
     const output = resolve(config.required("output"));
@@ -120,7 +124,7 @@ async function main(): Promise<number> {
     if (timeout < 1 || timeout > 2_147_483) throw new UsageError("invalid timeout");
     const repo = repositoryRoot;
     const probe = join(output, "probe");
-    const executable = join(output, "probe.exe");
+    const executable = join(output, linux ? "probe-linux" : "probe.exe");
     newDirectory(output);
     prepareProbe(repo, probe);
     const build = await capture([compiler, "build", join(probe, "package.toml"), "--target", "zeo-dev",
@@ -135,18 +139,30 @@ async function main(): Promise<number> {
     const digest = createHash("sha256").update(data).digest("hex");
     const cases = [
         { label: "host", path: input, expected: digest, opens: "opened once" },
-        { label: "unavailable", path: input, expected: digest, opens: "not opened" },
         { label: "open", path: input, expected: "read-error", opens: "opened once" },
         { label: "read", path: input, expected: "read-error", opens: "opened once", consumed: true },
         { label: "close", path: input, expected: "read-error", opens: "opened once" },
         { label: "missing", path: join(output, "missing.bin"), expected: "read-error", opens: "not opened" },
         { label: "directory", path: output, expected: "read-error", opens: "not opened" },
     ];
+    if (linux) {
+        const link = join(output, "linked.bin");
+        symlinkSync(input, link);
+        cases.push(
+            { label: "symlink", path: link, expected: digest, opens: "opened once" },
+            { label: "interrupted", path: input, expected: digest, opens: "opened once" },
+            { label: "replaced", path: input, expected: "read-error", opens: "opened once" },
+            { label: "device", path: "/dev/null", expected: createHash("sha256").digest("hex"), opens: "not opened" },
+        );
+    } else {
+        cases.push({ label: "unavailable", path: input, expected: digest, opens: "not opened" });
+    }
     for (const check of cases) {
         const evidence = join(output, check.label);
         newDirectory(evidence);
+        if (check.label === "replaced") writeFileSync(join(evidence, "replacement.bin"), data);
         const env = { ...process.env, ZEO_DIGEST_TEST_FAULT: check.label };
-        const result = await capture([executable, check.path], evidence, timeout, env);
+        const result = await capture([executable, check.path], evidence, timeout, env, linux ? evidence : undefined);
         assert.ok(validBuild(result), result.stderr);
         assert.deepEqual(readFileSync(result.stdout, "utf8").trimEnd().split(/\r?\n/),
             [check.expected, check.opens, check.consumed ? "fault after consumption" : "no fault injected"], check.label);
@@ -154,7 +170,7 @@ async function main(): Promise<number> {
     }
     const pipe = join(output, "pipe");
     newDirectory(pipe);
-    const result = await capture([executable, "--pipe-control"], pipe, timeout, process.env);
+    const result = await capture([executable, "--pipe-control"], pipe, timeout, process.env, linux ? pipe : undefined);
     assert.ok(validBuild(result), `Named pipe must remain available to its sole reader (exit ${result.exit})`);
     console.log("Native digest named pipe passed");
     const image = join(output, "running-image");
@@ -163,7 +179,7 @@ async function main(): Promise<number> {
     assert.ok(validBuild(imageControl), `Running image control rejected the wrong file (exit ${imageControl.exit})`);
     const executableDigest = createHash("sha256").update(readFileSync(executable)).digest("hex");
     assert.equal(readFileSync(imageControl.stdout, "utf8").trim(), executableDigest);
-    console.log("Native digest running image and replacement passed");
+    console.log(linux ? "Native digest running image passed" : "Native digest running image and replacement passed");
     return 0;
 }
 

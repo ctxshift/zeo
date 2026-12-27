@@ -151,6 +151,37 @@ includes seven sequential compiler launches. Use it to compare aggregate
 compilation work in this setup. Parallel-build latency is a separate
 measurement.
 
+To compare the native scheduler on the same split C input, pass the captured
+candidate translation unit to the native jobs benchmark. Use a supplied
+self-hosted compiler, a new output directory on the host filesystem and,
+for paired comparison, the verified compiler from the parent revision.
+This invocation needs only the captured C file and a native toolchain.
+
+On Apple Silicon, use a C translation unit from a native macOS arm64 compiler
+build. Locate the generated definition in that build's cache and pass its
+file as `--input`. The splitter keeps the macOS and arm64 target guards.
+
+```sh
+rg -l 'zeo_fn_\w+_wasm_fma_bits\([^\r\n]*\) \{' CACHE/generated -g '*.c'
+```
+
+Use the single match and retain its digest with the benchmark results.
+
+```sh
+mise run bench:native-jobs -- --compiler PATH --baseline-compiler PARENT \
+  --input build/fma-after/fma.c --output artifacts/native-fma-paired --samples 3
+```
+
+Each sample rotates serial, default and two-job builds alongside the optional
+parent. The builds compile a Zeo unit and the seven C units into a fresh
+archive with cache reuse disabled. The runner checks the member and symbol
+for each FMA unit, verifies that an archive with a removed member fails
+that check, and links and runs a C caller against each complete archive.
+It records input and compiler digests, elapsed time and the
+[native job resource measurements](build-trace.md#native-compile-jobs).
+Use `--timing-only` with a separate output directory for a comparison
+with tracing disabled.
+
 On Windows, recompile just the FMA object at `/Od` and `/O2` with `/Z7`, then
 relink each version against the same captured objects and libraries. Use the
 source checkout used for the capture so both replacements see the same headers.

@@ -19,6 +19,7 @@
 #else
 #include <dirent.h>
 #include <errno.h>
+#include <signal.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -37,6 +38,7 @@ static const char *const names[] = {
 };
 enum { phase_count = sizeof(names) / sizeof(*names), stack_capacity = 256, slow_capacity = 10 };
 enum { path_capacity = 4096 };
+enum { compile_slots = 32 };
 
 typedef struct {
     uint64_t wall, cpu, child_cpu, calls, child_samples, child_missing;
@@ -50,6 +52,7 @@ typedef struct {
 
 typedef struct {
     uint64_t wall, cpu, child_cpu, start, unit_id;
+    unsigned cancelled;
     char label[192];
 } SlowUnit;
 
@@ -59,12 +62,50 @@ static struct {
     uint64_t started, wall, cpu, progress_at, generated_files, generated_bytes;
     uint64_t unit_count, scratch_peak, scratch_samples, scratch_failed, scratch_at;
     uint64_t retained, image, counters[6];
+    uint64_t compile_in_flight, compile_peak;
+    uint64_t running_peak, worker_resident_peak, all_workers_resident_peak, cancelled, worker_samples;
+    int worker_resident_known, all_workers_resident_known;
     int retained_known, image_known;
     char stage[path_capacity];
     Phase phases[phase_count];
     Scope stack[stack_capacity];
+    SlowUnit compiling[compile_slots];
     SlowUnit slow[slow_capacity];
 } trace;
+
+typedef struct {
+#ifndef _WIN32
+    struct sigaction prior;
+#endif
+    int restore;
+} TracePipe;
+
+static TracePipe trace_pipe_begin(void) {
+    TracePipe pipe = {0};
+#ifndef _WIN32
+    struct sigaction ignore = {0};
+    ignore.sa_handler = SIG_IGN;
+    sigemptyset(&ignore.sa_mask);
+    // No child is spawned while a trace record is written on the driver thread.
+    pipe.restore = sigaction(SIGPIPE, &ignore, &pipe.prior) == 0;
+#endif
+    return pipe;
+}
+
+static void trace_pipe_end(TracePipe pipe) {
+#ifndef _WIN32
+    if (pipe.restore) {
+#ifdef __APPLE__
+        // Darwin can keep trace bytes buffered after EPIPE. libc++ flushes
+        // stderr again at exit, so discard those undeliverable bytes here.
+        if (fflush(stderr) == EOF && errno == EPIPE) (void)fpurge(stderr);
+#endif
+        sigaction(SIGPIPE, &pipe.prior, NULL);
+    }
+#else
+    (void)pipe;
+#endif
+}
 
 #ifdef _WIN32
 static uint64_t cpu_for(HANDLE handle) {
@@ -141,7 +182,11 @@ uint32_t zdev_trace_start(void) {
     trace.resources = flag("ZEO_BUILD_TRACE_RESOURCES");
     trace.started = trace.wall = wall_now();
     trace.cpu = compiler_cpu();
-    if (trace.progress) fprintf(stderr, "zeo build trace: started\n");
+    if (trace.progress) {
+        TracePipe pipe = trace_pipe_begin();
+        fprintf(stderr, "zeo build trace: started\n");
+        trace_pipe_end(pipe);
+    }
     return 1;
 }
 
@@ -172,10 +217,22 @@ uintptr_t zdev_trace_enter(uint8_t *name, uintptr_t length, uint8_t *unit, uintp
     }
     ++trace.phases[phase].calls;
     if (trace.progress && started - trace.progress_at >= 1000000000) {
+        TracePipe pipe = trace_pipe_begin();
         fprintf(stderr, "zeo build trace: %s at %.3fs\n", names[phase], (double)(started - trace.started) / 1e9);
+        trace_pipe_end(pipe);
         trace.progress_at = started;
     }
     return trace.depth;
+}
+
+static void record_slow(SlowUnit unit) {
+    if (!unit.label[0]) return;
+    for (unsigned i = 0; i < slow_capacity; ++i) {
+        if (unit.wall <= trace.slow[i].wall) continue;
+        memmove(trace.slow + i + 1, trace.slow + i, (slow_capacity - i - 1) * sizeof(SlowUnit));
+        trace.slow[i] = unit;
+        break;
+    }
 }
 
 void zdev_trace_leave(uintptr_t token) {
@@ -185,18 +242,12 @@ void zdev_trace_leave(uintptr_t token) {
     uint64_t elapsed = transition() - scope->wall_start;
     --trace.depth;
     if (!scope->label[0]) return;
-    for (unsigned i = 0; i < slow_capacity; ++i) {
-        if (elapsed <= trace.slow[i].wall) continue;
-        memmove(trace.slow + i + 1, trace.slow + i, (slow_capacity - i - 1) * sizeof(SlowUnit));
-        SlowUnit *unit = &trace.slow[i];
-        unit->unit_id = scope->unit_id;
-        unit->wall = elapsed;
-        unit->cpu = trace.cpu == UINT64_MAX || scope->cpu_start == UINT64_MAX ? 0 : trace.cpu - scope->cpu_start;
-        unit->child_cpu = trace.phases[scope->phase].child_cpu - scope->child_start;
-        unit->start = scope->wall_start - trace.started;
-        memcpy(unit->label, scope->label, sizeof(unit->label));
-        break;
-    }
+    SlowUnit unit = {.wall = elapsed, .unit_id = scope->unit_id,
+        .cpu = trace.cpu == UINT64_MAX || scope->cpu_start == UINT64_MAX ? 0 : trace.cpu - scope->cpu_start,
+        .child_cpu = trace.phases[scope->phase].child_cpu - scope->child_start,
+        .start = scope->wall_start - trace.started};
+    memcpy(unit.label, scope->label, sizeof(unit.label));
+    record_slow(unit);
 }
 
 uint64_t zdev_trace_child_begin(int32_t pid) {
@@ -238,6 +289,71 @@ void zdev_trace_generated(uint64_t bytes) {
 
 void zdev_trace_counter(uint32_t counter, uint64_t value) {
     if (trace.enabled && counter < 6) trace.counters[counter] += value;
+}
+
+extern void zdev_sample_compile_workers(uint64_t *running, uint64_t *resident);
+
+static void sample_compile_workers(void) {
+    if (!trace.resources) return;
+    const uintptr_t scope = zdev_trace_enter((uint8_t *)"instrumentation", sizeof("instrumentation") - 1, NULL, 0);
+    uint64_t running, resident;
+    zdev_sample_compile_workers(&running, &resident);
+    ++trace.worker_samples;
+    if (running > trace.running_peak) trace.running_peak = running;
+    if (running && resident != UINT64_MAX) {
+        trace.all_workers_resident_known = 1;
+        if (resident > trace.all_workers_resident_peak) trace.all_workers_resident_peak = resident;
+    }
+    zdev_trace_leave(scope);
+}
+
+uint32_t zdev_trace_worker_sampling(void) {
+    return trace.resources != 0;
+}
+
+void zdev_trace_sample_workers(void) {
+    sample_compile_workers();
+}
+
+uint32_t zdev_trace_async_compile_begin(uint8_t *label, uintptr_t length) {
+    const uint64_t started = wall_now() - trace.started;
+    if (++trace.compile_in_flight > trace.compile_peak) trace.compile_peak = trace.compile_in_flight;
+    sample_compile_workers();
+    for (unsigned i = 0; i < compile_slots; ++i) {
+        SlowUnit *unit = &trace.compiling[i];
+        if (unit->unit_id) continue;
+        unit->unit_id = ++trace.unit_count;
+        unit->start = started;
+        if (length >= sizeof(unit->label)) {
+            length = sizeof(unit->label) - 1;
+            while ((label[length] & 0xc0) == 0x80) --length;
+        }
+        for (size_t j = 0; j < length; ++j) unit->label[j] = label[j] == '\\' ? '/' : (char)label[j];
+        unit->label[length] = 0;
+        return i + 1;
+    }
+    trace.invalid = 1;
+    return 0;
+}
+
+void zdev_trace_async_compile_end(uint32_t token, uint64_t cpu, uint64_t resident, uint32_t cancelled) {
+    const uint64_t finished = wall_now() - trace.started;
+    --trace.compile_in_flight;
+    if (cancelled) ++trace.cancelled;
+    if (trace.resources && resident != UINT64_MAX) {
+        trace.worker_resident_known = 1;
+        if (resident > trace.worker_resident_peak) trace.worker_resident_peak = resident;
+    }
+    if (token) {
+        SlowUnit *unit = &trace.compiling[token - 1];
+        unit->wall = finished - unit->start;
+        unit->cpu = UINT64_MAX;
+        unit->child_cpu = cpu;
+        unit->cancelled = cancelled;
+        record_slow(*unit);
+        unit->unit_id = 0;
+    }
+    sample_compile_workers();
 }
 
 static int copy_path(char out[path_capacity], const char *in, size_t length) {
@@ -390,10 +506,11 @@ static void json_value(const char *name, uint64_t value, int available) {
 
 void zdev_trace_finish(uint32_t success) {
     if (!trace.enabled) return;
+    TracePipe pipe = trace_pipe_begin();
     uint64_t elapsed = transition() - trace.started;
     uint64_t memory = peak_memory();
     fprintf(stderr, "{\"kind\":\"zeo.build.trace.v1\",\"success\":%s,\"complete\":%s,\"critical_path_wall_ns\":%" PRIu64,
-            success ? "true" : "false", trace.invalid || trace.depth ? "false" : "true", elapsed);
+            success ? "true" : "false", trace.invalid || trace.depth || trace.compile_in_flight ? "false" : "true", elapsed);
     json_value("peak_compiler_resident_bytes", memory, memory != UINT64_MAX);
     json_value("sampled_peak_scratch_bytes", trace.scratch_peak, trace.scratch_samples != 0);
     json_value("scratch_samples", trace.scratch_samples, trace.resources);
@@ -402,6 +519,12 @@ void zdev_trace_finish(uint32_t success) {
     json_value("executable_bytes", trace.image, trace.image_known);
     json_value("generated_files", trace.generated_files, 1);
     json_value("generated_bytes", trace.generated_bytes, 1);
+    json_value("peak_native_compiles_in_flight", trace.compile_peak, 1);
+    json_value("sampled_peak_native_compiles_running", trace.running_peak, trace.resources);
+    json_value("sampled_peak_native_workers_resident_bytes", trace.all_workers_resident_peak, trace.all_workers_resident_known);
+    json_value("peak_native_worker_resident_bytes", trace.worker_resident_peak, trace.worker_resident_known);
+    json_value("native_worker_samples", trace.worker_samples, trace.resources);
+    json_value("native_compiles_cancelled", trace.cancelled, 1);
     static const char *const counters[] = { "frontend_cache_hits", "frontend_cache_misses", "object_hits", "object_misses", "link_hits", "link_misses" };
     for (unsigned i = 0; i < sizeof(counters) / sizeof(*counters); ++i) json_value(counters[i], trace.counters[i], 1);
     fputs(",\"phases\":{", stderr);
@@ -419,10 +542,12 @@ void zdev_trace_finish(uint32_t success) {
         json_value("unit_id", unit->unit_id, 1);
         json_value("start_ns", unit->start, 1);
         json_value("wall_ns", unit->wall, 1);
-        json_value("compiler_cpu_ns", unit->cpu, 1);
-        json_value("child_cpu_ns", unit->child_cpu, 1);
+        json_value("compiler_cpu_ns", unit->cpu, unit->cpu != UINT64_MAX);
+        json_value("child_cpu_ns", unit->child_cpu, unit->child_cpu != UINT64_MAX);
+        if (unit->cancelled) fputs(",\"cancelled\":true", stderr);
         fputc('}', stderr);
     }
     fputs("]}\n", stderr);
+    trace_pipe_end(pipe);
     trace.enabled = trace.resources = 0;
 }

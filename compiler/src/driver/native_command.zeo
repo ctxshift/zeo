@@ -575,6 +575,7 @@ enum NativeError {
     Checks,
     Float,
     Option,
+    NativeJobs,
     Target,
     Input,
     Absolute,
@@ -653,6 +654,7 @@ impl NativeError {
             NativeError.Index => "could not format native build unit index",
             NativeError.Link => "native linker failed",
             NativeError.AmbientCl => "unset CL; the native build supplies its own flags",
+            NativeError.NativeJobs => "ZEO_NATIVE_JOBS must be a decimal integer from 1 through 32",
             NativeError.AmbientClSuffix => "unset _CL_; the native build supplies its own flags",
             NativeError.AmbientLink => "unset LINK; the native build supplies its own flags",
             NativeError.AmbientLinkSuffix => "unset _LINK_; the native build supplies its own flags",
@@ -717,6 +719,7 @@ struct BuildRequest<'a> {
     kind: NativeKind,
     arguments: Arguments,
     link_inputs: usize,
+    native_jobs: usize,
     selection: OutputSelection,
     wasi_grants: bool,
     limits: checker.Limits,
@@ -1099,6 +1102,11 @@ fn native_arguments(
         kind,
         arguments,
         link_inputs,
+        native_jobs: if mode != BuildMode.EmitC && mode != BuildMode.Serve && !selection.is_wasm() && !cross.is_cross() && !list_tests {
+            try native_job_limit(&mut value_data)
+        } else {
+            1
+        },
         selection,
         wasi_grants,
         limits,

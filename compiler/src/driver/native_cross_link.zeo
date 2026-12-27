@@ -189,7 +189,9 @@ fn cross_unit(
     try command.arg(source).map_err(native_process_error);
     try command.arg("-o").map_err(native_process_error);
     try command.arg(object).map_err(native_process_error);
-    if try native_tool_wait(&command, NativeToolOutput.Diagnostics) != 0 { return Result.Err(NativeError.Compile); }
+    if try native_tool_wait(&command) != 0 {
+        return Result.Err(NativeError.Compile);
+    }
     match vectors.push::<resolver.FileIdentity>(sources, identity) {
         Result.Ok => {},
         Result.Err(_) => return Result.Err(NativeError.Storage),
@@ -299,7 +301,7 @@ fn cross_finish(
             return Result.Err(NativeError.Cross(CrossProblem.DeploymentBelow));
         }
     }
-    const status = try native_tool_wait(&*link, NativeToolOutput.Diagnostics);
+    const status = try native_tool_wait(&*link);
     if status == 0 {
         const actual = try cross_validate(heap, image, build.target, kind, true, build.format);
         if !retry || (actual >= minimum && (requested == 0 || actual == requested)) { return Result.Ok(); }
@@ -318,8 +320,12 @@ fn cross_finish(
     try strings.append_u64(&mut triple, required & 255).map_err(native_format_error);
     try link.arg("-target").map_err(native_process_error);
     try link.arg(try strings.view(&triple).map_err(native_text)).map_err(native_process_error);
-    if native_exists(image) { try file.remove_file(image).map_err(native_file_error); }
-    if try native_tool_wait(&*link, NativeToolOutput.Diagnostics) != 0 { return Result.Err(NativeError.Link); }
+    if native_exists(image) {
+        try file.remove_file(image).map_err(native_file_error);
+    }
+    if try native_tool_wait(&*link) != 0 {
+        return Result.Err(NativeError.Link);
+    }
     const actual = try cross_validate(heap, image, build.target, kind, true, build.format);
     return if actual == required { Result.Ok() } else { Result.Err(NativeError.Cross(CrossProblem.DeploymentMismatch)) };
 }

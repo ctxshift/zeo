@@ -25,8 +25,10 @@ Toolchain setup, compiler validation and log analysis occur outside the timer.
 The process-wall measurement includes compiler startup, diagnostics and trace
 serialization. `--timeout` sets the deadline per invocation in seconds
 (default 300). The task reports starts and elapsed time and preserves
-`stdout.log`, `stderr.log` and `summary.json`. At the deadline it terminates
-the process group on Unix and uses `taskkill /T /F` on Windows. When `taskkill`
+`stdout.log`, `stderr.log` and `summary.json`. At the deadline it sends
+`SIGTERM` to the process group on Unix so Zeo can reap its native compiler
+jobs. After 250 ms it sends `SIGKILL` to the original group. On Windows it
+uses `taskkill /T /F`. When `taskkill`
 fails or times out, the Windows fallback kills the compiler process, and its
 descendants can continue running.
 `--progress` also records rate-limited compiler phase updates in stderr. Run an
@@ -55,8 +57,8 @@ can perform backend-specific work in `other`.
 | `toolchain`, `preprocess`, `compile_c`, `link` | Tool discovery and compiler and linker identity checks, standalone preprocessor and replay invocations, native compiler invocation, and linker or archiver invocation. Integrated preprocessing within a GCC or Clang compile remains part of `compile_c`. |
 | `publish`, `cleanup`, `instrumentation`, `other` | Final output installation, staging cleanup, optional footprint scans, and remaining driver work such as argument parsing and phase setup. |
 
-The driver waits synchronously for each native tool. The critical path is its
-elapsed wall interval from trace start through the measured invocation. Every
+The critical path is the driver's elapsed wall interval from trace start
+through the measured invocation. Every
 interval is charged to its innermost phase, so all phase wall times sum to the
 critical path even when phases call one another. `compiler_cpu_ns` measures the
 compiler process across those same intervals. `child_cpu_ns` measures native
@@ -65,9 +67,12 @@ process and POSIX uses reaped child usage, which can include descendants reaped
 by the tool. `child_samples` and `child_missing` report accounting coverage.
 CPU values measure work on any core and can exceed wall time. `slow_units`
 contains the ten longest native compile invocations with portable unit labels,
-compile-attempt IDs, start offsets and CPU measurements. Attempt IDs distinguish
-repeated labels within a build. Those intervals are already included in the
-phase totals.
+compile-attempt IDs, start offsets and observed child CPU. Attempt IDs distinguish
+repeated labels within a build. A scheduled attempt spans launch through
+ordered collection. These intervals can overlap each other and other phases,
+so the driver CPU for individual scheduled attempts is `null`. The phase wall
+totals use the driver's exclusive time. Cancelled attempts still contribute
+to child accounting and `native_compiles_cancelled` counts their collection.
 
 Frontend hits count restored checked outputs. Object hits count reused units.
 Object and link misses count compiler and linker attempts respectively,
@@ -87,6 +92,57 @@ an unavailable or disabled resource measurement. Keep the output and cache
 paths private to the sample for consistent disk observations.
 
 ## Phase measurements
+
+### Native compile jobs
+
+Measure the same generated nine-unit fixture with one worker, the default
+limit, and two workers. Use a new output directory and a self-hosted compiler
+from the revision under test. To repeat the pre-change serial baseline, pass
+`--baseline-compiler PATH` with a verified executable built from the parent.
+
+```sh
+mise run test:native-jobs -- --compiler PATH --output artifacts/native-jobs
+mise run test:native-jobs -- --compiler PATH --baseline-compiler PARENT --output artifacts/native-jobs-paired --samples 3
+```
+
+The runner rotates the start order between samples. Every case uses the
+checked debug profile and strict floating point. It builds cold, rebuilds
+unchanged against the same cache, edits one private function, and executes
+each result. A fresh serial build checks the edited result. Additional controls
+cover invalid settings, ordered diagnostics from two failing native inputs,
+preservation of the previous executable, staging cleanup, and recovery. On
+Windows the runner exercises a later preprocessing failure and restricts
+worker handle inheritance. On POSIX it checks interrupted and nested builds,
+a closed diagnostic stream, a live header edit, and volatile preprocessing.
+A second warm build changes the job limit and must reuse the same artifacts.
+Pass `--native-only` to isolate native cache behavior from frontend snapshot
+reuse. This mode declares a fixed comptime input and prepares empty directories
+for the native caches. Record this mode alongside the measurements.
+Repeat the same rotated comparison in a separate output directory with
+`--timing-only` for process-wall measurements with tracing disabled. That
+mode still runs the outputs and clean oracle. Use the traced run for
+cache counters and resource measurements.
+
+`samples.json` records wall time, compiler peak resident memory, sampled peak
+staging bytes and cumulative native child CPU. The trace field
+`peak_native_compiles_in_flight` counts launched compiler jobs awaiting ordered
+collection. It measures the occupied job slots, including children that have
+exited but remain to be collected. With resource sampling enabled,
+`sampled_peak_native_compiles_running` counts live compiler jobs observed at
+sampling boundaries. Windows and Linux also sample during compile waits when
+the host exposes a waitable process handle. `native_worker_samples` reports coverage.
+`sampled_peak_native_workers_resident_bytes` is the largest observed sum of
+simultaneous worker-tree resident sets on Windows and Linux. Shared pages
+can count for multiple processes. `peak_native_worker_resident_bytes` is the
+largest OS-reported per-worker high-water mark, collected at reap. Brief peaks
+between aggregate samples can escape observation. The resource fields use
+`null` where a measurement is unavailable.
+
+Compare the two job counts with the configured limit and read
+launch-to-collection intervals from `slow_units` to identify short groups and
+long units. `compile_c.wall_ns` counts the driver's compile wait and collection
+time. Overlapping child lifetimes can sum to more than the critical-path time.
+`summary.json` records wall medians and compiler digests.
 
 `--timings` emits one `zeo.timings.v1` JSON record on stderr, including failures.
 It leaves generated artifacts unchanged. The Rust reference and the self-hosted
@@ -204,14 +260,15 @@ transitive quoted include chain, macro-include replay, a new header shadow,
 proof corruption, toolchain environment and compiler selection changes,
 build flags, and recovery from missing or modified output.
 
-On Windows, the focused digest probe builds a small package with the production
-digest adapter and the locked compiler dependencies. It checks the portable
-fallback before open, read errors after a host open attempt, and a named pipe
-with one client connection. It also verifies the digest of its mapped running
-image and rejects a substituted executable at path open time.
+On Windows and Linux, the focused digest probe builds a small package with the
+production digest adapter and the locked compiler dependencies. It checks
+fallback before a content open, read errors after a host open attempt, pipe
+ownership, and the running image digest. Linux also checks symlink resolution,
+interrupted reads, and replacement between path lookup and open. Windows
+checks that a substituted file cannot stand in for the mapped running image.
 
 ```sh
-mise run test:native-digest -- --compiler build/zeo-dev.exe --package-cache compiler/.zeo-packages --output artifacts/native-digest-test
+mise run test:native-digest -- --compiler PATH --package-cache compiler/.zeo-packages --output artifacts/native-digest-test
 ```
 
 ## Scaled frontend fixture

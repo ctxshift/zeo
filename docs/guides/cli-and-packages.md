@@ -334,6 +334,18 @@ Cached-object validation shares header digests within the build and checks a
 file's identity, modification time, and change time before reusing its digest.
 A fresh process reads the header contents again.
 
+On Linux and macOS, the self-hosted driver compiles a private preprocessed
+snapshot on a cacheable miss. It compares that snapshot with a live replay
+and validates the corresponding dependency record, including system headers,
+before saving the object. Zeo checks dependency contents again before output
+publication. Ordinary generated units share static evidence for the runtime
+include roots. External C and C++ inputs, package include directories, and
+ambient include overrides such as `CPATH` can require a live transcript to
+verify the selected headers. Adding, removing, or reordering package include
+directories revalidates the affected C units. A volatile build can use a fresh
+snapshot for the current output. The compiler's date and time values are held
+constant during validation, and `__TIMESTAMP__` keeps its per-file value.
+
 MSVC `cl.exe` and supported Apple Clang builds using Apple's system linker can reuse
 linked executables and shared libraries. Apple linker reuse requires a complete
 `-dependency_info` report, matching contents for the libraries it opened, and
@@ -432,6 +444,15 @@ manifest versions fail explicitly. Manifests support `executable`,
 arbitrary build scripts and freestanding machine targets remain future work.
 `--profile` also works for direct source inputs (`zeo emit-c` and `zeo test`
 default to `debug`; `zeo build`, `zeo run`, and `zeo serve` default to `iteration`).
+
+On Windows, Linux, and macOS, the self-hosted compiler can compile independent
+native C and C++ cache misses concurrently. `ZEO_NATIVE_JOBS` sets the maximum
+number of concurrent native compile processes per invocation. Supply a decimal
+integer from 1 through 32. Use `1` for serial compilation. By default Zeo uses
+up to four jobs, capped by the available logical processors. The native compile
+limit is separate from `zeo test --jobs`. A Zeo build launched by a native
+compiler wrapper uses one job within the wrapper's existing slot. Changing
+the limit preserves compatible cached objects and executable results.
 
 All profiles run the same compile-time semantic checks. Optimizations alone do
 not disable runtime safety checks. Set `runtime-checks = false` in any profile,

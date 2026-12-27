@@ -61,6 +61,8 @@ struct AppleDigestEntry {
     target_off: usize,
     target_len: usize,
     digest: [u8; 64],
+    stamp: AppleStamp,
+    posix_properties: Option<PosixSourceProperties>,
 }
 
 struct AppleDigestCache {
@@ -587,21 +589,26 @@ fn apple_parse_digest_hex(text: Text, out: &mut [u8; 64]) -> bool {
     return true;
 }
 
-fn apple_digest_cached(
+fn apple_digest_slot(
     cache: &mut AppleDigestCache,
     target: Text,
     io_buf: &mut Buffer,
-) -> Option<[u8; 64]> {
-    const n = vectors.len::<AppleDigestEntry>(&(*cache).entries);
-    for i in 0..n {
-        const entry = *vectors.get::<AppleDigestEntry>(&(*cache).entries, i);
-        if equals(apple_pool_span_text(&(*cache).pool, ApplePoolSpan { off: entry.target_off, len: entry.target_len }), target) {
-            return Option.Some(entry.digest);
-        }
-    }
+) -> Option<usize> {
     const before = apple_stat_stamp(target, true, APPLE_WATCH_TOOL);
     if before.kind != APPLE_STAT_FILE {
         return Option.None();
+    }
+    const n = vectors.len::<AppleDigestEntry>(&(*cache).entries);
+    var existing = n;
+    for i in 0..n {
+        const entry = *vectors.get::<AppleDigestEntry>(&(*cache).entries, i);
+        if equals(apple_pool_span_text(&(*cache).pool, ApplePoolSpan { off: entry.target_off, len: entry.target_len }), target) {
+            if apple_stamp_eq(entry.stamp, before) {
+                return Option.Some(i);
+            }
+            existing = i;
+            break;
+        }
     }
     const sum = match native_digest(target, io_buf) {
         Result.Ok(v) => v,
@@ -611,19 +618,42 @@ fn apple_digest_cached(
     if !apple_stamp_eq(before, after) {
         return Option.None();
     }
-    const sp = match apple_pool_push(&mut (*cache).pool, target) {
-        Result.Ok(v) => v,
-        Result.Err(_) => return Option.None(),
-    };
-    match vectors.push::<AppleDigestEntry>(&mut (*cache).entries, AppleDigestEntry {
-        target_off: sp.off, target_len: sp.len, digest: sum,
-    }) {
-        Result.Ok => {},
-        Result.Err(_) => return Option.None(),
+    if existing < n {
+        const entry = vectors.get_mut::<AppleDigestEntry>(&mut(*cache).entries, existing);
+        (*entry).digest = sum;
+        (*entry).stamp = before;
+        (*entry).posix_properties = Option.None();
+    } else {
+        const sp = match apple_pool_push(&mut(*cache).pool, target) {
+            Result.Ok(v) => v,
+            Result.Err(_) => return Option.None(),
+        };
+        match vectors.push::<AppleDigestEntry>(&mut(*cache).entries, AppleDigestEntry {
+            target_off: sp.off,
+            target_len: sp.len,
+            digest: sum,
+            stamp: before,
+            posix_properties: Option.None(),
+        }) {
+            Result.Ok => {
+            },
+            Result.Err(_) => return Option.None(),
+        }
     }
     (*cache).files += 1;
     (*cache).bytes += before.size;
-    return Option.Some(sum);
+    return Option.Some(existing);
+}
+
+fn apple_digest_cached(
+    cache: &mut AppleDigestCache,
+    target: Text,
+    io_buf: &mut Buffer,
+) -> Option<[u8; 64]> {
+    return match apple_digest_slot(cache, target, io_buf) {
+        Option.Some(index) => Option.Some((*vectors.get::<AppleDigestEntry>(&(*cache).entries, index)).digest),
+        Option.None => Option.None(),
+    };
 }
 
 fn apple_has_forbidden_env() -> bool {
@@ -686,26 +716,6 @@ fn apple_capture_wait(
         Option.None => {},
     }
     return native_child_status(move child);
-}
-
-fn apple_run_capture_set(
-    tool: Text,
-    args: &AppleTextSet,
-    cwd: Text,
-    captured: &mut buffers.ByteBuffer,
-    capture_stderr: bool,
-) -> Result<i32, NativeError> {
-    var cmd = try process.Command.new(tool).map_err(native_process_error);
-    defer process.Command.close(move cmd);
-    if native_length(cwd) != 0 {
-        try cmd.working_directory(cwd).map_err(native_process_error);
-    }
-    const n = vectors.len::<ApplePoolSpan>(&(*args).items);
-    for i in 0..n {
-        const arg = apple_pool_span_text(&(*args).pool, *vectors.get::<ApplePoolSpan>(&(*args).items, i));
-        try cmd.arg(arg).map_err(native_process_error);
-    }
-    return apple_capture_wait(&cmd, captured, capture_stderr);
 }
 
 fn apple_run_capture_fixed(
@@ -3256,10 +3266,11 @@ fn apple_capture_closure(
     raw_depfile: Text,
     base_dir: Text,
     checkout_root: Text,
+    stage: Text,
+    canon_stage: Text,
     roots: &AppleTextSet,
     is_native_source: bool,
-    pp_compiler: Text,
-    pp_args: &AppleTextSet,
+    consumed_transcript: &[u8; 64],
     snap: &mut AppleTopologySnapshot,
     digest_cache: &mut AppleDigestCache,
     canon_buf: &mut Buffer,
@@ -3310,6 +3321,16 @@ fn apple_capture_closure(
     for di in 0..fcount {
         const dp = apple_pool_span_text(&dep_paths.pool, *vectors.get::<ApplePoolSpan>(&dep_paths.items, di));
         if equals(dp, src_abs) { continue; }
+        match posix_strip_prefix(dp, stage) {
+            Option.Some(_) => continue,
+            Option.None => {
+            },
+        }
+        match posix_strip_prefix(dp, canon_stage) {
+            Option.Some(_) => continue,
+            Option.None => {
+            },
+        }
         const dst = apple_stat_stamp(dp, true, APPLE_WATCH_TOOL);
         if dst.kind != APPLE_STAT_FILE { continue; }
         const dcanon = match apple_canonical_path(dp, canon_buf) {
@@ -3393,50 +3414,13 @@ fn apple_capture_closure(
             }
         }
     }
-    // Fall back to preprocessor transcript capture.
-    var pp_out = try buffers.heap(heap, 0).map_err(native_alloc);
-    defer buffers.release(move pp_out);
-    {
-        const preprocess = trace.enter("preprocess");
-        defer trace.leave(preprocess);
-        const rc = try apple_run_capture_set(pp_compiler, pp_args, base_dir, &mut pp_out, false);
-        if rc != 0 {
-            return Result.Ok(false);
-        }
-    }
     (*out).is_preprocessor = true;
     (*out).editable = false;
     if scan.checkout_specific {
         (*out).checkout_root = try apple_pool_push(&mut (*out).pool, checkout_root);
     }
-    (*out).proof_digest = resolver.native_bytes_digest(buffers.view(&pp_out));
+    (*out).proof_digest = *consumed_transcript;
     (*out).valid = true;
     *is_transcript_out = true;
     return Result.Ok(true);
-}
-
-fn apple_replay_preprocessor(
-    heap: &HeapAllocator,
-    cl: &AppleClosureData,
-    checkout_root: Text,
-    pp_compiler: Text,
-    pp_args: &AppleTextSet,
-    base_dir: Text,
-) -> Result<bool, NativeError> {
-    const trace_scope = trace.enter("preprocess");
-    defer trace.leave(trace_scope);
-    if (*cl).checkout_root.len > 0 {
-        const co = apple_pool_span_text(&(*cl).pool, (*cl).checkout_root);
-        if !equals(co, checkout_root) {
-            return Result.Ok(false);
-        }
-    }
-    var pp_out = try buffers.heap(heap, 0).map_err(native_alloc);
-    defer buffers.release(move pp_out);
-    const rc = try apple_run_capture_set(pp_compiler, pp_args, base_dir, &mut pp_out, false);
-    if rc != 0 {
-        return Result.Ok(false);
-    }
-    const cur_sum = resolver.native_bytes_digest(buffers.view(&pp_out));
-    return Result.Ok(apple_digest_hex_eq(&cur_sum, &(*cl).proof_digest));
 }

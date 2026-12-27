@@ -11,6 +11,15 @@ extern C fn zdev_trace_child_end(token: u64) -> void;
 extern C fn zdev_trace_child_usage(cpu: u64) -> void;
 extern C fn zdev_trace_generated(bytes: u64) -> void;
 extern C fn zdev_trace_counter(counter: u32, value: u64) -> void;
+extern C fn zdev_trace_async_compile_begin(unit: RawPointer, length: usize) -> u32;
+extern C fn zdev_trace_async_compile_end(
+    token: u32,
+    cpu: u64,
+    resident: u64,
+    cancelled: u32,
+) -> void;
+extern C fn zdev_trace_worker_sampling() -> u32;
+extern C fn zdev_trace_sample_workers() -> void;
 extern C fn zdev_trace_stage(path: RawPointer, length: usize) -> void;
 extern C fn zdev_trace_scratch(force: u32) -> void;
 extern C fn zdev_trace_storage(directory: u32, path: RawPointer, length: usize) -> void;
@@ -82,6 +91,42 @@ pub fn count(event: Event) -> void {
     };
     // SAFETY: The exhaustive mapping supplies a defined C adapter counter.
     unsafe { zdev_trace_counter(key, 1); }
+}
+
+pub fn async_compile_begin(unit: Text) -> u32 {
+    if !active() {
+        return 0;
+    }
+    const label = core.text.bytes(unit);
+    // SAFETY: The main-thread adapter copies this live label into a bounded slot.
+    unsafe {
+        return zdev_trace_async_compile_begin(core.mem.raw_slice(label), core.mem.len(label));
+    }
+}
+
+pub derive(Eq) enum CompileEnd { Collected, Cancelled }
+
+pub fn worker_sampling() -> bool {
+    // SAFETY: The driver reads the resource sampling setting from its trace.
+    unsafe {
+        return zdev_trace_worker_sampling() != 0;
+    }
+}
+
+pub fn sample_workers() -> void {
+    // SAFETY: The driver samples its own live children on the trace thread.
+    unsafe {
+        zdev_trace_sample_workers();
+    }
+}
+
+pub fn async_compile_end(token: u32, cpu: u64, resident: u64, end: CompileEnd) -> void {
+    if active() {
+        // SAFETY: The matching start acquired this slot for the owned compiler child.
+        unsafe {
+            zdev_trace_async_compile_end(token, cpu, resident, match end { CompileEnd.Collected => 0, CompileEnd.Cancelled => 1 });
+        }
+    }
 }
 
 pub fn stage(path: Text) -> void {

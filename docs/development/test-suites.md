@@ -54,6 +54,9 @@ Use the [resolver check regression](incremental-compilation.md#fresh-process-res
 for package resolution, import discovery, or cached test-presence facts. The
 compiler fixture uses the packages pinned by the compiler lockfile.
 
+Use [the native jobs regression](../../benchmarks/docs/build-trace.md#native-compile-jobs)
+for changes to native compiler scheduling, ordered diagnostics, or job limits.
+
 ## Rust reference and parity
 
 `mise run test:rust` runs the complete Cargo and end-to-end reference suite.

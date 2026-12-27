@@ -163,7 +163,7 @@ fn published_source_digest(
 
 extern C fn zdev_sha256_bytes(input: RawPointer, length: usize, output: RawPointer) -> void;
 
-fn resolver_bytes_digest(bytes: Slice) -> [u8; SHA256_HEX] {
+pub fn resolver_bytes_digest(bytes: Slice) -> [u8; SHA256_HEX] {
     var digest: [u8; SHA256_HEX] = [0; SHA256_HEX];
     const output = core.mem.slice_mut_from_array(&mut digest);
     // SAFETY: The adapter reads this slice and writes the fixed-width digest.

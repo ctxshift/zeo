@@ -199,6 +199,14 @@ run = "mise run toolchain -- node benchmarks/tests/compiler/native_cache_test.ts
 description = "Check self-hosted edit invalidation and generated artifacts with a supplied compiler"
 run = "mise run toolchain -- node benchmarks/tests/compiler/incremental_build_test.ts"
 
+[tasks."test:native-jobs"]
+description = "Verify bounded native compiler jobs, warm and private reuse, and failed builds"
+run = "mise run toolchain -- node benchmarks/tests/compiler/native_jobs_test.ts"
+
+[tasks."bench:native-jobs"]
+description = "Compare native job limits with the captured split Wasm FMA C inputs"
+run = "mise run toolchain -- node benchmarks/src/self-host/fma_jobs.ts"
+
 [tasks."test:incremental-check"]
 description = "Compare fresh-process semantic cache results with clean checks"
 run = "node benchmarks/tests/compiler/incremental_check_test.ts"

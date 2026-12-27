@@ -1,0 +1,376 @@
+use build_trace as trace;
+use core;
+use core.buffer as buffers;
+use core.string_builder as strings;
+use core.vector as vectors;
+use std;
+use std.file;
+use std.process;
+use std.thread;
+
+const NATIVE_MAX_JOBS: usize = 32;
+const NATIVE_DEFAULT_JOBS: usize = 4;
+
+fn native_job_limit(environment: &mut Buffer) -> Result<usize, NativeError> {
+    const nested = match try process.environment("ZEO_NATIVE_COMPILE_CHILD", environment).map_err(native_process_error) {
+        Option.Some(value) => equals(value, "1"),
+        Option.None => false,
+    };
+    const setting = try process.environment("ZEO_NATIVE_JOBS", environment).map_err(native_job_environment_error);
+    match setting {
+        Option.Some(setting) => {
+            const jobs = match core.decimal.parse_usize(setting) {
+                Result.Ok(value) => value,
+                Result.Err(_) => return Result.Err(NativeError.NativeJobs),
+            };
+            if jobs == 0 || jobs > NATIVE_MAX_JOBS {
+                return Result.Err(NativeError.NativeJobs);
+            }
+            return Result.Ok(if nested {
+                1
+            } else {
+                jobs
+            });
+        },
+        Option.None => {
+        },
+    }
+    if nested {
+        return Result.Ok(1);
+    }
+    const cpus = match thread.available_parallelism() {
+        Result.Ok(value) => value,
+        Result.Err(_) => 1,
+    };
+    return Result.Ok(if cpus == 0 {
+        1
+    } else if cpus < NATIVE_DEFAULT_JOBS {
+        cpus
+    } else {
+        NATIVE_DEFAULT_JOBS
+    });
+}
+
+fn native_job_environment_error(_: process.ProcessError) -> NativeError {
+    return NativeError.NativeJobs;
+}
+
+interface NativeArguments {
+    fn add(
+        command: &mut Self,
+        text: Text,
+    ) -> Result<void,
+    NativeError>;
+}
+
+impl NativeArguments for process.Command {
+    fn add(
+        command: &mut Self,
+        text: Text,
+    ) -> Result<void,
+    NativeError> {
+        return command.arg(text).map_err(native_process_error);
+    }
+}
+
+struct NativeCompileArgs {
+    packed: strings.StringBuilder,
+    count: usize,
+}
+
+impl NativeArguments for NativeCompileArgs {
+    fn add(
+        command: &mut Self,
+        text: Text,
+    ) -> Result<void,
+    NativeError> {
+        try strings.append(&mut(*command).packed, text).map_err(native_alloc);
+        try strings.append(&mut(*command).packed, "\0").map_err(native_alloc);
+        (*command).count += 1;
+        return Result.Ok();
+    }
+}
+
+fn native_compile_args(heap: &HeapAllocator) -> Result<NativeCompileArgs, NativeError> {
+    return Result.Ok(NativeCompileArgs {
+        packed: try strings.heap(heap, 0).map_err(native_alloc),
+        count: 0,
+    });
+}
+
+fn native_compile_setup(
+    args: &mut NativeCompileArgs,
+    tool: Text,
+    cwd: Text,
+    transcript: Text,
+) -> Result<void, NativeError> {
+    try args.add(tool);
+    try args.add(cwd);
+    return args.add(transcript);
+}
+
+fn native_compile_args_release(args: NativeCompileArgs) -> void {
+    strings.release(move args.packed);
+}
+
+extern C fn zdev_compile_spawn(packed: RawPointer, length: usize, count: usize) -> RawPointer;
+extern C fn zdev_compile_reap(
+    job: RawPointer,
+    cancel: u32,
+    cpu: RawPointer,
+    resident: RawPointer,
+) -> i32;
+extern C fn zdev_compile_interrupted() -> u32;
+extern C fn zdev_compile_poll(job: RawPointer) -> u32;
+
+derive(Eq) enum NativeToolKind { Compile, Preprocess }
+
+local resource struct NativeCompileJob {
+    handle: RawPointer,
+    trace_id: u32,
+    kind: NativeToolKind,
+}
+
+impl NativeCompileJob {
+    fn observe_until_ready(job: &Self) -> void {
+        while true {
+            const running: u32;
+            // SAFETY: The borrowed job remains live while the adapter polls its child.
+            unsafe {
+                running = zdev_compile_poll((*job).handle);
+            }
+            if running == 0 {
+                return;
+            }
+            trace.sample_workers();
+        }
+    }
+
+    fn reap(job: Self, end: trace.CompileEnd) -> i32 {
+        const kind = job.kind;
+        const scope = if kind == NativeToolKind.Compile {
+            trace.enter("compile_c")
+        } else {
+            0
+        };
+        defer trace.leave(scope);
+        var cpu: u64 = 0;
+        var resident: u64 = 0;
+        const id = job.trace_id;
+        const code: i32;
+        const interrupted: bool;
+        if kind == NativeToolKind.Compile && end == trace.CompileEnd.Collected && trace.worker_sampling() {
+            NativeCompileJob.observe_until_ready(&job);
+        }
+        // SAFETY: This adapter reaps the owned child and frees the handle once.
+        unsafe {
+            code = zdev_compile_reap(job.handle, match end {
+                trace.CompileEnd.Collected => 0,
+                trace.CompileEnd.Cancelled => 1,
+            }, core.mem.raw_ref_mut(&mut cpu), core.mem.raw_ref_mut(&mut resident));
+            interrupted = zdev_compile_interrupted() != 0;
+            std.ownership.assume_released(move job);
+        }
+        if kind == NativeToolKind.Compile {
+            trace.async_compile_end(id, cpu, resident, if interrupted {
+                trace.CompileEnd.Cancelled
+            } else {
+                end
+            });
+        }
+        if trace.active() {
+            trace.child_usage(cpu);
+        }
+        return code;
+    }
+}
+
+fn native_compile_start(
+    args: &NativeCompileArgs,
+    label: Text,
+) -> Result<NativeCompileJob, NativeError> {
+    return native_tool_start(args, label, NativeToolKind.Compile);
+}
+
+fn native_tool_start(
+    args: &NativeCompileArgs,
+    label: Text,
+    kind: NativeToolKind,
+) -> Result<NativeCompileJob, NativeError> {
+    const data = core.text.bytes(try strings.view(&(*args).packed).map_err(native_text));
+    const handle: RawPointer;
+    // SAFETY: The live packed strings are used during spawn and copied to the child.
+    unsafe {
+        handle = zdev_compile_spawn(core.mem.raw_slice(data), core.mem.len(data),(*args).count);
+    }
+    if core.mem.raw_is_null(handle) {
+        // SAFETY: The adapter reads its main-thread interrupt flag without retaining data.
+        unsafe {
+            if zdev_compile_interrupted() != 0 {
+                return Result.Err(NativeError.Compile);
+            }
+        }
+        return Result.Err(NativeError.Process);
+    }
+    const id = if kind == NativeToolKind.Compile {
+        trace.count(trace.Event.ObjectMiss);
+        trace.async_compile_begin(label)
+    } else {
+        0
+    };
+    return Result.Ok(NativeCompileJob { handle, trace_id: id, kind });
+}
+
+fn native_preprocess_job(
+    heap: &HeapAllocator,
+    args: &NativeCompileArgs,
+    transcript: Text,
+    diagnostics: &mut buffers.ByteBuffer,
+) -> Result<i32, NativeError> {
+    defer {
+        _ = file.remove_file(transcript);
+    }
+    const job = try native_tool_start(args, "", NativeToolKind.Preprocess);
+    const code = NativeCompileJob.reap(move job, trace.CompileEnd.Collected);
+    try native_read_text_file(heap, transcript, diagnostics);
+    return Result.Ok(code);
+}
+
+fn native_compile_finish(
+    job: NativeCompileJob,
+    transcript: Text,
+    progress: Text,
+) -> Result<i32, NativeError> {
+    defer {
+        _ = file.remove_file(transcript);
+    }
+    defer trace.scratch(trace.ScratchSample.Periodic);
+    const code = NativeCompileJob.reap(move job, trace.CompileEnd.Collected);
+    try native_compile_transcript(transcript, progress);
+    return Result.Ok(code);
+}
+
+struct NativeCompileQueue {
+    launched: vectors.Vec<NativeCompileJob>,
+    collecting: vectors.Vec<NativeCompileJob>,
+}
+
+fn native_compile_queue(heap: &HeapAllocator) -> Result<NativeCompileQueue, NativeError> {
+    const launched = try vectors.heap::<NativeCompileJob>(heap, 0).map_err(native_alloc);
+    errdefer vectors.release_empty::<NativeCompileJob>(move launched);
+    const collecting = try vectors.heap::<NativeCompileJob>(heap, 0).map_err(native_alloc);
+    return Result.Ok(NativeCompileQueue { launched: move launched, collecting: move collecting });
+}
+
+fn native_compile_push(
+    queue: &mut NativeCompileQueue,
+    job: NativeCompileJob,
+) -> Result<void, NativeError> {
+    return native_compile_push_job(&mut(*queue).launched, move job);
+}
+
+fn native_compile_push_job(
+    jobs: &mut vectors.Vec<NativeCompileJob>,
+    job: NativeCompileJob,
+) -> Result<void, NativeError> {
+    match vectors.push::<NativeCompileJob>(jobs, move job) {
+        Result.Ok => return Result.Ok(),
+        Result.Err(unowned) => {
+            _ = NativeCompileJob.reap(move unowned, trace.CompileEnd.Cancelled);
+            return Result.Err(NativeError.Storage);
+        },
+    }
+}
+
+fn native_compile_prepare_collection(queue: &mut NativeCompileQueue) -> Result<void, NativeError> {
+    try vectors.reserve::<NativeCompileJob>(&mut(*queue).collecting, vectors.len::<NativeCompileJob>(&(*queue).launched)).map_err(native_alloc);
+    // Reverse the launch stack so collection can consume owned handles in input order.
+    while true {
+        const entry = vectors.pop::<NativeCompileJob>(&mut(*queue).launched);
+        match move entry {
+            Option.Some(job) => try native_compile_push_job(&mut(*queue).collecting, move job),
+            Option.None => return Result.Ok(),
+        }
+    }
+    return Result.Ok();
+}
+
+fn native_compile_next(queue: &mut NativeCompileQueue) -> Result<NativeCompileJob, NativeError> {
+    const entry = vectors.pop::<NativeCompileJob>(&mut(*queue).collecting);
+    return match move entry {
+        Option.Some(job) => Result.Ok(move job),
+        Option.None => Result.Err(NativeError.Storage),
+    };
+}
+
+fn native_compile_cancel_stack(stack: vectors.Vec<NativeCompileJob>) -> void {
+    var jobs = move stack;
+    while true {
+        const entry = vectors.pop::<NativeCompileJob>(&mut jobs);
+        match move entry {
+            Option.Some(job) => {
+                _ = NativeCompileJob.reap(move job, trace.CompileEnd.Cancelled);
+            },
+            Option.None => break,
+        }
+    }
+    vectors.release_empty::<NativeCompileJob>(move jobs);
+}
+
+fn native_compile_cancel_queue(queue: NativeCompileQueue) -> void {
+    native_compile_cancel_stack(move queue.collecting);
+    native_compile_cancel_stack(move queue.launched);
+}
+
+fn native_compile_transcript(path: Text, progress: Text) -> Result<void, NativeError> {
+    var input = try file.open(path, file.Mode.Read).map_err(native_file_error);
+    defer {
+        _ = file.close(move input);
+    }
+    var buffer: [u8; 4096] = [0; 4096];
+    var first = true;
+    while true {
+        const chunk = try file.read_some_slice(&mut input, core.mem.slice_mut_from_array(&mut buffer)).map_err(native_file_error);
+        if chunk.count == 0 {
+            break;
+        }
+        const output = core.mem.subslice(core.mem.slice_from_array(&buffer), 0, chunk.count);
+        const skip = if first && native_length(progress) != 0 {
+            native_compile_progress(output, progress)
+        } else {
+            0
+        };
+        try native_tool_stderr(core.mem.subslice(output, skip, chunk.count - skip));
+        first = false;
+    }
+    return Result.Ok();
+}
+
+fn native_compile_progress(output: Slice, progress: Text) -> usize {
+    const utf8 = core.text.bytes(progress);
+    const skip = native_progress_length(output, utf8);
+    comptime if core.comptime.is_windows() {
+        if skip == 0 {
+            var encoded: [u8; 4096] = [0; 4096];
+            const destination = core.mem.slice_mut_from_array(&mut encoded);
+            const count: usize;
+            // SAFETY: The adapter reads the live filename and bounds the encoded result.
+            unsafe {
+                count = zdev_native_oem_filename(core.mem.raw_slice(utf8), core.mem.len(utf8), core.mem.raw_slice_mut(&destination), core.mem.len(destination));
+            }
+            if count != 0 {
+                return native_progress_length(output, core.mem.subslice(core.mem.slice_from_array(&encoded), 0, count));
+            }
+        }
+    }
+    return skip;
+}
+
+fn native_compile_log<'a>(
+    stage: Text,
+    index: usize,
+    name: &mut strings.StringBuilder,
+    path: &'a mut strings.StringBuilder,
+) -> Result<Text<'a>, NativeError> {
+    return native_join::<comptime 3>(path, [stage, "/", try native_index(name, "compile-", index, ".log")]);
+}

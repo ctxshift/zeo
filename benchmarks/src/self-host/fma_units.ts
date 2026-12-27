@@ -3,11 +3,13 @@ import { basename, join, resolve } from "node:path";
 import { cli, command, digest, integer, median, newDirectory, runCli, UsageError } from "../shared/harness.ts";
 import type { CommandResult } from "../shared/harness.ts";
 
-const phases = ["special_cases", "decode", "product", "accumulate", "leading_bit", "round"];
+export const phases = ["special_cases", "decode", "product", "accumulate", "leading_bit", "round"];
 const windowsGuard = /^#if !defined\(_WIN32\)\r?\n#error C target OS disagrees with the selected Zeo target\r?\n#endif\r?\n/m;
+const darwinGuard = /^#if !defined\(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__\)\r?\n#error C target OS disagrees with the selected Zeo target\r?\n#endif\r?\n/m;
+const arm64Guard = /^#if \(defined\(_M_ARM64EC\) \|\| defined\(__arm64ec__\)\) \|\| !\(defined\(__aarch64__\) \|\| defined\(_M_ARM64\)\)\r?\n#error C target architecture disagrees with the selected Zeo target\r?\n#endif\r?\n/m;
 const definition = /^#line [^\r\n]+\r?\n[a-z_][^\r\n]+?\b(zeo_fn_\w+)\([^\r\n]*\) \{\r?\n/gm;
 
-function units(source: string, split: boolean, posix: boolean) {
+export function units(source: string, split: boolean, posix: boolean) {
     const functions = [...source.matchAll(definition)];
     const first = functions[0]?.index;
     if (first === undefined || !functions.some(match => match[1].endsWith("_wasm_fma_bits"))) {
@@ -28,6 +30,18 @@ function units(source: string, split: boolean, posix: boolean) {
     }
     if (parts.size !== phases.length + 1) throw new Error("expected every FMA phase and the remaining functions");
     return new Map([...parts].map(([name, body]) => [name, preamble + body]));
+}
+
+export function nativeJobUnits(source: string, platform: NodeJS.Platform, architecture: string) {
+    if (platform === "darwin" && architecture === "arm64") {
+        const first = source.search(definition);
+        const preamble = source.slice(0, first < 0 ? 0 : first);
+        if (!darwinGuard.test(preamble) || !arm64Guard.test(preamble)) {
+            throw new UsageError("Darwin arm64 requires a native macOS arm64 Wasm FMA capture");
+        }
+        return units(source, true, false);
+    }
+    return units(source, true, platform !== "win32");
 }
 
 function saveRun(directory: string, name: string, result: CommandResult) {

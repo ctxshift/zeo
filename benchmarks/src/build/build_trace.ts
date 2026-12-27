@@ -33,8 +33,22 @@ type Trace = {
     scratch_failed_samples: number | null;
     retained_cache_bytes: number | null;
     peak_compiler_resident_bytes: number | null;
+    peak_native_compiles_in_flight?: number;
+    sampled_peak_native_compiles_running?: number | null;
+    sampled_peak_native_workers_resident_bytes?: number | null;
+    peak_native_worker_resident_bytes?: number | null;
+    native_worker_samples?: number | null;
+    native_compiles_cancelled?: number;
     phases: Record<string, Phase>;
-    slow_units: { unit: string; unit_id: number; wall_ns: number; start_ns: number }[];
+    slow_units: {
+        unit: string;
+        unit_id: number;
+        wall_ns: number;
+        start_ns: number;
+        compiler_cpu_ns?: number | null;
+        child_cpu_ns?: number | null;
+        cancelled?: boolean;
+    }[];
 };
 
 export async function readTrace(stderr: string): Promise<Trace | null> {
@@ -101,7 +115,25 @@ export async function capture(
                     }
                 });
             }
-            const stop = () => terminateChild(child);
+            let stopping: Promise<void> | undefined;
+            const stop = () => {
+                if (process.platform === "win32" || !child.pid) {
+                    terminateChild(child);
+                    return;
+                }
+                if (stopping) return;
+                try {
+                    process.kill(-child.pid, "SIGTERM");
+                } catch (error) {
+                    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+                    return;
+                }
+                // The driver can terminate and reap its separately grouped native jobs.
+                stopping = new Promise(resolve => setTimeout(() => {
+                    terminateChild(child);
+                    resolve();
+                }, 250));
+            };
             const deadline = setTimeout(() => { timedOut = true; stop(); }, timeout * 1000);
             const progress = setInterval(() => console.error(`  ${Math.floor(now() - started)}s elapsed (${directory})`), 15000);
             signal?.addEventListener("abort", stop, { once: true });
@@ -114,6 +146,7 @@ export async function capture(
                 clearTimeout(deadline);
                 clearInterval(progress);
                 signal?.removeEventListener("abort", stop);
+                await stopping;
             }
         } catch (error) {
             launchError = String(error);

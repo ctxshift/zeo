@@ -108,6 +108,43 @@ require a complete record of the header bytes the checker observed and any
 generated adapters before the driver can restore them through the
 generated-unit index.
 
+After cache lookup, the driver can compile independent native object misses in
+bounded groups. Each compile owns its staged inputs, object, dependency output
+and diagnostic transcript. The driver collects results and reports diagnostics
+in input order, including preprocessing failures. It drains the group before
+linking and retires each process tree before releasing staging. A build
+invoked through one of its native jobs compiles serially within that slot.
+The limit affects execution only. An ordinary private edit recompiles just
+the object whose observed C bytes changed, then selects or rebuilds its
+dependent link.
+
+On POSIX, a cacheable miss compiles a private preprocessed snapshot. The
+driver replays preprocessing against the live inputs, compares the
+preprocessed bytes and the depfile, and revalidates the captured dependency
+record before publishing the object. The depfile covers selected system
+headers, and the driver refreshes dependency fingerprints before publishing
+both new and cached links. Within a validation pass, the driver shares content
+digests and lexical file properties under the same file identity and timestamps.
+Ordinary generated units share static lookup
+evidence for the runtime include roots. External inputs, package include
+directories used by the C command, and ambient include paths can change what
+the preprocessor selects without changing a recorded file. Units using those
+searches require a matching live transcript at reuse and publication. The
+object identity records the ordered package include arguments and proof mode.
+Live validation uses the original compiler options and normalizes private
+stage paths only in line markers. An Apple preprocessor closure takes its
+digest from the consumed snapshot and reuses the same live validation. Apple
+static closures revalidate the captured topology before receipt publication.
+
+A private replay rejects expansion of volatile preprocessor builtins while
+preserving their defined state, including compiler options that undefine them.
+If a fresh snapshot is required for the current build,
+the driver samples the compiler's date and time with the original options and
+uses those values for the snapshot and its publication check. The compiler
+still evaluates `__TIMESTAMP__` for each file. These proofs protect the linked
+output even when an object is ineligible for persistent reuse. The POSIX native
+object cache format version identifies records captured by this protocol.
+
 ## Consequences
 
 Include relevant compiler and format identities, target, ABI, safety and

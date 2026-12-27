@@ -132,6 +132,7 @@ fn posix_header_units(
     link: &mut process.Command,
     before: usize,
     state: &mut PosixLinkState,
+    queue: &mut PosixCompileQueue,
 ) -> Result<usize, NativeError> {
     var name = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move name);
@@ -146,7 +147,7 @@ fn posix_header_units(
         const owner = try native_header_owner(heap, build.stage, unit, &mut path);
         const compiled = (*state).compiled;
         const reused = (*state).reused;
-        try posix_unit(heap, build, &mut *link, unit, unit, before + index + 1, owner, true, state);
+        try posix_unit(heap, build, &mut *link, unit, unit, before + index + 1, owner, true, state, queue);
         if native_cpp_unit(unit) {
             (*state).cpp_adapter_objects_compiled += (*state).compiled - compiled;
             (*state).cpp_adapter_objects_reused += (*state).reused - reused;

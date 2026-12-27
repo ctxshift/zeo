@@ -18,13 +18,19 @@
 #include <io.h>
 #include <wchar.h>
 #include <windows.h>
+#include <psapi.h>
 #else
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/resource.h>
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <dirent.h>
+#include <sys/syscall.h>
+#endif
 #ifdef __APPLE__
 #include <crt_externs.h>
 #endif
@@ -512,6 +518,7 @@ uint32_t zdev_formatter_same_original(uint8_t *path, uintptr_t length,
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <sys/file.h>
 #include <sys/ioctl.h>
@@ -1137,6 +1144,636 @@ int32_t zdev_proof_run(uint8_t *packed, uintptr_t size, uint32_t timeout_ms, uin
 }
 
 typedef struct {
+#ifdef _WIN32
+    HANDLE process, group;
+#else
+    pid_t process;
+    int owns_group;
+    int life_write, lease_write, control, outcome;
+#endif
+    unsigned slot;
+} NativeCompileJob;
+
+enum { compile_slots = 32 };
+static NativeCompileJob *compile_jobs[compile_slots];
+
+#ifdef _WIN32
+static wchar_t *compile_environment(void) {
+    static const wchar_t marker[] = L"ZEO_NATIVE_COMPILE_CHILD=1";
+    static const wchar_t key[] = L"ZEO_NATIVE_COMPILE_CHILD=";
+    wchar_t *original = GetEnvironmentStringsW();
+    if (!original) return NULL;
+    const wchar_t *end = original;
+    while (*end) end += wcslen(end) + 1;
+    wchar_t *environment = malloc(((size_t)(end - original) + sizeof(marker) / sizeof(*marker) + 1) * sizeof(*environment));
+    if (environment) {
+        wchar_t *next = environment;
+        int inserted = 0;
+        for (const wchar_t *entry = original; *entry; entry += wcslen(entry) + 1) {
+            size_t length = wcslen(entry) + 1;
+            int order = _wcsnicmp(entry, key, sizeof(key) / sizeof(*key) - 1);
+            if (order == 0) continue;
+            if (order > 0 && !inserted) {
+                memcpy(next, marker, sizeof(marker));
+                next += sizeof(marker) / sizeof(*marker);
+                inserted = 1;
+            }
+            memcpy(next, entry, length * sizeof(*entry));
+            next += length;
+        }
+        if (!inserted) {
+            memcpy(next, marker, sizeof(marker));
+            next += sizeof(marker) / sizeof(*marker);
+        }
+        *next = L'\0';
+    }
+    FreeEnvironmentStringsW(original);
+    return environment;
+}
+
+static BOOL start_compile_process(const wchar_t *application, wchar_t *command, const wchar_t *cwd,
+                                  HANDLE in, HANDLE out, PROCESS_INFORMATION *child) {
+    if (in == INVALID_HANDLE_VALUE || out == INVALID_HANDLE_VALUE) return FALSE;
+    SIZE_T size = 0;
+    InitializeProcThreadAttributeList(NULL, 1, 0, &size);
+    LPPROC_THREAD_ATTRIBUTE_LIST attributes = malloc(size);
+    if (!attributes) return FALSE;
+    BOOL started = FALSE;
+    if (InitializeProcThreadAttributeList(attributes, 1, 0, &size)) {
+        HANDLE inherited[] = {in, out};
+        wchar_t *environment = compile_environment();
+        if (environment && UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                                      inherited, sizeof(inherited), NULL, NULL)) {
+            STARTUPINFOEXW startup = {0};
+            startup.StartupInfo.cb = sizeof(startup);
+            startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+            startup.StartupInfo.hStdInput = in;
+            startup.StartupInfo.hStdOutput = out;
+            startup.StartupInfo.hStdError = out;
+            startup.lpAttributeList = attributes;
+            started = CreateProcessW(application, command, NULL, NULL, TRUE,
+                CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
+                environment, cwd, &startup.StartupInfo, child);
+        }
+        free(environment);
+        DeleteProcThreadAttributeList(attributes);
+    }
+    free(attributes);
+    return started;
+}
+#endif
+
+#ifndef _WIN32
+static volatile sig_atomic_t compile_targets[compile_slots], compile_interrupted;
+static unsigned compile_live;
+static struct sigaction compile_prior_int, compile_prior_term, compile_prior_child;
+static int compile_changed_child;
+
+static void interrupt_compiles(int signal_number) {
+    int previous = errno;
+    compile_interrupted = signal_number;
+    for (unsigned i = 0; i < compile_slots; ++i) {
+        sig_atomic_t target = compile_targets[i];
+        if (target != 0) kill((pid_t)target, target < 0 ? SIGKILL : SIGTERM);
+    }
+    errno = previous;
+}
+
+static int block_compile_signals(sigset_t *previous) {
+    sigset_t mask;
+    sigemptyset(&mask);
+    sigaddset(&mask, SIGINT);
+    sigaddset(&mask, SIGTERM);
+    return sigprocmask(SIG_BLOCK, &mask, previous) == 0;
+}
+
+static int acquire_compile_signals(void) {
+    if (compile_interrupted) return -1;
+    if (!compile_live) {
+        struct sigaction action = {0};
+        if (sigaction(SIGCHLD, NULL, &compile_prior_child) != 0) return -1;
+        compile_changed_child = compile_prior_child.sa_handler != SIG_DFL ||
+            (compile_prior_child.sa_flags & SA_NOCLDWAIT) != 0;
+        if (compile_changed_child) {
+            action.sa_handler = SIG_DFL;
+            sigemptyset(&action.sa_mask);
+            if (sigaction(SIGCHLD, &action, NULL) != 0) return -1;
+        }
+        action.sa_handler = interrupt_compiles;
+        sigemptyset(&action.sa_mask);
+        if (sigaction(SIGINT, &action, &compile_prior_int) != 0) {
+            if (compile_changed_child) sigaction(SIGCHLD, &compile_prior_child, NULL);
+            return -1;
+        }
+        if (sigaction(SIGTERM, &action, &compile_prior_term) != 0) {
+            sigaction(SIGINT, &compile_prior_int, NULL);
+            if (compile_changed_child) sigaction(SIGCHLD, &compile_prior_child, NULL);
+            return -1;
+        }
+    }
+    ++compile_live;
+    return 0;
+}
+
+static void release_compile_signals(unsigned slot) {
+    compile_targets[slot] = 0;
+    if (--compile_live == 0) {
+        sigaction(SIGINT, &compile_prior_int, NULL);
+        sigaction(SIGTERM, &compile_prior_term, NULL);
+        if (compile_changed_child) sigaction(SIGCHLD, &compile_prior_child, NULL);
+    }
+}
+
+static int compile_redirect_fd(int fd) {
+    if (fd < 0 || fd > STDERR_FILENO) return fd;
+    // dup2 must clear close-on-exec even when the parent closed a standard stream.
+    int moved = fcntl(fd, F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
+    close(fd);
+    return moved;
+}
+
+#include "native_compile_scope.h"
+
+static char **compile_environment(char *binding) {
+    static char marker[] = "ZEO_NATIVE_COMPILE_CHILD=1";
+    static const char key[] = "ZEO_NATIVE_COMPILE_CHILD=";
+    static const char scope[] = "ZEO_NATIVE_COMPILE_SCOPE=";
+    size_t count = 0;
+    while (environ[count]) ++count;
+    char **environment = malloc((count + 3) * sizeof(*environment));
+    if (!environment) return NULL;
+    size_t used = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (strncmp(environ[i], key, sizeof(key) - 1) != 0 &&
+            strncmp(environ[i], scope, sizeof(scope) - 1) != 0) environment[used++] = environ[i];
+    }
+    environment[used++] = marker;
+    environment[used++] = binding;
+    environment[used] = NULL;
+    return environment;
+}
+
+uint32_t zdev_native_tool_stderr(uint8_t *data, uintptr_t length) {
+    sigset_t mask, prior, pending;
+    sigemptyset(&mask);
+    sigaddset(&mask, SIGPIPE);
+    if (pthread_sigmask(SIG_BLOCK, &mask, &prior) != 0) return 0;
+    int ok = sigpending(&pending) == 0;
+    int already_pending = ok && sigismember(&pending, SIGPIPE);
+    while (ok && length) {
+        ssize_t written = write(STDERR_FILENO, data, length);
+        if (written < 0 && errno == EINTR) continue;
+        if (written <= 0) {
+            ok = 0;
+            if (written < 0 && errno == EPIPE && !already_pending &&
+                sigpending(&pending) == 0 && sigismember(&pending, SIGPIPE)) {
+                int signal_number;
+                sigwait(&mask, &signal_number);
+            }
+            break;
+        }
+        data += written;
+        length -= (uintptr_t)written;
+    }
+    pthread_sigmask(SIG_SETMASK, &prior, NULL);
+    return (uint32_t)ok;
+}
+#endif
+
+uint32_t zdev_compile_interrupted(void) {
+#ifdef _WIN32
+    return 0;
+#else
+    return compile_interrupted != 0;
+#endif
+}
+
+// The caller owns a private transcript file and reads it after the job is reaped.
+// Keeping both streams in a single file avoids pipe backpressure and preserves
+// their ordering even when a later job finishes first.
+uint8_t *zdev_compile_spawn(uint8_t *packed, uintptr_t size, uintptr_t count) {
+    if (count < 3 || count > SIZE_MAX / sizeof(char *) - 1) return NULL;
+    unsigned slot = 0;
+    while (slot < compile_slots && compile_jobs[slot]) ++slot;
+    if (slot == compile_slots) return NULL;
+    char **args = malloc((count + 1) * sizeof(*args));
+    if (!args) return NULL;
+    NativeCompileJob *job = calloc(1, sizeof(*job));
+    if (!job || !proof_args((char *)packed, size, args, count + 1)) goto failed;
+#ifdef _WIN32
+    wchar_t cwd[PATH_CAPACITY], transcript[PATH_CAPACITY], exe[PATH_CAPACITY];
+    wchar_t command[32768];
+    size_t used = 0;
+    if (!windows_process_path((uint8_t *)args[1], strlen(args[1]), cwd) ||
+        !windows_path((uint8_t *)args[2], strlen(args[2]), transcript) ||
+        !proof_quote(command, &used, args[0])) goto failed;
+    for (size_t i = 3; args[i]; ++i)
+        if (!proof_quote(command, &used, args[i])) goto failed;
+    const wchar_t *application = NULL;
+    if (strpbrk(args[0], "/\\")) {
+        if (!windows_process_path((uint8_t *)args[0], strlen(args[0]), exe)) goto failed;
+        application = exe;
+    }
+    job->group = CreateJobObjectW(NULL, NULL);
+    if (!job->group) goto failed;
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {0};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if (!SetInformationJobObject(job->group, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) {
+        CloseHandle(job->group);
+        goto failed;
+    }
+    SECURITY_ATTRIBUTES inherit = {sizeof(inherit), NULL, TRUE};
+    HANDLE out = CreateFileW(transcript, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_DELETE, &inherit,
+                             CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    HANDLE in = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                            &inherit, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    PROCESS_INFORMATION child = {0};
+    BOOL started = start_compile_process(application, command, cwd, in, out, &child);
+    if (out != INVALID_HANDLE_VALUE) CloseHandle(out);
+    if (in != INVALID_HANDLE_VALUE) CloseHandle(in);
+    if (!started) {
+        CloseHandle(job->group);
+        goto failed;
+    }
+    if (!AssignProcessToJobObject(job->group, child.hProcess) || ResumeThread(child.hThread) == (DWORD)-1) {
+        TerminateProcess(child.hProcess, 1);
+        WaitForSingleObject(child.hProcess, INFINITE);
+        CloseHandle(child.hProcess);
+        CloseHandle(child.hThread);
+        CloseHandle(job->group);
+        goto failed;
+    }
+    CloseHandle(child.hThread);
+    job->process = child.hProcess;
+#else
+    const char *cwd = args[1];
+    const CompileParent parent = compile_parent_scope();
+    const int nested = parent.life >= 0;
+    const char *marker = getenv("ZEO_NATIVE_COMPILE_CHILD");
+    if (!nested && marker && strcmp(marker, "1") == 0) goto failed;
+    CompileScope scope;
+    if (!compile_scope_open(&scope, args[2])) goto failed;
+    int control[2] = {-1, -1}, outcome[2] = {-1, -1};
+    char binding[64];
+    snprintf(binding, sizeof(binding), "ZEO_NATIVE_COMPILE_SCOPE=%d:%d", scope.life_read, scope.lease_read);
+    char **environment = compile_environment(binding);
+    if (!environment || (nested && (!compile_pipe(control) || !compile_pipe(outcome)))) {
+        free(environment);
+        compile_scope_close(&scope);
+        compile_close(&control[0]); compile_close(&control[1]);
+        compile_close(&outcome[0]); compile_close(&outcome[1]);
+        goto failed;
+    }
+    int out = compile_redirect_fd(open(args[2], O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600));
+    int in = compile_redirect_fd(open("/dev/null", O_RDONLY | O_CLOEXEC));
+    args[2] = args[0];
+    sigset_t prior;
+    const int blocked = in >= 0 && out >= 0 && block_compile_signals(&prior);
+    const int acquired = blocked && acquire_compile_signals() == 0;
+    pid_t child = acquired ? fork() : -1;
+    if (child == 0) {
+        if (nested) {
+            close(control[1]);
+            close(outcome[0]);
+            for (unsigned i = 0; i < compile_slots; ++i) {
+                const NativeCompileJob *old = compile_jobs[i];
+                if (!old) continue;
+                if (old->life_write >= 0) close(old->life_write);
+                if (old->lease_write >= 0) close(old->lease_write);
+                if (old->control >= 0) close(old->control);
+                if (old->outcome >= 0) close(old->outcome);
+            }
+            compile_guard(args, cwd, environment, in, out, scope, parent, control[0], outcome[1], &prior);
+            _exit(127);
+        }
+        close(scope.life_write);
+        close(scope.lease_write);
+        compile_exec(args, cwd, environment, in, out, &scope, &prior);
+    }
+    if (in >= 0) close(in);
+    if (out >= 0) close(out);
+    free(environment);
+    compile_close(&scope.life_read);
+    compile_close(&scope.lease_read);
+    compile_close(&control[0]);
+    compile_close(&outcome[1]);
+    if (child > 0) {
+        setpgid(child, child);
+        compile_targets[slot] = nested ? child : -child;
+    } else if (acquired) {
+        release_compile_signals(slot);
+    }
+    if (blocked) sigprocmask(SIG_SETMASK, &prior, NULL);
+    if (child < 0) {
+        compile_scope_close(&scope);
+        compile_close(&control[1]);
+        compile_close(&outcome[0]);
+        goto failed;
+    }
+    if (nested) compile_scope_close(&scope);
+    job->process = child;
+    job->owns_group = !nested;
+    job->life_write = scope.life_write;
+    job->lease_write = scope.lease_write;
+    job->control = control[1];
+    job->outcome = outcome[0];
+#endif
+    free(args);
+    job->slot = slot;
+    compile_jobs[slot] = job;
+    return (uint8_t *)job;
+failed:
+    free(job);
+    free(args);
+    return NULL;
+}
+
+#ifdef _WIN32
+static uint64_t compile_rss_for_pid(DWORD pid) {
+    HANDLE process = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid);
+    if (!process) return UINT64_MAX;
+    PROCESS_MEMORY_COUNTERS memory;
+    uint64_t resident = K32GetProcessMemoryInfo(process, &memory, sizeof(memory)) ? memory.WorkingSetSize : UINT64_MAX;
+    CloseHandle(process);
+    return resident;
+}
+
+static uint64_t compile_group_rss(HANDLE group) {
+    union {
+        JOBOBJECT_BASIC_PROCESS_ID_LIST list;
+        uint8_t storage[sizeof(JOBOBJECT_BASIC_PROCESS_ID_LIST) + compile_slots * sizeof(ULONG_PTR)];
+    } pids;
+    if (!QueryInformationJobObject(group, JobObjectBasicProcessIdList, &pids, sizeof(pids), NULL))
+        return UINT64_MAX;
+    uint64_t resident = 0;
+    for (DWORD i = 0; i < pids.list.NumberOfProcessIdsInList; ++i) {
+        uint64_t worker = compile_rss_for_pid((DWORD)pids.list.ProcessIdList[i]);
+        if (worker == UINT64_MAX || worker > UINT64_MAX - resident) return UINT64_MAX;
+        resident += worker;
+    }
+    return resident;
+}
+#elif defined(__linux__)
+typedef enum { CompileParentEdge, CompileGroupEdge, CompileEdgeCount } CompileProcessEdge;
+
+typedef struct {
+    long pid, parent, group;
+    char state;
+    int selected;
+    size_t first_dependent, next_dependent[CompileEdgeCount];
+} CompileProcessStat;
+
+static int compare_compile_pid(const void *left, const void *right) {
+    long a = ((const CompileProcessStat *)left)->pid;
+    long b = ((const CompileProcessStat *)right)->pid;
+    return (a > b) - (a < b);
+}
+
+static int compile_scope_root(const CompileProcessStat *task) {
+    for (unsigned i = 0; i < compile_slots; ++i) {
+        const NativeCompileJob *job = compile_jobs[i];
+        if (job && (job->process == task->pid || job->process == task->parent ||
+                    (job->owns_group && job->process == task->group))) return 1;
+    }
+    return 0;
+}
+
+static void compile_process_edge(CompileProcessStat *tasks, size_t count, size_t child,
+                                 long related_pid, CompileProcessEdge kind) {
+    if (related_pid <= 0 || related_pid == tasks[child].pid) return;
+    const CompileProcessStat key = {.pid = related_pid};
+    CompileProcessStat *relative = bsearch(&key, tasks, count, sizeof(*tasks), compare_compile_pid);
+    if (!relative || (kind == CompileGroupEdge && relative->group != related_pid)) return;
+    tasks[child].next_dependent[kind] = relative->first_dependent;
+    relative->first_dependent = child * CompileEdgeCount + kind;
+}
+
+static size_t compile_process_members(CompileProcessStat *tasks, size_t count, size_t *members) {
+    size_t live = 0;
+    for (size_t i = 0; i < count; ++i) {
+        compile_process_edge(tasks, count, i, tasks[i].parent, CompileParentEdge);
+        compile_process_edge(tasks, count, i, tasks[i].group, CompileGroupEdge);
+        if (compile_scope_root(&tasks[i])) {
+            tasks[i].selected = 1;
+            members[live++] = i;
+        }
+    }
+    // When an intermediate process exits, its child can stay in a managed
+    // group. Follow both links, visiting each process at most once.
+    for (size_t i = 0; i < live; ++i) {
+        const CompileProcessStat *task = &tasks[members[i]];
+        for (size_t edge = task->first_dependent; edge != SIZE_MAX;) {
+            const size_t child = edge / CompileEdgeCount;
+            CompileProcessStat *dependent = &tasks[child];
+            if (!dependent->selected) {
+                dependent->selected = 1;
+                members[live++] = child;
+            }
+            edge = dependent->next_dependent[edge % CompileEdgeCount];
+        }
+    }
+    return live;
+}
+
+static uint64_t compile_linux_rss(void) {
+    DIR *proc = opendir("/proc");
+    if (!proc) return UINT64_MAX;
+    CompileProcessStat *tasks = NULL;
+    size_t *members = NULL;
+    size_t count = 0, capacity = 0;
+    uint64_t pages = 0;
+    for (;;) {
+        errno = 0;
+        struct dirent *entry = readdir(proc);
+        if (!entry) {
+            if (errno != 0) goto unavailable;
+            break;
+        }
+        char *end;
+        long pid = strtol(entry->d_name, &end, 10);
+        if (pid <= 0 || *end) continue;
+        char path[64], raw[4096];
+        snprintf(path, sizeof(path), "/proc/%ld/stat", pid);
+        FILE *stat = fopen(path, "re");
+        if (!stat) {
+            if (errno != ENOENT && errno != ESRCH) goto unavailable;
+            continue;
+        }
+        // The kernel's parenthesized process name may contain newlines.
+        size_t length = fread(raw, 1, sizeof(raw) - 1, stat);
+        int invalid = ferror(stat) || length == 0 || length == sizeof(raw) - 1;
+        fclose(stat);
+        if (invalid) goto unavailable;
+        raw[length] = 0;
+        const char *comm = strrchr(raw, ')');
+        CompileProcessStat task = {.pid = pid, .first_dependent = SIZE_MAX};
+        if (!comm || sscanf(comm + 1, " %c %ld %ld", &task.state, &task.parent, &task.group) != 3) goto unavailable;
+        if (count == capacity) {
+            if (capacity > SIZE_MAX / sizeof(*tasks) / 2) goto unavailable;
+            size_t next = capacity ? capacity * 2 : 64;
+            CompileProcessStat *allocated = realloc(tasks, next * sizeof(*tasks));
+            if (!allocated) goto unavailable;
+            tasks = allocated;
+            capacity = next;
+        }
+        tasks[count++] = task;
+    }
+    if (count > 1) qsort(tasks, count, sizeof(*tasks), compare_compile_pid);
+    if (count > 0) {
+        members = malloc(count * sizeof(*members));
+        if (!members) goto unavailable;
+    }
+    const size_t live = compile_process_members(tasks, count, members);
+    for (size_t i = 0; i < live; ++i) {
+        const CompileProcessStat *task = &tasks[members[i]];
+        if (task->state == 'Z') continue;
+        char path[64];
+        snprintf(path, sizeof(path), "/proc/%ld/statm", task->pid);
+        FILE *memory = fopen(path, "re");
+        if (!memory) goto unavailable;
+        unsigned long total, resident;
+        const int fields = fscanf(memory, "%lu %lu", &total, &resident);
+        fclose(memory);
+        if (fields != 2 || resident > UINT64_MAX - pages) goto unavailable;
+        pages += resident;
+    }
+    closedir(proc);
+    free(tasks);
+    free(members);
+    long page = sysconf(_SC_PAGESIZE);
+    return page > 0 && pages <= UINT64_MAX / (uint64_t)page ? pages * (uint64_t)page : UINT64_MAX;
+unavailable:
+    closedir(proc);
+    free(tasks);
+    free(members);
+    return UINT64_MAX;
+}
+#endif
+
+void zdev_sample_compile_workers(uint64_t *running, uint64_t *resident) {
+    *running = 0;
+#ifdef _WIN32
+    *resident = 0;
+#else
+    *resident = UINT64_MAX;
+#endif
+    for (unsigned i = 0; i < compile_slots; ++i) {
+        const NativeCompileJob *job = compile_jobs[i];
+        if (!job) continue;
+#ifdef _WIN32
+        if (WaitForSingleObject(job->process, 0) == WAIT_TIMEOUT) ++*running;
+        uint64_t group = compile_group_rss(job->group);
+        if (*resident == UINT64_MAX || group == UINT64_MAX || group > UINT64_MAX - *resident) *resident = UINT64_MAX;
+        else *resident += group;
+#else
+        siginfo_t exit = {0};
+        if (waitid(P_PID, (id_t)job->process, &exit, WEXITED | WNOWAIT | WNOHANG) == 0 && !exit.si_pid) ++*running;
+#endif
+    }
+#if defined(__linux__)
+    *resident = *running ? compile_linux_rss() : 0;
+#endif
+}
+
+uint32_t zdev_compile_poll(uint8_t *handle) {
+#ifdef _WIN32
+    const NativeCompileJob *job = (const NativeCompileJob *)handle;
+    return WaitForSingleObject(job->process, 50) == WAIT_TIMEOUT;
+#elif defined(__linux__) && defined(SYS_pidfd_open)
+    const NativeCompileJob *job = (const NativeCompileJob *)handle;
+    int fd = (int)syscall(SYS_pidfd_open, job->process, 0);
+    if (fd < 0) return 0;
+    struct pollfd child = {.fd = fd, .events = POLLIN};
+    int result = poll(&child, 1, 50);
+    close(fd);
+    return result == 0;
+#else
+    (void)handle;
+    return 0;
+#endif
+}
+
+int32_t zdev_compile_reap(uint8_t *handle, uint32_t cancel, uint8_t *cpu_bytes, uint8_t *resident_bytes) {
+    NativeCompileJob *job = (NativeCompileJob *)handle;
+    uint64_t cpu = UINT64_MAX;
+    uint64_t resident = UINT64_MAX;
+    int32_t code = -1;
+#ifdef _WIN32
+    if (cancel) TerminateJobObject(job->group, 1);
+    DWORD status;
+    if (WaitForSingleObject(job->process, INFINITE) == WAIT_OBJECT_0 && GetExitCodeProcess(job->process, &status))
+        code = (int32_t)status;
+    if (cpu_bytes) {
+        FILETIME created, exited, kernel, user;
+        if (GetProcessTimes(job->process, &created, &exited, &kernel, &user))
+            cpu = ((((uint64_t)kernel.dwHighDateTime << 32) | kernel.dwLowDateTime) +
+                   (((uint64_t)user.dwHighDateTime << 32) | user.dwLowDateTime)) * 100;
+    }
+    if (resident_bytes) {
+        PROCESS_MEMORY_COUNTERS memory;
+        if (K32GetProcessMemoryInfo(job->process, &memory, sizeof(memory))) resident = memory.PeakWorkingSetSize;
+    }
+    CloseHandle(job->group);
+    CloseHandle(job->process);
+#else
+    if (!job->owns_group && (cancel || compile_interrupted)) compile_close(&job->control);
+    siginfo_t observed_exit = {0};
+    const int options = WEXITED | WNOWAIT | (cancel && job->owns_group ? WNOHANG : 0);
+    int observed_child;
+    do { observed_child = waitid(P_PID, (id_t)job->process, &observed_exit, options); }
+    while (observed_child < 0 && errno == EINTR);
+    const int ownership_lost = observed_child < 0 && errno == ECHILD;
+    if (ownership_lost) compile_targets[job->slot] = 0;
+    int retired = observed_child == 0;
+    if (job->owns_group) {
+        CompileScope scope = {-1, job->life_write, -1, job->lease_write};
+        int drained = compile_scope_retire(&scope, ownership_lost ? -1 : job->process);
+        retired = retired && drained;
+    } else if (observed_child < 0) {
+        compile_close(&job->control);
+    }
+    sigset_t prior;
+    const int blocked = block_compile_signals(&prior);
+    // Stop publishing the leader ID to the handler before wait4 releases it.
+    compile_targets[job->slot] = 0;
+    struct rusage usage;
+    int status;
+    pid_t done;
+    do { done = wait4(job->process, &status, 0, &usage); } while (done < 0 && errno == EINTR);
+    if (done == job->process) {
+        if (retired && !compile_interrupted && WIFEXITED(status)) {
+            if (job->owns_group) code = WEXITSTATUS(status);
+            else {
+                int32_t observed;
+                ssize_t length;
+                do { length = read(job->outcome, &observed, sizeof(observed)); } while (length < 0 && errno == EINTR);
+                if (length == sizeof(observed)) code = observed;
+            }
+        }
+        if (cpu_bytes)
+            cpu = ((uint64_t)usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) * UINT64_C(1000000000) +
+                  ((uint64_t)usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) * 1000;
+        if (resident_bytes) {
+#ifdef __APPLE__
+            resident = (uint64_t)usage.ru_maxrss;
+#else
+            resident = (uint64_t)usage.ru_maxrss * 1024;
+#endif
+        }
+    }
+    compile_close(&job->control);
+    compile_close(&job->outcome);
+    if (blocked) sigprocmask(SIG_SETMASK, &prior, NULL);
+    release_compile_signals(job->slot);
+#endif
+    compile_jobs[job->slot] = NULL;
+    free(job);
+    if (cpu_bytes) memcpy(cpu_bytes, &cpu, sizeof(cpu));
+    if (resident_bytes) memcpy(resident_bytes, &resident, sizeof(resident));
+    return code;
+}
+
+typedef struct {
     int64_t code;
     int32_t kind;
     uintptr_t stdout_size, stderr_size;
@@ -1195,6 +1832,11 @@ static FILE *open_native_hash_input(const wchar_t *name) {
 }
 #elif defined(__APPLE__)
 #include <CommonCrypto/CommonDigest.h>
+#endif
+
+#ifdef __linux__
+static uint32_t linux_hash_regular_file(const char *name, int flags, const struct stat *expected,
+                                       uint8_t output[64]);
 #endif
 
 // Status 2 allows the native driver to use its portable reader: no file has
@@ -1257,6 +1899,14 @@ uint32_t zdev_proof_file_hash(uint8_t *path, uintptr_t length, uint8_t *output, 
         output[i * 2 + 1] = (uint8_t)hex[digest[i] & 15];
     }
     return 1;
+#elif defined(__linux__)
+    (void)native_path;
+    char name[PATH_CAPACITY];
+    struct stat expected;
+    // The portable reader owns special files. A regular path can still change
+    // before open, so recheck the opened descriptor before reading any bytes.
+    if (!format_path(path, length, name) || stat(name, &expected) != 0 || !S_ISREG(expected.st_mode)) return 2;
+    return linux_hash_regular_file(name, 0, &expected, output);
 #else
     (void)path; (void)length; (void)output; (void)native_path;
     return 2;
@@ -1608,18 +2258,14 @@ uint32_t zdev_running_image_hash(uint8_t output[64]) {
 #endif
 }
 
-// Registry verification has already classified the entry as a regular file.
-// Keep the checked resolver's portable reader for unsupported host adapters.
-uint32_t zdev_payload_file_hash(uint8_t *path, uintptr_t length, uint8_t output[64]) {
-#if defined(_WIN32) || defined(__APPLE__)
-    return zdev_proof_file_hash(path, length, output, 1);
-#elif defined(__linux__)
-    char name[PATH_CAPACITY];
-    if (!format_path(path, length, name)) return 2;
-    int fd = open(name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+#ifdef __linux__
+static uint32_t linux_hash_regular_file(const char *name, int flags, const struct stat *expected,
+                                       uint8_t output[64]) {
+    int fd = open(name, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOCTTY | flags);
     if (fd < 0) return 0;
     struct stat info;
-    if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode)) {
+    if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) ||
+        (expected && (info.st_dev != expected->st_dev || info.st_ino != expected->st_ino))) {
         close(fd);
         return 0;
     }
@@ -1642,6 +2288,18 @@ uint32_t zdev_payload_file_hash(uint8_t *path, uintptr_t length, uint8_t output[
     lean_hex_digest(digest, hex);
     memcpy(output, hex, 64);
     return 1;
+}
+#endif
+
+// Registry verification has already classified the entry as a regular file.
+// Keep the checked resolver's portable reader for unsupported host adapters.
+uint32_t zdev_payload_file_hash(uint8_t *path, uintptr_t length, uint8_t output[64]) {
+#if defined(_WIN32) || defined(__APPLE__)
+    return zdev_proof_file_hash(path, length, output, 1);
+#elif defined(__linux__)
+    char name[PATH_CAPACITY];
+    if (!format_path(path, length, name)) return 2;
+    return linux_hash_regular_file(name, O_NOFOLLOW, NULL, output);
 #else
     (void)path; (void)length; (void)output;
     return 2;
