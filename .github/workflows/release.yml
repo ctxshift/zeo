@@ -72,7 +72,7 @@ jobs:
           rustc --version
           cargo --version
 
-      - name: Build release binaries
+      - name: Build Rust release binaries
         shell: bash
         run: |
           set -euo pipefail
@@ -86,7 +86,7 @@ jobs:
             --bin-dir target/release \
             --output "dist/${{ steps.meta.outputs.archive }}"
 
-      - name: Verify release archive (Windows)
+      - name: Verify Rust release archive (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -97,7 +97,7 @@ jobs:
           node scripts/dev.ts release archive verify --archive "dist/${{ steps.meta.outputs.archive }}" --expected-version "${{ steps.meta.outputs.version }}" @options
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Verify release archive (Unix)
+      - name: Verify Rust release archive (Unix)
         if: runner.os != 'Windows'
         shell: bash
         run: |

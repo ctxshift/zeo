@@ -21,6 +21,6 @@ input where `requires` overflows. The static access is rejected at its Zeo
 source location during export, before Lean runs.
 
 Run the discovery, diagnostics, formatting, and native isolation tests with
-`mise run test -- --test verify_cli inline_laws`. With pinned Lean on `PATH`,
+`mise run test:rust -- --test verify_cli inline_laws`. With pinned Lean on `PATH`,
 run the proof and negative controls with
-`mise run test -- --test verify_cli inline_laws --ignored`.
+`mise run test:rust -- --test verify_cli inline_laws -- --ignored`.

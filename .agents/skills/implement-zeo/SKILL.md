@@ -111,12 +111,15 @@ scope. Optimization alone never turns checks off. A speedup that reuses an
 unproven artifact, compares different runtime-check modes, changes the timed work,
 or weakens the oracle is not an accepted optimization.
 
-Run focused `mise run test -- ...` selections during implementation and repair.
-Run `mise run fmt` and `mise run precommit` on the candidate. Precommit covers
-formatting, Clippy and editor tests. Reserve the full Rust and end-to-end suite
-for final qualification. Run additional CLI, LSP, profile, native interop,
-Node or benchmark checks where required. Use `mise run toolchain --` for
-native compiler commands and keep toolchain setup outside benchmark timings.
+Use a self-hosted compiler built from the candidate revision. Run
+`mise run test -- --compiler PATH --case NAME` for relevant smoke cases during
+implementation and repair. Add focused CLI, LSP, profile, native interop,
+Node or benchmark checks for the affected surface. Use `mise run test:rust -- ...`
+for focused Rust-reference cases when the change affects Rust or needs parity
+evidence. Use `mise run fmt` for Rust formatting and choose the applicable
+[precommit scopes](../../../docs/development/test-suites.md#precommit).
+Use `mise run toolchain --` for direct native compiler commands and keep
+toolchain setup outside benchmark timings.
 
 Generate performance samples and expensive shipping-path evidence only after the
 relevant tree is stable. Reuse a passing result while its source, generated inputs,
@@ -184,8 +187,11 @@ source location and contract basis. Report any untested criteria.
 
 ## Final acceptance
 
-Run `mise run test` once on the stable candidate. Confirm precommit and all
-additional required checks passed with zero failures on that same tree.
+Run `mise run test -- --compiler PATH` on the stable self-hosted candidate,
+or reuse its passing self-hosted precommit run on the same tree. Run the
+full `mise run test:rust` suite for Rust changes and when reference qualification
+requires it. Apply the CI and release gates for affected workflows. Confirm
+applicable precommit scopes and additional checks passed on that same tree.
 Reuse identical evidence and rerun checks invalidated by later changes.
 
 Close the verified Bees issue with evidence and update its parent according

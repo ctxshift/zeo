@@ -80,8 +80,8 @@ component.
 "$zeo_candidate" run build/app.wasm
 ```
 
-For repository validation, `mise run test -- --test integration wasi_` and
-`mise run test -- --test wasi_wit_async` exercise Rust by default. Use the
+For repository validation, `mise run test:rust -- --test integration wasi_` and
+`mise run test:rust -- --test wasi_wit_async` exercise the Rust reference. Use the
 [compiler comparison](../development/compiler-differential.md) to replay the
 applicable suites with both binaries.
 

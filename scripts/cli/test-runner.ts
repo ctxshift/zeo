@@ -23,28 +23,31 @@ function option(args: string[], ...names: string[]) {
     }
 }
 
-const cargoSuites = new Set(["test", "test:linux", "test:verify", "test:verify-lean"]);
+const cargoSuites = new Set(["test:rust", "test:linux", "test:verify", "test:verify-lean"]);
 
 export function describeRun(suite: string, args: string[], env = process.env, platform = process.platform): Group {
+    const selfHosted = suite === "test" || (suite === "precommit" && args[0] === "self-hosted");
     const separator = args.indexOf("--");
     const cargoArgs = suite === "test:verify-lean" ? [] : separator === -1 ? args : args.slice(0, separator);
     const testArgs = suite === "test:verify-lean" ? args : separator === -1 ? [] : args.slice(separator + 1);
     const cargo = cargoSuites.has(suite);
-    const profile = cargo ? option(cargoArgs, "--profile") ?? (cargoArgs.includes("--release") || cargoArgs.includes("-r") ?
+    const profile = selfHosted ? "iteration" : cargo ? option(cargoArgs, "--profile") ?? (cargoArgs.includes("--release") || cargoArgs.includes("-r") ?
         "release" : "test") : ["test:hosted-quickstart", "examples:verify"].includes(suite) ? "release compiler" :
-        ["clippy", "verify:lean", "precommit"].includes(suite) ? "mixed" : "default";
+        (["clippy", "verify:lean"].includes(suite) || (suite === "precommit" && args[0] === "rust")) ? "mixed" : "default";
     const cache = env.ZEO_TEST_CACHE_STATE ?? "unknown";
     if (!["cold", "warm", "unknown"].includes(cache)) throw Error("ZEO_TEST_CACHE_STATE must be cold, warm, or unknown");
     return {
-        suite, selection: args.map(safeLabel), profile: safeLabel(profile), cache,
+        suite, selection: args.map((arg, index) => selfHosted &&
+            (args[index - 1] === "--compiler" || arg.startsWith("--compiler=")) ? `#${fingerprint(arg)}` : safeLabel(arg)),
+        profile: safeLabel(profile), cache,
         ...(env.NODE_OPTIONS ? { nodeOptions: fingerprint(env.NODE_OPTIONS) } : {}),
         platform: suite === "test:linux" && platform === "win32" ? "linux-wsl2" :
             platform === "linux" && (env.WSL_DISTRO_NAME || env.WSL_INTEROP) ? "linux-wsl2" : platform,
         arch: process.arch, toolchain: "unknown",
         concurrency: {
             cpu: String(availableParallelism()),
-            build: safeLabel((cargo && option(cargoArgs, "--jobs", "-j")) || env.CARGO_BUILD_JOBS || "default"),
-            tests: safeLabel((cargo && option(testArgs, "--test-threads")) || env.RUST_TEST_THREADS ||
+            build: safeLabel((cargo && option(cargoArgs, "--jobs", "-j")) || (!selfHosted && env.CARGO_BUILD_JOBS) || "default"),
+            tests: safeLabel((cargo && option(testArgs, "--test-threads")) || (!selfHosted && env.RUST_TEST_THREADS) ||
                 (suite === "test:verify-lean" ? "4" : "default")),
             task: safeLabel(env.ZEO_TEST_CONCURRENCY ?? env.MISE_JOBS ?? "default"),
         },
@@ -65,17 +68,19 @@ function toolVersion(command: string) {
     return result.status === 0 ? result.stdout.trim() : "";
 }
 
-function identifyToolchain(suite: string) {
+function identifyToolchain(suite: string, selfHosted?: { digest: string; native: boolean }) {
     const env = process.env;
     const isCargo = cargoSuites.has(suite) || ["test:hosted-quickstart", "examples:verify", "verify:lean",
-        "precommit", "fmt:check", "clippy"].includes(suite);
+        "fmt:check", "clippy"].includes(suite);
     const rust = isCargo ? toolVersion("rustc") : "";
     const rustVersion = /(?:^|\n)rustc (\S+)/.exec(rust)?.[1] ?? "unknown";
-    const native = isCargo ? (windows ?
+    const native = (isCargo || selfHosted?.native) ? (windows ?
         [env.VCToolsVersion, env.WindowsSDKVersion] : [toolVersion(env.CC || "cc"), toolVersion(env.CXX || "c++")]) : [];
-    const settings = ["AR", "CARGO_ENCODED_RUSTFLAGS", "CARGO_TARGET_DIR", "CC", "CFLAGS", "CXX", "CXXFLAGS",
-        "LIBCLANG_PATH", "RUSTFLAGS", "RUSTC", "RUSTC_WRAPPER", "ZEO_BIN", "ZEO_LEAN_BIN", "ZEO_TEST_TOOLCHAIN"]
+    const settings = (selfHosted ? ["AR", "CC", "CFLAGS", "CXX", "CXXFLAGS", "ZEO_TEST_TOOLCHAIN"] :
+        ["AR", "CARGO_ENCODED_RUSTFLAGS", "CARGO_TARGET_DIR", "CC", "CFLAGS", "CXX", "CXXFLAGS",
+            "LIBCLANG_PATH", "RUSTFLAGS", "RUSTC", "RUSTC_WRAPPER", "ZEO_BIN", "ZEO_LEAN_BIN", "ZEO_TEST_TOOLCHAIN"])
         .map(name => env[name] ?? "");
+    if (selfHosted) return `node ${process.version}, self-hosted Zeo ${selfHosted.digest}; ${fingerprint(JSON.stringify([...native, ...settings]))}`;
     return `node ${process.version}${isCargo ? `, rustc ${safeLabel(rustVersion)}` : ""}; ${fingerprint(JSON.stringify([rust, ...native, ...settings]))}`;
 }
 
@@ -127,8 +132,28 @@ function prepareWsl(args: string[], group: Group): Execution {
 }
 
 async function prepare(id: string, args: string[], group: Group): Promise<Execution | undefined> {
+    if (id === "test" || (id === "precommit" && args[0] === "self-hosted")) {
+        const { prepareSelfHostedTests } = await import("./self-hosted-tests.ts");
+        return prepareSelfHostedTests(id === "test" ? args : args.slice(1), (digest, native) => {
+            group.toolchain = identifyToolchain(id, { digest, native });
+        });
+    }
+    if (id === "precommit") {
+        const usage = "Usage: mise run precommit -- self-hosted --compiler PATH | rust | editor";
+        if (args.length === 1 && ["--help", "-h"].includes(args[0])) {
+            console.log(usage);
+            return;
+        }
+        if (args.length !== 1 || !["rust", "editor"].includes(args[0])) throw Error(usage);
+        const rust = args[0] === "rust";
+        group.toolchain = identifyToolchain(rust ? "clippy" : "editor:check");
+        const env = { ...process.env, ZEO_TEST_CONCURRENCY: "precommit:" +
+            (process.env.ZEO_TEST_CONCURRENCY ?? process.env.MISE_JOBS ?? "default") };
+        const tasks = rust ? ["fmt:check", ":::", "clippy"] : ["editor:check"];
+        return () => execute("mise", ["run", ...tasks], { env });
+    }
     if (id === "test:linux" && windows) return prepareWsl(args, group);
-    if (id === "test" || id === "test:verify" || id === "examples:verify" || id === "test:hosted-quickstart") configureNativeTools();
+    if (["test:rust", "test:verify", "examples:verify", "test:hosted-quickstart"].includes(id)) configureNativeTools();
     let env = process.env;
     if (id === "test:verify-lean") {
         const lean = await import("./lean.ts");
@@ -151,11 +176,6 @@ async function prepare(id: string, args: string[], group: Group): Promise<Execut
         return () => windows ? execute(process.execPath,
             [join(dirname(process.execPath), "node_modules/npm/bin/npm-cli.js"), "test", ...args], { cwd, format: "node" }) :
             execute("npm", ["test", ...args], { cwd, format: "node" });
-    }
-    if (id === "precommit") {
-        if (args.length) throw Error("precommit takes no arguments");
-        env = { ...env, ZEO_TEST_CONCURRENCY: "precommit:" + (env.ZEO_TEST_CONCURRENCY ?? env.MISE_JOBS ?? "default") };
-        return () => execute("mise", ["run", "fmt:check", ":::", "clippy", ":::", "editor:check"], { env });
     }
     const benchmarkCases = {
         "test:bench:self-build": "benchmarks/tests/harness/adapters/self_build.test.ts",
@@ -242,7 +262,7 @@ export function runSuite(id: string, args: string[]) {
     if (!getSuite(id).recorded) throw Error(`Use the command shown in test:catalog for ${id}`);
     const group = describeRun(id, args);
     return timeSuite(group, () => prepare(id, args, group), { inspection: isCargoInspection(id, args) ||
-        (!cargoSuites.has(id) && args.some(arg => arg === "--help" || arg === "-h")) });
+        (!cargoSuites.has(id) && id !== "test" && id !== "precommit" && args.some(arg => arg === "--help" || arg === "-h")) });
 }
 
 export function testCommand(command: string, args: string[]) {

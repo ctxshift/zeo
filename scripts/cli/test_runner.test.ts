@@ -35,8 +35,10 @@ test("catalog is queryable and defines unique suites with budgets and coverage",
 });
 
 test("catalog covers the compiler test lanes and documents verification inputs", () => {
+    assert.equal(getSuite("test").compiler, "Self-hosted Zeo");
+    assert.equal(getSuite("test:rust").compiler, "Rust reference");
     for (const id of ["integration", "check_graph", "cli_code_query", "cli_explain", "cli_guide"]) {
-        assert.equal(getSuite(id).command, `mise run test -- --test ${id}`);
+        assert.equal(getSuite(id).command, `mise run test:rust -- --test ${id}`);
     }
     assert.match(getSuite("release-archive").compiler, /Rust reference/);
     assert.match(getSuite("bench:verify-lean").compiler, /Rust reference and self-hosted Zeo/);
@@ -59,7 +61,32 @@ test("catalog covers the compiler test lanes and documents verification inputs",
         }
     }
     assert.match(getSuite("differential").prerequisites, /LSP.*libclang.*WASI.*Zig.*patched WAC/);
-    assert.equal(initialBudget("test", ["--test", "integration", "floats_conversions"]), getSuite("native-float").budgetSeconds);
+    assert.equal(initialBudget("test:rust", ["--test", "integration", "floats_conversions"]), getSuite("native-float").budgetSeconds);
+    assert.equal(initialBudget("precommit", ["self-hosted"]), getSuite("test").budgetSeconds);
+    assert.equal(initialBudget("precommit", ["editor"]), getSuite("editor:check").budgetSeconds);
+});
+
+test("the default suite and self-hosted precommit share selection and require an explicit compiler", () => {
+    const cli = (...args: string[]) => spawnSync(process.execPath, ["scripts/dev.ts", "test", ...args], {
+        cwd: root, encoding: "utf8", env: { ...process.env, ZEO_BIN: process.execPath },
+    });
+    for (const lane of [["test"], ["precommit", "self-hosted"]]) {
+        const listed = cli(...lane, "--list");
+        assert.equal(listed.status, 0, listed.stderr);
+        assert.deepEqual(listed.stdout.trim().split(/\r?\n/), ["check", "diagnostics", "native", "package-tests"]);
+        const missing = cli(...lane);
+        assert.equal(missing.status, 1);
+        assert.match(missing.stderr, /Supply an already built self-hosted Zeo/);
+    }
+    const unknown = cli("test", "--compiler", process.execPath, "--case", "missing");
+    assert.equal(unknown.status, 1);
+    assert.match(unknown.stderr, /Unknown self-hosted test case/);
+    const cargoSelector = cli("test", "--test", "cli_help");
+    assert.equal(cargoSelector.status, 1);
+    assert.match(cargoSelector.stderr, /Unknown option '--test'/);
+    const unscoped = cli("precommit");
+    assert.equal(unscoped.status, 1);
+    assert.match(unscoped.stderr, /self-hosted --compiler PATH \| rust \| editor/);
 });
 
 test("Cargo counting aggregates test binaries and ignores filtered cases", () => {
@@ -79,7 +106,7 @@ test("Cargo counting aggregates test binaries and ignores filtered cases", () =>
 
 test("timed execution forwards argv, retains separate timings and preserves child status", async t => {
     const directory = scratch(t);
-    const group = describeRun("test", ["--test", "cli_help"], {});
+    const group = describeRun("test:rust", ["--test", "cli_help"], {});
     const status = await timeSuite(group, async () => {
         await new Promise(resolve => setTimeout(resolve, 20));
         return () => execute(process.execPath, [
@@ -89,25 +116,25 @@ test("timed execution forwards argv, retains separate timings and preserves chil
         ], { format: "cargo" });
     }, { directory });
     assert.equal(status, 19);
-    const [report] = reportHistory(30, "test", directory);
+    const [report] = reportHistory(30, "test:rust", directory);
     assert.equal(report.failed, 1);
     assert.equal(report.recommendedTimeoutSeconds, 180);
     assert.equal(report.latest.exitCode, 19);
     assert.ok(report.latest.setupSeconds >= 0.015);
     assert.ok(report.latest.executionSeconds! > 0);
     assert.deepEqual(report.latest.counts, { passed: 0, failed: 1, skipped: 0 });
-    assert.match(readFileSync(join(directory, readdirSync(directory)[0]), "utf8"), /"schema":1/);
+    assert.match(readFileSync(join(directory, readdirSync(directory)[0]), "utf8"), /"schema":2/);
 });
 
 test("zero selected Cargo cases fail while listing and setup failure stay distinct", async t => {
     const directory = scratch(t);
-    const group = describeRun("test", ["--", "--ignored"], {});
+    const group = describeRun("test:rust", ["--", "--ignored"], {});
     const setupGroup = { ...group, selection: ["--test", "setup"] };
     const empty = () => ({ exitCode: 0, counts: { passed: 0, failed: 0, skipped: 2 } });
     assert.equal(await timeSuite(group, () => empty, { directory }), 1);
     assert.equal(await timeSuite(group, () => empty, { directory, inspection: true }), 0);
     assert.equal(await timeSuite(setupGroup, () => { throw Error("test setup failure control"); }, { directory }), 1);
-    const reports = reportHistory(30, "test", directory);
+    const reports = reportHistory(30, "test:rust", directory);
     const report = reports.find(entry => entry.group.selection[0] === "--")!;
     const setupFailure = reports.find(entry => entry.group.selection[0] === "--test")!;
     assert.equal(report.empty, 1);
@@ -189,20 +216,20 @@ test("WSL partitions a fixed guest toolchain probe by the declared override", ()
 });
 
 function storeSample(directory: string, group: Group, sequence: number, seconds: number,
-    overrides: Partial<Sample> = {}) {
+    overrides: Partial<Sample> = {}, schema = 2) {
     const entry: Sample = {
         kind: "sample", id: `00000000-0000-0000-0000-${String(sequence).padStart(12, "0")}`,
         completedAt: new Date(Date.UTC(2026, 0, 1, 0, 0, sequence)).toISOString(),
         group, setupSeconds: 2, executionSeconds: seconds, exitCode: 0, status: "passed",
         counts: { passed: 1, failed: 0, skipped: 0 }, slowTests: [], ...overrides,
     };
-    writeFileSync(join(directory, `${entry.id}.json`), JSON.stringify({ schema: 1, ...entry }));
+    writeFileSync(join(directory, `${entry.id}.json`), JSON.stringify({ schema, ...entry }));
     return entry;
 }
 
 test("history uses comparable successful samples and keeps a slowdown until acceptance", t => {
     const directory = scratch(t);
-    const group = describeRun("test", ["--test", "cli_help"], {});
+    const group = describeRun("test:rust", ["--test", "cli_help"], {});
     writeFileSync(join(directory, "incomplete.tmp"), "{");
     for (const [i, seconds] of [8, 9, 10, 11, 12].entries()) storeSample(directory, group, i + 1, seconds);
     const slow = storeSample(directory, group, 6, 20);
@@ -215,7 +242,7 @@ test("history uses comparable successful samples and keeps a slowdown until acce
     storeSample(directory, { ...group, selection: ["--test", "lsp"] }, 13, 40);
     storeSample(directory, { ...group, toolchain: "alternate" }, 14, 40);
     storeSample(directory, { ...group, concurrency: { ...group.concurrency, tests: "1" } }, 15, 40);
-    const [report, ...others] = reportHistory(30, "test", directory);
+    const [report, ...others] = reportHistory(30, "test:rust", directory);
     assert.equal(others.length, 7);
     assert.deepEqual(others.map(other => other.recommendedTimeoutSeconds), [180, 180, 180, 180, 300, 180, 180]);
     assert.deepEqual(report.executionSeconds, { median: 10, p95: 20 });
@@ -224,15 +251,33 @@ test("history uses comparable successful samples and keeps a slowdown until acce
     assert.equal(report.recommendedTimeoutSeconds, 21);
     assert.equal(report.latestSlowdown?.id, slow.id);
     assert.equal(report.latestSuccessfulId, recovery.id);
-    assert.equal(reportHistory(100, "test", directory)[0].slowdownCount, 0);
+    assert.equal(reportHistory(100, "test:rust", directory)[0].slowdownCount, 0);
     assert.throws(() => acceptBaseline(failed.id, directory), /successful sample ID/);
     assert.throws(() => acceptBaseline(others[0].latest.id, directory), /Need 5 successful/);
     acceptBaseline(recovery.id, directory);
-    const accepted = reportHistory(30, "test", directory)[0];
+    const accepted = reportHistory(30, "test:rust", directory)[0];
     assert.equal(accepted.baseline?.accepted, true);
     assert.equal(accepted.baseline?.through, recovery.id);
     assert.equal(accepted.slowdownCount, 0);
     assert.equal(accepted.recommendedTimeoutSeconds, 33);
+});
+
+test("historical Cargo samples follow test:rust while self-hosted samples keep test", t => {
+    const directory = scratch(t);
+    const rust = describeRun("test:rust", ["--test", "cli_help"], {});
+    const legacy = storeSample(directory, { ...rust, suite: "test" }, 1, 6, {}, 1);
+    storeSample(directory, rust, 2, 7);
+    const selfHosted = describeRun("test", ["--compiler", "candidate.exe"], { CARGO_BUILD_JOBS: "3" });
+    storeSample(directory, selfHosted, 3, 2);
+    const [reference] = reportHistory(30, "test:rust", directory);
+    const [candidate] = reportHistory(30, "test", directory);
+    assert.equal(reference.successful, 2);
+    assert.equal(reference.recommendedTimeoutSeconds, getSuite("cli-help").budgetSeconds);
+    assert.equal(candidate.successful, 1);
+    assert.equal(candidate.group.profile, "iteration");
+    assert.match(candidate.group.selection[1], /^#[a-f0-9]{16}$/);
+    assert.equal(candidate.group.concurrency.build, "default");
+    assert.equal(JSON.parse(readFileSync(join(directory, `${legacy.id}.json`), "utf8")).group.suite, "test");
 });
 
 test("a setup-only slowdown remains visible in a comparable timing group", t => {

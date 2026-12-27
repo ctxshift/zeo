@@ -56,7 +56,7 @@ export function slowdownPercent(env = process.env) {
 function save(entry: Entry, directory: string) {
     mkdirSync(directory, { recursive: true });
     const temp = join(directory, `${entry.id}.tmp`);
-    writeFileSync(temp, JSON.stringify({ schema: 1, ...entry }) + "\n", { flag: "wx" });
+    writeFileSync(temp, JSON.stringify({ schema: 2, ...entry }) + "\n", { flag: "wx" });
     renameSync(temp, join(directory, `${entry.id}.json`));
 }
 
@@ -76,10 +76,11 @@ function readEntries(directory: string): Entry[] {
     }
     const entries = names.filter(name => /^[0-9a-f-]{36}\.json$/.test(name)).map(name => {
         const entry = JSON.parse(readFileSync(join(directory, name), "utf8"));
-        if (entry.schema !== 1 || !["sample", "acceptance"].includes(entry.kind) ||
+        if (![1, 2].includes(entry.schema) || !["sample", "acceptance"].includes(entry.kind) ||
             name !== `${entry.id}.json` || typeof entry.completedAt !== "string") {
             throw Error(`Invalid timing history record ${name}`);
         }
+        if (entry.schema === 1 && entry.kind === "sample" && entry.group.suite === "test") entry.group.suite = "test:rust";
         return entry as Entry;
     });
     return entries.sort((a, b) => a.completedAt.localeCompare(b.completedAt) || a.id.localeCompare(b.id));

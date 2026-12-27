@@ -36,9 +36,9 @@ zeo check package.toml --target <each-target>
 zeo test
 ```
 
-If the repo defines `mise` verification tasks (`mise run test`, `mise run test:wasm`,
-etc.), note whether those passed. If no `zeo` binary is available, say so upfront and
-review by reading.
+When reviewing the Zeo compiler, use `mise run test:catalog` from its checkout
+to identify applicable verification lanes and report which compiler each one
+exercised. If no `zeo` binary is available, say so upfront and review by reading.
 
 Use the self-documenting compiler workflow in `zeo-best-practices` to look up
 diagnostic codes, inspect public signatures, and trace checked call sites.

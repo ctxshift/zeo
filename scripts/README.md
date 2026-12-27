@@ -100,7 +100,8 @@ after regenerating the reference pages.
   returns the child process exit code.
 - `mise run skills:sync -- --dest DIR` installs the repository skills.
   Use `mise run skills:check -- --dest DIR` to compare them without writing.
-- `mise run test:linux` uses WSL on Windows. Run
+- `mise run test:rust` runs the Rust reference suite. `mise run test:linux`
+  runs it in WSL on Windows. Run
   `node scripts/dev.ts test tsan` on Linux x64 with nightly Rust.
 - `node scripts/dev.ts examples vendor --manifest PATH --verify-only`
   validates the pinned vendor sources. Run package commands from the

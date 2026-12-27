@@ -14,7 +14,8 @@ their `--build-info` output and retain separate paths for candidate and
 reference binaries. See the [compiler package manifest](../../compiler/package.toml)
 and [lock](../../compiler/package.lock) for the source inputs.
 
-Start with the workload that exercises the changed subsystem. The [test
+Run `mise run test -- --compiler PATH` with the existing self-hosted candidate.
+Start focused work with the workload that exercises the changed subsystem. The [test
 catalog](test-suites.md) identifies the compiler exercised by each lane. Use
 the [black-box differential](compiler-differential.md) for CLI, runtime,
 interop, WASI, editor and verification comparisons. Start with a focused

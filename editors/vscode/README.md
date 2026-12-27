@@ -135,7 +135,7 @@ expression or intrinsic code, memory or text API assets, or a local debug or
 release server build is newer than the bundle. Run `mise run editor:install`
 from the repository root and use **Zeo: Restart Language Server** to reload it.
 
-`mise run precommit` builds the client and tests the package and TextMate grammar,
+`mise run precommit -- editor` builds the client and tests the package and TextMate grammar,
 including all repository examples outside vendor and build directories. The Rust
 LSP suite checks compiler vocabulary parity and opens the examples over stdio.
 

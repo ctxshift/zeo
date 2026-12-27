@@ -14,6 +14,11 @@ Drive the real `zeo` compiler CLI, compiled native binaries, and `zeo-lsp` langu
 - **Secondary surfaces:** `zeo-lsp` stdio JSON-RPC 2.0 server (`target/release/zeo-lsp` / `zeo-lsp.exe`), and optional WASI components (`zeo run` / `zeo serve`) when the pinned WASI toolchain is installed.
 - **Isolation:** Each run owns `build/verify-zeo/runs/<run-id>/` (`workspace/`, `cache/`, `out/`, `state.json`) and a separate `artifacts/verify-zeo/evidence/<run-id>/` tree (both ignored by Git). Avoid parallel `launch` builds sharing Cargo's `target/` lock; once launched, different `--run <id>` workspaces and cache directories run independently. Pass `--skip-build` to reuse freshly built release binaries without waiting on Cargo. For `zeo serve`, bind explicit distinct `--addr` / `--shutdown-addr` ports per run.
 
+For ordinary compiler work, start with `mise run test -- --compiler PATH` and
+build any additional verification around the affected features. The root task
+takes an existing self-hosted compiler. The controller's default `launch` below
+builds and exercises the Rust reference. See the [test suite guide](../../../docs/development/test-suites.md).
+
 ## Launch
 
 Run one command from the repository root to build release binaries (`zeo` and `zeo-lsp`), capture the native C toolchain environment (`node scripts/dev.ts env` on Windows MSVC, `CC` on Unix), create isolated directories, and seed offline fixtures (`rectangle.zeo`, `incorrect_type.zeo`, and `test_layout/`):

@@ -189,12 +189,12 @@ jobs:
         run: |
           node scripts/dev.ts verify wasi-explicit
 
-      - name: Run compiler, interop, and runtime suites (Unix)
+      - name: Run Rust reference Cargo suite (Unix)
         if: runner.os != 'Windows'
         shell: bash
         run: cargo test --locked
 
-      - name: Run compiler, interop, and runtime suites (Windows)
+      - name: Run Rust reference Cargo suite (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: node scripts/dev.ts toolchain cargo test --locked

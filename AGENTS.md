@@ -29,11 +29,20 @@ and repair the failure or track a blocking dependency and leave the issue open.
 Expected rejection tests must satisfy their assertions. Zero matches, timeouts,
 skips and incomplete differential parity cannot establish a passing gate.
 
-Use `mise run test` for the Rust and end-to-end suite. Append Cargo arguments
-after `--` to select a test. `mise run precommit` checks Rust formatting and
-Clippy and runs the VS Code editor tests. Run `mise run test -- --test lsp`
-for compiler vocabulary parity and the stdio example corpus. Refresh the
-bundled VS Code server with `mise run editor:install`.
+For ordinary compiler work, use `mise run test -- --compiler PATH` with an
+already built self-hosted compiler, plus the checks that exercise the affected
+subsystem. Use `mise run test -- --list` to discover focused cases. Run the
+Cargo and end-to-end suite with `mise run test:rust` for Rust changes and
+reference qualification. Append Cargo arguments after `--` to select tests.
+For reference compiler vocabulary parity and the stdio example corpus, use
+`mise run test:rust -- --test lsp`.
+
+Choose the applicable `precommit` scopes. Run `mise run precommit -- self-hosted
+--compiler PATH` for the default self-hosted suite, `mise run precommit -- rust`
+for Rust formatting and Clippy, and `mise run precommit -- editor` for the VS Code
+client build and tests. Refresh the bundled VS Code server with `mise run editor:install`.
+Use the [test suite catalog and guide](docs/development/test-suites.md) for
+coverage and platform-specific gates.
 
 Use `mise run bench -- ...` for compilation measurements. The
 [benchmark index](benchmarks/README.md) links to each suite's arguments and method.

@@ -31,12 +31,16 @@ function cargoLane(
     budgetSeconds: number, ...cargoSelection: string[]
 ): Suite {
     return { ...suite(id, compiler, coverage, when, prerequisites, budgetSeconds,
-        `mise run test -- ${cargoSelection.join(" ")}`), cargoSelection };
+        `mise run test:rust -- ${cargoSelection.join(" ")}`), cargoSelection };
 }
 
 export const catalog = [
-    suite("test", rust, "Rust workspace tests, CLI, LSP, native C/C++ interop and runtime, plus WASI with its optional tools.",
-        "Compiler and runtime changes, final Rust-reference qualification.", native + ", pinned WASI tools for WASI coverage", 1800),
+    { ...suite("test", selfHosted, "Loose-source checking, JSON diagnostics, native build and execution, and a filtered package test.",
+        "Ordinary self-hosted compiler development and repairs. Select cases with --list and --case NAME.",
+        "An already built self-hosted --compiler PATH and the host C SDK for native cases", 180),
+        command: "mise run test -- --compiler PATH" },
+    suite("test:rust", rust, "Rust workspace tests, CLI, LSP, native C/C++ interop and runtime, plus WASI with its optional tools.",
+        "Rust changes, reference comparisons and applicable CI or release qualification.", native + ", pinned WASI tools for WASI coverage", 1800),
     suite("test:linux", rust, "The Cargo suite in the Linux environment, via WSL2 from Windows.",
         "Check Linux behavior and Windows-to-WSL differences.", native + " inside Linux, plus WSL2 and an installed distro on Windows", 2400),
     suite("test:verify", rust, "Verification CLI success, controlled failures and proof invalidation without Lean.",
@@ -53,13 +57,14 @@ export const catalog = [
     suite("examples:verify", "Rust reference by default, or external Zeo via ZEO_BIN",
         "Loose and packaged examples, their tests, and C/C++ consumers of Zeo libraries.",
         "Example, package, std, and host interop changes.", native + ", Git/network for vendor inputs and extra example prerequisites on Windows", 900),
-    suite("fmt:check", none, "Workspace Rust formatting.", "Rust edits and precommit.", "Pinned rustfmt", 30),
+    suite("fmt:check", none, "Workspace Rust formatting.", "Rust edits and Rust precommit.", "Pinned rustfmt", 30),
     suite("clippy", none, "Workspace Rust lint, all targets and features, warnings denied.",
-        "Rust edits and precommit.", native + ", pinned Clippy", 600),
+        "Rust edits and Rust precommit.", native + ", pinned Clippy", 600),
     suite("editor:check", none, "TypeScript build and VS Code grammar, package and staleness tests.",
-        "Editor, grammar and packaging changes, and precommit.", editor, 120),
-    suite("precommit", none, "Formatting, Clippy and editor checks.",
-        "Before submitting changes.", native + ", pinned rustfmt and Clippy, " + editor, 900),
+        "Editor, grammar and packaging changes, and editor precommit.", editor, 120),
+    { ...suite("precommit", "Self-hosted Zeo for the self-hosted scope", "Self-hosted suite, Rust formatting and Clippy, or editor build and tests depending on scope.",
+        "Before submitting changes. Select self-hosted, rust, or editor.", "See test, fmt:check and clippy, or editor:check for prerequisites", 900),
+        command: "mise run precommit -- self-hosted --compiler PATH" },
     cargoLane("lsp", rust, "Vocabulary parity and stdio example corpus.",
         "Language-server, diagnostics and language vocabulary changes.", native, 300, "--test", "lsp"),
     cargoLane("analysis", rust, "Editor-facing analysis, including diagnostics and symbol resolution.",
@@ -208,7 +213,12 @@ export function getSuite(id: string) {
 }
 
 export function initialBudget(id: string, selection: string[]) {
-    const lane = id === "test" || id === "test:linux" ?
+    if (id === "precommit") {
+        if (selection[0] === "self-hosted") return getSuite("test").budgetSeconds;
+        if (selection[0] === "rust") return getSuite("fmt:check").budgetSeconds + getSuite("clippy").budgetSeconds;
+        if (selection[0] === "editor") return getSuite("editor:check").budgetSeconds;
+    }
+    const lane = id === "test:rust" || id === "test:linux" ?
         catalog.reduce<Suite | undefined>((match, entry) =>
             entry.cargoSelection && entry.cargoSelection.length > (match?.cargoSelection?.length ?? 0) &&
             entry.cargoSelection.every((arg, index) => selection[index] === arg) ? entry : match, undefined) : undefined;

@@ -77,7 +77,7 @@ if ($LASTEXITCODE -ne 0) { throw 'WAC patch failed' }
 cargo build --manifest-path ../wac-map/Cargo.toml --locked --release -p wac-cli
 if ($LASTEXITCODE -ne 0) { throw 'WAC build failed' }
 $env:ZEO_WAC = (Resolve-Path '../wac-map/target/release/wac.exe' -ErrorAction Stop).Path
-mise run test -- --test wasi_wit_async zeo_and_c_components_interoperate_wit_scalar_maps
+mise run test:rust -- --test wasi_wit_async zeo_and_c_components_interoperate_wit_scalar_maps
 ```
 
 On WSL, start from the Zeo root and pass `"$PWD/scripts/wac-map.patch"` to

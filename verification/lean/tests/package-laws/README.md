@@ -22,7 +22,7 @@ obligations without Lean.
 ```sh
 mise run toolchain -- zeo run verification/lean/tests/package-laws/package.toml
 mise run toolchain -- zeo test verification/lean/tests/package-laws/package.toml
-mise run test -- --test verify_cli package_law_targets
+mise run test:rust -- --test verify_cli package_law_targets
 mise exec -- cargo test --locked --test verify_cli package_law_targets '--' --ignored --test-threads=1
 ```
 

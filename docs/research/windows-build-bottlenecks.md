@@ -204,7 +204,7 @@ The bookkeeping itself was therefore measured directly in release mode with
 the same phase/counter call pattern used by 2,491 units:
 
 ```powershell
-mise run test -- --release traversal_instrumentation_overhead_is_bounded -- --nocapture
+mise run test:rust -- --release traversal_instrumentation_overhead_is_bounded -- --nocapture
 ```
 
 Across 21 alternating in-process trials, the median disabled path took 78.8

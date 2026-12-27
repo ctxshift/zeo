@@ -4,18 +4,20 @@ Use the [project quickstart](../../README.md#quickstart) for an installed compil
 
 ## Compiler development
 
-Develop the [self-hosted compiler](self-hosting.md) with an installed
-candidate. Keep the [Rust reference](rust-reference.md) and its Cargo checks
-available for comparison.
+Develop the [self-hosted compiler](self-hosting.md) with an installed or locally
+built candidate. Run `mise run test -- --compiler PATH` with that executable
+for ordinary compiler changes. Keep the [Rust reference](rust-reference.md)
+and its Cargo checks available for comparison and qualification.
 
 Use `mise run test:catalog` to choose checks by compiler, coverage and
 prerequisites. See [repository test suites and timing history](test-suites.md)
 for the timing boundaries and timeout recommendations.
 
-Run the full Rust and end-to-end suite with `mise run test`. To run a single test by name:
+Run the full Rust and end-to-end suite with `mise run test:rust`. To select a
+single Rust-reference test by name, pass the Cargo and libtest selectors.
 
 ```sh
-mise run test -- --test cli_help lists_current_commands_in_order -- --exact
+mise run test:rust -- --test cli_help lists_current_commands_in_order -- --exact
 ```
 
 From Windows, run the same test inside WSL2 with:
@@ -24,15 +26,15 @@ From Windows, run the same test inside WSL2 with:
 mise run test:linux -- --test cli_help lists_current_commands_in_order -- --exact
 ```
 
-The Windows launcher uses Ubuntu by default. Set `ZEO_WSL_DISTRO` to choose another installed distribution. Install the pinned Rust toolchain and a C compiler inside that distribution. The launcher keeps Cargo output on the Linux filesystem in a per-checkout directory under `~/.cache/zeo/wsl-targets` (or `$XDG_CACHE_HOME/zeo/wsl-targets`). Set `CARGO_TARGET_DIR` in the Linux environment to override it. On Linux, run the test task directly.
+The Windows launcher uses Ubuntu by default. Set `ZEO_WSL_DISTRO` to choose another installed distribution. Install the pinned Rust toolchain and a C compiler inside that distribution. The launcher keeps Cargo output on the Linux filesystem in a per-checkout directory under `~/.cache/zeo/wsl-targets` (or `$XDG_CACHE_HOME/zeo/wsl-targets`). Set `CARGO_TARGET_DIR` in the Linux environment to override it. For a self-hosted check in WSL2, run the root `test` task inside WSL2 with a Linux candidate.
 
 Use `mise run fmt` to format Rust and `mise run clippy` to lint it. For Rust C/C++ interop, install libclang and set `LIBCLANG_PATH` when needed. For native commands that need the configured C compiler environment, use `mise run toolchain -- COMMAND ...`. For repeated direct compiler invocations, see [current-shell setup](../guides/cli-and-packages.md#quick-compile-and-run).
 
 ## Native CI
 
-The [native compiler workflow](../../.github/workflows/native-ci.yml) tests Windows and Linux on x64 and Arm64, and macOS on Arm64. It runs the compiler, C/C++ interop, native runtime and WASI suites, then installs and activates the host-specific VS Code extension. Linux Arm64 also runs the floating-point suite with Clang.
+The [native compiler workflow](../../.github/workflows/native-ci.yml) tests Windows and Linux on x64 and Arm64, and macOS on Arm64. It runs Cargo suites for the Rust reference compiler, C/C++ interop, native runtime and WASI, then installs and activates the host-specific VS Code extension. Linux Arm64 also runs the floating-point suite with Clang.
 
-Dispatch the [release workflow](../../.github/workflows/release.yml) from a CI branch to build and verify release archives. Version-tagged runs publish the verified archives to GitHub Releases.
+Dispatch the [release workflow](../../.github/workflows/release.yml) from a CI branch to build and verify Rust release archives. Version-tagged runs publish the verified archives to GitHub Releases. See the [self-hosted release gates](self-hosting.md#release-gates-and-trust) for candidate distributions.
 
 ## Hosted release check
 
@@ -45,15 +47,16 @@ prerequisites and network access to the published packages.
 
 ## Editor development and precommit
 
-Install the VS Code client dependencies once before building the editor or running the combined precommit checks:
+Install the VS Code client dependencies once before building or checking the editor.
 
 ```sh
 mise install node
 mise exec -- npm --prefix editors/vscode ci
-mise run editor:check
+mise run precommit -- editor
 ```
 
-Before submitting a change, run `mise run precommit` for formatting, Clippy, and the editor build, then `mise run test` for behavior. See the [extension guide](../../editors/vscode/README.md) for editor setup.
+Choose the [precommit scopes](test-suites.md#precommit) that apply to the change.
+See the [extension guide](../../editors/vscode/README.md) for editor setup.
 
 ## Where changes belong
 

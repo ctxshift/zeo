@@ -2,8 +2,7 @@
 
 From the repository root, query the [test catalog](../../scripts/cli/test-catalog.ts)
 for the standard suites, their compiler under test, coverage, prerequisites,
-when to run them and starting budgets. Each entry links the suite to its
-existing command or qualification workflow.
+when to run them and starting budgets. Each entry shows the command to run.
 
 ```sh
 mise run test:catalog
@@ -11,22 +10,57 @@ mise run test:catalog -- test:linux verify:lean
 mise run test:catalog -- --json
 ```
 
-Cargo checks exercise the Rust reference. Use the catalog entries for the
-self-hosted compiler-driver, differential, bootstrap and release checks when
-qualifying self-hosted changes. The live Lean check's example suites use the
-checkout Rust binary by default. Pass `--zeo PATH` to exercise the self-hosted
-compiler on those examples. The CLI and model-generation tests in that check
-still use Cargo.
+## Self-hosted compiler checks
+
+Supply an already built self-hosted compiler for this host. Use the executable
+built from the revision under test. The task prints its build information and
+invokes that path directly. The self-hosted driver probe rejects Rust-reference
+binaries. The task needs Node, the supplied compiler and the host SDK for
+native cases.
 
 ```sh
-mise run test -- --test cli_help lists_current_commands_in_order -- --exact
+mise run test -- --compiler "/path/to/zeo-dev"
+mise run test -- --list
+mise run test -- --compiler "/path/to/zeo-dev" --case check --case diagnostics
+```
+
+On Windows, use the candidate's `.exe` path. The default runs these cases.
+
+| Case | Expected result |
+| --- | --- |
+| `check` | A loose source with a generic call typechecks cleanly. |
+| `diagnostics` | A wrong return type exits with status 1 and reports the expected JSON diagnostic at the expression. |
+| `native` | The compiler builds the loose source and the resulting native program exits with status 42. |
+| `package-tests` | The compiler discovers, builds and passes exactly the selected paired unit test in the test-layout fixture. |
+
+Select exact case names with repeated `--case` flags. Unknown and duplicate
+names fail, and `--list` is a compiler-free inspection. The two native cases
+use the checkout runtime sources, x64 MSVC on Windows and the host C toolchain
+on Unix. They build only the test inputs. Each invocation uses a fresh scratch
+workspace and retains the compiler identity and command output in
+`artifacts/self-hosted-tests/`.
+
+Use the catalog to add checks for the affected subsystem. The compiler-driver,
+differential, bootstrap and distribution suites cover additional behavior and
+release qualification.
+
+## Rust reference and parity
+
+`mise run test:rust` runs the complete Cargo and end-to-end reference suite.
+Pass Cargo selectors after the mise separator and libtest flags after a second
+separator. The same selectors work with `test:linux` for Linux or WSL2.
+
+```sh
+mise run test:rust -- --test cli_help lists_current_commands_in_order -- --exact
 mise run test:linux -- --test lsp
 mise run test:scripts
-mise run precommit
 ```
 
 The scripts suite uses a Git checkout and installs the locked bootstrap
-dependencies through `mise run deps:bootstrap` when needed.
+dependencies through `mise run deps:bootstrap` when needed. The live Lean
+check's example suites use the checkout Rust binary by default. Pass
+`--zeo PATH` to exercise a self-hosted compiler on those examples. The CLI and
+model-generation tests in that check use Cargo.
 
 Run platform-dependent suites on each host covered by the change. The [native
 CI workflow](../../.github/workflows/native-ci.yml) covers Windows and Linux on x64
@@ -36,20 +70,38 @@ WSL2 distribution with its own Rust and C toolchain. See
 and distribution configuration. Check the [bootstrap snapshot
 workflow](../../.github/workflows/bootstrap-snapshot.yml), [release
 workflow](../../.github/workflows/release.yml) and [self-hosting qualification](self-hosting.md)
-for their platform-specific bundles and controls.
+for their platform-specific bundles and controls. Native CI runs the locked
+Cargo reference suite. The existing release workflow builds and verifies Rust
+archives, and self-hosted distribution workflows qualify candidate artifacts.
+
+## Precommit
+
+Run each scope that applies to the submitted changes.
+
+```sh
+mise run precommit -- self-hosted --compiler "/path/to/zeo-dev"
+mise run precommit -- rust
+mise run precommit -- editor
+```
+
+The self-hosted scope runs the same suite as `test` and accepts its selection
+flags. Rust precommit runs `fmt:check` and `clippy`. Editor precommit runs
+`editor:check` with the installed VS Code client dependencies. Run the full
+self-hosted suite on the final candidate for ordinary compiler work.
 
 ## Recorded runs
 
 The root test, live Lean, example verification and precommit tasks flagged
 `recorded` in the catalog write one JSON record per invocation under
-`artifacts/test-history/`. The three precommit checks also record their own
-durations. Focused Cargo lanes such as LSP and interop enter history under
-`test` or `test:linux` with their own selections. CI and explicit commands in the
-catalog can be run on their own for qualification.
+`artifacts/test-history/`. Precommit timings include the scope in the selection.
+The Rust and editor precommit subtasks also record their own durations. Focused
+Cargo lanes such as LSP and interop enter history under `test:rust` or
+`test:linux` with their own selections. The history reader attributes older
+Cargo records from `test` to `test:rust`. `test` now shows the self-hosted suite.
 
 The runner streams the command's output and retains its exit status. It reports
 an error when the harness reports that no cases ran, including all-skipped
-selections. Cargo listing, help and compile-only invocations are recorded as
+selections. Listing, help and Cargo compile-only invocations are recorded as
 inspections. Failed runs, empty runs and inspections remain visible in history.
 
 The runner uses a monotonic clock. **Setup** includes environment discovery,
@@ -65,7 +117,8 @@ produce a successful wall-clock sample.
 
 History groups use suite, exact argument selection, inherited `NODE_OPTIONS`,
 platform, architecture,
-profile, cache state, toolchain and concurrency. Native Linux and WSL2 have
+profile, cache state, toolchain and concurrency. Self-hosted groups identify
+the executable by SHA-256. Native Linux and WSL2 have
 distinct platform labels. CPU availability, Cargo jobs, test threads and mise
 task concurrency form the concurrency dimensions. Absolute and relative
 path-bearing arguments are fingerprinted. The runner uses versions and a
@@ -84,6 +137,7 @@ configuration you are measuring.
 ```sh
 mise run test:history
 mise run test:history -- test
+mise run test:history -- test:rust
 mise run test:history -- --json test:scripts
 mise run test:history -- --accept SAMPLE_ID
 ```

@@ -63,8 +63,8 @@ zeo test
 - When a package ships WASM or WASI targets (e.g. `wasm32-freestanding`,
   `wasm64-freestanding`), run `zeo check` / `zeo build` for **every** configured
   target, not only host.
-- If the repository defines unified verification gates (such as `mise run test` or
-  `mise run test:wasm`), run every applicable gate after the final edit.
+- Run the repository's applicable verification gates after the final edit.
+  In the Zeo compiler checkout, use `mise run test:catalog` to choose lanes.
 
 ## 3. Types, enums & eliminating magic numbers
 

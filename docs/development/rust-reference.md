@@ -1,7 +1,7 @@
 # Rust reference compiler
 
-Cargo tests exercise the checkout Rust implementation unless a harness explicitly
-substitutes a candidate. Use [black-box comparison](compiler-differential.md)
+Use `mise run test:rust` to run the locked Cargo suite against the checkout
+Rust implementation. Use [black-box comparison](compiler-differential.md)
 to exercise both implementations and select specific reference executables.
 
 ## Historical seed inputs

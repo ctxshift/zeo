@@ -68,7 +68,7 @@ Closing a document restores disk contents; workspace
 removal clears its diagnostics. Untitled documents have isolated virtual paths
 and receive local analysis without writing temporary source files. Unsupported
 URI schemes are ignored. Run protocol tests with
-`mise run test -- --test lsp` and library tests with `--test analysis`.
+`mise run test:rust -- --test lsp` and library tests with `--test analysis`.
 The protocol suite checks compiler vocabulary and intrinsic signature coverage
 against the editor and opens the example corpus over stdio. Fetch optional
 vendor sources with `node ../../scripts/dev.ts examples package fetch` from each example
@@ -148,7 +148,7 @@ retain partial declarations/signatures, isolate concurrent target/input settings
 and verify read-only dependency handling. Run them with:
 
 ```sh
-mise run test -- --test analysis
+mise run test:rust -- --test analysis
 ```
 
 ## Revisions and workspace boundaries
