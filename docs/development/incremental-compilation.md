@@ -47,10 +47,23 @@ warm publication, warm builds and C emission with a header import, comptime
 file and limit changes, template and comptime input races, exact build-step
 environment values, damaged content,
 missing sidecars and a cache below the fixture's working set.
+It verifies that a byte limit removes the oldest entry first, breaks equal
+timestamps by path and excludes in-progress temporary files and Windows
+link-slot PDBs. Qualified enum match controls cover guarded arms, an
+unreachable duplicate with trivia, and a variant from the wrong enum.
 It rejects malformed or overflowing edge records before caching metadata.
 The C header case needs libclang and the configured native toolchain.
 For comptime file inputs, the runner measures checking inside the build
 trace because the manifest check command accepts no file input options.
+
+To isolate eviction cost, compare warm builds with the same cache contents
+under a limit that fits them and a limit that evicts a known number of old
+entries. Record entry and byte counts alongside evictions. Check that both
+builds reuse the frontend, objects and link before attributing the wall time
+difference to cache retention.
+
+Use the [scaled frontend fixture](../../benchmarks/docs/build-trace.md#scaled-frontend-fixture)
+to compare check, C export and linked-build performance across two executables.
 
 The checker invocation count records calls to the build's frontend.
 The self-hosted parser invocation count records frontend parse passes, and

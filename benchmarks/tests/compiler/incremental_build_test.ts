@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, readdirSync, unlinkSync, watch, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, utimesSync, watch, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { capture, readTrace, traceEnvironment } from "../../src/build/build_trace.ts";
 import { cli, digest, integer, newDirectory, runCli, UsageError } from "../../src/shared/harness.ts";
 import { repositoryRoot } from "../../src/shared/paths.ts";
+import { runScaledIncremental } from "./scaled_incremental.ts";
 
 const implementations = `private fn inc(value: i32) -> i32 { return value + 1; }
 pub fn adjust(value: i32) -> i32 { _ = value; return inc(20); }
@@ -89,9 +90,10 @@ function generatedUnits(cache: string, path: string, requireAll = true) {
 }
 
 async function main() {
-    const config = cli("tests/compiler/incremental_build_test.ts --compiler PATH --output DIR --work DIR [--timeout SECONDS]", {
+    const config = cli("tests/compiler/incremental_build_test.ts --compiler PATH --output DIR --work DIR [--timeout SECONDS] [--scaled [--baseline-compiler PATH]]", {
         compiler: { type: "string" }, output: { type: "string" }, work: { type: "string" },
         timeout: { type: "string", default: "45" },
+        scaled: { type: "boolean" }, "baseline-compiler": { type: "string" },
     });
     if (!config) return 0;
     const compiler = resolve(config.required("compiler"));
@@ -99,8 +101,14 @@ async function main() {
     const work = resolve(config.required("work"));
     const timeout = integer(config.required("timeout"));
     if (timeout < 1 || timeout > 2_147_483) throw new UsageError("invalid timeout");
+    const baseline = config.values["baseline-compiler"];
+    if (baseline && !config.flags.has("scaled")) throw new UsageError("--baseline-compiler requires --scaled");
     newDirectory(output);
     newDirectory(work);
+    if (config.flags.has("scaled")) {
+        await runScaledIncremental(compiler, baseline && resolve(baseline), work, output, timeout);
+        return 0;
+    }
     const cache = join(work, "cache");
     const suffix = process.platform === "win32" ? ".exe" : "";
     const image = join(work, "incremental" + suffix);
@@ -738,6 +746,78 @@ root-module = "app"
     assert.ok(pressure.counts.cache_entries_evicted > 0);
     writeFileSync(implPath, body);
     await compare("pressure-private-edit", 43, pressured, "iteration", true);
+
+    const evictionCache = join(work, "eviction-cache");
+    const evictionProject = join(work, "eviction-project");
+    newDirectory(evictionProject);
+    const evictionManifest = join(evictionProject, "package.toml");
+    const evictionSource = join(evictionProject, "main.zeo");
+    writeFileSync(evictionManifest, readFileSync(manifest));
+    const values = join(evictionProject, "values");
+    newDirectory(values);
+    writeFileSync(join(values, "lib.zeo"), "pub enum Value { Symbol(i32), Empty }\npub enum Other { Symbol(i32) }\n");
+    const matchSource = `use values as v;
+fn main() -> i32 {
+    return match v.Value.Symbol(42) {
+        v.Value.Symbol(n) if n < 0 => -n,
+        v . Value . /* comment */ Symbol(n) => n,
+        v.Value.Empty => 0,
+    };
+}
+`;
+    writeFileSync(evictionSource, matchSource);
+    const parsed = join(evictionCache, "parsed");
+    mkdirSync(parsed, { recursive: true });
+    const oldest = join(parsed, "a-old.bin");
+    const sameAge = join(parsed, "z-old.bin");
+    const newer = join(parsed, "b-new.bin");
+    const temporary = join(parsed, "pending.tmp");
+    for (const path of [newer, sameAge, oldest, temporary]) {
+        writeFileSync(path, Buffer.alloc(path === newer ? 1 : 600 * 1024));
+        const modified = path === newer ? 1_600_000_100 : 1_600_000_000;
+        utimesSync(path, modified, modified);
+    }
+    const pinnedPdb = join(evictionCache, "links", "slot-prune-control.pdb");
+    if (process.platform === "win32") {
+        mkdirSync(join(evictionCache, "links"));
+        writeFileSync(pinnedPdb, Buffer.alloc(600 * 1024));
+        utimesSync(pinnedPdb, 1_599_999_900, 1_599_999_900);
+    }
+    const evictionImage = join(work, "eviction" + suffix);
+    const evictionBuild = [compiler, "build", evictionManifest, "--target", "fixture", "--cache-dir", evictionCache,
+        "--runtime-root", repositoryRoot, "--runtime-checks", "on", "--float-mode", "strict", "--timings", "-o", evictionImage];
+    await invoke(join(output, "byte-pressure"), evictionBuild,
+        0, { ...env, ZEO_CACHE_MAX_ENTRIES: "65536", ZEO_CACHE_MAX_BYTES: String(512 * 1024 * 1024) });
+    assert.ok(existsSync(oldest), "the byte cap fits the primed cache and the fixtures");
+    const retainedBytes = readdirSync(evictionCache, { recursive: true, withFileTypes: true })
+        .filter(entry => entry.isFile() && entry.name !== "pending.tmp" && !/^slot-.*\.pdb$/i.test(entry.name))
+        .reduce((sum, entry) => sum + statSync(join(entry.parentPath, entry.name)).size, 0);
+    const evictUnderByteCap = await invoke(join(output, "byte-pressure-evict"), evictionBuild, 0,
+        { ...env, ZEO_CACHE_MAX_ENTRIES: "65536", ZEO_CACHE_MAX_BYTES: String(retainedBytes - 300 * 1024) });
+    assert.match(evictUnderByteCap.text, /"cache_entries_evicted":1[,}]/);
+    const evictionTrace = await readTrace(evictUnderByteCap.stderr);
+    assert.equal(evictionTrace?.frontend_cache_hits, 1);
+    assert.equal(evictionTrace?.link_hits, 1);
+    assert.equal(existsSync(oldest), false, "break equal modification times by path");
+    assert.ok(existsSync(sameAge) && existsSync(newer) && existsSync(temporary));
+    if (process.platform === "win32") assert.ok(existsSync(pinnedPdb), "retain the pinned link-slot PDB");
+    await invoke(join(output, "byte-pressure-run"), [evictionImage], 42);
+    const unguardedMatch = matchSource.replace(" if n < 0 => -n,", " => n,");
+    for (const [name, text, code, message] of [
+        ["unreachable-variant", unguardedMatch, "E0302", /unreachable match arm/],
+        ["wrong-variant-owner", unguardedMatch.replace("v . Value . /* comment */ Symbol(n) => n,", "v . Other . /* comment */ Symbol(n) => n,"),
+            "E0301", /expected ::Value, found ::Other/],
+    ] as const) {
+        writeFileSync(evictionSource, text);
+        const rejected = await invoke(join(output, name),
+            [compiler, "check", evictionManifest, "--target", "fixture", "--diagnostic-format=json"], 1);
+        const [diagnostic] = JSON.parse(diagnostics(rejected.text).join("\n")).diagnostics;
+        assert.equal(diagnostic.code, code);
+        assert.match(diagnostic.message, message);
+        assert.ok(diagnostic.primary.path.replaceAll("\\", "/").endsWith("/eviction-project/main.zeo"));
+        assert.equal(diagnostic.primary.line, 5);
+        assert.equal(diagnostic.primary.column, 9);
+    }
 
     const edgeRoot = join(work, "edges");
     const edgeProject = join(edgeRoot, "project");

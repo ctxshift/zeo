@@ -1,4 +1,5 @@
 use core;
+use core.ascii;
 use core.vector as vectors;
 use parser;
 use lexer;
@@ -153,7 +154,29 @@ enum VariantPath<'a> {
 }
 
 fn variant_path<'a>(s: Text<'a>, tree: &parser.Tree, pattern: usize) -> VariantPath<'a> {
-    const path = node_text(s, tree, first_child(s, tree, pattern));
+    const token = first_child(s, tree, pattern);
+    if node_kind(s, tree, token) != parser.Kind.Name {
+        return VariantPath.Invalid;
+    }
+    const path = node_text(s, tree, token);
+    // The parser already validated the dotted path. Only trivia needs tokenization.
+    const bytes = core.text.bytes(path);
+    var dot: usize = 0;
+    for i in 0..core.mem.len(bytes) {
+        const byte = bytes[i];
+        if byte == b'.' {
+            dot = i;
+        } else if byte != b'_' && !ascii.is_alpha(byte) && !ascii.is_digit(byte) {
+            return variant_path_with_trivia(path);
+        }
+    }
+    if dot == 0 {
+        return VariantPath.Invalid;
+    }
+    return VariantPath.Qualified(fragment(path, 0, dot), fragment(path, dot + 1, core.mem.len(bytes)));
+}
+
+fn variant_path_with_trivia<'a>(path: Text<'a>) -> VariantPath<'a> {
     var scanner = lexer.Scanner.new(path);
     const qualifier = match scanner.next() {
         lexer.Item.Token(token) => token.span,
@@ -196,20 +219,17 @@ fn variant_path<'a>(s: Text<'a>, tree: &parser.Tree, pattern: usize) -> VariantP
     return VariantPath.Invalid;
 }
 
-fn same_variant_path(s: Text, tree: &parser.Tree, left: usize, right: usize) -> bool {
-    return match variant_path(s, tree, left) {
-        VariantPath.Qualified(owner, name) => match variant_path(s, tree, right) {
-            VariantPath.Qualified(other_owner, other_name) => {
-                if !same(name, other_name) {
-                    return false;
-                }
-                if same(owner, other_owner) {
-                    return true;
-                }
-                const left_owner = find_aggregate(s, tree, first_child(s, tree, left), owner);
-                return left_owner != tree.len() - 1 && left_owner == find_aggregate(s, tree, first_child(s, tree, right), other_owner);
-            },
-            VariantPath.Invalid => false,
+fn same_variant_path(s: Text, tree: &parser.Tree, left: usize, owner: Text, name: Text, right: usize) -> bool {
+    return match variant_path(s, tree, right) {
+        VariantPath.Qualified(other_owner, other_name) => {
+            if !same(name, other_name) {
+                return false;
+            }
+            if same(owner, other_owner) {
+                return true;
+            }
+            const left_owner = find_aggregate(s, tree, first_child(s, tree, left), owner);
+            return left_owner != tree.len() - 1 && left_owner == find_aggregate(s, tree, first_child(s, tree, right), other_owner);
         },
         VariantPath.Invalid => false,
     };
@@ -617,24 +637,26 @@ fn already_covered(
     if tree.file_count() != 0 && is_integer(&*state, actual) {
         return covered_integer(s, tree, node, arm, pattern, state);
     }
-    const integer = node_kind(s, tree, pattern) == parser.Kind.IntegerPattern;
-    const key = if integer {
-        node_text(s, tree, pattern)
-    } else {
-        node_text(s, tree, first_child(s, tree, pattern))
-    };
     var prior = next_child(s, tree, node, first_child(s, tree, node));
-    while prior != arm {
-        const earlier = first_child(s, tree, prior);
-        if integer || next_child(s, tree, prior, earlier) == prior - 1 {
-            const earlier_key = if integer {
-                node_text(s, tree, earlier)
-            } else {
-                node_text(s, tree, first_child(s, tree, earlier))
-            };
-            if (integer && node_kind(s, tree, earlier) == parser.Kind.IntegerPattern && same_integer(key, earlier_key)) || (!integer && same_variant_path(s, tree, pattern, earlier)) {
+    if node_kind(s, tree, pattern) == parser.Kind.IntegerPattern {
+        const key = node_text(s, tree, pattern);
+        while prior != arm {
+            const earlier = first_child(s, tree, prior);
+            if node_kind(s, tree, earlier) == parser.Kind.IntegerPattern && same_integer(key, node_text(s, tree, earlier)) {
                 return true;
             }
+            prior = next_child(s, tree, node, prior);
+        }
+        return false;
+    }
+    const qualified = match variant_path(s, tree, pattern) {
+        VariantPath.Qualified(qualifier, variant) => (qualifier, variant),
+        VariantPath.Invalid => return false,
+    };
+    while prior != arm {
+        const earlier = first_child(s, tree, prior);
+        if next_child(s, tree, prior, earlier) == prior - 1 && same_variant_path(s, tree, pattern, qualified.0, qualified.1, earlier) {
+            return true;
         }
         prior = next_child(s, tree, node, prior);
     }

@@ -185,3 +185,22 @@ with one client connection.
 ```sh
 mise run test:native-digest -- --compiler build/zeo-dev.exe --package-cache compiler/.zeo-packages --output artifacts/native-digest-test
 ```
+
+## Scaled frontend fixture
+
+Compare two self-hosted executables on the same generated package with 24
+functions that each match a 48-variant enum. Every function must select the
+right result for the first, middle and last tag. Use new work and output
+directories.
+
+```sh
+mise run test:incremental-build -- --scaled --compiler PATH --baseline-compiler BASELINE --work target/scaled-match --output artifacts/scaled-match
+```
+
+The runner records three fresh-process checks and one cold C export per
+compiler. The native sequence measures a cold build, an unchanged build, a
+private body edit, an observed signature edit and an exact revert. Native
+builds use the debug profile, system linker, runtime checks and strict float
+mode. Fresh builds provide an oracle for the edited executables and their
+generated units. The paired runs compare emitted C and the non-exhaustive
+match diagnostic. Omit `--baseline-compiler` for a single compiler run.

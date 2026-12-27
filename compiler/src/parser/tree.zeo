@@ -198,7 +198,7 @@ pub struct Node {
     // The seed diagnoses at the expression token, which can follow its start.
     anchor: usize,
     binding: usize,
-    next_declaration: Option<usize>,
+    next_sibling: Option<usize>,
 }
 
 impl Node {
@@ -589,10 +589,10 @@ impl Tree {
         };
     }
 
-    pub fn next_declaration(self: &Self, declaration: usize) -> usize {
-        return match self.node(declaration).next_declaration {
+    pub fn next_sibling(self: &Self, parent: usize, child: usize) -> usize {
+        return match (*vectors.get::<Node>(&(*self).nodes, child)).next_sibling {
             Option.Some(next) => next,
-            Option.None => self.len() - 1,
+            Option.None => parent,
         };
     }
 
@@ -649,6 +649,18 @@ impl Tree {
             node.anchor += byte_start;
             node.first += base;
             try self.push_node(node);
+
+            // A postorder node's children have already been appended. Link
+            // them once while their subtree boundaries are available.
+            var next: Option<usize> = Option.None();
+            var boundary = base + index;
+            while boundary > node.first {
+                const child = boundary - 1;
+                const entry = core.storage.get_mut(&mut (*self).nodes.data, child);
+                boundary = (*entry).first;
+                (*entry).next_sibling = next;
+                next = Option.Some(child);
+            }
         }
         var end = root;
         var first: Option<usize> = Option.None();
@@ -665,14 +677,14 @@ impl Tree {
                 },
                 Option.None => last = Option.Some(index),
             }
-            (*node).next_declaration = first;
+            (*node).next_sibling = first;
             first = Option.Some(index);
         }
         match first {
             Option.Some(_) => {
                 match (*self).last_declaration {
                     Option.Some(index) => {
-                        (*core.storage.get_mut(&mut (*self).nodes.data, index)).next_declaration = first;
+                        (*core.storage.get_mut(&mut (*self).nodes.data, index)).next_sibling = first;
                     },
                     Option.None => (*self).first_declaration = first,
                 }
@@ -706,7 +718,7 @@ impl Tree {
             compile_time: false,
             anchor: 0,
             binding: 0,
-            next_declaration: Option.None(),
+            next_sibling: Option.None(),
         });
     }
 

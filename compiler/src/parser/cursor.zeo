@@ -184,7 +184,7 @@ impl Parser {
     Error> {
         return self.add(Node {
             binding: 0,
-            next_declaration: Option.None(),
+            next_sibling: Option.None(),
             kind,
             span: lexer.Span { start: mark.start, end },
             first: mark.first,
@@ -338,7 +338,7 @@ impl Parser {
                 if failures < DIAGNOSTIC_LIMIT {
                     try self.add(Node {
                         binding: 0,
-                        next_declaration: Option.None(),
+                        next_sibling: Option.None(),
                         compile_time: false,
                         kind: Kind.Error,
                         span: lexer.Span { start: rest.start, end: length },
@@ -353,7 +353,7 @@ impl Parser {
         }
         return self.add(Node {
             binding: 0,
-            next_declaration: Option.None(),
+            next_sibling: Option.None(),
             compile_time: false,
             kind: Kind.File,
             span: lexer.Span { start: 0, end: length },

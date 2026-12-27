@@ -3458,8 +3458,8 @@ fn next_child(s: Text, tree: &parser.Tree, parent: usize, child: usize) -> usize
     if child == parent {
         return parent;
     }
-    if parent == tree.len() - 1 && tree.file_count() != 0 {
-        return tree.next_declaration(child);
+    if tree.file_count() != 0 {
+        return tree.next_sibling(parent, child);
     }
     return child_at(s, tree, parent, child + 1);
 }
@@ -3472,7 +3472,7 @@ fn child_kind(s: Text, tree: &parser.Tree, parent: usize, kind: parser.Kind) -> 
             if tree.node(child).kind == kind {
                 found = child;
             }
-            child = tree.next_declaration(child);
+            child = tree.next_sibling(parent, child);
         }
         return found;
     }

@@ -1396,6 +1396,37 @@ struct PruneItem {
     path_len: usize,
 }
 
+fn native_prune_older(a: PruneItem, b: PruneItem, paths: Text) -> bool {
+    if a.mtime_ns != b.mtime_ns {
+        return a.mtime_ns < b.mtime_ns;
+    }
+    const apath = native_part(paths, a.path_off, a.path_off + a.path_len);
+    const bpath = native_part(paths, b.path_off, b.path_off + b.path_len);
+    return core.text.compare(apath, bpath) < 0;
+}
+
+fn native_prune_sift_down(items: &mut vectors.Vec<PruneItem>, paths: Text, start: usize, count: usize) -> void {
+    const item = *vectors.get::<PruneItem>(&*items, start);
+    var root = start;
+    while root < count / 2 {
+        var child = root * 2 + 1;
+        var oldest = *vectors.get::<PruneItem>(&*items, child);
+        if child + 1 < count {
+            const right = *vectors.get::<PruneItem>(&*items, child + 1);
+            if native_prune_older(right, oldest, paths) {
+                child += 1;
+                oldest = right;
+            }
+        }
+        if !native_prune_older(oldest, item, paths) {
+            break;
+        }
+        *vectors.get_mut::<PruneItem>(items, root) = oldest;
+        root = child;
+    }
+    *vectors.get_mut::<PruneItem>(items, root) = item;
+}
+
 fn native_prune_push_item(
     child: Text, size: u64, paths: &mut strings.StringBuilder, items: &mut vectors.Vec<PruneItem>,
 ) -> Result<void, NativeError> {
@@ -1515,30 +1546,21 @@ fn native_prune_cache(heap: &HeapAllocator, cache: Text, pinned: Text, timings: 
         return Result.Ok();
     }
     const pview = try strings.view(&paths).map_err(native_text);
-    // Insertion sort ascending by (mtime_ns, path).
-    var i: usize = 1;
-    while i < total_entries {
-        const key = *vectors.get::<PruneItem>(&items, i);
-        const kpath = native_part(pview, key.path_off, key.path_off + key.path_len);
-        var j = i;
-        while j > 0 {
-            const prev = *vectors.get::<PruneItem>(&items, j - 1);
-            const ppath = native_part(pview, prev.path_off, prev.path_off + prev.path_len);
-            if prev.mtime_ns < key.mtime_ns || (prev.mtime_ns == key.mtime_ns && core.text.compare(ppath, kpath) <= 0) {
-                break;
-            }
-            *vectors.get_mut::<PruneItem>(&mut items, j) = prev;
-            j -= 1;
-        }
-        *vectors.get_mut::<PruneItem>(&mut items, j) = key;
-        i += 1;
+    // Build a min-heap in place so a small eviction never sorts every entry.
+    var parent = total_entries / 2;
+    while parent > 0 {
+        parent -= 1;
+        native_prune_sift_down(&mut items, pview, parent, total_entries);
     }
-    const item_count = total_entries;
-    for k in 0..item_count {
-        if total_entries <= max_entries && total_bytes <= max_bytes {
-            break;
+    var remaining = total_entries;
+    while remaining > 0 && (total_entries > max_entries || total_bytes > max_bytes) {
+        const item = *vectors.get::<PruneItem>(&items, 0);
+        remaining -= 1;
+        if remaining > 0 {
+            const replacement = *vectors.get::<PruneItem>(&items, remaining);
+            *vectors.get_mut::<PruneItem>(&mut items, 0) = replacement;
+            native_prune_sift_down(&mut items, pview, 0, remaining);
         }
-        const item = *vectors.get::<PruneItem>(&items, k);
         const ipath = native_part(pview, item.path_off, item.path_off + item.path_len);
         match file.remove_file(ipath) {
             Result.Ok => {
