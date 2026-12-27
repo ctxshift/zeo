@@ -79,6 +79,15 @@ to one copy and verifies that the frontend selects a new snapshot. An ordinary
 private edit recompiles one object and agrees with a clean executable. The
 trace records running-image identity time in `check_compiler_identity`.
 
+On Linux and macOS, the compiler search path fixture checks named `CC`
+resolution across byte lengths and search orders. It verifies object and link
+reuse with the same selected driver and compares a changed driver with a clean
+build by executing both programs.
+
+```sh
+mise run test:incremental-build -- --posix-compiler-path --compiler PATH --output artifacts/compiler-path --work target/compiler-path
+```
+
 ## Fresh-process definition checks
 
 Run both paths with the same self-hosted executable. The regression compares

@@ -6,6 +6,7 @@ import { capture, readTrace, traceEnvironment } from "../../src/build/build_trac
 import { cli, digest, integer, newDirectory, runCli, UsageError } from "../../src/shared/harness.ts";
 import { repositoryRoot } from "../../src/shared/paths.ts";
 import { runBuildImageIdentity } from "./build_image_identity.ts";
+import { runPosixCompilerPath } from "./posix_compiler_path.ts";
 import { runMsvcBatchPaths, runScaledIncremental } from "./scaled_incremental.ts";
 
 const implementations = `private fn inc(value: i32) -> i32 { return value + 1; }
@@ -91,11 +92,11 @@ function generatedUnits(cache: string, path: string, requireAll = true) {
 }
 
 async function main() {
-    const config = cli("tests/compiler/incremental_build_test.ts --compiler PATH --output DIR --work DIR [--timeout SECONDS] [--scaled [--baseline-compiler PATH] | --msvc-batch-paths | --linux-image-identity]", {
+    const config = cli("tests/compiler/incremental_build_test.ts --compiler PATH --output DIR --work DIR [--timeout SECONDS] [--scaled [--baseline-compiler PATH] | --msvc-batch-paths | --linux-image-identity | --posix-compiler-path]", {
         compiler: { type: "string" }, output: { type: "string" }, work: { type: "string" },
         timeout: { type: "string", default: "45" },
         scaled: { type: "boolean" }, "baseline-compiler": { type: "string" }, "msvc-batch-paths": { type: "boolean" },
-        "linux-image-identity": { type: "boolean" },
+        "linux-image-identity": { type: "boolean" }, "posix-compiler-path": { type: "boolean" },
     });
     if (!config) return 0;
     const compiler = resolve(config.required("compiler"));
@@ -105,7 +106,7 @@ async function main() {
     if (timeout < 1 || timeout > 2_147_483) throw new UsageError("invalid timeout");
     const baseline = config.values["baseline-compiler"];
     if (baseline && !config.flags.has("scaled")) throw new UsageError("--baseline-compiler requires --scaled");
-    const modes = ["msvc-batch-paths", "scaled", "linux-image-identity"];
+    const modes = ["msvc-batch-paths", "scaled", "linux-image-identity", "posix-compiler-path"];
     if (modes.filter(mode => config.flags.has(mode)).length > 1) throw new UsageError("choose one incremental build fixture");
     if (config.flags.has("msvc-batch-paths")) {
         await runMsvcBatchPaths(compiler, work, output, timeout);
@@ -113,6 +114,10 @@ async function main() {
     }
     newDirectory(output);
     newDirectory(work);
+    if (config.flags.has("posix-compiler-path")) {
+        await runPosixCompilerPath(compiler, work, output, timeout);
+        return 0;
+    }
     if (config.flags.has("linux-image-identity")) {
         await runBuildImageIdentity(compiler, work, output, timeout);
         return 0;

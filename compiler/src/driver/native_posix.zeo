@@ -1353,6 +1353,27 @@ fn posix_write_link_cache(
     return manifest_write_atomic(heap, sha_path, stage_base, try strings.view(&meta).map_err(native_text));
 }
 
+fn posix_compiler_search_path<'a>(storage: &'a mut Buffer) -> Result<Text<'a>, NativeError> {
+    const entry = match process.environment("PATH", &mut *storage) {
+        Result.Ok(value) => value,
+        Result.Err(error) => {
+            const required = match error.kind {
+                process.ErrorKind.InsufficientCapacity => error.required,
+                _ => return Result.Ok(""),
+            };
+            try core.mem.resize(&mut *storage, required, 0).map_err(native_alloc);
+            match process.environment("PATH", &mut *storage) {
+                Result.Ok(value) => value,
+                Result.Err(_) => Option.None,
+            }
+        },
+    };
+    return Result.Ok(match entry {
+        Option.Some(path) => path,
+        Option.None => "",
+    });
+}
+
 fn native_link_posix(
     heap: &HeapAllocator,
     request: BuildRequest,
@@ -1371,16 +1392,9 @@ fn native_link_posix(
 ) -> Result<void, NativeError> {
     var environment = try native_buffer(heap);
     defer core.mem.release(move environment);
-    var path_env_buf = try strings.heap(heap, 0).map_err(native_alloc);
-    defer strings.release(move path_env_buf);
-    match process.environment("PATH", &mut environment) {
-        Result.Ok(maybe) => match maybe {
-            Option.Some(v) => { try strings.append(&mut path_env_buf, v).map_err(native_alloc); },
-            Option.None => {},
-        },
-        Result.Err(_) => {},
-    }
-    const search = try strings.view(&path_env_buf).map_err(native_text);
+    var path_env = try native_buffer(heap);
+    defer core.mem.release(move path_env);
+    const search = try posix_compiler_search_path(&mut path_env);
     var cwd_buf = try native_buffer(heap);
     defer core.mem.release(move cwd_buf);
     const cwd = try process.current_directory(&mut cwd_buf).map_err(native_process_error);
