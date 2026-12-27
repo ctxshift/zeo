@@ -34,6 +34,28 @@ Share compatible semantic results across checking and building. A check must
 be able to produce diagnostics without generating or linking a native executable.
 Keep work specific to shipping optimization out of ordinary edit checks.
 
+Manifest checks can opt in to restoring successful per-definition validation
+from a previous command. Resolve the program anew and construct the current
+declaration environment before using that result. The environment includes
+target capabilities, ordered package and source declarations, and the
+production or test view. A concrete body can be checked independently when
+its validation uses local scalar expressions or an unguarded selection over
+a payloadless enum, and yields no evidence consumed by another stage. Reuse
+requires matching body contents as well as a matching environment. Type and
+ownership failures are evaluated against the current
+source and rendered from its current spans.
+
+The first boundary keeps generic, inline, comptime, and async declarations
+in the environment and checks their dependent work live. A private ordinary
+body edit leaves the declaration environment intact and rechecks the edited
+body. Declaration changes conservatively invalidate the environment. Persist
+successful results in bounded slots and bind them to the running compiler image
+and format. An ambiguous image or damaged entry falls back to checking.
+Keep clean checking as the default while validation overhead can exceed the
+work saved. The checked-build snapshot and the
+editor's overlay analysis have additional consumers of checker state and
+keep their own reuse policies.
+
 Generated C for separately compiled units uses function-relative identities
 for local bindings and loop labels. Task suspension sites use their order
 within the function's checked body, shared by frame fields, dispatch and
@@ -53,7 +75,7 @@ build-step environment values by their exact byte digests. Bind a generated-unit
 to its snapshot and emission configuration, including the target guards for
 native builds and C export.
 
-Keep the last successful observation for each checking configuration as
+For builds, keep the last successful observation for each checking configuration as
 the baseline for compiler and transfer diagnostics and semantic comparisons.
 Advance it when output publication succeeds. A retained snapshot restored
 by a revert becomes the baseline for the next edit.

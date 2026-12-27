@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { closeSync, createReadStream, openSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
+import { StringDecoder } from "node:string_decoder";
 import { benchmarkSignal, cli, digest, integer, median, newDirectory, now, runCli, terminateChild, UsageError } from "../shared/harness.ts";
 
 type Phase = {
@@ -51,7 +52,10 @@ export async function readTrace(stderr: string): Promise<Trace | null> {
     return trace;
 }
 
-export async function capture(args: string[], directory: string, timeout: number, env: NodeJS.ProcessEnv, cwd?: string) {
+export async function capture(
+    args: string[], directory: string, timeout: number, env: NodeJS.ProcessEnv, cwd?: string,
+    isUsefulDiagnostic?: (line: string) => boolean,
+) {
     const stdout = join(directory, "stdout.log");
     const stderr = join(directory, "stderr.log");
     const signal = benchmarkSignal();
@@ -63,12 +67,40 @@ export async function capture(args: string[], directory: string, timeout: number
     const started = now();
     let exit: number | null = null;
     let exitSignal: NodeJS.Signals | null = null;
+    let firstDiagnosticSeconds: number | undefined;
     try {
         err = openSync(stderr, "wx");
         try {
             const child = spawn(args[0], args.slice(1), {
-                stdio: ["ignore", out, err], env, cwd, detached: process.platform !== "win32", windowsHide: true,
+                stdio: ["ignore", out, isUsefulDiagnostic ? "pipe" : err], env, cwd,
+                detached: process.platform !== "win32", windowsHide: true,
             });
+            if (isUsefulDiagnostic && child.stderr) {
+                const diagnosticLog = err;
+                const decoder = new StringDecoder("utf8");
+                let pending = "";
+                child.stderr.on("data", (chunk: Buffer) => {
+                    if (firstDiagnosticSeconds === undefined) {
+                        pending += decoder.write(chunk);
+                        let newline = pending.indexOf("\n");
+                        while (newline !== -1) {
+                            if (isUsefulDiagnostic(pending.slice(0, newline))) {
+                                firstDiagnosticSeconds = now() - started;
+                                pending = "";
+                                break;
+                            }
+                            pending = pending.slice(newline + 1);
+                            newline = pending.indexOf("\n");
+                        }
+                    }
+                    writeFileSync(diagnosticLog, chunk);
+                });
+                child.stderr.on("end", () => {
+                    if (firstDiagnosticSeconds === undefined && isUsefulDiagnostic(pending + decoder.end())) {
+                        firstDiagnosticSeconds = now() - started;
+                    }
+                });
+            }
             const stop = () => terminateChild(child);
             const deadline = setTimeout(() => { timedOut = true; stop(); }, timeout * 1000);
             const progress = setInterval(() => console.error(`  ${Math.floor(now() - started)}s elapsed (${directory})`), 15000);
@@ -92,7 +124,8 @@ export async function capture(args: string[], directory: string, timeout: number
         if (err !== undefined) closeSync(err);
     }
     const wall_seconds = now() - started;
-    return { args, stdout, stderr, exit, exitSignal, timedOut, interrupted: signal?.aborted ?? false, launchError, wall_seconds };
+    return { args, stdout, stderr, exit, exitSignal, timedOut, interrupted: signal?.aborted ?? false, launchError, wall_seconds,
+        ...(firstDiagnosticSeconds === undefined ? {} : { first_diagnostic_seconds: firstDiagnosticSeconds }) };
 }
 
 export function validBuild(result: Awaited<ReturnType<typeof capture>>): boolean {

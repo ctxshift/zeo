@@ -1,0 +1,250 @@
+use build_trace as trace;
+use checker;
+use core;
+use core.buffer as buffers;
+use core.string_builder as strings;
+use diagnostic;
+use resolver;
+use source;
+use std.console;
+use std.file;
+use std.time;
+
+const CHECK_CACHE_MAGIC: Text = "zeo-definition-check-v1";
+const CHECK_CACHE_DIR: Text = "/check-definitions-v1";
+const CHECK_CACHE_READ_CHUNK: usize = 32 * 1024;
+
+extern C fn zdev_running_image_hash(output: RawPointer) -> u32;
+
+struct CheckCacheOptions<'a> {
+    directory: Text<'a>,
+    compiler: Option<[u8; 64]>,
+    explain: bool,
+}
+
+fn no_check_cache() -> CheckCacheOptions<'static> {
+    return CheckCacheOptions { directory: "", compiler: Option.None(), explain: false };
+}
+
+fn has_check_option(value: Option<usize>) -> bool {
+    return match value { Option.Some(_) => true, Option.None => false };
+}
+
+fn check_cache_options(directory: Text, explain: bool) -> CheckCacheOptions {
+    const compiler: Option<[u8; 64]> = if equals(directory, "") { Option.None() } else { check_cache_compiler() };
+    return CheckCacheOptions { directory, compiler, explain };
+}
+
+fn check_cache_compiler() -> Option<[u8; 64]> {
+    const phase = trace.enter("check_compiler_identity");
+    defer trace.leave(phase);
+    var digest: [u8; 64] = [0; 64];
+    // SAFETY: The adapter writes at most 64 bytes to the caller-owned array.
+    unsafe {
+        const bytes = core.mem.slice_mut_from_array(&mut digest);
+        if zdev_running_image_hash(core.mem.raw_slice_mut(&bytes)) != 1 {
+            return Option.None();
+        }
+    }
+    return Option.Some(digest);
+}
+
+fn check_view_start(options: CheckCacheOptions) -> u64 {
+    return if options.explain { time.now().ticks_ns } else { 0 };
+}
+
+fn check_view_elapsed(start: u64) -> u64 {
+    return if start == 0 { 0 } else { time.now().ticks_ns - start };
+}
+
+fn check_view_mode(program: &resolver.Program) -> Text<'static> {
+    return if program.checks_production() { "production" } else { "tests" };
+}
+
+struct CheckViewTimes {
+    resolver_ns: u64,
+    checker_ns: u64,
+}
+
+fn check_package_definitions(
+    heap: &HeapAllocator, program: &resolver.Program, format: diagnostic.Format, target: checker.Target,
+    options: CheckCacheOptions, resolver_ns: u64,
+) -> Result<bool, checker.Problem> {
+    match options.compiler {
+        Option.Some(image) => {
+            match check_package_definitions_cached(heap, program, format, target, options, &image, resolver_ns) {
+                Result.Ok(result) => return result,
+                Result.Err(_) => {},
+            }
+        },
+        Option.None => {},
+    }
+    const started = check_view_start(options);
+    const checked = checker.check_program_for_target(program, heap, format, checker.Mode.Check, Option.None(), target);
+    if options.explain {
+        var stats = checker.empty_definition_cache_stats();
+        stats.prior = if equals(options.directory, "") { checker.DefinitionCachePrior.Disabled } else { checker.DefinitionCachePrior.Unavailable };
+        report_definition_cache(heap, format, check_view_mode(program), stats, CheckViewTimes {
+            resolver_ns, checker_ns: check_view_elapsed(started),
+        });
+    }
+    return checked;
+}
+
+fn check_package_definitions_cached(
+    heap: &HeapAllocator, program: &resolver.Program, format: diagnostic.Format, target: checker.Target,
+    options: CheckCacheOptions, compiler: &[u8; 64], resolver_ns: u64,
+) -> Result<Result<bool, checker.Problem>, NativeError> {
+    var bucket = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move bucket);
+    const root = program.package_directory(0);
+    const folder = try native_join::<comptime 2>(&mut bucket, [options.directory, CHECK_CACHE_DIR]);
+    const name = match program.graph_name() { Option.Some(value) => value, Option.None => "" };
+    var material = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move material);
+    const mode = check_view_mode(program);
+    const identity = try native_join::<comptime 5>(&mut material, [root, "\0", name, "\0", mode]);
+    const namespace = resolver.native_text_digest(identity);
+    const namespace_text = try native_digest_text(&namespace);
+    var path_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move path_buf);
+    // Hash to a fixed number of slots so target and checkout churn cannot grow this cache.
+    const path = try native_join::<comptime 6>(&mut path_buf, [folder, "/", mode, "-", native_part(namespace_text, 0, 1), ".cache"]);
+    var old = try buffers.heap(heap, 0).map_err(native_alloc);
+    defer buffers.release(move old);
+    const prefix = try native_join::<comptime 4>(&mut material, [namespace_text, "\n", try native_digest_text(compiler), "\n"]);
+    var prior = checker.DefinitionCachePrior.Missing;
+    var previous = "";
+    const phase = trace.enter("definition_cache_load");
+    if native_exists(path) {
+        prior = checker.DefinitionCachePrior.Corrupt;
+        match read_definition_cache(heap, path, &mut old) {
+            Result.Ok => {
+                match core.text.validate(buffers.view(&old)) {
+                    Result.Ok(text) => {
+                        match manifest_verify_envelope(text, CHECK_CACHE_MAGIC) {
+                            Option.Some(payload) => {
+                                if core.bytes.starts_with(core.text.bytes(payload), core.text.bytes(prefix)) {
+                                    previous = native_part(payload, native_length(prefix), native_length(payload));
+                                } else {
+                                    prior = checker.DefinitionCachePrior.Incompatible;
+                                }
+                            },
+                            Option.None => {},
+                        }
+                    },
+                    Result.Err(_) => {},
+                }
+            },
+            Result.Err(_) => {},
+        }
+    }
+    trace.leave(phase);
+    const body = try strings.heap(heap, 0).map_err(native_alloc);
+    var reuse = checker.DefinitionCache { previous, next: move body, stats: checker.empty_definition_cache_stats() };
+    defer checker.release_definition_cache(move reuse);
+    const started = check_view_start(options);
+    const result = checker.check_program_reusable(program, heap, format, target, &mut reuse);
+    const checker_ns = check_view_elapsed(started);
+    var stats = reuse.stats;
+    if equals(previous, "") {
+        stats.prior = prior;
+    }
+    if options.explain { report_definition_cache(heap, format, mode, stats, CheckViewTimes { resolver_ns, checker_ns }); }
+    match result {
+        Result.Ok(accepted) if accepted => {
+            match strings.view(&reuse.next) {
+                Result.Ok(next) if !equals(next, "") && !equals(next, previous) => {
+                    _ = publish_definition_cache(heap, folder, path, prefix, next);
+                },
+                _ => {},
+            }
+        },
+        _ => {},
+    }
+    return Result.Ok(result);
+}
+
+fn read_definition_cache(heap: &HeapAllocator, path: Text, out: &mut buffers.ByteBuffer) -> Result<void, NativeError> {
+    if !source.is_regular_entry(path) || native_file_size(path) > core.num.assert_exact(u64, checker.MAX_DEFINITION_CACHE_BYTES) {
+        return Result.Err(NativeError.Storage);
+    }
+    var chunk = try core.mem.allocate_heap(heap, CHECK_CACHE_READ_CHUNK, 0).map_err(native_alloc);
+    defer core.mem.release(move chunk);
+    var input = try file.open(path, file.Mode.Read).map_err(native_file_error);
+    defer { _ = file.close(move input); }
+    while true {
+        const read = try file.read_some(&mut input, &mut chunk).map_err(native_file_error);
+        if read.count > checker.MAX_DEFINITION_CACHE_BYTES - buffers.len(&*out) {
+            return Result.Err(NativeError.Storage);
+        }
+        try buffers.append(out, core.mem.subslice(core.mem.slice(&chunk), 0, read.count)).map_err(native_alloc);
+        if read.eof || read.count == 0 { break; }
+    }
+    return Result.Ok();
+}
+
+fn publish_definition_cache(heap: &HeapAllocator, folder: Text, path: Text, prefix: Text, body: Text) -> Result<void, NativeError> {
+    try file.create_directory_all(folder).map_err(native_file_error);
+    var scratch = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move scratch);
+    var payload = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move payload);
+    const content = try native_join::<comptime 2>(&mut payload, [prefix, body]);
+    const digest = resolver.native_text_digest(content);
+    const envelope = try native_join::<comptime 5>(&mut scratch, [CHECK_CACHE_MAGIC, "\t", try native_digest_text(&digest), "\n", content]);
+    var nonce = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move nonce);
+    var parent = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move parent);
+    const stage = try native_stage(&mut nonce, try native_join::<comptime 2>(&mut parent, [folder, "/"]), heap);
+    defer { _ = file.remove_directory(stage); }
+    return manifest_write_atomic(heap, path, native_basename(stage), envelope);
+}
+
+fn report_definition_cache(
+    heap: &HeapAllocator, format: diagnostic.Format, mode: Text, stats: checker.DefinitionCacheStats, times: CheckViewTimes,
+) -> void {
+    var out = match strings.heap(heap, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return,
+    };
+    defer strings.release(move out);
+    match format_definition_cache_stats(mode, stats, times, &mut out) {
+        Result.Ok => {
+            match strings.view(&out) {
+                Result.Ok(value) => native_explain_println(format, value),
+                Result.Err(_) => {},
+            }
+        },
+        Result.Err(_) => {},
+    }
+}
+
+fn format_definition_cache_stats(
+    mode: Text, stats: checker.DefinitionCacheStats, times: CheckViewTimes, out: &mut strings.StringBuilder,
+) -> Result<void, NativeError> {
+    const prior = match stats.prior {
+        checker.DefinitionCachePrior.Disabled => "disabled",
+        checker.DefinitionCachePrior.Unavailable => "unavailable",
+        checker.DefinitionCachePrior.Missing => "missing",
+        checker.DefinitionCachePrior.Incompatible => "incompatible",
+        checker.DefinitionCachePrior.Corrupt => "corrupt",
+        checker.DefinitionCachePrior.Loaded => "loaded",
+    };
+    try strings.append(out, "{\"kind\":\"zeo.check.cache.v1\",\"mode\":\"").map_err(native_alloc);
+    try strings.append(out, mode).map_err(native_alloc);
+    try strings.append(out, "\",\"prior\":\"").map_err(native_alloc);
+    try strings.append(out, prior).map_err(native_alloc);
+    const names = ["\",\"eligible\":", ",\"ineligible\":", ",\"eligible_hits\":", ",\"eligible_checks\":", ",\"stateful\":"];
+    const values = [stats.eligible, stats.ineligible, stats.hits, stats.checks, stats.stateful];
+    for index in 0..5 {
+        try strings.append(out, names[index]).map_err(native_alloc);
+        try strings.append_usize(out, values[index]).map_err(native_format_error);
+    }
+    try strings.append(out, ",\"resolver_ns\":").map_err(native_alloc);
+    try strings.append_u64(out, times.resolver_ns).map_err(native_format_error);
+    try strings.append(out, ",\"checker_ns\":").map_err(native_alloc);
+    try strings.append_u64(out, times.checker_ns).map_err(native_format_error);
+    return strings.append(out, "}").map_err(native_alloc);
+}

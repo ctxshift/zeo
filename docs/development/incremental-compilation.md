@@ -65,6 +65,59 @@ difference to cache retention.
 Use the [scaled frontend fixture](../../benchmarks/docs/build-trace.md#scaled-frontend-fixture)
 to compare check, C export and linked-build performance across two executables.
 
+## Fresh-process definition checks
+
+Run both paths with the same self-hosted executable. The regression compares
+the checked diagnostics and exit status against `zeo check --no-cache` in the
+same workspace. The benchmark repeats the edit sequence with new cache and
+source directories. Neither task needs a native C compiler.
+
+```sh
+mise run test:incremental-check -- --compiler PATH --output artifacts/check-test --work target/check-test
+mise run bench:incremental-check -- --compiler PATH --output artifacts/check-bench --work target/check-bench
+```
+
+Both cover an application and a scaled compiler-derived fixture with a
+copied lexer predicate, enum matches, generic calls, and a comptime call.
+They capture cold and unchanged checks, body edits and errors, changed
+signatures and enum declarations, generic and comptime edits, a transitive
+comptime error, paired test errors, use after move, and recovery. They compare
+complete check diagnostics including spans. A separate lint control compares
+the warning with and without populated check cache state. They assert that
+check performs no lowering, native code generation, or linking, and test
+invalid, oversized, and incompatible cache entries.
+
+The cache keeps 16 slots for production views and 16 for test views in
+each explicit `--cache-dir`. Each entry can hold at most 32,768 body records.
+Collisions cause a miss for the earlier view. The eligibility count is for
+free functions. The eligible hit and check counts are for actual validation passes,
+since a function can be validated in both the expansion and declaration
+passes. The stateful count includes eligible-looking functions whose check
+observed an ambient value, produced additional analysis state, or failed.
+
+The Windows adapter verifies the opened file against the loaded image
+mapping before hashing that handle. The Linux adapter reads the image
+through `/proc/self/exe`. On macOS and other hosts where this identity check
+is unavailable, or when it fails on a supported host, checks run cleanly
+and `--explain` reports reuse as unavailable. The cache regression requires a
+host with verified running-image identity. The Windows
+[`test:native-digest` probe](../../benchmarks/docs/build-trace.md#regression-controls)
+checks that substituting a different file at open time cannot supply the
+running image's digest.
+
+Use the saved medians for these fixtures. Full-compiler qualification needs
+separate paired measurements over the compiler checkout. The fixture timings
+include process startup and tracing overhead on both sides. Rejection samples
+also record the time to the first complete diagnostic. The resolver timing
+covers constructing the actual check view. The checker timing includes
+constructing checker syntax and applying any eligible definition results.
+The provisional
+targets of 2 seconds and 200 milliseconds refer to fresh-process compiler
+edit checks. Editor overlay latency and linked builds have their own timing
+boundaries.
+
+## Build observations
+
 The checker invocation count records calls to the build's frontend.
 The self-hosted parser invocation count records frontend parse passes, and
 the parsed-source count records the files presented to those passes.

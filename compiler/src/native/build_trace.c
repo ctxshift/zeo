@@ -30,6 +30,7 @@ static const char *const names[] = {
     "other", "load", "parse", "check", "specialize", "lower", "emit_c",
     "cache_lookup", "cache_validate", "preprocess", "compile_c", "link",
     "publish", "toolchain", "cache_publish", "cleanup", "instrumentation",
+    "check_compiler_identity", "definition_cache_load", "definition_cache_validate", "check_definition",
 };
 enum { phase_count = sizeof(names) / sizeof(*names), stack_capacity = 128, slow_capacity = 10 };
 enum { path_capacity = 4096 };

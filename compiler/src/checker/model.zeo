@@ -2757,6 +2757,8 @@ struct TopDeclEntry {
 
 resource struct State<'a> {
     program: Option<&'a resolver.Program>,
+    definition_reuse: DefinitionReuse<'a>,
+    definition_observation: DefinitionObservation,
     headers: HeaderBindings,
     loops: vectors.Vec<LoopFrame>,
     flow_facts: vectors.Vec<Row>,
@@ -2855,6 +2857,8 @@ fn state<'a>(
     inputs: ComptimeInputs<'a>,
 ) -> Result<State<'a>, Problem> {
     errdefer release_inputs(move inputs);
+    const definition_reuse = try definition_reuse(heap);
+    errdefer vectors.release::<DefinitionRecord>(move definition_reuse.records);
     const checked = try checked_program(heap);
     errdefer release_checked_program(move checked);
     const headers = try new_header_bindings(heap);
@@ -2922,6 +2926,8 @@ fn state<'a>(
     _ = try shape_table_intern(&mut shapes, &mut shape_buckets, Shape.Bool);
     return Result.Ok(State {
         program,
+        definition_reuse: move definition_reuse,
+        definition_observation: DefinitionObservation.Idle,
         headers: move headers,
         loops: move loops,
         flow_facts: move flow_facts,
@@ -2987,6 +2993,7 @@ fn state<'a>(
 }
 
 fn release(state: State) -> void {
+    vectors.release::<DefinitionRecord>(move state.definition_reuse.records);
     release_checked_program(move state.checked);
     release_header_bindings(move state.headers);
     vectors.release::<EditorRef>(move state.editor_refs);

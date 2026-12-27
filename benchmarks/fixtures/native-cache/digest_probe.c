@@ -7,6 +7,7 @@
 
 static uint32_t opens;
 static uint32_t consumed;
+static const wchar_t *replacement_image;
 
 static int fault_is(const char *name) {
     char mode[32];
@@ -21,7 +22,7 @@ static HANDLE WINAPI probe_open(LPCWSTR path, DWORD access, DWORD share,
         SetLastError(ERROR_ACCESS_DENIED);
         return INVALID_HANDLE_VALUE;
     }
-    return CreateFileW(path, access, share, security, creation, flags, template_file);
+    return CreateFileW(replacement_image ? replacement_image : path, access, share, security, creation, flags, template_file);
 }
 
 static size_t probe_read(void *target, size_t size, size_t count, FILE *file) {
@@ -62,6 +63,17 @@ static NTSTATUS WINAPI probe_provider(BCRYPT_ALG_HANDLE *provider, LPCWSTR algor
 
 uint32_t zdev_digest_probe_opens(void) { return opens; }
 uint32_t zdev_digest_probe_consumed(void) { return consumed; }
+
+int32_t zdev_digest_probe_running_image(const uint8_t *path, uintptr_t length) {
+    wchar_t replacement[PATH_CAPACITY];
+    uint8_t digest[64], invalid[64];
+    if (!windows_path(path, length, replacement) || !zdev_running_image_hash(digest)) return 16;
+    replacement_image = replacement;
+    uint32_t accepted = zdev_running_image_hash(invalid);
+    replacement_image = NULL;
+    if (accepted) return 17;
+    return printf("%.*s\n", (int)sizeof(digest), (const char *)digest) < 0 ? 18 : 0;
+}
 
 int32_t zdev_digest_probe_pipe(void) {
     wchar_t name[100];

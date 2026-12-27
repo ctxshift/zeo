@@ -128,6 +128,13 @@ compiler configures the native tools from an ordinary PowerShell session.
 
 - `zeo check package.toml` typechecks every manifest target without a C compiler
   or an executable output (`--target NAME` checks one target).
+  Opt in to reusing eligible function checks across commands with
+  `--cache-dir DIR`. A normal check without this option uses a clean checker,
+  and `--no-cache` selects the clean path explicitly. `--explain` reports
+  resolution and checking time for each production or test view and
+  validation counts for eligible functions. With JSON diagnostics, these
+  records go to stdout and diagnostics go to stderr. If the compiler cannot
+  verify its running image, it checks the program with reuse disabled.
   Add [`--emit-graph=json`](#inspect-module-and-call-boundaries) to inspect its
   checked source from CI.
 - `zeo lint package.toml` adds warnings for trailing whitespace (`W0001`) and

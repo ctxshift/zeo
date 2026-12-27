@@ -10,6 +10,7 @@ enum ResolveOption {
     Mode,
     Atomics,
     NativeTarget,
+    CheckCache,
 }
 
 derive(Eq) enum PackageCommand {
@@ -61,6 +62,11 @@ fn package_command_at(
         Result.Err(_) => return error(heap, "could not allocate cache argument", format),
     };
     defer core.mem.release(move cache_data);
+    var check_cache_data = match core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0) {
+        Result.Ok(buffer) => move buffer,
+        Result.Err(_) => return error(heap, "could not allocate resolver arguments", format),
+    };
+    defer core.mem.release(move check_cache_data);
     var scratch = match core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0) {
         Result.Ok(buffer) => move buffer,
         Result.Err(_) => return error(heap, "could not allocate resolver arguments", format),
@@ -74,6 +80,9 @@ fn package_command_at(
     var deny = WarningPolicy.Report;
     var target_index: Option<usize> = Option.None();
     var cache_index: Option<usize> = Option.None();
+    var check_cache_index: Option<usize> = Option.None();
+    var no_cache = false;
+    var explain_check = false;
     var mode = resolver.Mode.Build;
     var lock = resolver.LockPolicy.IfPresent;
     var mode_seen = false;
@@ -101,6 +110,18 @@ fn package_command_at(
             index += 1;
             continue;
         }
+        if command == PackageCommand.Check {
+            if equals(flag, "--no-cache") {
+                no_cache = true;
+                index += 1;
+                continue;
+            }
+            if equals(flag, "--explain") {
+                explain_check = true;
+                index += 1;
+                continue;
+            }
+        }
         if equals(flag, "--locked") {
             if lock == resolver.LockPolicy.Required {
                 return error(heap, "duplicate resolver lock flag", format);
@@ -127,6 +148,8 @@ fn package_command_at(
             ResolveOption.Atomics
         } else if equals(flag, "--native-target") {
             ResolveOption.NativeTarget
+        } else if command == PackageCommand.Check && equals(flag, "--cache-dir") {
+            ResolveOption.CheckCache
         } else {
             return error(heap, "unknown or incomplete option", format);
         };
@@ -146,6 +169,12 @@ fn package_command_at(
                     },
                 }
                 cache_index = Option.Some(index + 1);
+            },
+            ResolveOption.CheckCache => {
+                if has_check_option(check_cache_index) {
+                    return error(heap, "duplicate --cache-dir", format);
+                }
+                check_cache_index = Option.Some(index + 1);
             },
             ResolveOption.Atomics => {
                 const value = match arguments.read(index + 1, &mut scratch) {
@@ -219,7 +248,28 @@ fn package_command_at(
         return lint_build_targets(heap, format, resolver.Request { manifest, target, cache, mode, lock }, deny);
     }
     if command == PackageCommand.Check && mode == resolver.Mode.Build {
-        return check_selected_targets_with(heap, format, resolver.Request { manifest, target, cache, mode: resolver.Mode.CheckProduction, lock }, arguments.graph_index, single_threaded, atomics, native_target);
+        if no_cache && has_check_option(check_cache_index) {
+            return error(heap, "--no-cache cannot be combined with --cache-dir", format);
+        }
+        const directory = match optional_argument(arguments, check_cache_index, &mut check_cache_data) {
+            Result.Ok(value) => value,
+            Result.Err(problem) => return error(heap, argument_message(problem), format),
+        };
+        if has_check_option(check_cache_index) && equals(directory, "") {
+            return error(heap, "--cache-dir requires a nonempty directory", format);
+        }
+        const check_cache = if has_check_option(arguments.graph_index) {
+            no_check_cache()
+        } else {
+            check_cache_options(directory, explain_check)
+        };
+        return check_selected_targets_with(
+            heap, format, resolver.Request { manifest, target, cache, mode: resolver.Mode.CheckProduction, lock },
+            arguments.graph_index, single_threaded, atomics, native_target, check_cache,
+        );
+    }
+    if command == PackageCommand.Check && (no_cache || has_check_option(check_cache_index) || explain_check) {
+        return error(heap, "definition cache options require ordinary manifest check", format);
     }
     const request = resolver.Request { manifest, target, cache, mode, lock };
     if command == PackageCommand.Index {
@@ -287,11 +337,13 @@ fn check_package_targets_with(
     graph: &mut strings.StringBuilder,
     options: GraphTargetOptions,
 ) -> Exit {
+    const started = check_view_start(options.cache);
     const production = match resolver.analyze_program(request, format, heap) {
         Result.Ok(value) => move value,
         Result.Err(problem) => return resolution_error(heap, problem, format),
     };
     defer resolver.release_program(move production);
+    const resolver_ns = check_view_elapsed(started);
     match options.platform {
         Option.Some(platform) => {
             if !equals(production.selected_platform(), platform) {
@@ -308,6 +360,7 @@ fn check_package_targets_with(
         inspection,
         graph,
         options,
+        resolver_ns,
     );
     if validated.status() != 0 {
         return validated;
@@ -317,6 +370,7 @@ fn check_package_targets_with(
         if equals(target, "") {
             continue;
         }
+        const test_started = check_view_start(options.cache);
         const tests = match resolver.analyze_program(resolver.Request {
             manifest: request.manifest, target, cache: request.cache, mode: resolver.Mode.Check, lock: request.lock,
         }, format, heap) {
@@ -324,13 +378,14 @@ fn check_package_targets_with(
             Result.Err(problem) => return resolution_error(heap, problem, format),
         };
         defer resolver.release_program(move tests);
+        const test_resolver_ns = check_view_elapsed(test_started);
         const selected = if inspection.enabled() && tests.graph_has_tests() {
             strings.clear(graph);
             inspection
         } else {
             checker.Inspection.Disabled
         };
-        const checked = check_selected_program_with(&tests, heap, format, selected, graph, options);
+        const checked = check_selected_program_with(&tests, heap, format, selected, graph, options, test_resolver_ns);
         if checked.status() != 0 {
             return checked;
         }
@@ -343,13 +398,13 @@ fn check_selected_program(
     inspection: checker.Inspection, graph: &mut strings.StringBuilder,
 ) -> Exit {
     const options = default_graph_target_options();
-    return check_selected_program_with(program, heap, format, inspection, graph, options);
+    return check_selected_program_with(program, heap, format, inspection, graph, options, 0);
 }
 
 fn check_selected_program_with(
     program: &resolver.Program, heap: &HeapAllocator, format: diagnostic.Format,
     inspection: checker.Inspection, graph: &mut strings.StringBuilder,
-    options: GraphTargetOptions,
+    options: GraphTargetOptions, resolver_ns: u64,
 ) -> Exit {
     if inspection.is_graph() {
         return match checker.inspect_program(program, heap, format, checker.host_target(), inspection, graph) {
@@ -357,7 +412,7 @@ fn check_selected_program_with(
             Result.Err(problem) => error(heap, problem.kind.message(), format),
         };
     }
-    return check_package_graph_observed(program, heap, format, options, inspection, graph);
+    return check_package_graph_observed(program, heap, format, options, inspection, graph, resolver_ns);
 }
 
 fn check_package_graph(program: &resolver.Program, heap: &HeapAllocator, format: diagnostic.Format) -> Exit {
@@ -374,13 +429,14 @@ fn check_package_graph(program: &resolver.Program, heap: &HeapAllocator, format:
         options,
         checker.Inspection.Disabled,
         &mut unused,
+        0,
     );
 }
 
 fn check_package_graph_observed(
     program: &resolver.Program, heap: &HeapAllocator, format: diagnostic.Format,
     options: GraphTargetOptions,
-    inspection: checker.Inspection, graph: &mut strings.StringBuilder,
+    inspection: checker.Inspection, graph: &mut strings.StringBuilder, resolver_ns: u64,
 ) -> Exit {
     const platform = program.selected_platform();
     var target = if equals(platform, "wasm32-wasip3") {
@@ -439,7 +495,7 @@ fn check_package_graph_observed(
     const checked = if inspection.enabled() {
         checker.inspect_program(program, heap, format, target, inspection, graph)
     } else {
-        checker.check_program_for_target(program, heap, format, checker.Mode.Check, Option.None(), target)
+        check_package_definitions(heap, program, format, target, options.cache, resolver_ns)
     };
     return match checked {
         Result.Ok(accepted) => if accepted { Exit.Success } else { Exit.Failure },

@@ -122,10 +122,33 @@ pub fn check_directory_program(
     return check_program_input(program, heap, format, Mode.Check, Option.None(), target, limits, move inputs, inspection, graph);
 }
 
+pub fn check_program_reusable(
+    program: &resolver.Program, heap: &HeapAllocator, format: diagnostic.Format, target: Target,
+    cache: &mut DefinitionCache,
+) -> Result<bool, Problem> {
+    var scratch = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move scratch);
+    const inputs = try comptime_inputs(heap);
+    return check_program_input_with_definition_cache(
+        program, heap, format, Mode.Check, Option.None(), target, default_limits(), move inputs,
+        Inspection.Disabled, &mut scratch, Option.Some(&mut *cache),
+    );
+}
+
 fn check_program_input(
     program: &resolver.Program, heap: &HeapAllocator, format: diagnostic.Format,
     mode: Mode, output: Option<COutput>, target: Target, limits: Limits, inputs: ComptimeInputs,
     inspection: Inspection, graph: &mut strings.StringBuilder,
+) -> Result<bool, Problem> {
+    return check_program_input_with_definition_cache(
+        program, heap, format, mode, output, target, limits, move inputs, inspection, graph, Option.None(),
+    );
+}
+
+fn check_program_input_with_definition_cache(
+    program: &resolver.Program, heap: &HeapAllocator, format: diagnostic.Format,
+    mode: Mode, output: Option<COutput>, target: Target, limits: Limits, inputs: ComptimeInputs,
+    inspection: Inspection, graph: &mut strings.StringBuilder, cache: Option<&mut DefinitionCache>,
 ) -> Result<bool, Problem> {
     var input = match strings.heap(heap, 0) {
         Result.Ok(value) => move value,
@@ -157,10 +180,10 @@ fn check_program_input(
             return Result.Err(package_text_storage(issue));
         },
     };
-    return check_input(
+    return check_input_with_definition_cache(
         CheckInput { view: source.from_text(source.SourceId.new(""), text), program: Option.Some(program), output,
             analysis: mode == Mode.Analyze || mode == Mode.Proof, selected_tests: Option.None() },
-        &tree, heap, mode, format, target, limits, move inputs, inspection, graph,
+        &tree, heap, mode, format, target, limits, move inputs, inspection, graph, move cache,
     );
 }
 

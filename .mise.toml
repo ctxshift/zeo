@@ -199,8 +199,16 @@ run = "mise run toolchain -- node benchmarks/tests/compiler/native_cache_test.ts
 description = "Check self-hosted edit invalidation and generated artifacts with a supplied compiler"
 run = "mise run toolchain -- node benchmarks/tests/compiler/incremental_build_test.ts"
 
+[tasks."test:incremental-check"]
+description = "Compare fresh-process semantic cache results with clean checks"
+run = "node benchmarks/tests/compiler/incremental_check_test.ts"
+
+[tasks."bench:incremental-check"]
+description = "Measure fresh-process semantic cache edits with repeated clean controls"
+run = "node benchmarks/tests/compiler/incremental_check_test.ts --samples 3"
+
 [tasks."test:native-digest"]
-description = "Check host file digest error handling with a small compiler probe"
+description = "Check host file digest handling and running executable identity"
 run = "mise run toolchain -- node benchmarks/tests/compiler/native_digest_test.ts"
 
 [tasks.toolchain]

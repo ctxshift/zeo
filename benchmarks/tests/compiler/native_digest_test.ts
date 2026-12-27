@@ -47,6 +47,7 @@ fn resolver_message(_: resolver.Error) -> NativeError { return NativeError.Read;
 extern C fn zdev_digest_probe_opens() -> u32;
 extern C fn zdev_digest_probe_consumed() -> u32;
 extern C fn zdev_digest_probe_pipe() -> i32;
+extern C fn zdev_digest_probe_running_image(path: RawPointer, length: usize) -> i32;
 ` + adapter + `
 fn main() -> i32 {
     var heap = core.mem.heap();
@@ -70,6 +71,17 @@ fn main() -> i32 {
     };
     if core.bytes.equal(core.text.bytes(path), b"--pipe-control") {
         unsafe { return zdev_digest_probe_pipe(); }
+    }
+    if core.bytes.equal(core.text.bytes(path), b"--image-control") {
+        const replacement = match process.argument(2, &mut bytes) {
+            Result.Ok(value) => match value {
+                Option.Some(text) => text,
+                Option.None => return 5,
+            },
+            Result.Err(_) => return 5,
+        };
+        const replacement_bytes = core.text.bytes(replacement);
+        unsafe { return zdev_digest_probe_running_image(core.mem.raw_slice(replacement_bytes), core.mem.len(replacement_bytes)); }
     }
     match native_digest(path, &mut bytes) {
         Result.Ok(digest) => {
@@ -145,6 +157,13 @@ async function main(): Promise<number> {
     const result = await capture([executable, "--pipe-control"], pipe, timeout, process.env);
     assert.ok(validBuild(result), `Named pipe must remain available to its sole reader (exit ${result.exit})`);
     console.log("Native digest named pipe passed");
+    const image = join(output, "running-image");
+    newDirectory(image);
+    const imageControl = await capture([executable, "--image-control", compiler], image, timeout, process.env);
+    assert.ok(validBuild(imageControl), `Running image control rejected the wrong file (exit ${imageControl.exit})`);
+    const executableDigest = createHash("sha256").update(readFileSync(executable)).digest("hex");
+    assert.equal(readFileSync(imageControl.stdout, "utf8").trim(), executableDigest);
+    console.log("Native digest running image and replacement passed");
     return 0;
 }
 

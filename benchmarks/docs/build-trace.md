@@ -180,7 +180,8 @@ build flags, and recovery from missing or modified output.
 On Windows, the focused digest probe builds a small package with the production
 digest adapter and the locked compiler dependencies. It checks the portable
 fallback before open, read errors after a host open attempt, and a named pipe
-with one client connection.
+with one client connection. It also verifies the digest of its mapped running
+image and rejects a substituted executable at path open time.
 
 ```sh
 mise run test:native-digest -- --compiler build/zeo-dev.exe --package-cache compiler/.zeo-packages --output artifacts/native-digest-test

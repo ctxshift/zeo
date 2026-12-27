@@ -13,6 +13,7 @@ for setup, comparison rules and report handling. Each suite guide lists required
 | [Compiler self-build](docs/compiler-builds.md#compiler-self-build) | `mise run bench:self-build -- …` | Supplied self-hosted seed and its rebuilt executables |
 | [Rust compiler build](docs/compiler-builds.md#rust-compiler-build) | `mise run bench:rust-compiler -- …` | Cargo and rustc, with the rebuilt Rust reference as an oracle |
 | [Native build tracing](docs/build-trace.md) | `mise run bench:build-trace -- …` | Supplied self-hosted Zeo |
+| [Fresh-process semantic checks](../docs/development/incremental-compilation.md#fresh-process-definition-checks) | `mise run bench:incremental-check -- …` | Supplied self-hosted Zeo |
 | [Lean verification](docs/lean-verification.md) | `mise run bench:verify-lean -- …` | Supplied Rust reference and self-hosted Zeo |
 | [C++ header imports](docs/cpp-interop.md) | `mise run bench -- --cpp-interop …` | Rust reference and host C/C++ tools |
 | [Mixed C++ and floating-point game loop](docs/game-loop.md) | `mise run bench -- --game-loop …` | Rust reference and host C/C++ tools |

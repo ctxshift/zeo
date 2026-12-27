@@ -44,6 +44,11 @@ Use the catalog to add checks for the affected subsystem. The compiler-driver,
 differential, bootstrap and distribution suites cover additional behavior and
 release qualification.
 
+Use [the incremental check regression](incremental-compilation.md#fresh-process-definition-checks)
+for changes to cross-process semantic reuse, check invalidation, or cached
+diagnostics. It takes the supplied self-hosted compiler and runs without a
+native C toolchain.
+
 ## Rust reference and parity
 
 `mise run test:rust` runs the complete Cargo and end-to-end reference suite.

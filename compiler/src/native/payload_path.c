@@ -1397,6 +1397,79 @@ static void lean_sha256_final(LeanSha256Ctx *ctx, unsigned char out[32]) {
 }
 #endif
 
+#ifdef _WIN32
+static int windows_hash_image_file(const wchar_t *path, unsigned char digest[32]) {
+    typedef LONG (NTAPI *SameMappedFiles)(void *, void *);
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    SameMappedFiles same = ntdll ? (SameMappedFiles)GetProcAddress(ntdll, "NtAreMappedFilesTheSame") : NULL;
+    HMODULE image = GetModuleHandleW(NULL);
+    if (!same || !image) return 0;
+    HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
+                              NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+    if (file == INVALID_HANDLE_VALUE) return 0;
+    HANDLE mapping = NULL;
+    void *view = NULL;
+    BCRYPT_ALG_HANDLE provider = NULL;
+    BCRYPT_HASH_HANDLE hash = NULL;
+    int ok = 0;
+    if (GetFileType(file) != FILE_TYPE_DISK) goto done;
+    mapping = CreateFileMappingW(file, NULL, PAGE_READONLY, 0, 0, NULL);
+    if (!mapping) goto done;
+    view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 1);
+    // The path can have been replaced. Compare the open file object to the loaded image.
+    if (!view || same(image, view) != 0) goto done;
+    if (BCryptOpenAlgorithmProvider(&provider, BCRYPT_SHA256_ALGORITHM, NULL, 0) < 0 ||
+        BCryptCreateHash(provider, &hash, NULL, 0, NULL, 0, 0) < 0) goto done;
+    for (;;) {
+        unsigned char data[65536];
+        DWORD count;
+        if (!ReadFile(file, data, sizeof(data), &count, NULL)) goto done;
+        if (count == 0) break;
+        if (BCryptHashData(hash, data, count, 0) < 0) goto done;
+    }
+    ok = BCryptFinishHash(hash, digest, 32, 0) >= 0;
+done:
+    if (hash) BCryptDestroyHash(hash);
+    if (provider) BCryptCloseAlgorithmProvider(provider, 0);
+    if (view) UnmapViewOfFile(view);
+    if (mapping) CloseHandle(mapping);
+    CloseHandle(file);
+    return ok;
+}
+#endif
+
+uint32_t zdev_running_image_hash(uint8_t output[64]) {
+#if defined(_WIN32) || defined(__linux__)
+    unsigned char digest[32];
+#ifdef _WIN32
+    wchar_t path[PATH_CAPACITY];
+    DWORD count = GetModuleFileNameW(NULL, path, PATH_CAPACITY);
+    if (!count || count >= PATH_CAPACITY || !windows_hash_image_file(path, digest)) return 0;
+#else
+    int fd = open("/proc/self/exe", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    LeanSha256Ctx hash;
+    lean_sha256_init(&hash);
+    for (;;) {
+        unsigned char data[65536];
+        ssize_t count = read(fd, data, sizeof(data));
+        if (count > 0) lean_sha256_update(&hash, data, (size_t)count);
+        else if (!count) break;
+        else if (errno != EINTR) { close(fd); return 0; }
+    }
+    close(fd);
+    lean_sha256_final(&hash, digest);
+#endif
+    char hex[65];
+    lean_hex_digest(digest, hex);
+    memcpy(output, hex, 64);
+    return 1;
+#else
+    (void)output;
+    return 0;
+#endif
+}
+
 typedef struct {
     char *rel;
     char *resolved;

@@ -1,3 +1,4 @@
+use build_trace as trace;
 use checker;
 use core;
 use core.bytes;
@@ -10,9 +11,16 @@ use source;
 use std.console;
 use std.file;
 
-const CHECK_HELP: Text = "zeo check [SOURCE_OR_MANIFEST] [--target NAME] [--native-target ARCH-OS] [--platform PLATFORM] [--package-cache DIR] [--locked] [--emit-graph=json] [--diagnostic-format=human|compact|json]\n";
+const CHECK_HELP: Text = "zeo check [SOURCE_OR_MANIFEST] [--target NAME] [--native-target ARCH-OS] [--platform PLATFORM] [--package-cache DIR] [--locked] [--emit-graph=json] [--diagnostic-format=human|compact|json]\nManifest check cache: [--cache-dir DIR | --no-cache] [--explain]\n";
 
 fn check_command(heap: &HeapAllocator, original: Arguments, scratch: &mut Buffer) -> Exit {
+    trace.start();
+    const result = run_check_command(heap, original, scratch);
+    trace.finish(result.status());
+    return result;
+}
+
+fn run_check_command(heap: &HeapAllocator, original: Arguments, scratch: &mut Buffer) -> Exit {
     const format = original.format;
     var arguments = original;
     var path_index: Option<usize> = Option.None();
@@ -40,7 +48,7 @@ fn check_command(heap: &HeapAllocator, original: Arguments, scratch: &mut Buffer
             arguments.count -= 1;
             continue;
         }
-        if package_value_option(value) || checker_value_option(value) {
+        if package_value_option(value) || checker_value_option(value) || equals(value, "--cache-dir") || equals(value, "--target-atomics") {
             index += 2;
             continue;
         }
@@ -301,12 +309,12 @@ fn report_check_graph(heap: &HeapAllocator, format: diagnostic.Format, out: &mut
 fn check_selected_targets(
     heap: &HeapAllocator, format: diagnostic.Format, request: resolver.Request, graph_option: Option<usize>,
 ) -> Exit {
-    return check_selected_targets_with(heap, format, request, graph_option, false, Option.None(), Option.None());
+    return check_selected_targets_with(heap, format, request, graph_option, false, Option.None(), Option.None(), no_check_cache());
 }
 
 fn check_selected_targets_with(
     heap: &HeapAllocator, format: diagnostic.Format, request: resolver.Request, graph_option: Option<usize>,
-    single_threaded: bool, atomics: Option<bool>, native_target: Option<checker.Target>,
+    single_threaded: bool, atomics: Option<bool>, native_target: Option<checker.Target>, cache: CheckCacheOptions,
 ) -> Exit {
     const inspection = match graph_option {
         Option.Some(_) => checker.Inspection.Graph,
@@ -324,6 +332,7 @@ fn check_selected_targets_with(
         atomics,
         native_target,
         platform: Option.None(),
+        cache: if inspect { no_check_cache() } else { cache },
     };
     const result = check_graph_targets(heap, format, request, inspection, &mut out, options);
     if result.status() != 0 || !inspect { return result; }
@@ -335,6 +344,7 @@ struct GraphTargetOptions<'a> {
     atomics: Option<bool>,
     native_target: Option<checker.Target>,
     platform: Option<Text<'a>>,
+    cache: CheckCacheOptions<'a>,
 }
 
 fn default_graph_target_options() -> GraphTargetOptions<'static> {
@@ -343,6 +353,7 @@ fn default_graph_target_options() -> GraphTargetOptions<'static> {
         atomics: Option.None(),
         native_target: Option.None(),
         platform: Option.None(),
+        cache: no_check_cache(),
     };
 }
 

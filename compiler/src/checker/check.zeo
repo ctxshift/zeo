@@ -111,6 +111,22 @@ fn check_input(
     inspection: Inspection,
     graph: &mut strings.StringBuilder,
 ) -> Result<bool, Problem> {
+    return check_input_with_definition_cache(original, tree, heap, mode, format, target, limits, move inputs, inspection, graph, Option.None());
+}
+
+fn check_input_with_definition_cache(
+    original: CheckInput,
+    tree: &parser.Tree,
+    heap: &HeapAllocator,
+    mode: Mode,
+    format: diagnostic.Format,
+    target: Target,
+    limits: Limits,
+    inputs: ComptimeInputs,
+    inspection: Inspection,
+    graph: &mut strings.StringBuilder,
+    cache: Option<&mut DefinitionCache>,
+) -> Result<bool, Problem> {
     var selected = match vectors.heap::<NativeTest>(heap, 0) {
         Result.Ok(value) => move value,
         Result.Err(problem) => {
@@ -143,6 +159,31 @@ fn check_input(
     }
     var state = try state(heap, input.program, target, limits, move inputs);
     defer release(move state);
+    match move cache {
+        Option.Some(reuse) => {
+            match input.program {
+                Option.Some(program) => {
+                    match prepare_definition_reuse(&mut state.definition_reuse, program, input.text(), tree, target, heap, (*reuse).previous) {
+                        Result.Ok => {},
+                        Result.Err(_) => {
+                            vectors.clear::<DefinitionRecord>(&mut state.definition_reuse.records);
+                            state.definition_reuse.stats = empty_definition_cache_stats();
+                        },
+                    }
+                    const accepted = try run_check_body(input, tree, heap, mode, format, &mut state, inspection, graph);
+                    (*reuse).stats = state.definition_reuse.stats;
+                    if !accepted { return Result.Ok(false); }
+                    match write_definition_records(&state.definition_reuse, &mut (*reuse).next) {
+                        Result.Ok => {},
+                        Result.Err(_) => strings.clear(&mut (*reuse).next),
+                    }
+                    return Result.Ok(true);
+                },
+                Option.None => {},
+            }
+        },
+        Option.None => {},
+    }
     return run_check_body(input, tree, heap, mode, format, &mut state, inspection, graph);
 }
 
@@ -382,6 +423,8 @@ fn run_check_body(
             Result.Ok()
         } else if (*state).proof && tree.file_count() == 0 && kind == parser.Kind.Import {
             check_loose_proof_import(s, tree, node, heap, &mut *state)
+        } else if kind == parser.Kind.Function {
+            check_reusable_definition(s, tree, node, DefinitionPass.Declaration, &mut *state)
         } else {
             declaration(s, tree, node, &mut *state)
         };
@@ -1012,7 +1055,7 @@ fn report_expanded_function(
     const checked = if node_kind(s, tree, function) == parser.Kind.Test {
         check_named_test(s, tree, function, state)
     } else if container == function {
-        function_with(s, tree, function, FunctionPhase.Complete, state)
+        check_reusable_definition(s, tree, function, DefinitionPass.Expansion, state)
     } else {
         method_member(s, tree, container, function, FunctionPhase.Complete, state)
     };

@@ -488,6 +488,7 @@ fn check_code_query(
         } else {
             Option.Some(platform_name)
         },
+        cache: no_check_cache(),
     };
     return check_graph_targets(heap, format, request, inspection, out, options);
 }

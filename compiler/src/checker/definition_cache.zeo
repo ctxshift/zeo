@@ -1,0 +1,428 @@
+use build_trace as trace;
+use core;
+use core.string_builder as strings;
+use core.vector as vectors;
+use parser;
+use resolver;
+
+const DEFINITION_DIGEST_SIZE: usize = 64;
+const MAX_DEFINITION_RECORDS: usize = 32_768;
+pub const MAX_DEFINITION_CACHE_BYTES: usize = (MAX_DEFINITION_RECORDS + 3) * (DEFINITION_DIGEST_SIZE + 1) + 128;
+
+pub struct DefinitionCacheStats {
+    pub prior: DefinitionCachePrior,
+    pub eligible: usize,
+    pub ineligible: usize,
+    pub hits: usize,
+    pub checks: usize,
+    pub stateful: usize,
+}
+
+pub enum DefinitionCachePrior { Disabled, Unavailable, Missing, Incompatible, Corrupt, Loaded }
+
+pub resource struct DefinitionCache<'a> {
+    pub previous: Text<'a>,
+    pub next: strings.StringBuilder,
+    pub stats: DefinitionCacheStats,
+}
+
+pub fn empty_definition_cache_stats() -> DefinitionCacheStats {
+    return DefinitionCacheStats { prior: DefinitionCachePrior.Missing, eligible: 0, ineligible: 0, hits: 0, checks: 0, stateful: 0 };
+}
+
+pub fn release_definition_cache(cache: DefinitionCache) -> void {
+    strings.release(move cache.next);
+}
+
+derive(Eq) enum DefinitionObservation { Idle, Local, Ambient }
+enum DefinitionPass { Expansion, Declaration }
+
+struct DefinitionRecord {
+    node: usize,
+    enum_type: usize,
+    digest: [u8; DEFINITION_DIGEST_SIZE],
+    candidate: bool,
+    hit: bool,
+    publish: bool,
+    checked: bool,
+}
+
+resource struct DefinitionReuse<'a> {
+    records: vectors.Vec<DefinitionRecord>,
+    environment: [u8; DEFINITION_DIGEST_SIZE],
+    stats: DefinitionCacheStats,
+}
+
+fn definition_reuse<'a>(heap: &'a HeapAllocator) -> Result<DefinitionReuse<'a>, Problem> {
+    const records = try vectors.heap::<DefinitionRecord>(heap, 0).map_err(storage);
+    return Result.Ok(DefinitionReuse { records: move records, environment: [0; DEFINITION_DIGEST_SIZE], stats: empty_definition_cache_stats() });
+}
+
+fn definition_field(out: &mut strings.StringBuilder, value: Text) -> Result<void, Problem> {
+    try strings.append_usize(out, length(value)).map_err(format_error);
+    try add(out, ":");
+    return add(out, value);
+}
+
+fn definition_flag(out: &mut strings.StringBuilder, flag: bool) -> Result<void, Problem> {
+    return add(out, if flag { "1" } else { "0" });
+}
+
+fn definition_digest_text(digest: &[u8; DEFINITION_DIGEST_SIZE]) -> Result<Text, Problem> {
+    return core.text.validate(core.mem.slice_from_array(digest)).map_err(package_text_storage);
+}
+
+fn definition_target(out: &mut strings.StringBuilder, target: Target) -> Result<void, Problem> {
+    try definition_field(out, match target.platform {
+        Platform.Windows => "windows", Platform.Linux => "linux", Platform.Macos => "macos",
+        Platform.Wasi => "wasi", Platform.Freestanding => "freestanding",
+    });
+    try definition_field(out, match target.architecture {
+        Architecture.X64 => "x64", Architecture.Arm64 => "arm64", Architecture.Arm64Ec => "arm64ec",
+        Architecture.OtherNative => "other-native", Architecture.Wasm => "wasm",
+    });
+    try strings.append_usize(out, core.num.assert_exact(usize, target.bits)).map_err(format_error);
+    try definition_flag(out, target.atomic32);
+    return definition_flag(out, target.single_threaded);
+}
+
+fn definition_scalar_type(text: Text) -> bool {
+    return width(text) != 0 || same(text, "bool") || same(text, "void") ||
+        same(text, "usize") || same(text, "isize") || same(text, "f32") || same(text, "f64");
+}
+
+fn definition_body_boundary(s: Text, tree: &parser.Tree, node: usize) -> usize {
+    const body = child_kind(s, tree, node, parser.Kind.Block);
+    if body == node || has_type_parameters(s, tree, node) || is_async_function(s, tree, node) ||
+        foreign_function(s, tree, node) || sem_has_modifier(s, tree, node, "comptime") ||
+        sem_has_modifier(s, tree, node, "inline") {
+        return node;
+    }
+    return body;
+}
+
+struct DefinitionMatch {
+    expression: usize,
+    enum_type: usize,
+}
+
+fn definition_match(s: Text, tree: &parser.Tree, node: usize, body: usize) -> Option<DefinitionMatch> {
+    const params = child_kind(s, tree, node, parser.Kind.Parameters);
+    const param = first_child(s, tree, params);
+    if param == params || next_child(s, tree, params, param) != params { return Option.None(); }
+    const enum_type = annotation(s, tree, param);
+    if enum_type == param || node_kind(s, tree, enum_type) != parser.Kind.TypeName ||
+        definition_scalar_type(node_text(s, tree, enum_type)) { return Option.None(); }
+    const returns = first_child(s, tree, body);
+    if returns == body || next_child(s, tree, body, returns) != body ||
+        node_kind(s, tree, returns) != parser.Kind.Return { return Option.None(); }
+    const value = first_child(s, tree, returns);
+    if value == returns || node_kind(s, tree, value) != parser.Kind.Match { return Option.None(); }
+    const subject = first_child(s, tree, value);
+    if subject == value || node_kind(s, tree, subject) != parser.Kind.Name ||
+        !same(node_text(s, tree, subject), node_text(s, tree, name_node(s, tree, param))) { return Option.None(); }
+    var arm = next_child(s, tree, value, subject);
+    while arm != value {
+        const pattern = first_child(s, tree, arm);
+        const result = next_child(s, tree, arm, pattern);
+        if node_kind(s, tree, pattern) != parser.Kind.Pattern || result == arm ||
+            node_kind(s, tree, result) != parser.Kind.Tail || next_child(s, tree, arm, result) != arm {
+            return Option.None();
+        }
+        arm = next_child(s, tree, value, arm);
+    }
+    return Option.Some(DefinitionMatch { expression: value, enum_type });
+}
+
+fn definition_candidate(s: Text, tree: &parser.Tree, node: usize, selector: DefinitionMatch) -> bool {
+    if child_kind(s, tree, node, parser.Kind.Requires) != node ||
+        child_kind(s, tree, node, parser.Kind.Ensures) != node ||
+        child_kind(s, tree, node, parser.Kind.Where) != node {
+        return false;
+    }
+    for index in tree.node(node).first..node {
+        const syntax = tree.node(index);
+        if syntax.compile_time {
+            return false;
+        }
+        match syntax.kind {
+            parser.Kind.Modifier => {
+                const modifier = node_text(s, tree, index);
+                if !same(modifier, "pub") && !same(modifier, "private") {
+                    return false;
+                }
+            },
+            parser.Kind.TypeName => {
+                if index != selector.enum_type && !definition_scalar_type(node_text(s, tree, index)) { return false; }
+            },
+            parser.Kind.Literal => {
+                const literal = node_text(s, tree, index);
+                const data = core.text.bytes(literal);
+                if length(literal) == 0 ||
+                    ((data[0] < b'0' || data[0] > b'9') && !core.bytes.starts_with(data, b"b'") &&
+                    !same(literal, "true") && !same(literal, "false")) {
+                    return false;
+                }
+            },
+            parser.Kind.Assignment => {
+                const place = first_child(s, tree, index);
+                const operator = next_child(s, tree, index, place);
+                if node_kind(s, tree, place) != parser.Kind.Name || !same(node_text(s, tree, place), "_") ||
+                    !same(node_text(s, tree, operator), "=") {
+                    return false;
+                }
+            },
+            parser.Kind.Parameters => {},
+            parser.Kind.Parameter => {},
+            parser.Kind.Block => {},
+            parser.Kind.Tail => {},
+            parser.Kind.ExpressionStatement => {},
+            parser.Kind.Local => {},
+            parser.Kind.Return => {},
+            parser.Kind.TailReturn => {},
+            parser.Kind.If => {},
+            parser.Kind.Binary => {},
+            parser.Kind.Operator => {},
+            parser.Kind.Name => {},
+            parser.Kind.Group => {},
+            parser.Kind.Unary => {},
+            parser.Kind.Void => {},
+            parser.Kind.Match => { if index != selector.expression { return false; } },
+            parser.Kind.Arm => { if selector.expression == NO_NODE { return false; } },
+            parser.Kind.Pattern => { if selector.expression == NO_NODE { return false; } },
+            _ => return false,
+        }
+    }
+    return true;
+}
+
+fn prepare_definition_reuse(
+    cache: &mut DefinitionReuse, program: &resolver.Program, s: Text, tree: &parser.Tree,
+    target: Target, heap: &HeapAllocator, previous: Text,
+) -> Result<void, Problem> {
+    const phase = trace.enter("definition_cache_validate");
+    defer trace.leave(phase);
+    var environment = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move environment);
+    try definition_target(&mut environment, target);
+    try definition_flag(&mut environment, program.checks_production());
+    try definition_flag(&mut environment, program.checks_test_sources());
+    try definition_flag(&mut environment, program.explicit_integration());
+    for index in 0..program.package_count() {
+        try add(&mut environment, "P");
+        const digest = program.package_manifest_digest(index);
+        try definition_field(&mut environment, try definition_digest_text(&digest));
+    }
+    try add(&mut environment, "L");
+    match program.lock_digest() {
+        Option.Some(digest) => try definition_field(&mut environment, try definition_digest_text(&digest)),
+        Option.None => try definition_field(&mut environment, ""),
+    }
+    const root = tree.len() - 1;
+    var node = first_child(s, tree, root);
+    for file_index in 0..program.source_count() {
+        const unit = program.source_file(file_index);
+        try add(&mut environment, "F");
+        try definition_field(&mut environment, unit.package_id);
+        try definition_field(&mut environment, unit.module_name);
+        try definition_field(&mut environment, unit.logical_path);
+        try definition_flag(&mut environment, unit.selects(parser.Kind.Test));
+        try definition_flag(&mut environment, unit.selects(parser.Kind.Law));
+        const region = tree.file_region(file_index);
+        while node != root && node < region.after_node {
+            const syntax = tree.node(node);
+            const body = if syntax.kind == parser.Kind.Function { definition_body_boundary(s, tree, node) } else { node };
+            const end = if body == node { syntax.span.end } else { tree.node(body).span.start };
+            try add(&mut environment, if body == node { "D" } else { "S" });
+            try definition_field(&mut environment, fragment(s, syntax.span.start, end));
+            if syntax.kind == parser.Kind.Function {
+                if body != node {
+                    if vectors.len::<DefinitionRecord>(&(*cache).records) == MAX_DEFINITION_RECORDS {
+                        return Result.Err(storage(AllocError.OutOfMemory));
+                    }
+                    const selector = match definition_match(s, tree, node, body) {
+                        Option.Some(value) => value,
+                        Option.None => DefinitionMatch { expression: NO_NODE, enum_type: NO_NODE },
+                    };
+                    const candidate = definition_candidate(s, tree, node, selector);
+                    const digest = if candidate { resolver.native_text_digest(node_text(s, tree, node)) } else { [0; DEFINITION_DIGEST_SIZE] };
+                    try push::<DefinitionRecord>(&mut (*cache).records, DefinitionRecord {
+                        node, enum_type: selector.enum_type, digest, candidate, hit: false, publish: candidate, checked: false,
+                    });
+                    if candidate {
+                        (*cache).stats.eligible += 1;
+                        node = next_child(s, tree, root, node);
+                        continue;
+                    }
+                }
+                (*cache).stats.ineligible += 1;
+            }
+            node = next_child(s, tree, root, node);
+        }
+    }
+    const material = try strings.view(&environment).map_err(package_text_storage);
+    (*cache).environment = resolver.native_text_digest(material);
+    load_definition_records(cache, previous);
+    return Result.Ok();
+}
+
+fn load_definition_records(cache: &mut DefinitionReuse, previous: Text) -> void {
+    if length(previous) == 0 { return; }
+    const stride = DEFINITION_DIGEST_SIZE + 1;
+    const payload = core.text.bytes(previous);
+    if length(previous) < stride || length(previous) % stride != 0 ||
+        length(previous) > (MAX_DEFINITION_RECORDS + 1) * stride {
+        (*cache).stats.prior = DefinitionCachePrior.Corrupt;
+        return;
+    }
+    for offset in 0..length(previous) {
+        const byte = payload[offset];
+        const hex = (byte >= b'0' && byte <= b'9') || (byte >= b'a' && byte <= b'f');
+        const column = offset % stride;
+        const empty = offset >= stride && payload[offset - column] == b'-';
+        const valid = if column == DEFINITION_DIGEST_SIZE { byte == b'\n' } else if empty { byte == b'-' } else { hex };
+        if !valid {
+            (*cache).stats.prior = DefinitionCachePrior.Corrupt;
+            return;
+        }
+    }
+    const environment = match definition_digest_text(&(*cache).environment) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return,
+    };
+    if !same(environment, fragment(previous, 0, DEFINITION_DIGEST_SIZE)) {
+        (*cache).stats.prior = DefinitionCachePrior.Incompatible;
+        return;
+    }
+    if length(previous) != (vectors.len::<DefinitionRecord>(&(*cache).records) + 1) * stride {
+        (*cache).stats.prior = DefinitionCachePrior.Corrupt;
+        return;
+    }
+    (*cache).stats.prior = DefinitionCachePrior.Loaded;
+    for index in 0..vectors.len::<DefinitionRecord>(&(*cache).records) {
+        const record = vectors.get_mut::<DefinitionRecord>(&mut (*cache).records, index);
+        if !(*record).candidate { continue; }
+        const hash = (*record).digest;
+        const digest = match definition_digest_text(&hash) {
+            Result.Ok(value) => value,
+            Result.Err(_) => continue,
+        };
+        const start = (index + 1) * stride;
+        (*record).hit = same(fragment(previous, start, start + DEFINITION_DIGEST_SIZE), digest);
+    }
+}
+
+fn write_definition_records(cache: &DefinitionReuse, next: &mut strings.StringBuilder) -> Result<void, Problem> {
+    if vectors.len::<DefinitionRecord>(&(*cache).records) == 0 { return Result.Ok(); }
+    try add(next, try definition_digest_text(&(*cache).environment));
+    try add(next, "\n");
+    var retain = false;
+    for index in 0..vectors.len::<DefinitionRecord>(&(*cache).records) {
+        const record = vectors.get::<DefinitionRecord>(&(*cache).records, index);
+        if (*record).publish && (*record).checked {
+            try add(next, try definition_digest_text(&(*record).digest));
+            retain = true;
+        } else {
+            try add(next, "----------------------------------------------------------------");
+        }
+        try add(next, "\n");
+    }
+    if !retain { strings.clear(next); }
+    return Result.Ok();
+}
+
+fn definition_record(cache: &DefinitionReuse, node: usize) -> Option<usize> {
+    var start: usize = 0;
+    var end = vectors.len::<DefinitionRecord>(&(*cache).records);
+    while start < end {
+        const middle = start + (end - start) / 2;
+        const prior = (*vectors.get::<DefinitionRecord>(&(*cache).records, middle)).node;
+        if prior == node { return Option.Some(middle); }
+        if prior < node { start = middle + 1; } else { end = middle; }
+    }
+    return Option.None();
+}
+
+fn check_reusable_definition(
+    s: Text, tree: &parser.Tree, node: usize, pass: DefinitionPass, state: &mut State,
+) -> Result<void, Problem> {
+    const index = match definition_record(&(*state).definition_reuse, node) {
+        Option.Some(value) => value,
+        Option.None => return function(s, tree, node, state),
+    };
+    const prior = *vectors.get::<DefinitionRecord>(&(*state).definition_reuse.records, index);
+    if !prior.candidate {
+        return function(s, tree, node, state);
+    }
+    const enum_owner = if prior.enum_type == NO_NODE {
+        NO_NODE
+    } else {
+        find_aggregate_indexed(s, tree, &*state, prior.enum_type, node_text(s, tree, prior.enum_type))
+    };
+    const enum_compatible = enum_owner == NO_NODE || (node_kind(s, tree, enum_owner) == parser.Kind.Enum &&
+        child_kind(s, tree, enum_owner, parser.Kind.Generics) == enum_owner && !enum_payload(s, tree, enum_owner));
+    if prior.hit && enum_compatible {
+        (*state).definition_reuse.stats.hits += 1;
+        (*vectors.get_mut::<DefinitionRecord>(&mut (*state).definition_reuse.records, index)).checked = true;
+        return Result.Ok();
+    }
+    (*state).definition_reuse.stats.checks += 1;
+    const phase = trace.enter("check_definition");
+    defer trace.leave(phase);
+    const before = definition_effects(&*state);
+    (*state).definition_observation = DefinitionObservation.Local;
+    const result = function(s, tree, node, state);
+    const local = (*state).definition_observation == DefinitionObservation.Local;
+    (*state).definition_observation = DefinitionObservation.Idle;
+    const accepted = match result { Result.Ok => true, Result.Err(_) => false };
+    if !accepted || !local || !enum_compatible || !definition_effects_match(before, &*state, enum_owner) {
+        if (*vectors.get::<DefinitionRecord>(&(*state).definition_reuse.records, index)).publish {
+            (*state).definition_reuse.stats.stateful += 1;
+        }
+        (*vectors.get_mut::<DefinitionRecord>(&mut (*state).definition_reuse.records, index)).publish = false;
+    }
+    match pass {
+        DefinitionPass.Declaration => {
+            match result {
+                Result.Ok => { (*vectors.get_mut::<DefinitionRecord>(&mut (*state).definition_reuse.records, index)).checked = true; },
+                Result.Err(_) => {},
+            }
+        },
+        DefinitionPass.Expansion => {},
+    }
+    return result;
+}
+
+struct DefinitionEffects {
+    rows: usize, steps: u64, memory: u64, folds: usize, elements: usize,
+    jobs: usize, evidence: usize, async_checks: usize, dispatch: usize,
+}
+
+fn definition_effects(state: &State) -> DefinitionEffects {
+    return DefinitionEffects {
+        rows: vectors.len::<Row>(&(*state).rows), steps: (*state).steps, memory: (*state).comptime_memory,
+        folds: vectors.len::<Row>(&(*state).folds), elements: vectors.len::<FoldValue>(&(*state).comptime_elements),
+        jobs: vectors.len::<Row>(&(*state).evaluation_jobs), evidence: vectors.len::<Row>(&(*state).evidence),
+        async_checks: vectors.len::<Row>(&(*state).async_checks), dispatch: vectors.len::<Row>(&(*state).dispatch_bindings),
+    };
+}
+
+fn definition_effects_match(before: DefinitionEffects, state: &State, enum_owner: usize) -> bool {
+    const after = definition_effects(state);
+    if before.steps != after.steps || before.memory != after.memory || before.folds != after.folds ||
+        before.elements != after.elements || before.jobs != after.jobs || before.evidence != after.evidence ||
+        before.async_checks != after.async_checks || before.dispatch != after.dispatch {
+        return false;
+    }
+    var agreed_subject = enum_owner == NO_NODE;
+    for index in before.rows..after.rows {
+        const row = *vectors.get::<Row>(&(*state).rows, index);
+        if row.kind != RowKind.Parameter && row.kind != RowKind.Return && row.kind != RowKind.Local {
+            return false;
+        }
+        if row.kind == RowKind.Parameter && state.shape(row.ty) == Shape.Nominal(enum_owner, END) {
+            agreed_subject = true;
+        }
+    }
+    return agreed_subject;
+}
