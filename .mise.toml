@@ -199,6 +199,18 @@ run = "mise run toolchain -- node benchmarks/tests/compiler/native_cache_test.ts
 description = "Check self-hosted edit invalidation and generated artifacts with a supplied compiler"
 run = "mise run toolchain -- node benchmarks/tests/compiler/incremental_build_test.ts"
 
+[tasks."test:specializations"]
+description = "Verify native specialization identity and reuse across consumers"
+run = "mise run toolchain -- node benchmarks/tests/compiler/specializations.ts"
+
+[tasks."bench:specialization-census"]
+description = "Count specialization definitions and references in a retained native build"
+run = "node benchmarks/src/build/specialization_census.ts"
+
+[tasks."test:specialization-census"]
+description = "Verify generated inventory parsing and specialization counts"
+run = "node --test benchmarks/tests/harness/test_specialization_census.ts"
+
 [tasks."test:native-jobs"]
 description = "Verify bounded native compiler jobs, warm and private reuse, and failed builds"
 run = "mise run toolchain -- node benchmarks/tests/compiler/native_jobs_test.ts"

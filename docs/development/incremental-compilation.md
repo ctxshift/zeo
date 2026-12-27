@@ -88,6 +88,36 @@ build by executing both programs.
 mise run test:incremental-build -- --posix-compiler-path --compiler PATH --output artifacts/compiler-path --work target/compiler-path
 ```
 
+## Specialization consumers
+
+```sh
+mise run test:specializations -- --compiler PATH --output artifacts/specializations --work build/specializations --application
+```
+
+Use a current self-hosted compiler and fresh output and work directories. The
+fixture calls the same specialization twice in one source file and again
+from another. It verifies that both consumers reference the same external
+definition and that different nominal types, layouts, constant arguments and
+ownership cases retain their instances and diagnostics. Cold and warm C exports
+for x86-64 and Arm64 Linux use a shared cache. Clean exports use separate fresh
+caches. The comparison checks target-dependent folding without cross-linking.
+
+An unrelated private edit rechecks the package and regenerates C. Only the
+edited source's native object needs recompilation. A generic edit changes
+three specialization owners. The unaffected specializations and the ordinary
+consumers continue to reuse their native objects. A layout edit to the same
+nominal type changes the value returned by its specialization and rebuilds its
+owner and its layout-consuming caller. The persistent semantic check shows
+reuse of eligible definitions and records conservative environment invalidation
+for the generic and layout edits. On macOS, where running-image identity is
+unavailable, the check asserts the reported fallback and compares its diagnostics
+with clean checking. Clean checks, generated C digests and fresh
+executable results serve as the oracles. The runner retains separate check and
+build latencies, native compile costs, cache hits, and diagnostics and traces.
+`--application` adds a small
+[container dispatch and serializer](../../benchmarks/docs/containers.md)
+build and executes both generic and concrete paths against the same checksum.
+
 ## Fresh-process definition checks
 
 Run both paths with the same self-hosted executable. The regression compares

@@ -13,6 +13,7 @@ for setup, comparison rules and report handling. Each suite guide lists required
 | [Compiler self-build](docs/compiler-builds.md#compiler-self-build) | `mise run bench:self-build -- …` | Supplied self-hosted seed and its rebuilt executables |
 | [Rust compiler build](docs/compiler-builds.md#rust-compiler-build) | `mise run bench:rust-compiler -- …` | Cargo and rustc, with the rebuilt Rust reference as an oracle |
 | [Native build tracing](docs/build-trace.md) | `mise run bench:build-trace -- …` | Supplied self-hosted Zeo |
+| [Native specialization census](docs/build-trace.md#native-specialization-census) | `mise run bench:specialization-census -- …` | Retained generated C from self-hosted Zeo |
 | [Native compile jobs](docs/build-trace.md#native-compile-jobs) | `mise run test:native-jobs -- …` | Supplied self-hosted Zeo |
 | [Wasm FMA native compile jobs](docs/compiler-builds.md#direct-wasm-fma-emitter) | `mise run bench:native-jobs -- …` | Supplied self-hosted Zeo and captured C |
 | [Fresh-process semantic checks](../docs/development/incremental-compilation.md#fresh-process-definition-checks) | `mise run bench:incremental-check -- …` | Supplied self-hosted Zeo |

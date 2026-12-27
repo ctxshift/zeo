@@ -93,6 +93,38 @@ paths private to the sample for consistent disk observations.
 
 ## Phase measurements
 
+### Native specialization census
+
+Use a retained native build with generated C. Select the index for one source
+snapshot from the cache's `codegen` directory, or a historical `cg-index-*.txt`
+inventory in `observed`. Omit `--index` when exactly one supported inventory is
+present. Blobs under `generated` can outlive their snapshots or be shared by
+several logical units. Preserve the compiler identity and build trace with the
+report.
+
+```sh
+mise run bench:specialization-census -- --cache CACHE --index SNAPSHOT_INDEX > census.json
+```
+
+The census verifies the index, C and specialization-list digests and matches
+the indexed owner filenames and labels to the emitted symbols. It groups
+instances by definition within that snapshot and counts external bodies,
+explicit inline copies, and prototypes. A consumer count represents a pair of
+specialization and foreign C unit. References count only code identifiers
+outside signatures, directives, quoted text and comments.
+These counts describe the C backend output. Compile-time-only instances and
+single-TU output without a specialization list fall outside this census.
+
+Use the matching build trace for generated writes and C tool costs. The census
+totals only `.c` bytes, including all bytes in specialization owner units. The
+trace also includes metadata and any additional writes made during emission.
+Report cold and warm object and frontend reuse separately. Whole-build C CPU
+includes ordinary C units. Attribute timing to specific owners only when the
+trace identifies those attempts or every C compile in the sample is an owner.
+The [focused specialization check](../../docs/development/incremental-compilation.md#specialization-consumers)
+provides such an edit sample and a clean oracle.
+See the [retained compiler and application results](../evidence/observations/native-specializations.md).
+
 ### Native compile jobs
 
 Measure the same generated nine-unit fixture with one worker, the default
