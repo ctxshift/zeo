@@ -1,0 +1,90 @@
+use build_trace as trace;
+use core;
+use core.string_builder as strings;
+use core.vector as vectors;
+
+const TEST_FACT_CAPACITY: usize = 1024;
+const TEST_FACT_ROW: usize = SHA256_HEX + 2;
+pub const MAX_TEST_FACT_BYTES: usize = TEST_FACT_CAPACITY * TEST_FACT_ROW;
+
+struct TestFact {
+    digest: [u8; SHA256_HEX],
+    has_test: bool,
+    observed: bool,
+}
+
+fn restore_test_facts(prior: Text, facts: &mut vectors.Vec<TestFact>) -> void {
+    const bytes = core.text.bytes(prior);
+    const size = core.mem.len(bytes);
+    if size > MAX_TEST_FACT_BYTES || size % TEST_FACT_ROW != 0 { return; }
+    for index in 0..size / TEST_FACT_ROW {
+        const start = index * TEST_FACT_ROW;
+        const flag = bytes[start + SHA256_HEX];
+        if (flag != b'0' && flag != b'1') || bytes[start + SHA256_HEX + 1] != b'\n' {
+            vectors.clear::<TestFact>(facts);
+            return;
+        }
+        var digest: [u8; SHA256_HEX] = [0; SHA256_HEX];
+        for offset in 0..SHA256_HEX {
+            const byte = bytes[start + offset];
+            if !(byte >= b'0' && byte <= b'9') && !(byte >= b'a' && byte <= b'f') {
+                vectors.clear::<TestFact>(facts);
+                return;
+            }
+            digest[offset] = byte;
+        }
+        if test_fact_index(&*facts, &digest) != vectors.len::<TestFact>(&*facts) {
+            vectors.clear::<TestFact>(facts);
+            return;
+        }
+        match append::<TestFact>(facts, TestFact { digest, has_test: flag == b'1', observed: false }) {
+            Result.Ok => {},
+            Result.Err(_) => {
+                vectors.clear::<TestFact>(facts);
+                return;
+            },
+        }
+    }
+}
+
+fn test_fact_index(facts: &vectors.Vec<TestFact>, digest: &[u8; SHA256_HEX]) -> usize {
+    const count = vectors.len::<TestFact>(facts);
+    for index in 0..count {
+        const row = vectors.get::<TestFact>(facts, index);
+        if core.bytes.equal(core.mem.slice_from_array(&(*row).digest), core.mem.slice_from_array(digest)) {
+            return index;
+        }
+    }
+    return count;
+}
+
+fn cached_text_has_test(heap: &HeapAllocator, input: Text, facts: &mut vectors.Vec<TestFact>) -> Result<bool, Error> {
+    const digest = resolver_bytes_digest(core.text.bytes(input));
+    const count = vectors.len::<TestFact>(&*facts);
+    const index = test_fact_index(&*facts, &digest);
+    if index != count {
+        const phase = trace.enter("resolve_test_scan_hit");
+        defer trace.leave(phase);
+        const row = vectors.get_mut::<TestFact>(facts, index);
+        (*row).observed = true;
+        return Result.Ok((*row).has_test);
+    }
+    const has_test = try text_has_test(heap, input);
+    if count < TEST_FACT_CAPACITY {
+        _ = append::<TestFact>(facts, TestFact { digest, has_test, observed: true });
+    }
+    return Result.Ok(has_test);
+}
+
+impl Program {
+    pub fn write_test_facts(self: &Self, out: &mut strings.StringBuilder) -> Result<void, Error> {
+        const facts = &(*self).modules.test_facts;
+        for index in 0..vectors.len::<TestFact>(facts) {
+            const row = vectors.get::<TestFact>(facts, index);
+            if !(*row).observed { continue; }
+            try strings.append(out, try digest_hex(&(*row).digest)).map_err(storage);
+            try strings.append(out, if (*row).has_test { "1\n" } else { "0\n" }).map_err(storage);
+        }
+        return Result.Ok();
+    }
+}

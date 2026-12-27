@@ -169,6 +169,135 @@ uint32_t zdev_payload_is_regular_entry(uint8_t *path, uintptr_t length) {
 #endif
 }
 
+#ifdef _WIN32
+static HANDLE open_published_entry(const wchar_t *path, int directory) {
+    const DWORD flags = FILE_FLAG_OPEN_REPARSE_POINT | (directory ? FILE_FLAG_BACKUP_SEMANTICS : 0);
+    HANDLE handle = CreateFileW(path, directory ? FILE_TRAVERSE : GENERIC_READ, FILE_SHARE_READ,
+                                NULL, OPEN_EXISTING, flags, NULL);
+    if (handle == INVALID_HANDLE_VALUE) return handle;
+    BY_HANDLE_FILE_INFORMATION info;
+    if (!GetFileInformationByHandle(handle, &info) || GetFileType(handle) != FILE_TYPE_DISK ||
+        (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE)) ||
+        !!(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != directory) {
+        CloseHandle(handle);
+        return INVALID_HANDLE_VALUE;
+    }
+    return handle;
+}
+
+static HANDLE open_published_path(const uint8_t *path, uintptr_t length) {
+    wchar_t name[PATH_CAPACITY];
+    if (!windows_path(path, length, name)) return INVALID_HANDLE_VALUE;
+    wchar_t *root = wcschr(name + 4, L'\\');
+    if (root && wcsncmp(name + 4, L"UNC\\", 4) == 0) {
+        root = wcschr(root + 1, L'\\');
+        if (root) root = wcschr(root + 1, L'\\');
+    }
+    if (!root) return INVALID_HANDLE_VALUE;
+
+    // Keep the verified directories pinned without write or delete sharing
+    // until the final file is open. Each prefix opens its own entry.
+    HANDLE ancestors[PATH_CAPACITY / 2];
+    size_t count = 0;
+    HANDLE file = INVALID_HANDLE_VALUE;
+    for (wchar_t *part = root + 1; *part;) {
+        wchar_t *end = wcschr(part, L'\\');
+        if (!end) {
+            file = open_published_entry(name, 0);
+            break;
+        }
+        if (end == part || count == sizeof(ancestors) / sizeof(*ancestors)) break;
+        *end = L'\0';
+        HANDLE directory = open_published_entry(name, 1);
+        *end = L'\\';
+        if (directory == INVALID_HANDLE_VALUE) break;
+        ancestors[count++] = directory;
+        part = end + 1;
+    }
+    while (count) CloseHandle(ancestors[--count]);
+    return file;
+}
+#else
+static int open_published_path(const uint8_t *path, uintptr_t length) {
+    if (!length || length >= PATH_CAPACITY || path[0] != '/' || memchr(path, 0, length)) return -1;
+    char name[PATH_CAPACITY];
+    memcpy(name, path, length);
+    name[length] = '\0';
+    const int flags = O_CLOEXEC | O_NOFOLLOW;
+#if defined(O_PATH)
+    const int directory = flags | O_DIRECTORY | O_PATH;
+#elif defined(O_SEARCH)
+    const int directory = flags | O_DIRECTORY | O_SEARCH;
+#else
+    const int directory = flags | O_DIRECTORY | O_RDONLY;
+#endif
+    int parent = open("/", directory);
+    if (parent < 0) return -1;
+    for (char *part = name + 1;;) {
+        char *end = strchr(part, '/');
+        if (end) *end = '\0';
+        if (!*part || !strcmp(part, ".") || !strcmp(part, "..")) {
+            close(parent);
+            return -1;
+        }
+        int child = openat(parent, part, end ? directory : (flags | O_RDONLY | O_NONBLOCK));
+        close(parent);
+        if (!end || child < 0) return child;
+        parent = child;
+        part = end + 1;
+    }
+}
+#endif
+
+uint32_t zdev_published_source_open(uint8_t *path, uintptr_t length, uint8_t *output, uint8_t *out_size) {
+    uint64_t size;
+#ifdef _WIN32
+    HANDLE file = open_published_path(path, length);
+    if (file == INVALID_HANDLE_VALUE) return 0;
+    LARGE_INTEGER extent;
+    if (!GetFileSizeEx(file, &extent) || extent.QuadPart < 0) {
+        CloseHandle(file);
+        return 0;
+    }
+    size = (uint64_t)extent.QuadPart;
+    int fd = _open_osfhandle((intptr_t)file, _O_RDONLY | _O_BINARY);
+    if (fd < 0) {
+        CloseHandle(file);
+        return 0;
+    }
+    FILE *stream = _fdopen(fd, "rb");
+    if (!stream) _close(fd);
+#else
+    int fd = open_published_path(path, length);
+    if (fd < 0) return 0;
+    struct stat info;
+    if (fstat(fd, &info) || !S_ISREG(info.st_mode) || info.st_size < 0) {
+        close(fd);
+        return 0;
+    }
+    size = (uint64_t)info.st_size;
+    FILE *stream = fdopen(fd, "rb");
+    if (!stream) close(fd);
+#endif
+    if (!stream) return 0;
+    uint8_t *opened = (uint8_t *)stream;
+    memcpy(output, &opened, sizeof(opened));
+    memcpy(out_size, &size, sizeof(size));
+    return 1;
+}
+
+uint32_t zdev_published_source_read(uint8_t *handle, uint8_t *bytes, uintptr_t capacity, uint8_t *out_count) {
+    FILE *stream = (FILE *)handle;
+    uintptr_t count = fread(bytes, 1, capacity, stream);
+    if (ferror(stream)) return 0;
+    memcpy(out_count, &count, sizeof(count));
+    return 1;
+}
+
+void zdev_published_source_close(uint8_t *handle) {
+    fclose((FILE *)handle);
+}
+
 uintptr_t zdev_canonical_directory(uint8_t *path, uintptr_t length,
                                    uint8_t *output, uintptr_t capacity) {
     if (!length || length >= PATH_CAPACITY || memchr(path, 0, length)) {
@@ -1298,7 +1427,6 @@ static void lean_hex_digest(const unsigned char digest[32], char hex_out[65]) {
     hex_out[64] = '\0';
 }
 
-#if !defined(_WIN32) && !defined(__APPLE__)
 typedef struct {
     uint32_t state[8];
     uint64_t count;
@@ -1395,7 +1523,17 @@ static void lean_sha256_final(LeanSha256Ctx *ctx, unsigned char out[32]) {
         out[i * 4 + 3] = (unsigned char)ctx->state[i];
     }
 }
-#endif
+
+void zdev_sha256_bytes(uint8_t *input, uintptr_t length, uint8_t output[64]) {
+    LeanSha256Ctx hash;
+    unsigned char digest[32];
+    char hex[65];
+    lean_sha256_init(&hash);
+    lean_sha256_update(&hash, input, length);
+    lean_sha256_final(&hash, digest);
+    lean_hex_digest(digest, hex);
+    memcpy(output, hex, 64);
+}
 
 #ifdef _WIN32
 static int windows_hash_image_file(const wchar_t *path, unsigned char digest[32]) {
@@ -1467,6 +1605,46 @@ uint32_t zdev_running_image_hash(uint8_t output[64]) {
 #else
     (void)output;
     return 0;
+#endif
+}
+
+// Registry verification has already classified the entry as a regular file.
+// Keep the checked resolver's portable reader for unsupported host adapters.
+uint32_t zdev_payload_file_hash(uint8_t *path, uintptr_t length, uint8_t output[64]) {
+#if defined(_WIN32) || defined(__APPLE__)
+    return zdev_proof_file_hash(path, length, output, 1);
+#elif defined(__linux__)
+    char name[PATH_CAPACITY];
+    if (!format_path(path, length, name)) return 2;
+    int fd = open(name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) return 0;
+    struct stat info;
+    if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode)) {
+        close(fd);
+        return 0;
+    }
+    LeanSha256Ctx hash;
+    lean_sha256_init(&hash);
+    for (;;) {
+        unsigned char data[65536];
+        ssize_t count = read(fd, data, sizeof(data));
+        if (count > 0) lean_sha256_update(&hash, data, (size_t)count);
+        else if (count == 0) break;
+        else if (errno != EINTR) {
+            close(fd);
+            return 0;
+        }
+    }
+    if (close(fd) != 0) return 0;
+    unsigned char digest[32];
+    char hex[65];
+    lean_sha256_final(&hash, digest);
+    lean_hex_digest(digest, hex);
+    memcpy(output, hex, 64);
+    return 1;
+#else
+    (void)path; (void)length; (void)output;
+    return 2;
 #endif
 }
 

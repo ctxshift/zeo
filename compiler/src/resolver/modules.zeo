@@ -1,3 +1,4 @@
+use build_trace as trace;
 use core;
 use core.string_builder as strings;
 use core.vector as vectors;
@@ -45,6 +46,8 @@ resource struct Modules<'a> {
     references: vectors.Vec<Reference>,
     bindings: vectors.Vec<Binding>,
     missing_modules: vectors.Vec<MissingModule>,
+    test_facts: vectors.Vec<TestFact>,
+    reuse_test_facts: bool,
     diag_batch: strings.StringBuilder,
     diag_count: usize,
 }
@@ -78,6 +81,8 @@ fn modules<'a>(heap: &'a HeapAllocator, diagnostics: Option<diagnostic.Format>) 
     errdefer vectors.release::<Binding>(move bindings);
     const missing_modules = try vectors.heap::<MissingModule>(heap, 0).map_err(storage);
     errdefer vectors.release::<MissingModule>(move missing_modules);
+    const test_facts = try vectors.heap::<TestFact>(heap, 0).map_err(storage);
+    errdefer vectors.release::<TestFact>(move test_facts);
     const diag_batch = try strings.heap(heap, 0).map_err(storage);
     return Result.Ok(Modules {
         diagnostics,
@@ -95,6 +100,8 @@ fn modules<'a>(heap: &'a HeapAllocator, diagnostics: Option<diagnostic.Format>) 
         references: move references,
         bindings: move bindings,
         missing_modules: move missing_modules,
+        test_facts: move test_facts,
+        reuse_test_facts: false,
         diag_batch: move diag_batch,
         diag_count: 0,
     });
@@ -115,6 +122,7 @@ fn release_modules(state: Modules) -> void {
     vectors.release::<Reference>(move state.references);
     vectors.release::<Binding>(move state.bindings);
     vectors.release::<MissingModule>(move state.missing_modules);
+    vectors.release::<TestFact>(move state.test_facts);
     strings.release(move state.diag_batch);
 }
 
@@ -151,7 +159,7 @@ derive(Eq) enum Discovery {
 }
 
 fn select_targets<'a>(
-    request: Request<'a>,
+    request: TargetRequest<'a>,
     graph: &Packages,
     pool: &TextPool,
     chosen: &mut vectors.Vec<Target>,
@@ -250,7 +258,7 @@ fn supports_test_checks(pool: &TextPool, target: Target) -> bool {
 }
 
 fn resolve_targets(
-    request: Request,
+    request: TargetRequest,
     visibility: HiddenFunctions,
     graph: &mut Packages,
     pool: &mut TextPool,
@@ -620,7 +628,7 @@ fn load_module(
                 pool,
             );
         },
-        Option.None => try load_directory_sources(heap, selection, request, discover, module, path, virtual_module, state, pool),
+        Option.None => try load_directory_sources(graph, heap, selection, request, discover, module, path, virtual_module, state, pool),
     }
     if (*state).diag_count == 0 && vectors.len::<Source>(&(*state).files) == first_file && length(get(&*pool, request.name)) != 0 {
         return Result.Err(Error.MissingModule);
@@ -651,6 +659,7 @@ fn load_module(
 }
 
 fn load_directory_sources(
+    graph: &Packages,
     heap: &HeapAllocator,
     selection: Selection,
     request: ModuleRequest,
@@ -663,20 +672,37 @@ fn load_directory_sources(
 ) -> Result<void, Error> {
     var names = try vectors.heap::<TextId>(heap, 0).map_err(storage);
     defer vectors.release::<TextId>(move names);
-    if !virtual_module {
-        try list_sources(heap, path, &mut names, pool);
+    const physical = (*vectors.get::<Module>(&(*state).modules, module)).physical;
+    const published = uses_published_sources(graph, request.package);
+    if published {
+        const entries = &(*graph).published_sources;
+        for index in 0..vectors.len::<PublishedSource>(entries) {
+            const item = *vectors.get::<PublishedSource>(entries, index);
+            if published_source_in_directory(item, request.package, path, &*pool) {
+                try insert_name(&mut names, &*pool, item.name);
+            }
+        }
+        if physical.len == 0 {
+            return Result.Err(if vectors.len::<TextId>(&names) == 0 { Error.MissingModule } else { Error.Integrity });
+        }
+    } else {
+        if !virtual_module {
+            try list_sources(heap, path, &mut names, pool);
+        }
+        try add_overlay_names(Option.Some(&(*state).overlays), path, &mut names, pool);
     }
-    try add_overlay_names(Option.Some(&(*state).overlays), path, &mut names, pool);
-    const check_sidecars = discover == Discovery.Check && try directory_has_tests(heap, path, &names, &*pool, Option.Some(&(*state).overlays));
+    const requires_pair = discover == Discovery.Unit || (discover == Discovery.Check &&
+        !integration_scope(graph, &*pool, request, get(&*pool, physical)));
+    const check_sidecars = discover == Discovery.Check && try directory_has_tests(heap, path, &names, &*pool, state);
     for index in 0..vectors.len::<TextId>(&names) {
         const name = *vectors.get::<TextId>(&names, index);
         const text = get(&*pool, name);
         if ends(text, b"_test.zeo") {
+            if requires_pair {
+                try require_pair(heap, (*state).diagnostics, text, &names, &*pool);
+            }
             if discover != Discovery.Unit && discover != Discovery.Integration && !check_sidecars {
                 continue;
-            }
-            if discover == Discovery.Unit {
-                try require_pair(heap, (*state).diagnostics, text, &names, &*pool);
             }
         } else if ends(text, b"_law.zeo") {
             if request.law {
@@ -687,6 +713,11 @@ fn load_directory_sources(
             }
             try require_pair(heap, (*state).diagnostics, text, &names, &*pool);
         }
+        const sum: Option<TextId> = if published {
+            Option.Some(try published_source_digest(graph, request.package, path, name, &*pool))
+        } else {
+            Option.None()
+        };
         try load_source(
             heap,
             selection.mode,
@@ -695,6 +726,7 @@ fn load_directory_sources(
             module,
             name,
             path,
+            sum,
             state,
             pool,
         );
@@ -702,12 +734,24 @@ fn load_directory_sources(
     return Result.Ok();
 }
 
-fn directory_has_tests(heap: &HeapAllocator, path: Text, names: &vectors.Vec<TextId>, pool: &TextPool, overlays: Option<&Overlays>) -> Result<bool, Error> {
+fn integration_scope(graph: &Packages, pool: &TextPool, request: ModuleRequest, physical: Text) -> bool {
+    const name = get(pool, request.name);
+    for index in 0..vectors.len::<Target>(&(*graph).targets) {
+        const target = *vectors.get::<Target>(&(*graph).targets, index);
+        if target.owner == request.package && target.integration &&
+            (within_module(name, get(pool, target.root)) || below_directory(physical, get(pool, target.physical))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn directory_has_tests(heap: &HeapAllocator, path: Text, names: &vectors.Vec<TextId>, pool: &TextPool, state: &mut Modules) -> Result<bool, Error> {
     var scratch = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move scratch);
     for index in 0..vectors.len::<TextId>(names) {
         const name = get(pool, *vectors.get::<TextId>(names, index));
-        if !ends(name, b"_law.zeo") && try source_has_test(heap, try build_text::<comptime 3>(&mut scratch, [path, "/", name]), overlays) {
+        if !ends(name, b"_law.zeo") && try source_has_test(heap, try build_text::<comptime 3>(&mut scratch, [path, "/", name]), state) {
             return Result.Ok(true);
         }
     }
@@ -733,6 +777,8 @@ fn list_sources(
     names: &mut vectors.Vec<TextId>,
     pool: &mut TextPool,
 ) -> Result<void, Error> {
+    const phase = trace.enter("resolve_discovery");
+    defer trace.leave(phase);
     var directory = match file.open_directory(path) {
         Result.Ok(handle) => move handle,
         Result.Err(_) => return Result.Err(Error.MissingModule),

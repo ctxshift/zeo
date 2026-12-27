@@ -207,6 +207,14 @@ run = "node benchmarks/tests/compiler/incremental_check_test.ts"
 description = "Measure fresh-process semantic cache edits with repeated clean controls"
 run = "node benchmarks/tests/compiler/incremental_check_test.ts --samples 3"
 
+[tasks."test:resolver-check"]
+description = "Verify manifest check resolver tracing and reuse across edits"
+run = "node benchmarks/tests/compiler/resolver_check_test.ts"
+
+[tasks."bench:resolver-check"]
+description = "Measure resolver phases across repeated fresh-process edit checks"
+run = "node benchmarks/tests/compiler/resolver_check_test.ts --samples 3"
+
 [tasks."test:native-digest"]
 description = "Check host file digest handling and running executable identity"
 run = "mise run toolchain -- node benchmarks/tests/compiler/native_digest_test.ts"

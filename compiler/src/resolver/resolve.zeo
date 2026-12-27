@@ -15,6 +15,11 @@ pub struct Request<'a> {
     pub lock: LockPolicy,
 }
 
+struct TargetRequest<'a> {
+    target: Text<'a>,
+    mode: Mode,
+}
+
 pub derive(Eq) enum LockPolicy { IfPresent, Required }
 
 derive(Eq) enum HiddenFunctions { Reject, Retain }
@@ -47,6 +52,48 @@ pub resource struct Program<'a> {
     modules: Modules<'a>,
     selected: vectors.Vec<Target>,
     private mode: Mode,
+}
+
+pub resource struct CheckWorkspace<'a> {
+    pool: TextPool,
+    packages: Packages,
+}
+
+pub fn prepare_check_workspace<'a>(request: Request, heap: &'a HeapAllocator) -> Result<CheckWorkspace<'a>, Error> {
+    return load_workspace(request, heap);
+}
+
+pub fn release_check_workspace(workspace: CheckWorkspace) -> void {
+    release_text_pool(move workspace.pool);
+    release_packages(move workspace.packages);
+}
+
+impl CheckWorkspace {
+    pub fn allows_test_reuse(self: &Self) -> bool {
+        const steps = &(*self).packages.build_step_metas;
+        for index in 0..vectors.len::<BuildStepMeta>(steps) {
+            if (*vectors.get::<BuildStepMeta>(steps, index)).uncontrolled { return false; }
+        }
+        return true;
+    }
+
+    pub fn analyze<'a>(
+        self: &Self, mode: Mode, target: Text, format: diagnostic.Format, test_facts: Option<Text>, heap: &'a HeapAllocator,
+    ) -> Result<Program<'a>, Error> {
+        const phase = trace.enter("load");
+        defer trace.leave(phase);
+        const workspace = try self.copy_for_target(heap);
+        const request = TargetRequest { mode, target };
+        return resolve_view(request, HiddenFunctions.Retain, Option.Some(format), Option.None(), false, false, false, "", test_facts, move workspace, heap);
+    }
+
+    fn copy_for_target<'a>(self: &Self, heap: &'a HeapAllocator) -> Result<CheckWorkspace<'a>, Error> {
+        var workspace = try empty_workspace(heap);
+        errdefer release_check_workspace(move workspace);
+        try copy_text_pool(&(*self).pool, &mut workspace.pool);
+        try copy_packages(&(*self).packages, &mut workspace.packages);
+        return Result.Ok(move workspace);
+    }
 }
 
 pub struct SourceFile<'a> {
@@ -500,7 +547,7 @@ fn resolve_loose_file_inner<'a>(
     });
     const root_req = ModuleRequest { package: 0, name: empty, law: false, depth: 0 };
     const file_name = try put(&mut pool, basename);
-    try load_source(heap, Mode.CheckProduction, Discovery.CheckProduction, root_req, 0, file_name, canonical, &mut state, &mut pool);
+    try load_source(heap, Mode.CheckProduction, Discovery.CheckProduction, root_req, 0, file_name, canonical, Option.None(), &mut state, &mut pool);
     try flush_diagnostics(&mut state);
     var logical = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move logical);
@@ -644,6 +691,12 @@ fn resolve_with_visibility<'a>(
     unit_module: Text,
     heap: &'a HeapAllocator,
 ) -> Result<Program<'a>, Error> {
+    const workspace = try load_workspace(request, heap);
+    const target = TargetRequest { mode: request.mode, target: request.target };
+    return resolve_view(target, visibility, diagnostics, overlays, units_only, allow_missing, restrict_unit_module, unit_module, Option.None(), move workspace, heap);
+}
+
+fn load_workspace<'a>(request: Request, heap: &'a HeapAllocator) -> Result<CheckWorkspace<'a>, Error> {
     var scratch = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move scratch);
     var normalized = try strings.heap(heap, 0).map_err(storage);
@@ -683,25 +736,22 @@ fn resolve_with_visibility<'a>(
             if length(view.text()) == 0 {
                 return Result.Err(Error.Lock);
             }
-            return resolve_graph(request, workspace, cache, view.text(), visibility, diagnostics, overlays, units_only, allow_missing, restrict_unit_module, unit_module, heap);
+            return resolve_workspace(workspace, cache, view.text(), heap);
         },
         Result.Err(problem) => match problem {
             source.LoadError.Missing => {
                 if request.lock == LockPolicy.Required {
                     return Result.Err(Error.Lock);
                 }
-                return resolve_graph(request, workspace, cache, "", visibility, diagnostics, overlays, units_only, allow_missing, restrict_unit_module, unit_module, heap);
+                return resolve_workspace(workspace, cache, "", heap);
             },
             _ => return Result.Err(Error.Lock),
         },
     }
 }
 
-fn resolve_graph<'a>(
-    request: Request,
-    workspace: Text,
-    cache: Text,
-    input: Text,
+fn resolve_view<'a>(
+    request: TargetRequest,
     visibility: HiddenFunctions,
     diagnostics: Option<diagnostic.Format>,
     overlays: Option<&Overlays>,
@@ -709,16 +759,55 @@ fn resolve_graph<'a>(
     allow_missing: bool,
     restrict_unit_module: bool,
     unit_module: Text,
+    test_facts: Option<Text>,
+    workspace: CheckWorkspace<'a>,
     heap: &'a HeapAllocator,
 ) -> Result<Program<'a>, Error> {
+    var pool = move workspace.pool;
+    errdefer release_text_pool(move pool);
+    var graph = move workspace.packages;
+    errdefer release_packages(move graph);
+    var state = try modules(heap, diagnostics);
+    errdefer release_modules(move state);
+    match test_facts {
+        Option.Some(prior) => {
+            state.reuse_test_facts = true;
+            restore_test_facts(prior, &mut state.test_facts);
+        },
+        Option.None => {},
+    }
+    try copy_overlays(&mut state.overlays, overlays);
+    var selected = try vectors.heap::<Target>(heap, 0).map_err(storage);
+    errdefer vectors.release::<Target>(move selected);
+    try resolve_targets(request, visibility, &mut graph, &mut pool, heap, &mut state, &mut selected, units_only, allow_missing, restrict_unit_module, unit_module);
+    return Result.Ok(Program {
+        pool: move pool,
+        graph: move graph,
+        modules: move state,
+        selected: move selected,
+        mode: request.mode,
+    });
+}
+
+fn empty_workspace<'a>(heap: &'a HeapAllocator) -> Result<CheckWorkspace<'a>, Error> {
+    const pool = try text_pool(heap);
+    errdefer release_text_pool(move pool);
+    const graph = try packages(heap);
+    return Result.Ok(CheckWorkspace { pool: move pool, packages: move graph });
+}
+
+fn resolve_workspace<'a>(
+    workspace: Text, cache: Text, input: Text,
+    heap: &'a HeapAllocator,
+) -> Result<CheckWorkspace<'a>, Error> {
+    const phase = trace.enter("resolve_packages");
+    defer trace.leave(phase);
     var fields = try vectors.heap::<Field>(heap, 0).map_err(storage);
     defer vectors.release::<Field>(move fields);
-    var pool = try text_pool(heap);
-    errdefer release_text_pool(move pool);
-    var graph = try packages(heap);
-    errdefer release_packages(move graph);
+    var prepared = try empty_workspace(heap);
+    errdefer release_check_workspace(move prepared);
     if length(input) != 0 {
-        graph.lock_digest = Option.Some(native_text_digest(input));
+        prepared.packages.lock_digest = Option.Some(native_text_digest(input));
     }
     var root = "";
     var entry: usize = 0;
@@ -735,7 +824,7 @@ fn resolve_graph<'a>(
         }
     }
     const inputs = Inputs { workspace, cache, lock: input };
-    try package_entry(inputs, &fields, heap, workspace, root, entry, 0, &mut graph, &mut pool);
+    try package_entry(inputs, &fields, heap, workspace, root, entry, 0, &mut prepared.packages, &mut prepared.pool);
     if length(input) != 0 {
         var entries: usize = 0;
         for index in 0..vectors.len::<Field>(&fields) {
@@ -744,24 +833,11 @@ fn resolve_graph<'a>(
                 entries = entries + 1;
             }
         }
-        if entries != vectors.len::<Package>(&graph.entries) {
+        if entries != vectors.len::<Package>(&prepared.packages.entries) {
             return Result.Err(Error.Lock);
         }
     }
-    var state = try modules(heap, diagnostics);
-    errdefer release_modules(move state);
-    try copy_overlays(&mut state.overlays, overlays);
-    var selected = try vectors.heap::<Target>(heap, 0).map_err(storage);
-    errdefer vectors.release::<Target>(move selected);
-    try resolve_targets(request, visibility, &mut graph, &mut pool, heap, &mut state, &mut selected, units_only, allow_missing, restrict_unit_module, unit_module);
-    const mode = request.mode;
-    return Result.Ok(Program {
-        pool: move pool,
-        graph: move graph,
-        modules: move state,
-        selected: move selected,
-        mode,
-    });
+    return Result.Ok(move prepared);
 }
 
 impl Program {

@@ -338,7 +338,12 @@ fn check_package_targets_with(
     options: GraphTargetOptions,
 ) -> Exit {
     const started = check_view_start(options.cache);
-    const production = match resolver.analyze_program(request, format, heap) {
+    const workspace = match resolver.prepare_check_workspace(request, heap) {
+        Result.Ok(value) => move value,
+        Result.Err(problem) => return resolution_error(heap, problem, format),
+    };
+    defer resolver.release_check_workspace(move workspace);
+    const production = match workspace.analyze(request.mode, request.target, format, Option.None(), heap) {
         Result.Ok(value) => move value,
         Result.Err(problem) => return resolution_error(heap, problem, format),
     };
@@ -371,9 +376,14 @@ fn check_package_targets_with(
             continue;
         }
         const test_started = check_view_start(options.cache);
-        const tests = match resolver.analyze_program(resolver.Request {
-            manifest: request.manifest, target, cache: request.cache, mode: resolver.Mode.Check, lock: request.lock,
-        }, format, heap) {
+        const analyzed = if workspace.allows_test_reuse() {
+            analyze_test_view(&workspace, request.manifest, target, format, options.cache, heap)
+        } else {
+            resolver.analyze_program(resolver.Request {
+                manifest: request.manifest, target, cache: request.cache, mode: resolver.Mode.Check, lock: request.lock,
+            }, format, heap)
+        };
+        const tests = match (move analyzed) {
             Result.Ok(value) => move value,
             Result.Err(problem) => return resolution_error(heap, problem, format),
         };

@@ -30,7 +30,9 @@ package source root, excluding integration and verification-only law target
 directories. Test names
 include the package, module, source, and declaration name, so filters and
 listings identify one case even when several targets import the same module.
-`zeo check` and editor analysis validate test bodies in their test context.
+`zeo check` and editor analysis validate test bodies in their test context
+and require exact-case pairs for unit sidecars in the local modules they
+check.
 
 ## Integration tests
 

@@ -116,6 +116,47 @@ targets of 2 seconds and 200 milliseconds refer to fresh-process compiler
 edit checks. Editor overlay latency and linked builds have their own timing
 boundaries.
 
+## Fresh-process resolver checks
+
+Run with a self-hosted compiler and the packages pinned by the compiler lockfile.
+Use new output and work directories. This suite requires running-image identity
+support for its persistent cache controls. It uses the host's normal filesystem
+cache and needs no C toolchain.
+
+```sh
+mise run test:resolver-check -- --compiler PATH --package-cache DIR --output artifacts/resolver-check --work target/resolver-check
+mise run bench:resolver-check -- --compiler PATH --package-cache DIR --output artifacts/resolver-bench --work target/resolver-bench
+```
+
+The application and compiler-lexer fixtures cover cold and warm checks, a
+private edit, shifted error spans, import appearance and removal, missing and
+malformed unit test sidecars, changed and missing locks, missing generated
+template inputs, and cache recovery from corrupt, oversized and conflicting
+records. The compiler fixture changes a locked payload file while preserving
+its size and modification time, and adds a previously absent payload file.
+Additional controls change published sources and replace source directories
+after the production report and before a test-only import consumes them. They
+compare an ordinary directory replacement with linked module directories,
+ancestors and source roots containing identical bytes. The paired edit cases compare
+all diagnostic output, standard output and exit status with a fresh
+`--no-cache` process. The runners assert that check skips native code
+generation and linking.
+
+The samples report process wall time and the exclusive resolver phases
+described in [build tracing](../../benchmarks/docs/build-trace.md).
+Package setup and payload verification run once for a selected target's
+production and test-visible checks. Each view discovers editable sources,
+reads selected sources, and performs binding. Published module membership
+comes from the verified inventory. Each view opens selected published sources
+without following links and checks the bytes from the opened file against that
+inventory before parsing. The opt-in cache keeps up to
+1,024 source test-presence facts in each of 16 slots per cache directory.
+A fact applies only to the exact bytes read by the test discovery scan and
+the running compiler. The reports include scan hit counts so the warm sample,
+a private edit, and a lockfile-only edit expose the amount of scan reuse.
+Compare resolver process times with the 2-second compiler edit goal and
+200-millisecond stretch target, separately from LSP and linked builds.
+
 ## Build observations
 
 The checker invocation count records calls to the build's frontend.

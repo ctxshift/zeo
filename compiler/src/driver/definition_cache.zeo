@@ -118,7 +118,7 @@ fn check_package_definitions_cached(
     const phase = trace.enter("definition_cache_load");
     if native_exists(path) {
         prior = checker.DefinitionCachePrior.Corrupt;
-        match read_definition_cache(heap, path, &mut old) {
+        match read_check_cache(heap, path, checker.MAX_DEFINITION_CACHE_BYTES, &mut old) {
             Result.Ok => {
                 match core.text.validate(buffers.view(&old)) {
                     Result.Ok(text) => {
@@ -155,7 +155,7 @@ fn check_package_definitions_cached(
         Result.Ok(accepted) if accepted => {
             match strings.view(&reuse.next) {
                 Result.Ok(next) if !equals(next, "") && !equals(next, previous) => {
-                    _ = publish_definition_cache(heap, folder, path, prefix, next);
+                    _ = publish_check_cache(heap, folder, path, CHECK_CACHE_MAGIC, prefix, next);
                 },
                 _ => {},
             }
@@ -165,8 +165,8 @@ fn check_package_definitions_cached(
     return Result.Ok(result);
 }
 
-fn read_definition_cache(heap: &HeapAllocator, path: Text, out: &mut buffers.ByteBuffer) -> Result<void, NativeError> {
-    if !source.is_regular_entry(path) || native_file_size(path) > core.num.assert_exact(u64, checker.MAX_DEFINITION_CACHE_BYTES) {
+fn read_check_cache(heap: &HeapAllocator, path: Text, limit: usize, out: &mut buffers.ByteBuffer) -> Result<void, NativeError> {
+    if !source.is_regular_entry(path) || native_file_size(path) > core.num.assert_exact(u64, limit) {
         return Result.Err(NativeError.Storage);
     }
     var chunk = try core.mem.allocate_heap(heap, CHECK_CACHE_READ_CHUNK, 0).map_err(native_alloc);
@@ -175,7 +175,7 @@ fn read_definition_cache(heap: &HeapAllocator, path: Text, out: &mut buffers.Byt
     defer { _ = file.close(move input); }
     while true {
         const read = try file.read_some(&mut input, &mut chunk).map_err(native_file_error);
-        if read.count > checker.MAX_DEFINITION_CACHE_BYTES - buffers.len(&*out) {
+        if read.count > limit - buffers.len(&*out) {
             return Result.Err(NativeError.Storage);
         }
         try buffers.append(out, core.mem.subslice(core.mem.slice(&chunk), 0, read.count)).map_err(native_alloc);
@@ -184,7 +184,7 @@ fn read_definition_cache(heap: &HeapAllocator, path: Text, out: &mut buffers.Byt
     return Result.Ok();
 }
 
-fn publish_definition_cache(heap: &HeapAllocator, folder: Text, path: Text, prefix: Text, body: Text) -> Result<void, NativeError> {
+fn publish_check_cache(heap: &HeapAllocator, folder: Text, path: Text, magic: Text, prefix: Text, body: Text) -> Result<void, NativeError> {
     try file.create_directory_all(folder).map_err(native_file_error);
     var scratch = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move scratch);
@@ -192,7 +192,7 @@ fn publish_definition_cache(heap: &HeapAllocator, folder: Text, path: Text, pref
     defer strings.release(move payload);
     const content = try native_join::<comptime 2>(&mut payload, [prefix, body]);
     const digest = resolver.native_text_digest(content);
-    const envelope = try native_join::<comptime 5>(&mut scratch, [CHECK_CACHE_MAGIC, "\t", try native_digest_text(&digest), "\n", content]);
+    const envelope = try native_join::<comptime 5>(&mut scratch, [magic, "\t", try native_digest_text(&digest), "\n", content]);
     var nonce = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move nonce);
     var parent = try strings.heap(heap, 0).map_err(native_alloc);

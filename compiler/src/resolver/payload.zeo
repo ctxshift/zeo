@@ -1,3 +1,4 @@
+use build_trace as trace;
 use core;
 use core.string_builder as strings;
 use core.vector as vectors;
@@ -6,6 +7,13 @@ use std.file;
 
 struct PayloadFile {
     path: TextId,
+    sum: TextId,
+}
+
+struct PublishedSource {
+    package: usize,
+    directory: TextId,
+    name: TextId,
     sum: TextId,
 }
 
@@ -32,40 +40,72 @@ fn regular_payload_entry(path: Text) -> bool {
     return source.is_regular_entry(path);
 }
 
+extern C fn zdev_payload_file_hash(path: RawPointer, length: usize, digest: RawPointer) -> u32;
+
+fn payload_file_digest(path: Text, buffer: &mut Buffer) -> Result<[u8; SHA256_HEX], Error> {
+    const name = core.text.bytes(path);
+    var digest: [u8; SHA256_HEX] = [0; SHA256_HEX];
+    const output = core.mem.slice_mut_from_array(&mut digest);
+    const status: u32;
+    // SAFETY: The adapter reads the path slice and writes up to SHA256_HEX digest bytes.
+    unsafe { status = zdev_payload_file_hash(core.mem.raw_slice(name), core.mem.len(name), core.mem.raw_slice_mut(&output)); }
+    return match status {
+        1 => Result.Ok(digest),
+        2 => file_digest(path, buffer),
+        _ => Result.Err(Error.Read),
+    };
+}
+
 fn verify_payload(
     heap: &HeapAllocator,
     directory: Text,
     source_root: Text,
     manifest: Text,
     expected: Text,
+    package: usize,
+    sources: &mut vectors.Vec<PublishedSource>,
+    pool: &mut TextPool,
 ) -> Result<void, Error> {
-    const hex = try payload_digest(heap, directory, source_root, manifest);
+    const phase = trace.enter("resolve_payload");
+    defer trace.leave(phase);
+    var payload_pool = try text_pool(heap);
+    defer release_text_pool(move payload_pool);
+    var files = try vectors.heap::<PayloadFile>(heap, 0).map_err(storage);
+    defer vectors.release::<PayloadFile>(move files);
+    try collect_payload(heap, directory, source_root, &mut files, &mut payload_pool);
+    const hex = try payload_inventory_digest(manifest, &files, &payload_pool);
     const prefix = length("sha256:");
     if length(expected) != prefix + SHA256_HEX ||
         !core.bytes.starts_with(core.text.bytes(expected), b"sha256:") ||
         !same(fragment(expected, prefix, SHA256_HEX), try digest_hex(&hex)) {
         return Result.Err(Error.Integrity);
     }
-    return Result.Ok();
+    return retain_published_sources(heap, package, directory, &files, &payload_pool, sources, pool);
 }
 
 fn payload_digest(heap: &HeapAllocator, directory: Text, source_root: Text, manifest: Text) -> Result<[u8; SHA256_HEX], Error> {
+    const phase = trace.enter("resolve_payload");
+    defer trace.leave(phase);
     var pool = try text_pool(heap);
     defer release_text_pool(move pool);
     var files = try vectors.heap::<PayloadFile>(heap, 0).map_err(storage);
     defer vectors.release::<PayloadFile>(move files);
     try collect_payload(heap, directory, source_root, &mut files, &mut pool);
+    return payload_inventory_digest(manifest, &files, &pool);
+}
+
+fn payload_inventory_digest(manifest: Text, files: &vectors.Vec<PayloadFile>, pool: &TextPool) -> Result<[u8; SHA256_HEX], Error> {
     const parsed_hash = native_text_digest(manifest);
     const parsed_sum = try digest_hex(&parsed_hash);
     var digest = Digest.new();
     digest.text("{\"schema\":\"zeo-package-integrity-v1\",\"value\":{");
-    for index in 0..vectors.len::<PayloadFile>(&files) {
-        const entry = *vectors.get::<PayloadFile>(&files, index);
+    for index in 0..vectors.len::<PayloadFile>(files) {
+        const entry = *vectors.get::<PayloadFile>(files, index);
         if index != 0 {
             digest.text(",");
         }
-        const path = get(&pool, entry.path);
-        const sum = get(&pool, entry.sum);
+        const path = get(pool, entry.path);
+        const sum = get(pool, entry.sum);
         if same(path, "package.toml") && !same(sum, parsed_sum) {
             return Result.Err(Error.Integrity);
         }
@@ -75,6 +115,60 @@ fn payload_digest(heap: &HeapAllocator, directory: Text, source_root: Text, mani
     }
     digest.text("}}");
     return Result.Ok(digest.finish());
+}
+
+fn retain_published_sources(
+    heap: &HeapAllocator, package: usize, root: Text, inventory: &vectors.Vec<PayloadFile>,
+    inventory_pool: &TextPool, sources: &mut vectors.Vec<PublishedSource>, pool: &mut TextPool,
+) -> Result<void, Error> {
+    var scratch = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move scratch);
+    for index in 0..vectors.len::<PayloadFile>(inventory) {
+        const member = *vectors.get::<PayloadFile>(inventory, index);
+        const path = get(inventory_pool, member.path);
+        const hash = get(inventory_pool, member.sum);
+        if !ends(path, b".zeo") || length(hash) != SHA256_HEX { continue; }
+        const name = filename_start(path);
+        const directory = if name == 0 { root } else {
+            try build_text::<comptime 3>(&mut scratch, [root, "/", fragment(path, 0, name - 1)])
+        };
+        const dir_id = try put(pool, directory);
+        const name_id = try put(pool, fragment(path, name, length(path) - name));
+        const sum = try put(pool, hash);
+        try append::<PublishedSource>(sources, PublishedSource { package, directory: dir_id, name: name_id, sum });
+    }
+    return Result.Ok();
+}
+
+fn uses_published_sources(graph: &Packages, package: usize) -> bool {
+    const item = *vectors.get::<Package>(&(*graph).entries, package);
+    return !item.editable && item.lock_entry != 0;
+}
+
+fn published_source_in_directory(item: PublishedSource, package: usize, directory: Text, pool: &TextPool) -> bool {
+    return item.package == package && module_spelling_matches(get(pool, item.directory), directory);
+}
+
+fn published_source_digest(
+    graph: &Packages, package: usize, directory: Text, name: TextId, pool: &TextPool,
+) -> Result<TextId, Error> {
+    for index in 0..vectors.len::<PublishedSource>(&(*graph).published_sources) {
+        const item = *vectors.get::<PublishedSource>(&(*graph).published_sources, index);
+        if item.name.start == name.start && published_source_in_directory(item, package, directory, pool) {
+            return Result.Ok(item.sum);
+        }
+    }
+    return Result.Err(Error.Integrity);
+}
+
+extern C fn zdev_sha256_bytes(input: RawPointer, length: usize, output: RawPointer) -> void;
+
+fn resolver_bytes_digest(bytes: Slice) -> [u8; SHA256_HEX] {
+    var digest: [u8; SHA256_HEX] = [0; SHA256_HEX];
+    const output = core.mem.slice_mut_from_array(&mut digest);
+    // SAFETY: The adapter reads this slice and writes the fixed-width digest.
+    unsafe { zdev_sha256_bytes(core.mem.raw_slice(bytes), core.mem.len(bytes), core.mem.raw_slice_mut(&output)); }
+    return digest;
 }
 
 fn collect_payload(
@@ -142,7 +236,7 @@ fn payload_entry(
     const name = try put(pool, relative);
     match metadata.kind {
         file.EntryKind.File => {
-            const hash = try file_digest(path, bytes);
+            const hash = try payload_file_digest(path, bytes);
             const sum = try put(pool, try digest_hex(&hash));
             return add_payload(files, &*pool, PayloadFile { path: name, sum });
         },

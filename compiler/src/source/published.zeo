@@ -1,0 +1,48 @@
+use build_trace as trace;
+use core;
+use std;
+
+extern C fn zdev_published_source_open(path: RawPointer, length: usize, handle: RawPointer, size: RawPointer) -> u32;
+extern C fn zdev_published_source_read(handle: RawPointer, bytes: RawPointer, capacity: usize, count: RawPointer) -> u32;
+extern C fn zdev_published_source_close(handle: RawPointer) -> void;
+
+resource struct PublishedInput {
+    handle: RawPointer,
+}
+
+fn close_published_input(input: PublishedInput) -> void {
+    // SAFETY: The successful open transfers one stream, consumed here.
+    unsafe {
+        zdev_published_source_close(input.handle);
+        std.ownership.assume_released(move input);
+    }
+}
+
+pub fn load_published_source<'a>(path: Text, heap: &'a HeapAllocator) -> Result<SourceBuffer<'a>, LoadError> {
+    const phase = trace.enter("resolve_source_io");
+    defer trace.leave(phase);
+    const name = core.text.bytes(path);
+    var handle = core.mem.raw_null();
+    var size: u64 = 0;
+    // SAFETY: Open reads the path slice and fills the stream and size outputs.
+    unsafe {
+        if zdev_published_source_open(
+            core.mem.raw_slice(name), core.mem.len(name), core.mem.raw_ref_mut(&mut handle), core.mem.raw_ref_mut(&mut size),
+        ) != 1 { return Result.Err(LoadError.ReadFailed); }
+    }
+    const input = PublishedInput { handle };
+    defer close_published_input(move input);
+    var bytes = try allocate_source(size, heap);
+    errdefer core.mem.release(move bytes);
+    var count: usize = 0;
+    const capacity = core.mem.len(core.mem.slice(&bytes));
+    // SAFETY: The stream stays open and the read is bounded by the output slice.
+    unsafe {
+        const output = core.mem.slice_mut(&mut bytes);
+        if zdev_published_source_read(input.handle, core.mem.raw_slice_mut(&output), capacity, core.mem.raw_ref_mut(&mut count)) != 1 {
+            return Result.Err(LoadError.ReadFailed);
+        }
+    }
+    if count == capacity { return Result.Err(LoadError.ChangedSize); }
+    return Result.Ok(source_buffer(move bytes, count));
+}

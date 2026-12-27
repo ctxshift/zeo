@@ -46,6 +46,16 @@ fn close_windows(file: WindowsSource) -> i32 {
 pub fn load<'a>(path: Text, heap: &'a HeapAllocator) -> Result<SourceBuffer<'a>, LoadError> {
     const trace_scope = trace.enter("load");
     defer trace.leave(trace_scope);
+    return load_input(path, heap);
+}
+
+pub fn load_for_resolution<'a>(path: Text, heap: &'a HeapAllocator) -> Result<SourceBuffer<'a>, LoadError> {
+    const trace_scope = trace.enter("resolve_source_io");
+    defer trace.leave(trace_scope);
+    return load_input(path, heap);
+}
+
+fn load_input<'a>(path: Text, heap: &'a HeapAllocator) -> Result<SourceBuffer<'a>, LoadError> {
     comptime if std.comptime.is_windows() {
         const bytes = core.text.bytes(path);
         var handle = core.mem.raw_null();

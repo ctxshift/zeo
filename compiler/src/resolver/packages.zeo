@@ -72,6 +72,7 @@ resource struct Packages {
     build_step_inputs: vectors.Vec<BuildStepInput>,
     build_step_envs: vectors.Vec<BuildStepEnv>,
     build_step_metas: vectors.Vec<BuildStepMeta>,
+    published_sources: vectors.Vec<PublishedSource>,
     lock_digest: Option<[u8; SHA256_HEX]>,
 }
 
@@ -89,6 +90,8 @@ fn packages(heap: &HeapAllocator) -> Result<Packages, Error> {
     var build_step_envs = try vectors.heap::<BuildStepEnv>(heap, 0).map_err(storage);
     errdefer vectors.release::<BuildStepEnv>(move build_step_envs);
     const build_step_metas = try vectors.heap::<BuildStepMeta>(heap, 0).map_err(storage);
+    errdefer vectors.release::<BuildStepMeta>(move build_step_metas);
+    const published_sources = try vectors.heap::<PublishedSource>(heap, 0).map_err(storage);
     return Result.Ok(Packages {
         lock_digest: Option.None(),
         entries: move entries,
@@ -98,6 +101,7 @@ fn packages(heap: &HeapAllocator) -> Result<Packages, Error> {
         build_step_inputs: move build_step_inputs,
         build_step_envs: move build_step_envs,
         build_step_metas: move build_step_metas,
+        published_sources: move published_sources,
     });
 }
 
@@ -109,6 +113,20 @@ fn release_packages(graph: Packages) -> void {
     vectors.release::<BuildStepInput>(move graph.build_step_inputs);
     vectors.release::<BuildStepEnv>(move graph.build_step_envs);
     vectors.release::<BuildStepMeta>(move graph.build_step_metas);
+    vectors.release::<PublishedSource>(move graph.published_sources);
+}
+
+fn copy_packages(graph: &Packages, copy: &mut Packages) -> Result<void, Error> {
+    try copy_entries::<Package>(&(*graph).entries, &mut (*copy).entries);
+    try copy_entries::<Edge>(&(*graph).edges, &mut (*copy).edges);
+    try copy_entries::<Target>(&(*graph).targets, &mut (*copy).targets);
+    try copy_entries::<GeneratedModule>(&(*graph).generated, &mut (*copy).generated);
+    try copy_entries::<BuildStepInput>(&(*graph).build_step_inputs, &mut (*copy).build_step_inputs);
+    try copy_entries::<BuildStepEnv>(&(*graph).build_step_envs, &mut (*copy).build_step_envs);
+    try copy_entries::<BuildStepMeta>(&(*graph).build_step_metas, &mut (*copy).build_step_metas);
+    try copy_entries::<PublishedSource>(&(*graph).published_sources, &mut (*copy).published_sources);
+    (*copy).lock_digest = (*graph).lock_digest;
+    return Result.Ok();
 }
 
 fn lock_read<'a>(
@@ -619,6 +637,7 @@ fn resolve_package_entry(
     } else {
         ""
     };
+    const owner = vectors.len::<Package>(&(*graph).entries);
     var integrity = "";
     const actual = if editable {
         if entry != 0 && !same(location, try lock_read(inputs.lock, lock_fields, entry, "path")) {
@@ -638,7 +657,10 @@ fn resolve_package_entry(
                 const hash = try payload_digest(heap, directory, source_root, input);
                 integrity = try build_text::<comptime 2>(&mut integrity_data, ["sha256:", try digest_hex(&hash)]);
             },
-            _ => try verify_payload(heap, directory, source_root, input, try lock_read(inputs.lock, lock_fields, entry, "content-hash")),
+            _ => try verify_payload(
+                heap, directory, source_root, input, try lock_read(inputs.lock, lock_fields, entry, "content-hash"),
+                owner, &mut (*graph).published_sources, pool,
+            ),
         }
         try package_id(&mut identity, name, fragment(origin, prefix, length(origin) - prefix), version)
     };
@@ -661,7 +683,6 @@ fn resolve_package_entry(
         wasi_backend: try wasi_package_backend(input, &fields),
         manifest_digest: native_text_digest(input),
     };
-    const owner = vectors.len::<Package>(&(*graph).entries);
     try append::<Package>(&mut (*graph).entries, package);
     try target_fields(input, &fields, owner, heap, graph, pool);
     const writing = match selection {

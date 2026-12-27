@@ -1,3 +1,4 @@
+use build_trace as trace;
 use core;
 use core.string_builder as strings;
 use core.vector as vectors;
@@ -88,6 +89,7 @@ fn load_source(
     module: usize,
     name: TextId,
     directory: Text,
+    published_sum: Option<TextId>,
     state: &mut Modules,
     pool: &mut TextPool,
 ) -> Result<void, Error> {
@@ -97,7 +99,10 @@ fn load_source(
     var physical: Option<FileIdentity> = Option.None();
     var overlay_buffer = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move overlay_buffer);
-    const overlay = overlay_text(Option.Some(&(*state).overlays), path);
+    const overlay: Option<Text> = match published_sum {
+        Option.Some(_) => Option.None(),
+        Option.None => overlay_text(Option.Some(&(*state).overlays), path),
+    };
     const replaced = match overlay {
         Option.Some(text) => {
             try strings.append(&mut overlay_buffer, text).map_err(storage);
@@ -127,11 +132,25 @@ fn load_source(
         const physical_path = try put(pool, path);
         return collect_source(heap, text, discover, request, module, name, Option.Some(physical_path), physical, state, pool);
     }
-    var buffer = match source.load(path, heap) {
+    const loaded = match published_sum {
+        Option.Some(_) => source.load_published_source(path, heap),
+        Option.None => source.load_for_resolution(path, heap),
+    };
+    var buffer = match (move loaded) {
         Result.Ok(value) => move value,
-        Result.Err(_) => return Result.Err(Error.Read),
+        Result.Err(_) => return Result.Err(match published_sum {
+            Option.Some(_) => Error.Integrity,
+            Option.None => Error.Read,
+        }),
     };
     defer source.release(move buffer);
+    match published_sum {
+        Option.Some(sum) => {
+            const actual = resolver_bytes_digest(source.loaded_bytes(&buffer));
+            if !same(get(&*pool, sum), try digest_hex(&actual)) { return Result.Err(Error.Integrity); }
+        },
+        Option.None => {},
+    }
     const view = match source.view(&buffer, source.SourceId.new(path)) {
         Result.Ok(value) => value,
         Result.Err(_) => return Result.Err(Error.Syntax),
@@ -192,7 +211,9 @@ fn collect_source(
     heap: &HeapAllocator, input: Text, discover: Discovery, request: ModuleRequest, module: usize,
     name: TextId, physical_path: Option<TextId>, physical: Option<FileIdentity>, state: &mut Modules, pool: &mut TextPool,
 ) -> Result<void, Error> {
-    var tree = match parser.parse(input, heap) {
+    const phase = trace.enter("resolve_collect");
+    defer trace.leave(phase);
+    var tree = match parser.parse_for_resolution(input, heap) {
         Result.Ok(value) => move value,
         Result.Err(_) => return Result.Err(Error.Storage),
     };

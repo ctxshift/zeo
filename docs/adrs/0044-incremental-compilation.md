@@ -34,9 +34,30 @@ Share compatible semantic results across checking and building. A check must
 be able to produce diagnostics without generating or linking a native executable.
 Keep work specific to shipping optimization out of ordinary edit checks.
 
-Manifest checks can opt in to restoring successful per-definition validation
-from a previous command. Resolve the program anew and construct the current
-declaration environment before using that result. The environment includes
+For a selected manifest target, production and test-visible checks share the
+validated package graph, including the lock and controlled generated inputs.
+Each process rebuilds that graph from live manifests and verifies the full
+registry payload against the lock. Target setup gets its own copy of the graph.
+Discover editable sources and resolve imports in each view. For a published
+package, resolve module membership from the verified payload inventory.
+Compare the bytes read for each selected source with its verified digest
+before parsing. This applies when a source is first selected in the
+test-visible view, even if evaluation of the production view has finished.
+If the manifest executes an uncontrolled step, repeat package preparation
+for the test-visible view.
+
+Manifest checks can opt in to reusing whether an exact source contains a
+top-level test. This result comes from a successful parse and can shorten the
+test discovery scan. Bind it to the running compiler, format and digest of the
+bytes read in the current view. The directory walk still observes current
+files. Parse all selected sources and construct their current diagnostics and
+locations. A private edit misses the scan for that file when it is probed.
+Changed manifests, locks, generated inputs, and imports can change which
+files are examined. Unchanged probed files still qualify for reuse.
+
+Manifest checks can also opt in to restoring successful per-definition
+validation from a previous command. Construct the current declaration
+environment before using that result. The environment includes
 target capabilities, ordered package and source declarations, and the
 production or test view. A concrete body can be checked independently when
 its validation uses local scalar expressions or an unguarded selection over

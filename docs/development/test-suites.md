@@ -49,6 +49,10 @@ for changes to cross-process semantic reuse, check invalidation, or cached
 diagnostics. It takes the supplied self-hosted compiler and runs without a
 native C toolchain.
 
+Use the [resolver check regression](incremental-compilation.md#fresh-process-resolver-checks)
+for package resolution, import discovery, or cached test-presence facts. The
+compiler fixture uses the packages pinned by the compiler lockfile.
+
 ## Rust reference and parity
 
 `mise run test:rust` runs the complete Cargo and end-to-end reference suite.

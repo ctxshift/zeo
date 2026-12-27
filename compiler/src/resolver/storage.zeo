@@ -164,6 +164,10 @@ fn text_pool(heap: &HeapAllocator) -> Result<TextPool, Error> {
     return Result.Ok(TextPool { bytes: move stored });
 }
 
+fn copy_text_pool(pool: &TextPool, copy: &mut TextPool) -> Result<void, Error> {
+    return bytes.append(&mut (*copy).bytes, bytes.view(&(*pool).bytes)).map_err(storage);
+}
+
 fn release_text_pool(pool: TextPool) -> void {
     bytes.release(move pool.bytes);
 }
@@ -182,6 +186,15 @@ fn append<T: Copy>(items: &mut vectors.Vec<T>, item: T) -> Result<void, Error> {
         Result.Ok => Result.Ok(),
         Result.Err(_) => Result.Err(Error.Storage),
     };
+}
+
+fn copy_entries<T: Copy>(entries: &vectors.Vec<T>, copy: &mut vectors.Vec<T>) -> Result<void, Error> {
+    const count = vectors.len::<T>(entries);
+    try vectors.reserve::<T>(copy, count).map_err(storage);
+    for index in 0..count {
+        try append::<T>(copy, *vectors.get::<T>(entries, index));
+    }
+    return Result.Ok();
 }
 
 fn put(pool: &mut TextPool, text: Text) -> Result<TextId, Error> {

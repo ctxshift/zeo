@@ -146,9 +146,12 @@ pub struct View<'a> {
     private text: Text<'a>,
 }
 
+pub fn loaded_bytes<'a>(buffer: &'a SourceBuffer) -> Slice<'a> {
+    return core.mem.subslice(core.mem.slice(&(*buffer).bytes), 0, (*buffer).length);
+}
+
 pub fn view<'a>(buffer: &'a SourceBuffer, id: SourceId<'a>) -> Result<View<'a>, LoadError> {
-    const bytes = core.mem.subslice(core.mem.slice(&(*buffer).bytes), 0, (*buffer).length);
-    const text = match core.text.validate(bytes) {
+    const text = match core.text.validate(loaded_bytes(buffer)) {
         Result.Ok(value) => value,
         Result.Err(_) => return Result.Err(LoadError.InvalidUtf8),
     };

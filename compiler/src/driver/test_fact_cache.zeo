@@ -1,0 +1,80 @@
+use core;
+use core.buffer as buffers;
+use core.string_builder as strings;
+use diagnostic;
+use resolver;
+
+const TEST_FACT_CACHE_MAGIC: Text = "zeo-check-test-facts-v1";
+const TEST_FACT_CACHE_DIR: Text = "/check-test-facts-v1";
+const TEST_FACT_ENVELOPE_LIMIT: usize = resolver.MAX_TEST_FACT_BYTES + 256;
+
+fn analyze_test_view<'a>(
+    workspace: &resolver.CheckWorkspace, manifest: Text, target: Text, format: diagnostic.Format,
+    options: CheckCacheOptions, heap: &'a HeapAllocator,
+) -> Result<resolver.Program<'a>, resolver.Error> {
+    match options.compiler {
+        Option.Some(image) => {
+            match analyze_test_view_cached(workspace, manifest, target, format, options.directory, &image, heap) {
+                Result.Ok(result) => return move result,
+                Result.Err(_) => {},
+            }
+        },
+        Option.None => {},
+    }
+    return workspace.analyze(resolver.Mode.Check, target, format, Option.None(), heap);
+}
+
+fn analyze_test_view_cached<'a>(
+    workspace: &resolver.CheckWorkspace, manifest: Text, target: Text, format: diagnostic.Format,
+    directory: Text, image: &[u8; 64], heap: &'a HeapAllocator,
+) -> Result<Result<resolver.Program<'a>, resolver.Error>, NativeError> {
+    var scratch = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move scratch);
+    const key = try native_join::<comptime 3>(&mut scratch, [manifest, "\0", target]);
+    const slot = resolver.native_text_digest(key);
+    var folder_buffer = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move folder_buffer);
+    const folder = try native_join::<comptime 2>(&mut folder_buffer, [directory, TEST_FACT_CACHE_DIR]);
+    var path_buffer = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move path_buffer);
+    const path = try native_join::<comptime 4>(&mut path_buffer, [folder, "/", native_part(try native_digest_text(&slot), 0, 1), ".cache"]);
+    const prefix = try native_join::<comptime 2>(&mut scratch, [try native_digest_text(image), "\n"]);
+    var old = try buffers.heap(heap, 0).map_err(native_alloc);
+    defer buffers.release(move old);
+    var prior = "";
+    match read_check_cache(heap, path, TEST_FACT_ENVELOPE_LIMIT, &mut old) {
+        Result.Ok => {
+            match core.text.validate(buffers.view(&old)) {
+                Result.Ok(value) => {
+                    match manifest_verify_envelope(value, TEST_FACT_CACHE_MAGIC) {
+                        Option.Some(payload) => {
+                            if core.bytes.starts_with(core.text.bytes(payload), core.text.bytes(prefix)) {
+                                prior = native_part(payload, native_length(prefix), native_length(payload));
+                            }
+                        },
+                        Option.None => {},
+                    }
+                },
+                Result.Err(_) => {},
+            }
+        },
+        Result.Err(_) => {},
+    }
+    const program = match workspace.analyze(resolver.Mode.Check, target, format, Option.Some(prior), heap) {
+        Result.Ok(value) => move value,
+        Result.Err(error) => return Result.Ok(Result.Err(error)),
+    };
+    _ = publish_test_facts(&program, folder, path, prefix, prior, heap);
+    return Result.Ok(Result.Ok(move program));
+}
+
+fn publish_test_facts(
+    program: &resolver.Program, folder: Text, path: Text, prefix: Text, prior: Text, heap: &HeapAllocator,
+) -> Result<void, NativeError> {
+    var out = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move out);
+    try program.write_test_facts(&mut out).map_err(resolver_message);
+    const facts = try strings.view(&out).map_err(native_text);
+    if equals(facts, "") || equals(facts, prior) { return Result.Ok(); }
+    return publish_check_cache(heap, folder, path, TEST_FACT_CACHE_MAGIC, prefix, facts);
+}

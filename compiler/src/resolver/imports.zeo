@@ -1,3 +1,4 @@
+use build_trace as trace;
 use core;
 use diagnostic;
 use core.string_builder as strings;
@@ -196,7 +197,7 @@ fn builtin_module(
         return Result.Ok(false);
     }
     const directory = try module_directory(graph, pool, path.package, module, scratch);
-    return Result.Ok(!try module_present(heap, directory, Discovery.Unit));
+    return Result.Ok(!try package_module_present(graph, pool, path.package, heap, directory, Discovery.Unit));
 }
 
 fn is_directory(path: Text) -> bool {
@@ -207,6 +208,8 @@ fn is_directory(path: Text) -> bool {
 }
 
 fn module_present(heap: &HeapAllocator, path: Text, mode: Discovery) -> Result<bool, Error> {
+    const phase = trace.enter("resolve_discovery");
+    defer trace.leave(phase);
     if !is_directory(path) {
         return Result.Ok(false);
     }
@@ -226,6 +229,24 @@ fn module_present(heap: &HeapAllocator, path: Text, mode: Discovery) -> Result<b
             continue;
         }
         if is_regular_file(try build_text::<comptime 3>(&mut joined,[path, "/", name])) {
+            return Result.Ok(true);
+        }
+    }
+    return Result.Ok(false);
+}
+
+fn package_module_present(
+    graph: &Packages, pool: &TextPool, package: usize, heap: &HeapAllocator, path: Text, mode: Discovery,
+) -> Result<bool, Error> {
+    if !uses_published_sources(graph, package) { return module_present(heap, path, mode); }
+    const phase = trace.enter("resolve_discovery");
+    defer trace.leave(phase);
+    const entries = &(*graph).published_sources;
+    for index in 0..vectors.len::<PublishedSource>(entries) {
+        const item = *vectors.get::<PublishedSource>(entries, index);
+        if !published_source_in_directory(item, package, path, pool) { continue; }
+        const name = get(pool, item.name);
+        if !ends(name, b"_law.zeo") && (mode != Discovery.None || !ends(name, b"_test.zeo")) {
             return Result.Ok(true);
         }
     }
@@ -377,7 +398,7 @@ fn layout_arg_is_type(
                             Result.Ok(false)
                         } else {
                             const dir = try module_directory(graph, pool, mod_info.package, "mem", scratch);
-                            Result.Ok(!try module_present(heap, dir, Discovery.Unit))
+                            Result.Ok(!try package_module_present(graph, pool, mod_info.package, heap, dir, Discovery.Unit))
                         }
                     }
                 }
@@ -429,6 +450,8 @@ fn load_imports(
     state: &mut Modules,
     pool: &mut TextPool,
 ) -> Result<void, Error> {
+    const phase = trace.enter("resolve_imports");
+    defer trace.leave(phase);
     var scratch = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move scratch);
     const explicit_count = vectors.len::<Import>(&(*state).imports);
@@ -732,7 +755,8 @@ fn longest_module(
         } else {
             Discovery.None
         };
-        if overlay_module_present(&(*state).overlays, directory, sources) || try module_present(heap, directory, sources) {
+        const overlay = !uses_published_sources(graph, package) && overlay_module_present(&(*state).overlays, directory, sources);
+        if overlay || try package_module_present(graph, &*pool, package, heap, directory, sources) {
             return Result.Ok(Option.Some(name));
         }
         try record_missing_module(state, pool, directory, sources != Discovery.None);
@@ -770,6 +794,8 @@ fn bind_references(
     allow_missing: bool,
     heap: &HeapAllocator,
 ) -> Result<void, Error> {
+    const phase = trace.enter("resolve_bind");
+    defer trace.leave(phase);
     try index_declarations(state, pool);
     var scratch = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move scratch);

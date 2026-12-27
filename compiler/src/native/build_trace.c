@@ -31,8 +31,11 @@ static const char *const names[] = {
     "cache_lookup", "cache_validate", "preprocess", "compile_c", "link",
     "publish", "toolchain", "cache_publish", "cleanup", "instrumentation",
     "check_compiler_identity", "definition_cache_load", "definition_cache_validate", "check_definition",
+    "resolve_packages", "resolve_payload", "resolve_discovery", "resolve_source_io",
+    "resolve_parse", "resolve_collect", "resolve_imports", "resolve_bind",
+    "resolve_test_scan", "resolve_test_scan_hit",
 };
-enum { phase_count = sizeof(names) / sizeof(*names), stack_capacity = 128, slow_capacity = 10 };
+enum { phase_count = sizeof(names) / sizeof(*names), stack_capacity = 256, slow_capacity = 10 };
 enum { path_capacity = 4096 };
 
 typedef struct {

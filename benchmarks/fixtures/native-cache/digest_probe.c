@@ -49,6 +49,16 @@ static NTSTATUS WINAPI probe_provider(BCRYPT_ALG_HANDLE *provider, LPCWSTR algor
     return BCryptOpenAlgorithmProvider(provider, algorithm, implementation, flags);
 }
 
+// Compile the definitions against the prototypes emitted for Zeo RawPointer.
+#ifdef _MSC_VER
+#pragma warning(error : 4028)
+#endif
+uint32_t zdev_published_source_open(uint8_t *path, uintptr_t length, uint8_t *handle, uint8_t *size);
+uint32_t zdev_published_source_read(uint8_t *handle, uint8_t *bytes, uintptr_t capacity, uint8_t *count);
+void zdev_published_source_close(uint8_t *handle);
+void zdev_sha256_bytes(uint8_t *input, uintptr_t length, uint8_t *output);
+uint32_t zdev_payload_file_hash(uint8_t *path, uintptr_t length, uint8_t *output);
+
 #define CreateFileW probe_open
 #define fread probe_read
 #define ferror probe_error

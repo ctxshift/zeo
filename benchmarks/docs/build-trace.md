@@ -32,7 +32,7 @@ descendants can continue running.
 `--progress` also records rate-limited compiler phase updates in stderr. Run an
 appropriate executable oracle separately for each workload.
 
-For an individual native `build` or `emit-c INPUT -o OUTPUT` invocation, set `ZEO_BUILD_TRACE=1`
+For an individual `check`, native `build`, or `emit-c INPUT -o OUTPUT` invocation, set `ZEO_BUILD_TRACE=1`
 in the current shell. `ZEO_BUILD_TRACE_PROGRESS=1` and
 `ZEO_BUILD_TRACE_RESOURCES=1` enable the additional measurements independently.
 The self-hosted compiler emits one `zeo.build.trace.v1` JSON line to stderr on
@@ -44,7 +44,11 @@ can perform backend-specific work in `other`.
 
 | Trace phase | Boundary |
 | --- | --- |
-| `load`, `parse` | Resolver and source I/O, with syntax construction charged separately each time it runs. |
+| `load`, `parse` | General frontend loading and syntax construction outside the dedicated resolver phases. Reads of `package.lock` and package manifests are charged to `load`. |
+| `resolve_packages`, `resolve_payload` | Package graph setup starts after loading the lockfile or observing its optional absence. It includes lock and manifest interpretation. Registry payload traversal and hashing are charged to `resolve_payload`. |
+| `resolve_discovery`, `resolve_source_io`, `resolve_parse`, `resolve_collect` | Source directory walks and module probes, reads of selected and test-probed sources, syntax construction, and collection of declarations and references. |
+| `resolve_imports`, `resolve_bind` | Import resolution and traversal, followed by declaration indexing and reference binding. Nested source work is charged to its own phase. |
+| `resolve_test_scan`, `resolve_test_scan_hit` | Test-presence probes and the number of exact-source cache hits. The read and any parse are charged to the source phases. |
 | `check`, `specialize`, `lower` | Semantic checking, generic instance discovery and checking, and checked IR construction including header bindings and layout collection. Semantic rechecking for lowering is charged to `check`. |
 | `emit_c` | C emission including the writes that emit C, headers and emission metadata. `generated_files` and `generated_bytes` count those writes, including files later replaced using the cache. |
 | `cache_lookup`, `cache_validate`, `cache_publish` | Finding candidate records and staging verified hits, verifying records and their dependencies, and writing cache entries. Dependency verification includes absent paths and MSVC preprocessor replay digest comparisons. |

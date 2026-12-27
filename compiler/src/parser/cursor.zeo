@@ -26,6 +26,16 @@ resource struct Parser<'a> {
 pub fn parse<'a>(input: Text, heap: &'a HeapAllocator) -> Result<Tree<'a>, Error> {
     const trace_scope = trace.enter("parse");
     defer trace.leave(trace_scope);
+    return parse_input(input, heap);
+}
+
+pub fn parse_for_resolution<'a>(input: Text, heap: &'a HeapAllocator) -> Result<Tree<'a>, Error> {
+    const trace_scope = trace.enter("resolve_parse");
+    defer trace.leave(trace_scope);
+    return parse_input(input, heap);
+}
+
+fn parse_input<'a>(input: Text, heap: &'a HeapAllocator) -> Result<Tree<'a>, Error> {
     const lexical = try first_lexical_error(input, heap);
     const tree = try empty(heap, 0);
     var scanner = lexer.Scanner.new(input);

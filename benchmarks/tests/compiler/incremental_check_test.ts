@@ -114,7 +114,7 @@ function diagnosticRecords(text: string): DiagnosticBatch[] {
 }
 
 function checkSlots(cache: string) {
-    const entries = files(cache);
+    const entries = files(cache).filter(path => !path.replaceAll("\\", "/").includes("/check-test-facts-v1/"));
     assert.ok(entries.length <= 32);
     for (const path of entries) {
         assert.match(path.replaceAll("\\", "/"), /\/check-definitions-v1\/(production|tests)-[0-9a-f]\.cache$/);
