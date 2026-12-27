@@ -65,6 +65,20 @@ difference to cache retention.
 Use the [scaled frontend fixture](../../benchmarks/docs/build-trace.md#scaled-frontend-fixture)
 to compare check, C export and linked-build performance across two executables.
 
+On Linux, the native frontend cache binds snapshots to the executable loaded
+by the kernel. Run the identity fixture with an unstripped checked debug
+compiler and new work and evidence directories.
+
+```sh
+mise run test:incremental-build -- --linux-image-identity --compiler PATH --output artifacts/image-identity --work target/image-identity
+```
+
+The fixture checks the recorded compiler digest against the executable bytes.
+It moves between equal compiler images at different paths, then appends a byte
+to one copy and verifies that the frontend selects a new snapshot. An ordinary
+private edit recompiles one object and agrees with a clean executable. The
+trace records running-image identity time in `check_compiler_identity`.
+
 ## Fresh-process definition checks
 
 Run both paths with the same self-hosted executable. The regression compares

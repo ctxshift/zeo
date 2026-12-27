@@ -1844,12 +1844,19 @@ fn native_output_inner(
             Option.None => {
             },
         }
-        var exe_buf = try native_buffer(heap);
-        defer core.mem.release(move exe_buf);
-        var io_buf = try native_buffer(heap);
-        defer core.mem.release(move io_buf);
-        const exe_path = try process.current_exe(&mut exe_buf).map_err(native_process_error);
-        const exe_sum = try native_digest(exe_path, &mut io_buf);
+        const exe_sum = comptime if core.comptime.is_linux() {
+            match check_cache_compiler() {
+                Option.Some(digest) => digest,
+                Option.None => return Result.Err(resolver_message(resolver.Error.Read)),
+            }
+        } else {
+            var exe_buf = try native_buffer(heap);
+            defer core.mem.release(move exe_buf);
+            var io_buf = try native_buffer(heap);
+            defer core.mem.release(move io_buf);
+            const exe_path = try process.current_exe(&mut exe_buf).map_err(native_process_error);
+            try native_digest(exe_path, &mut io_buf)
+        };
         try strings.append(&mut exe_digest_buf, try native_digest_text(&exe_sum)).map_err(native_alloc);
         exe_digest = try strings.view(&exe_digest_buf).map_err(native_text);
         try manifest_compute_key(heap, request, cwd, &mut canon_input_buf, &mut manifest_key_buf);
