@@ -30,7 +30,7 @@ root-module = ""
     return manifest;
 }
 
-export function writeMatchRevision(directory: string, revision: MatchRevision): void {
+export function writeMatchRevision(directory: string, revision: MatchRevision, nativeOffset = false): void {
     const observed = revision === "observed";
     const tags = [0, variantCount / 2, variantCount - 1];
     const witnesses = selectors.flatMap(name => tags.map((tag, index) =>
@@ -41,8 +41,11 @@ ${witnesses}
     return adjustment(0) + observed(0);
 }
 `);
+    const result = observed ? 1 : 0;
+    const native = nativeOffset ? "extern C fn batch_fixture_offset() -> i32;\n" : "";
+    const body = nativeOffset ? `unsafe { return ${result} + batch_fixture_offset(); }` : `return ${result};`;
     writeFileSync(join(directory, "observed.zeo"),
-        `pub fn observed(value: ${observed ? "i64" : "i32"}) -> i32 { _ = value; return ${observed ? 1 : 0}; }\n`);
+        `${native}pub fn observed(value: ${observed ? "i64" : "i32"}) -> i32 { _ = value; ${body} }\n`);
 }
 
 export function withoutLastMatchArm(source: string): string {

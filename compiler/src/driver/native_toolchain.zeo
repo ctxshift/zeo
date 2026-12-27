@@ -53,7 +53,10 @@ fn native_basename(path: Text) -> Text {
     return native_part(path, start, core.mem.len(data));
 }
 
-fn native_join<'a, comptime N: usize>(scratch: &'a mut strings.StringBuilder, parts: [Text; N]) -> Result<Text<'a>, NativeError> {
+fn native_join<'a, comptime N: usize>(
+    scratch: &'a mut strings.StringBuilder,
+    parts: [Text; N],
+) -> Result<Text<'a>, NativeError> {
     strings.clear(&mut *scratch);
     for index in 0..N {
         try strings.append(&mut *scratch, parts[index]).map_err(native_alloc);
@@ -61,7 +64,11 @@ fn native_join<'a, comptime N: usize>(scratch: &'a mut strings.StringBuilder, pa
     return strings.view(&*scratch).map_err(native_text);
 }
 
-fn native_absolute<'a>(scratch: &'a mut strings.StringBuilder, cwd: Text, path: Text) -> Result<Text<'a>, NativeError> {
+fn native_absolute<'a>(
+    scratch: &'a mut strings.StringBuilder,
+    cwd: Text,
+    path: Text,
+) -> Result<Text<'a>, NativeError> {
     const data = core.text.bytes(path);
     const length = core.mem.len(data);
     if length == 0 {
@@ -69,17 +76,17 @@ fn native_absolute<'a>(scratch: &'a mut strings.StringBuilder, cwd: Text, path: 
     }
     comptime if !core.comptime.is_windows() {
         if length != 0 && data[0] == b'/' {
-            return native_join:: <comptime 1>(scratch, [path]);
+            return native_join::<comptime 1>(scratch, [path]);
         }
-        return native_join:: <comptime 3>(scratch, [cwd, "/", path]);
+        return native_join::<comptime 3>(scratch, [cwd, "/", path]);
     }
     if (length >= 3 && data[1] == b':' &&(data[2] == b'/' || data[2] == b'\\')) ||(length >= 2 && data[0] == b'\\' && data[1] == b'\\') {
-        return native_join:: <comptime 1>(scratch, [path]);
+        return native_join::<comptime 1>(scratch, [path]);
     }
     if data[0] == b'/' || data[0] == b'\\' ||(length >= 2 && data[1] == b':') {
         return Result.Err(NativeError.Absolute);
     }
-    return native_join:: <comptime 3>(scratch, [cwd, "/", path]);
+    return native_join::<comptime 3>(scratch, [cwd, "/", path]);
 }
 
 fn native_trim_directory<'a>(path: Text<'a>) -> Text<'a> {
@@ -101,27 +108,58 @@ fn native_trim_directory<'a>(path: Text<'a>) -> Text<'a> {
 }
 
 const NATIVE_STAGE_NONCE_BYTES: usize = 16;
+derive(Eq) enum StageNonce { Hex, Base32 }
 
 fn native_stage_prefix() -> Text<'static> {
     return ".zeo-build-";
 }
 
-fn native_stage<'a>(scratch: &'a mut strings.StringBuilder, parent: Text, heap: &HeapAllocator) -> Result<Text<'a>, NativeError> {
+fn native_stage<'a>(
+    scratch: &'a mut strings.StringBuilder,
+    parent: Text,
+    heap: &HeapAllocator,
+) -> Result<Text<'a>, NativeError> {
+    return native_create_stage(scratch, parent, heap, StageNonce.Hex);
+}
+
+fn native_create_stage<'a>(
+    scratch: &'a mut strings.StringBuilder,
+    parent: Text,
+    heap: &HeapAllocator,
+    encoding: StageNonce,
+) -> Result<Text<'a>, NativeError> {
     var nonce = try core.mem.allocate_heap(heap, NATIVE_STAGE_NONCE_BYTES, 0).map_err(native_alloc);
     defer core.mem.release(move nonce);
     match random.fill(&mut nonce) {
-        Result.Ok => {},
+        Result.Ok => {
+        },
         Result.Err(_) => return Result.Err(NativeError.Temporary),
     }
     strings.clear(&mut *scratch);
     try strings.append(&mut *scratch, parent).map_err(native_alloc);
     try strings.append(&mut *scratch, native_stage_prefix()).map_err(native_alloc);
     const data = core.mem.slice(&nonce);
-    const hex = "0123456789abcdef";
-    for index in 0..NATIVE_STAGE_NONCE_BYTES {
-        const byte = core.num.assert_exact(usize, data[index]);
-        try strings.append(&mut *scratch, native_part(hex, byte / 16, byte / 16 + 1)).map_err(native_alloc);
-        try strings.append(&mut *scratch, native_part(hex, byte % 16, byte % 16 + 1)).map_err(native_alloc);
+    if encoding == StageNonce.Base32 {
+        // Base32 leaves room for generated basenames on Windows while keeping
+        // the full nonce in an alphabet that survives case folding.
+        const alphabet = "abcdefghijklmnopqrstuvwxyz234567";
+        for index in 0..(NATIVE_STAGE_NONCE_BYTES * 8 + 4) / 5 {
+            const offset = index * 5 / 8;
+            const shift = index * 5 % 8;
+            var bits = core.num.assert_exact(usize, data[offset]);
+            if shift > 3 && offset + 1 < NATIVE_STAGE_NONCE_BYTES {
+                bits = bits |(core.num.assert_exact(usize, data[offset + 1]) << 8);
+            }
+            const digit = (bits >> shift) & 31;
+            try strings.append(&mut *scratch, native_part(alphabet, digit, digit + 1)).map_err(native_alloc);
+        }
+    } else {
+        const hex = "0123456789abcdef";
+        for index in 0..NATIVE_STAGE_NONCE_BYTES {
+            const byte = core.num.assert_exact(usize, data[index]);
+            try strings.append(&mut *scratch, native_part(hex, byte / 16, byte / 16 + 1)).map_err(native_alloc);
+            try strings.append(&mut *scratch, native_part(hex, byte % 16, byte % 16 + 1)).map_err(native_alloc);
+        }
     }
     const stage = try strings.view(&*scratch).map_err(native_text);
     try file.create_directory(stage).map_err(native_file_error);
@@ -142,10 +180,15 @@ fn native_remove_files(heap: &HeapAllocator, stage: Text) -> Result<void, Native
     defer core.mem.release(move entry);
     var scratch = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move scratch);
+    const separator = comptime if core.comptime.is_windows() {
+        "\\"
+    } else {
+        "/"
+    };
     while true {
         match try file.next_entry(&mut directory, &mut entry).map_err(native_file_error) {
             Option.Some(name) => {
-                const path = try native_join::<comptime 3>(&mut scratch, [stage, "/", name]);
+                const path = try native_join::<comptime 3>(&mut scratch, [stage, separator, name]);
                 _ = file.remove_file(path);
             },
             Option.None => break,
@@ -154,10 +197,19 @@ fn native_remove_files(heap: &HeapAllocator, stage: Text) -> Result<void, Native
     return Result.Ok();
 }
 
-extern C fn zdev_output_contains_cache(output: RawPointer, output_len: usize, cache: RawPointer, cache_len: usize) -> u32;
+extern C fn zdev_output_contains_cache(
+    output: RawPointer,
+    output_len: usize,
+    cache: RawPointer,
+    cache_len: usize,
+) -> u32;
 
 fn native_cache_directory<'a>(
-    heap: &HeapAllocator, requested: Text, cwd: Text, parent: Text, path: &'a mut strings.StringBuilder,
+    heap: &HeapAllocator,
+    requested: Text,
+    cwd: Text,
+    parent: Text,
+    path: &'a mut strings.StringBuilder,
 ) -> Result<Text<'a>, NativeError> {
     if equals(requested, "") {
         return native_join::<comptime 2>(path, [parent, ".zeo-cache"]);
@@ -173,20 +225,33 @@ fn native_validate_cache(cache: Text, output: Text) -> Result<void, NativeError>
         // SAFETY: The native checks read the path slices synchronously.
         unsafe {
             overlap = zdev_output_contains_cache(
-                core.mem.raw_slice(out_bytes), core.mem.len(out_bytes),
-                core.mem.raw_slice(cache_bytes), core.mem.len(cache_bytes),
+                core.mem.raw_slice(out_bytes),
+                core.mem.len(out_bytes),
+                core.mem.raw_slice(cache_bytes),
+                core.mem.len(cache_bytes),
             ) != 0 || zdev_output_contains_cache(
-                core.mem.raw_slice(cache_bytes), core.mem.len(cache_bytes),
-                core.mem.raw_slice(out_bytes), core.mem.len(out_bytes),
+                core.mem.raw_slice(cache_bytes),
+                core.mem.len(cache_bytes),
+                core.mem.raw_slice(out_bytes),
+                core.mem.len(out_bytes),
             ) != 0;
         }
-        return if overlap { Result.Err(NativeError.CacheOverlapsOutput) } else { Result.Ok() };
+        return if overlap {
+            Result.Err(NativeError.CacheOverlapsOutput)
+        } else {
+            Result.Ok()
+        };
     } else {
         return Result.Ok();
     }
 }
 
-extern C fn zdev_publish_directory(stage: RawPointer, stage_len: usize, output: RawPointer, output_len: usize) -> u32;
+extern C fn zdev_publish_directory(
+    stage: RawPointer,
+    stage_len: usize,
+    output: RawPointer,
+    output_len: usize,
+) -> u32;
 
 fn native_publish_directory(stage: Text, output: Text) -> Result<void, NativeError> {
     const source = core.text.bytes(stage);
@@ -195,11 +260,17 @@ fn native_publish_directory(stage: Text, output: Text) -> Result<void, NativeErr
     // SAFETY: Both paths remain live for the synchronous rename.
     unsafe {
         published = zdev_publish_directory(
-            core.mem.raw_slice(source), core.mem.len(source),
-            core.mem.raw_slice(destination), core.mem.len(destination),
+            core.mem.raw_slice(source),
+            core.mem.len(source),
+            core.mem.raw_slice(destination),
+            core.mem.len(destination),
         );
     }
-    return if published == 0 { Result.Err(NativeError.File) } else { Result.Ok() };
+    return if published == 0 {
+        Result.Err(NativeError.File)
+    } else {
+        Result.Ok()
+    };
 }
 
 fn native_exists(path: Text) -> bool {
@@ -214,7 +285,9 @@ fn native_exists(path: Text) -> bool {
 
 fn native_wait(command: &process.Command) -> Result<i32, NativeError> {
     const child = try command.spawn(process.ChildStdio {
-        stdin: process.Stdio.Inherit, stdout: process.Stdio.Inherit, stderr: process.Stdio.Inherit,
+        stdin: process.Stdio.Inherit,
+        stdout: process.Stdio.Inherit,
+        stderr: process.Stdio.Inherit,
     }).map_err(native_process_error);
     return native_child_status(move child);
 }
@@ -225,7 +298,12 @@ enum NativeToolOutput<'a> {
     Preprocess(Text<'a>),
 }
 
-extern C fn zdev_native_oem_filename(path: RawPointer, length: usize, output: RawPointer, capacity: usize) -> usize;
+extern C fn zdev_native_oem_filename(
+    path: RawPointer,
+    length: usize,
+    output: RawPointer,
+    capacity: usize,
+) -> usize;
 
 fn native_tool_wait(command: &process.Command, mode: NativeToolOutput) -> Result<i32, NativeError> {
     // MSVC writes preprocessing progress to stderr and compilation progress to stdout.
@@ -239,30 +317,48 @@ fn native_tool_wait(command: &process.Command, mode: NativeToolOutput) -> Result
         NativeToolOutput.Preprocess(name) => name,
     };
     const stdio = if preprocessing {
-        process.ChildStdio { stdin: process.Stdio.Null, stdout: process.Stdio.Inherit, stderr: process.Stdio.Piped }
+        process.ChildStdio {
+            stdin: process.Stdio.Null,
+            stdout: process.Stdio.Inherit,
+            stderr: process.Stdio.Piped,
+        }
     } else {
-        process.ChildStdio { stdin: process.Stdio.Null, stdout: process.Stdio.Piped, stderr: process.Stdio.Inherit }
+        process.ChildStdio {
+            stdin: process.Stdio.Null,
+            stdout: process.Stdio.Piped,
+            stderr: process.Stdio.Inherit,
+        }
     };
     var child = try command.spawn(stdio).map_err(native_process_error);
     const traced_child = native_trace_child(&child);
     defer native_trace_child_end(traced_child);
-    const output = if preprocessing { child.take_stderr() } else { child.take_stdout() };
+    const output = if preprocessing {
+        child.take_stderr()
+    } else {
+        child.take_stdout()
+    };
     match native_tool_output(move output, progress) {
         Result.Err(problem) => {
             _ = process.Child.close(move child);
             return Result.Err(problem);
         },
-        Result.Ok => {},
+        Result.Ok => {
+        },
     }
     return native_child_status(move child);
 }
 
-fn native_tool_output(output: Option<process.ChildReader>, progress: Text) -> Result<void, NativeError> {
+fn native_tool_output(
+    output: Option<process.ChildReader>,
+    progress: Text,
+) -> Result<void, NativeError> {
     var pipe = match move output {
         Option.Some(value) => move value,
         Option.None => return Result.Err(NativeError.Process),
     };
-    defer { _ = process.ChildReader.close(move pipe); }
+    defer {
+        _ = process.ChildReader.close(move pipe);
+    }
     var bytes: [u8; 4096] = [0; 4096];
     const utf8 = core.text.bytes(progress);
     var encoded: [u8; 4096] = [0; 4096];
@@ -272,14 +368,21 @@ fn native_tool_output(output: Option<process.ChildReader>, progress: Text) -> Re
             const count: usize;
             // SAFETY: The adapter reads only the filename and bounds the output conversion.
             unsafe {
-                count = zdev_native_oem_filename(core.mem.raw_slice(utf8), core.mem.len(utf8),
-                    core.mem.raw_slice_mut(&output), core.mem.len(output));
+                count = zdev_native_oem_filename(core.mem.raw_slice(utf8), core.mem.len(utf8), core.mem.raw_slice_mut(&output), core.mem.len(output));
             }
             count
-        } else { 0 }
-    } else { 0 };
+        } else {
+            0
+        }
+    } else {
+        0
+    };
     const oem = core.mem.subslice(core.mem.slice_from_array(&encoded), 0, size);
-    const length = if size > core.mem.len(utf8) { size } else { core.mem.len(utf8) };
+    const length = if size > core.mem.len(utf8) {
+        size
+    } else {
+        core.mem.len(utf8)
+    };
     if length != 0 && length <= core.mem.len(core.mem.slice_from_array(&bytes)) - 2 {
         // MSVC emits one filename line before its diagnostics.
         const limit = length + 2;
@@ -294,7 +397,11 @@ fn native_tool_output(output: Option<process.ChildReader>, progress: Text) -> Re
         }
         const prefix = core.mem.subslice(core.mem.slice_from_array(&bytes), 0, filled);
         const matching_utf8 = native_progress_length(prefix, utf8);
-        const skip = if matching_utf8 == 0 && size != 0 { native_progress_length(prefix, oem) } else { matching_utf8 };
+        const skip = if matching_utf8 == 0 && size != 0 {
+            native_progress_length(prefix, oem)
+        } else {
+            matching_utf8
+        };
         try native_tool_stderr(core.mem.subslice(prefix, skip, filled - skip));
     }
     while true {
@@ -341,7 +448,12 @@ fn native_child_status(child: process.Child) -> Result<i32, NativeError> {
     });
 }
 
-fn native_index<'a>(scratch: &'a mut strings.StringBuilder, prefix: Text, index: usize, suffix: Text) -> Result<Text<'a>, NativeError> {
+fn native_index<'a>(
+    scratch: &'a mut strings.StringBuilder,
+    prefix: Text,
+    index: usize,
+    suffix: Text,
+) -> Result<Text<'a>, NativeError> {
     strings.clear(&mut *scratch);
     try strings.append(&mut *scratch, prefix).map_err(native_alloc);
     try strings.append_usize(scratch, index).map_err(native_format_error);
@@ -455,24 +567,39 @@ fn native_new_link_state(heap: &HeapAllocator) -> Result<NativeLinkState, Native
         pending_objects: move pending_objects,
         source_proof_next: 0,
         native_slot_index: 0,
-        reused: 0, compiled: 0,
+        reused: 0,
+        compiled: 0,
         native_source_objects_compiled: 0,
         native_source_objects_reused: 0,
         cpp_adapter_objects_compiled: 0,
         cpp_adapter_objects_reused: 0,
         cpp_source_objects_compiled: 0,
         cpp_source_objects_reused: 0,
-        object_integrity_ns: 0, has_object_integrity: false,
-        native_dependency_validation_ns: 0, has_native_dependency_validation: false,
-        generated_c_probe_ns: 0, has_generated_c_probe: false,
-        native_compile_ns: 0, has_native_compile: false,
-        observation_load_ns: 0, has_observation_load: false,
-        observation_loads: 0, observation_files: 0, observation_bytes: 0,
+        object_integrity_ns: 0,
+        has_object_integrity: false,
+        native_dependency_validation_ns: 0,
+        has_native_dependency_validation: false,
+        generated_c_probe_ns: 0,
+        has_generated_c_probe: false,
+        native_compile_ns: 0,
+        has_native_compile: false,
+        observation_load_ns: 0,
+        has_observation_load: false,
+        observation_loads: 0,
+        observation_files: 0,
+        observation_bytes: 0,
         object_observation_loads: 0,
-        generated_c_probes: 0, generated_c_files: 0, generated_c_bytes: 0,
-        integrity_checks: 0, integrity_content_files: 0, integrity_content_bytes: 0,
-        integrity_sidecar_files: 0, integrity_sidecar_bytes: 0, reused_object_digests: 0,
-        static_dependency_captures: 0, static_dependency_validations: 0,
+        generated_c_probes: 0,
+        generated_c_files: 0,
+        generated_c_bytes: 0,
+        integrity_checks: 0,
+        integrity_content_files: 0,
+        integrity_content_bytes: 0,
+        integrity_sidecar_files: 0,
+        integrity_sidecar_bytes: 0,
+        reused_object_digests: 0,
+        static_dependency_captures: 0,
+        static_dependency_validations: 0,
     });
 }
 
@@ -502,18 +629,32 @@ fn native_include_validated(heap: &HeapAllocator, environment: &mut Buffer) -> b
 derive(Eq) enum NativeCaptureStream { Stdout, Stderr }
 
 fn native_link_wait(
-    command: &process.Command, captured: &mut buffers.ByteBuffer, stream: NativeCaptureStream,
+    command: &process.Command,
+    captured: &mut buffers.ByteBuffer,
+    stream: NativeCaptureStream,
 ) -> Result<i32, NativeError> {
     const stderr = stream == NativeCaptureStream.Stderr;
     const stdio = if stderr {
-        process.ChildStdio { stdin: process.Stdio.Null, stdout: process.Stdio.Inherit, stderr: process.Stdio.Piped }
-    } else { process.ChildStdio {
-        stdin: process.Stdio.Null, stdout: process.Stdio.Piped, stderr: process.Stdio.Inherit,
-    }};
+        process.ChildStdio {
+            stdin: process.Stdio.Null,
+            stdout: process.Stdio.Inherit,
+            stderr: process.Stdio.Piped,
+        }
+    } else {
+        process.ChildStdio {
+            stdin: process.Stdio.Null,
+            stdout: process.Stdio.Piped,
+            stderr: process.Stdio.Inherit,
+        }
+    };
     var child = try command.spawn(stdio).map_err(native_process_error);
     const traced_child = native_trace_child(&child);
     defer native_trace_child_end(traced_child);
-    const output = if stderr { child.take_stderr() } else { child.take_stdout() };
+    const output = if stderr {
+        child.take_stderr()
+    } else {
+        child.take_stdout()
+    };
     var pipe = match move output {
         Option.Some(value) => move value,
         Option.None => {
@@ -529,7 +670,8 @@ fn native_link_wait(
                 if chunk.count != 0 {
                     const part = core.mem.subslice(core.mem.slice_from_array(&bytes), 0, chunk.count);
                     match buffers.append(captured, part) {
-                        Result.Ok => {},
+                        Result.Ok => {
+                        },
                         Result.Err(err) => {
                             read_err = Option.Some(native_alloc(err));
                             break;
@@ -552,7 +694,8 @@ fn native_link_wait(
             _ = process.Child.close(move child);
             return Result.Err(err);
         },
-        Option.None => {},
+        Option.None => {
+        },
     }
     return native_child_status(move child);
 }
@@ -569,7 +712,11 @@ fn native_undefined_symbol<'a>(line: Text<'a>) -> Text<'a> {
         var pos: usize = 1;
         while pos + nlen <= tlen {
             if core.bytes.starts_with(core.mem.subslice(tbytes, pos, tlen - pos), needle) {
-                const start: usize = if tbytes[1] == b'_' && pos > 2 { 2 } else { 1 };
+                const start: usize = if tbytes[1] == b'_' && pos > 2 {
+                    2
+                } else {
+                    1
+                };
                 return native_part(trimmed, start, pos);
             }
             pos += 1;
@@ -602,9 +749,13 @@ fn native_undefined_symbol<'a>(line: Text<'a>) -> Text<'a> {
         while end < total {
             const ch = bytes[end];
             if quote_end {
-                if ch == b'\'' || ch == b'\r' || ch == b'\n' { break; }
+                if ch == b'\'' || ch == b'\r' || ch == b'\n' {
+                    break;
+                }
             } else {
-                if ch == b' ' || ch == b'\t' || ch == b'\r' { break; }
+                if ch == b' ' || ch == b'\t' || ch == b'\r' {
+                    break;
+                }
             }
             end += 1;
         }
@@ -614,28 +765,40 @@ fn native_undefined_symbol<'a>(line: Text<'a>) -> Text<'a> {
 }
 
 fn native_link_symbol_site(
-    heap: &HeapAllocator, path: Text, program: Option<&resolver.Program>, symbol: Text,
-    message: Text, format: diagnostic.Format,
+    heap: &HeapAllocator,
+    path: Text,
+    program: Option<&resolver.Program>,
+    symbol: Text,
+    message: Text,
+    format: diagnostic.Format,
 ) -> bool {
     const package = match program {
         Option.Some(value) => value,
         Option.None => return native_loose_link_site(heap, path, symbol, message, format),
     };
     for index in 0..package.source_count() {
-        if !package.file_editable(index) { continue; }
+        if !package.file_editable(index) {
+            continue;
+        }
         const file = package.source_file(index);
         const physical = match file.physical_path {
             Option.Some(value) => value,
             Option.None => continue,
         };
         const input = source.from_text(source.SourceId.new(physical), file.text);
-        if native_report_link_site(heap, input, symbol, message, format) { return true; }
+        if native_report_link_site(heap, input, symbol, message, format) {
+            return true;
+        }
     }
     return false;
 }
 
 fn native_loose_link_site(
-    heap: &HeapAllocator, path: Text, symbol: Text, message: Text, format: diagnostic.Format,
+    heap: &HeapAllocator,
+    path: Text,
+    symbol: Text,
+    message: Text,
+    format: diagnostic.Format,
 ) -> bool {
     const raw = match source.load(path, heap) {
         Result.Ok(value) => move value,
@@ -650,7 +813,11 @@ fn native_loose_link_site(
 }
 
 fn native_report_link_site(
-    heap: &HeapAllocator, input: source.View, symbol: Text, message: Text, format: diagnostic.Format,
+    heap: &HeapAllocator,
+    input: source.View,
+    symbol: Text,
+    message: Text,
+    format: diagnostic.Format,
 ) -> bool {
     const site = match checker.c_link_symbol_site(input, heap, symbol) {
         Option.Some(value) => value,
@@ -661,7 +828,11 @@ fn native_report_link_site(
 }
 
 fn native_link_failure(
-    heap: &HeapAllocator, path: Text, program: Option<&resolver.Program>, format: diagnostic.Format, captured: Slice,
+    heap: &HeapAllocator,
+    path: Text,
+    program: Option<&resolver.Program>,
+    format: diagnostic.Format,
+    captured: Slice,
 ) -> Result<NativeError, NativeError> {
     const output = match core.text.validate(captured) {
         Result.Ok(value) => value,
@@ -694,7 +865,9 @@ fn native_link_failure(
             undef_header = line;
         }
         const symbol = native_undefined_symbol(line);
-        if equals(symbol, "") { continue; }
+        if equals(symbol, "") {
+            continue;
+        }
         if !found_site {
             const description = try native_join::<comptime 3>(&mut message, ["unresolved C symbol '", symbol, "'"]);
             found_site = native_link_symbol_site(heap, path, program, symbol, description, format);
@@ -702,7 +875,9 @@ fn native_link_failure(
         if !verbose && unresolved == 0 && !equals(undef_header, "") {
             _ = console.eprintln(undef_header);
         }
-        if !verbose && unresolved < 8 { _ = console.eprintln(line); }
+        if !verbose && unresolved < 8 {
+            _ = console.eprintln(line);
+        }
         unresolved += 1;
     }
     if verbose || unresolved == 0 {
@@ -717,7 +892,6 @@ fn native_link_failure(
     return Result.Ok(NativeError.Link);
 }
 
-
 fn native_is_dir(path: Text) -> bool {
     return match file.metadata(path) {
         Result.Ok(metadata) => match metadata.kind {
@@ -729,7 +903,11 @@ fn native_is_dir(path: Text) -> bool {
 }
 
 fn native_ascii_lower(byte: u8) -> u8 {
-    return if byte >= b'A' && byte <= b'Z' { byte + 32 } else { byte };
+    return if byte >= b'A' && byte <= b'Z' {
+        byte + 32
+    } else {
+        byte
+    };
 }
 
 fn native_equals_ignore_case(a: Text, b: Text) -> bool {
@@ -843,7 +1021,10 @@ fn native_path_list_contains(list: Text, needle: Text) -> bool {
     return false;
 }
 
-fn native_append_json_escaped(out: &mut strings.StringBuilder, text: Text) -> Result<void, NativeError> {
+fn native_append_json_escaped(
+    out: &mut strings.StringBuilder,
+    text: Text,
+) -> Result<void, NativeError> {
     try strings.append(&mut *out, "\"").map_err(native_alloc);
     const data = core.text.bytes(text);
     const len = core.mem.len(data);
@@ -875,13 +1056,23 @@ fn native_append_json_escaped(out: &mut strings.StringBuilder, text: Text) -> Re
 }
 
 fn native_hex_digit(b: u8) -> usize {
-    if b >= b'0' && b <= b'9' { return core.num.assert_exact(usize, b - b'0'); } else {}
-    if b >= b'a' && b <= b'f' { return core.num.assert_exact(usize, b - b'a' + 10); } else {}
-    if b >= b'A' && b <= b'F' { return core.num.assert_exact(usize, b - b'A' + 10); } else {}
+    if b >= b'0' && b <= b'9' {
+        return core.num.assert_exact(usize, b - b'0');
+    } else {}
+    if b >= b'a' && b <= b'f' {
+        return core.num.assert_exact(usize, b - b'a' + 10);
+    } else {}
+    if b >= b'A' && b <= b'F' {
+        return core.num.assert_exact(usize, b - b'A' + 10);
+    } else {}
     return 16;
 }
 
-fn native_decode_json_string(raw: Slice, start: usize, out: &mut strings.StringBuilder) -> Option<usize> {
+fn native_decode_json_string(
+    raw: Slice,
+    start: usize,
+    out: &mut strings.StringBuilder,
+) -> Option<usize> {
     const len = core.mem.len(raw);
     if start >= len || raw[start] != b'"' {
         return Option.None();
@@ -894,49 +1085,61 @@ fn native_decode_json_string(raw: Slice, start: usize, out: &mut strings.StringB
         } else {}
         if b == b'\\' {
             i += 1;
-            if i >= len { return Option.None(); } else {}
+            if i >= len {
+                return Option.None();
+            } else {}
             const esc = raw[i];
             if esc == b'"' {
-                match strings.append(&mut *out, "\"") { Result.Ok => {}, Result.Err(_) => return Option.None() }
+                match strings.append(&mut *out, "\"") { Result.Ok => {
+                }, Result.Err(_) => return Option.None() }
             } else if esc == b'\\' {
-                match strings.append(&mut *out, "\\") { Result.Ok => {}, Result.Err(_) => return Option.None() }
+                match strings.append(&mut *out, "\\") { Result.Ok => {
+                }, Result.Err(_) => return Option.None() }
             } else if esc == b'/' {
-                match strings.append(&mut *out, "/") { Result.Ok => {}, Result.Err(_) => return Option.None() }
+                match strings.append(&mut *out, "/") { Result.Ok => {
+                }, Result.Err(_) => return Option.None() }
             } else if esc == b'r' {
-                match strings.append(&mut *out, "\r") { Result.Ok => {}, Result.Err(_) => return Option.None() }
+                match strings.append(&mut *out, "\r") { Result.Ok => {
+                }, Result.Err(_) => return Option.None() }
             } else if esc == b'n' {
-                match strings.append(&mut *out, "\n") { Result.Ok => {}, Result.Err(_) => return Option.None() }
+                match strings.append(&mut *out, "\n") { Result.Ok => {
+                }, Result.Err(_) => return Option.None() }
             } else if esc == b't' {
-                match strings.append(&mut *out, "\t") { Result.Ok => {}, Result.Err(_) => return Option.None() }
+                match strings.append(&mut *out, "\t") { Result.Ok => {
+                }, Result.Err(_) => return Option.None() }
             } else if esc == b'u' {
-                if i + 4 >= len { return Option.None(); } else {}
+                if i + 4 >= len {
+                    return Option.None();
+                } else {}
                 const h0 = native_hex_digit(raw[i + 1]);
                 const h1 = native_hex_digit(raw[i + 2]);
                 const h2 = native_hex_digit(raw[i + 3]);
                 const h3 = native_hex_digit(raw[i + 4]);
-                if h0 >= 16 || h1 >= 16 || h2 >= 16 || h3 >= 16 { return Option.None(); } else {}
-                const code = (h0 << 12) | (h1 << 8) | (h2 << 4) | h3;
+                if h0 >= 16 || h1 >= 16 || h2 >= 16 || h3 >= 16 {
+                    return Option.None();
+                } else {}
+                const code = (h0 << 12) |(h1 << 8) |(h2 << 4) | h3;
                 var ch: [u8; 3] = [0; 3];
                 var clen: usize = 0;
                 if code < 128 {
                     ch[0] = core.num.truncate(u8, code);
                     clen = 1;
                 } else if code < 2048 {
-                    ch[0] = core.num.truncate(u8, 0xC0 | (code >> 6));
-                    ch[1] = core.num.truncate(u8, 0x80 | (code & 0x3F));
+                    ch[0] = core.num.truncate(u8, 0xC0 |(code >> 6));
+                    ch[1] = core.num.truncate(u8, 0x80 |(code & 0x3F));
                     clen = 2;
                 } else {
-                    ch[0] = core.num.truncate(u8, 0xE0 | (code >> 12));
-                    ch[1] = core.num.truncate(u8, 0x80 | ((code >> 6) & 0x3F));
-                    ch[2] = core.num.truncate(u8, 0x80 | (code & 0x3F));
+                    ch[0] = core.num.truncate(u8, 0xE0 |(code >> 12));
+                    ch[1] = core.num.truncate(u8, 0x80 |((code >> 6) & 0x3F));
+                    ch[2] = core.num.truncate(u8, 0x80 |(code & 0x3F));
                     clen = 3;
                 }
                 const s = match core.text.validate(core.mem.subslice(core.mem.slice_from_array(&ch), 0, clen)) {
                     Result.Ok(v) => v,
                     Result.Err(_) => return Option.None(),
                 };
-                match strings.append(&mut *out, s) { Result.Ok => {}, Result.Err(_) => return Option.None() }
-                i += 4;
+                match strings.append(&mut *out, s) { Result.Ok => {
+                }, Result.Err(_) => return Option.None() } i += 4;
             } else {
                 return Option.None();
             }
@@ -950,8 +1153,8 @@ fn native_decode_json_string(raw: Slice, start: usize, out: &mut strings.StringB
                 Result.Ok(v) => v,
                 Result.Err(_) => return Option.None(),
             };
-            match strings.append(&mut *out, part) { Result.Ok => {}, Result.Err(_) => return Option.None() }
-            i = run;
+            match strings.append(&mut *out, part) { Result.Ok => {
+            }, Result.Err(_) => return Option.None() } i = run;
         }
     }
     return Option.None();
@@ -966,12 +1169,12 @@ fn native_json_find_key(text: Text, key: Text) -> Option<usize> {
     while i + klen + 2 < len {
         if raw[i] == b'"' && bytes_match_at(raw, i + 1, kbytes) && raw[i + 1 + klen] == b'"' {
             var j = i + 2 + klen;
-            while j < len && (raw[j] == b' ' || raw[j] == b'\t' || raw[j] == b'\r' || raw[j] == b'\n') {
+            while j < len &&(raw[j] == b' ' || raw[j] == b'\t' || raw[j] == b'\r' || raw[j] == b'\n') {
                 j += 1;
             }
             if j < len && raw[j] == b':' {
                 j += 1;
-                while j < len && (raw[j] == b' ' || raw[j] == b'\t' || raw[j] == b'\r' || raw[j] == b'\n') {
+                while j < len &&(raw[j] == b' ' || raw[j] == b'\t' || raw[j] == b'\r' || raw[j] == b'\n') {
                     j += 1;
                 }
                 return Option.Some(j);
@@ -1023,7 +1226,12 @@ fn native_json_schema_is_one(text: Text) -> bool {
     return true;
 }
 
-fn native_json_join_path_entries(heap: &HeapAllocator, text: Text, out: &mut strings.StringBuilder, scratch: &mut strings.StringBuilder) -> bool {
+fn native_json_join_path_entries(
+    heap: &HeapAllocator,
+    text: Text,
+    out: &mut strings.StringBuilder,
+    scratch: &mut strings.StringBuilder,
+) -> bool {
     strings.clear(&mut *out);
     var pos = match native_json_find_key(text, "path_entries") {
         Option.Some(v) => v,
@@ -1037,7 +1245,7 @@ fn native_json_join_path_entries(heap: &HeapAllocator, text: Text, out: &mut str
     pos += 1;
     var first = true;
     while pos < len {
-        while pos < len && (raw[pos] == b' ' || raw[pos] == b'\t' || raw[pos] == b'\r' || raw[pos] == b'\n') {
+        while pos < len &&(raw[pos] == b' ' || raw[pos] == b'\t' || raw[pos] == b'\r' || raw[pos] == b'\n') {
             pos += 1;
         }
         if pos < len && raw[pos] == b']' {
@@ -1056,12 +1264,13 @@ fn native_json_join_path_entries(heap: &HeapAllocator, text: Text, out: &mut str
             return false;
         } else {}
         if !first {
-            match strings.append(&mut *out, ";") { Result.Ok => {}, Result.Err(_) => return false }
+            match strings.append(&mut *out, ";") { Result.Ok => {
+            }, Result.Err(_) => return false }
         } else {}
         first = false;
-        match strings.append(&mut *out, dir) { Result.Ok => {}, Result.Err(_) => return false }
-        pos = next;
-        while pos < len && (raw[pos] == b' ' || raw[pos] == b'\t' || raw[pos] == b'\r' || raw[pos] == b'\n') {
+        match strings.append(&mut *out, dir) { Result.Ok => {
+        }, Result.Err(_) => return false } pos = next;
+        while pos < len &&(raw[pos] == b' ' || raw[pos] == b'\t' || raw[pos] == b'\r' || raw[pos] == b'\n') {
             pos += 1;
         }
         if pos < len && raw[pos] == b',' {
@@ -1081,7 +1290,12 @@ fn native_pack_arg(buf: &mut strings.StringBuilder, arg: Text) -> Result<void, N
     return strings.append(&mut *buf, "\0").map_err(native_alloc);
 }
 
-fn native_resolve_cc(cc: Text, search: Text, scratch: &mut strings.StringBuilder, resolved: &mut strings.StringBuilder) -> bool {
+fn native_resolve_cc(
+    cc: Text,
+    search: Text,
+    scratch: &mut strings.StringBuilder,
+    resolved: &mut strings.StringBuilder,
+) -> bool {
     strings.clear(&mut *resolved);
     if native_has_sep(cc) {
         if native_exists(cc) {
@@ -1090,8 +1304,16 @@ fn native_resolve_cc(cc: Text, search: Text, scratch: &mut strings.StringBuilder
         return false;
     } else {}
     const exts = ["", ".exe", ".cmd", ".bat"];
-    const ext_count: usize = comptime if core.comptime.is_windows() { 4 } else { 1 };
-    const path_sep: u8 = comptime if core.comptime.is_windows() { b';' } else { b':' };
+    const ext_count: usize = comptime if core.comptime.is_windows() {
+        4
+    } else {
+        1
+    };
+    const path_sep: u8 = comptime if core.comptime.is_windows() {
+        b';'
+    } else {
+        b':'
+    };
     const data = core.text.bytes(search);
     const len = core.mem.len(data);
     var start: usize = 0;
@@ -1165,7 +1387,11 @@ fn native_run_custom_cc(
     try strings.append(&mut msg, "error: C compiler '").map_err(native_alloc);
     try strings.append(&mut msg, cc_raw).map_err(native_alloc);
     try strings.append(&mut msg, "' failed with exit code ").map_err(native_alloc);
-    const exit_u: usize = if outcome.code < 0 { 1 } else { core.num.assert_exact(usize, outcome.code) };
+    const exit_u: usize = if outcome.code < 0 {
+        1
+    } else {
+        core.num.assert_exact(usize, outcome.code)
+    };
     try strings.append_usize(&mut msg, exit_u).map_err(native_format_error);
     try strings.append(&mut msg, "\n").map_err(native_alloc);
     const out_text = match core.text.validate(core.mem.subslice(core.mem.slice(&stdout), 0, outcome.stdout_size)) {
@@ -1223,11 +1449,7 @@ fn native_try_load_msvc_cache(
     defer strings.release(move entries_buf);
     var scratch = match strings.heap(heap, 0) { Result.Ok(v) => move v, Result.Err(_) => return false };
     defer strings.release(move scratch);
-    if !native_json_string(text, "installation", &mut install_buf)
-        || !native_json_string(text, "compiler", &mut compiler_buf)
-        || !native_json_string(text, "include", &mut include_buf)
-        || !native_json_string(text, "lib", &mut lib_buf)
-        || !native_json_join_path_entries(heap, text, &mut entries_buf, &mut scratch) {
+    if !native_json_string(text, "installation", &mut install_buf) || !native_json_string(text, "compiler", &mut compiler_buf) || !native_json_string(text, "include", &mut include_buf) || !native_json_string(text, "lib", &mut lib_buf) || !native_json_join_path_entries(heap, text, &mut entries_buf, &mut scratch) {
         return false;
     } else {}
     _ = native_json_string(text, "libpath", &mut libpath_buf);
@@ -1241,23 +1463,19 @@ fn native_try_load_msvc_cache(
         return false;
     } else {}
     const bin = native_parent_dir(compiler);
-    if !native_msvc_bin_valid(bin, &mut scratch)
-        || !native_msvc_dirs_valid(include, &mut scratch)
-        || !native_msvc_dirs_valid(lib, &mut scratch) {
+    if !native_msvc_bin_valid(bin, &mut scratch) || !native_msvc_dirs_valid(include, &mut scratch) || !native_msvc_dirs_valid(lib, &mut scratch) {
         return false;
     } else {}
     var merged_path = match strings.heap(heap, 0) { Result.Ok(v) => move v, Result.Err(_) => return false };
     defer strings.release(move merged_path);
     if native_length(entries) != 0 {
-        match strings.append(&mut merged_path, entries) { Result.Ok => {}, Result.Err(_) => return false }
-        match strings.append(&mut merged_path, ";") { Result.Ok => {}, Result.Err(_) => return false }
+        match strings.append(&mut merged_path, entries) { Result.Ok => {
+        }, Result.Err(_) => return false } match strings.append(&mut merged_path, ";") { Result.Ok => {
+        }, Result.Err(_) => return false }
     } else {}
-    match strings.append(&mut merged_path, orig_path) { Result.Ok => {}, Result.Err(_) => return false }
-    const new_path = match strings.view(&merged_path) { Result.Ok(v) => v, Result.Err(_) => return false };
-    if !native_set_env_var("PATH", new_path)
-        || !native_set_env_var("INCLUDE", include)
-        || !native_set_env_var("LIB", lib)
-        || !native_set_env_var("LIBPATH", libpath) {
+    match strings.append(&mut merged_path, orig_path) { Result.Ok => {
+    }, Result.Err(_) => return false } const new_path = match strings.view(&merged_path) { Result.Ok(v) => v, Result.Err(_) => return false };
+    if !native_set_env_var("PATH", new_path) || !native_set_env_var("INCLUDE", include) || !native_set_env_var("LIB", lib) || !native_set_env_var("LIBPATH", libpath) {
         return false;
     } else {}
     strings.clear(&mut *bin_path);
@@ -1275,14 +1493,19 @@ fn native_ensure_msvc(
     defer strings.release(move cache_dir_buf);
     var cache_file_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move cache_file_buf);
-    const filename = comptime if core.comptime.is_aarch64() { "msvc-arm64.json" } else { "msvc-x64.json" };
+    const filename = comptime if core.comptime.is_aarch64() {
+        "msvc-arm64.json"
+    } else {
+        "msvc-x64.json"
+    };
     match try process.environment("ZEO_TOOLCHAIN_CACHE_DIR", environment).map_err(native_process_error) {
         Option.Some(v) => {
             if native_length(v) != 0 {
                 try strings.append(&mut cache_dir_buf, v).map_err(native_alloc);
             } else {}
         },
-        Option.None => {},
+        Option.None => {
+        },
     }
     if strings.len(&cache_dir_buf) == 0 {
         match try process.environment("LOCALAPPDATA", environment).map_err(native_process_error) {
@@ -1292,7 +1515,8 @@ fn native_ensure_msvc(
                     try strings.append(&mut cache_dir_buf, "\\Zeo\\toolchains").map_err(native_alloc);
                 } else {}
             },
-            Option.None => {},
+            Option.None => {
+            },
         }
     } else {}
     const cache_dir = try strings.view(&cache_dir_buf).map_err(native_text);
@@ -1308,7 +1532,11 @@ fn native_ensure_msvc(
         Option.Some(v) if native_length(v) != 0 => v,
         _ => return Result.Err(NativeError.Toolchain),
     };
-    const arch = comptime if core.comptime.is_aarch64() { "arm64" } else { "amd64" };
+    const arch = comptime if core.comptime.is_aarch64() {
+        "arm64"
+    } else {
+        "amd64"
+    };
     const component = comptime if core.comptime.is_aarch64() {
         "Microsoft.VisualStudio.Component.VC.Tools.ARM64"
     } else {
@@ -1353,7 +1581,7 @@ fn native_ensure_msvc(
     var end = outcome.stdout_size;
     {
         const sb = core.mem.slice(&stdout);
-        while end != 0 && (sb[end - 1] == b'\r' || sb[end - 1] == b'\n' || sb[end - 1] == b' ') {
+        while end != 0 &&(sb[end - 1] == b'\r' || sb[end - 1] == b'\n' || sb[end - 1] == b' ') {
             end -= 1;
         }
     }
@@ -1411,9 +1639,7 @@ fn native_ensure_msvc(
     defer strings.release(move lib_buf);
     var libpath_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move libpath_buf);
-    if !native_json_string(captured, "path", &mut path_buf)
-        || !native_json_string(captured, "include", &mut include_buf)
-        || !native_json_string(captured, "lib", &mut lib_buf) {
+    if !native_json_string(captured, "path", &mut path_buf) || !native_json_string(captured, "include", &mut include_buf) || !native_json_string(captured, "lib", &mut lib_buf) {
         return Result.Err(NativeError.Toolchain);
     } else {}
     _ = native_json_string(captured, "libpath", &mut libpath_buf);
@@ -1464,10 +1690,7 @@ fn native_ensure_msvc(
     } else {}
     try strings.append(&mut merged_path, orig_path).map_err(native_alloc);
     const new_path = try strings.view(&merged_path).map_err(native_text);
-    if !native_set_env_var("PATH", new_path)
-        || !native_set_env_var("INCLUDE", include)
-        || !native_set_env_var("LIB", lib)
-        || !native_set_env_var("LIBPATH", libpath) {
+    if !native_set_env_var("PATH", new_path) || !native_set_env_var("INCLUDE", include) || !native_set_env_var("LIB", lib) || !native_set_env_var("LIBPATH", libpath) {
         return Result.Err(NativeError.Toolchain);
     } else {}
     if native_length(cache_dir) != 0 && native_length(cache_file) != 0 {
@@ -1491,19 +1714,24 @@ fn native_ensure_msvc(
                 match file.open(cache_file, file.Mode.Write) {
                     Result.Ok(f) => {
                         var writer = move f;
-                        defer { _ = file.close(move writer); }
+                        defer {
+                            _ = file.close(move writer);
+                        }
                         match strings.view(&json_buf) {
                             Result.Ok(jtext) => {
                                 _ = file.write_all(&mut writer, core.text.bytes(jtext));
                                 _ = file.flush(&mut writer);
                             },
-                            Result.Err(_) => {},
+                            Result.Err(_) => {
+                            },
                         }
                     },
-                    Result.Err(_) => {},
+                    Result.Err(_) => {
+                    },
                 }
             },
-            Result.Err(_) => {},
+            Result.Err(_) => {
+            },
         }
     } else {}
     return Result.Ok();
@@ -1514,23 +1742,43 @@ fn native_line<'a>(text: Text<'a>, index: usize) -> Option<Text<'a>> {
     const n = core.mem.len(b);
     var start: usize = 0;
     for _ in 0..index {
-        if start >= n { return Option.None(); }
+        if start >= n {
+            return Option.None();
+        }
         var end = start;
-        while end < n && b[end] != b'\n' { end += 1; }
+        while end < n && b[end] != b'\n' {
+            end += 1;
+        }
         start = end + 1;
     }
-    if start >= n { return Option.None(); }
+    if start >= n {
+        return Option.None();
+    }
     var end = start;
-    while end < n && b[end] != b'\n' { end += 1; }
+    while end < n && b[end] != b'\n' {
+        end += 1;
+    }
     return Option.Some(native_trim_ascii(native_part(text, start, end)));
 }
 
 derive(Eq) enum NativeCachedImage { Stage, ValidateAtPublication }
 
 fn native_read_link_meta(
-    heap: &HeapAllocator, stage: Text, cache: Text, link_key: Text, image: Text, stage_pdb: Text,
-    stage_implib: Text, archive: bool, shared: bool, format: diagnostic.Format, explain: bool,
-    bytes: &mut Buffer, cached_image_digest: &mut [u8; 64], library_digest: &mut [u8; 64], image_policy: NativeCachedImage,
+    heap: &HeapAllocator,
+    stage: Text,
+    cache: Text,
+    link_key: Text,
+    image: Text,
+    stage_pdb: Text,
+    stage_implib: Text,
+    archive: bool,
+    shared: bool,
+    format: diagnostic.Format,
+    explain: bool,
+    bytes: &mut Buffer,
+    cached_image_digest: &mut [u8; 64],
+    library_digest: &mut [u8; 64],
+    image_policy: NativeCachedImage,
 ) -> Result<bool, NativeError> {
     const trace_scope = trace.enter("cache_lookup");
     defer trace.leave(trace_scope);
@@ -1551,7 +1799,8 @@ fn native_read_link_meta(
     var raw = try buffers.heap(heap, 0).map_err(native_alloc);
     defer buffers.release(move raw);
     match native_read_text_file(heap, meta_path, &mut raw) {
-        Result.Ok => {},
+        Result.Ok => {
+        },
         Result.Err(_) => return Result.Ok(false),
     }
     const text = match core.text.validate(buffers.view(&raw)) {
@@ -1583,7 +1832,9 @@ fn native_read_link_meta(
         Option.Some(v) => v,
         Option.None => return Result.Ok(false),
     };
-    if archive && !equals(saved_libs_sha, "-") { return Result.Ok(false); }
+    if archive && !equals(saved_libs_sha, "-") {
+        return Result.Ok(false);
+    }
     if !equals(saved_key, link_key) || native_length(saved_img_sha) != 64 {
         return Result.Ok(false);
     }
@@ -1605,7 +1856,8 @@ fn native_read_link_meta(
                     Result.Ok(sum) => {
                         pdb_ok = equals(try native_digest_text(&sum), saved_pdb_sha);
                     },
-                    Result.Err(_) => {},
+                    Result.Err(_) => {
+                    },
                 }
             }
             if !pdb_ok {
@@ -1621,7 +1873,9 @@ fn native_read_link_meta(
                 return Result.Ok(false);
             }
             const saved = core.text.bytes(saved_libs_sha);
-            for i in 0..64 { (*library_digest)[i] = saved[i]; }
+            for i in 0..64 {
+                (*library_digest)[i] = saved[i];
+            }
         }
         if !native_exists(img_path) {
             return Result.Ok(false);
@@ -1654,9 +1908,18 @@ fn native_read_link_meta(
 }
 
 fn native_write_link_meta(
-    heap: &HeapAllocator, cache: Text, stage_base: Text, link_key: Text, image: Text,
-    stage_pdb: Text, stage_implib: Text, want_pdb: bool, archive: bool, shared: bool,
-    verbose_raw: &buffers.ByteBuffer, bytes: &mut Buffer,
+    heap: &HeapAllocator,
+    cache: Text,
+    stage_base: Text,
+    link_key: Text,
+    image: Text,
+    stage_pdb: Text,
+    stage_implib: Text,
+    want_pdb: bool,
+    archive: bool,
+    shared: bool,
+    verbose_raw: &buffers.ByteBuffer,
+    bytes: &mut Buffer,
 ) -> Result<void, NativeError> {
     const trace_scope = trace.enter("cache_publish");
     defer trace.leave(trace_scope);
@@ -1669,7 +1932,9 @@ fn native_write_link_meta(
     const img_path = try native_join::<comptime 4>(&mut path_buf, [cache, "/links/", link_key, ".img"]);
     const img_tmp = try native_atomic_tmp_path(&mut tmp_buf, img_path, stage_base);
     {
-        defer { _ = file.remove_file(img_tmp); }
+        defer {
+            _ = file.remove_file(img_tmp);
+        }
         try native_copy_file(heap, image, img_tmp);
         try file.rename(img_tmp, img_path).map_err(native_file_error);
     }
@@ -1681,7 +1946,9 @@ fn native_write_link_meta(
         try strings.append(&mut pdb_sha_buf, try native_digest_text(&pdb_sum)).map_err(native_alloc);
         const pdb_path = try native_join::<comptime 4>(&mut path_buf, [cache, "/links/", link_key, ".pdb"]);
         const pdb_tmp = try native_atomic_tmp_path(&mut tmp_buf, pdb_path, stage_base);
-        defer { _ = file.remove_file(pdb_tmp); }
+        defer {
+            _ = file.remove_file(pdb_tmp);
+        }
         try native_copy_file(heap, stage_pdb, pdb_tmp);
         try file.rename(pdb_tmp, pdb_path).map_err(native_file_error);
         has_pdb = true;
@@ -1689,7 +1956,9 @@ fn native_write_link_meta(
     if shared && native_exists(stage_implib) {
         const imp_path = try native_join::<comptime 4>(&mut path_buf, [cache, "/links/", link_key, ".implib"]);
         const imp_tmp = try native_atomic_tmp_path(&mut tmp_buf, imp_path, stage_base);
-        defer { _ = file.remove_file(imp_tmp); }
+        defer {
+            _ = file.remove_file(imp_tmp);
+        }
         try native_copy_file(heap, stage_implib, imp_tmp);
         try file.rename(imp_tmp, imp_path).map_err(native_file_error);
     }
@@ -1701,7 +1970,9 @@ fn native_write_link_meta(
             Result.Err(_) => "",
         };
         try native_record_implicit_libs(heap, verbose_text, libs_path, libs_tmp, bytes)
-    } else { [0; 64] };
+    } else {
+        [0; 64]
+    };
     var meta = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move meta);
     try strings.append(&mut meta, link_key).map_err(native_alloc);
@@ -1709,22 +1980,48 @@ fn native_write_link_meta(
     try strings.append(&mut meta, img_sha).map_err(native_alloc);
     try strings.append(&mut meta, "\n").map_err(native_alloc);
     try strings.append(&mut meta, cache).map_err(native_alloc);
-    try strings.append(&mut meta, if has_pdb { "\n1\n" } else { "\n0\n" }).map_err(native_alloc);
-    try strings.append(&mut meta, if has_pdb { try strings.view(&pdb_sha_buf).map_err(native_text) } else { "-" }).map_err(native_alloc);
+    try strings.append(&mut meta, if has_pdb {
+        "\n1\n"
+    } else {
+        "\n0\n"
+    }).map_err(native_alloc);
+    try strings.append(&mut meta, if has_pdb {
+        try strings.view(&pdb_sha_buf).map_err(native_text)
+    } else {
+        "-"
+    }).map_err(native_alloc);
     try strings.append(&mut meta, "\n").map_err(native_alloc);
-    try strings.append(&mut meta, if archive { "-" } else { try native_digest_text(&libs_sum) }).map_err(native_alloc);
+    try strings.append(&mut meta, if archive {
+        "-"
+    } else {
+        try native_digest_text(&libs_sum)
+    }).map_err(native_alloc);
     try strings.append(&mut meta, "\n").map_err(native_alloc);
     const meta_path = try native_join::<comptime 4>(&mut path_buf, [cache, "/links/", link_key, ".meta"]);
     return manifest_write_atomic(heap, meta_path, stage_base, try strings.view(&meta).map_err(native_text));
 }
 
 fn native_link(
-    heap: &HeapAllocator, request: BuildRequest, format: diagnostic.Format, stage: Text, runtime: Text,
-    program: Option<&resolver.Program>, inputs: Option<&resolver.NativeInputs>, units: &NativeUnitList, output: Text, cache: Text, image: Text, import_path: Text,
-    check_reused: bool, captured: Text, timings: &mut NativeTimings,
+    heap: &HeapAllocator,
+    request: BuildRequest,
+    format: diagnostic.Format,
+    stage: Text,
+    runtime: Text,
+    program: Option<&resolver.Program>,
+    inputs: Option<&resolver.NativeInputs>,
+    units: &NativeUnitList,
+    output: Text,
+    cache: Text,
+    image: Text,
+    import_path: Text,
+    check_reused: bool,
+    captured: Text,
+    timings: &mut NativeTimings,
 ) -> Result<void, NativeError> {
     var setup = trace.enter("toolchain");
-    defer { trace.leave(setup); }
+    defer {
+        trace.leave(setup);
+    }
     // A Windows environment value can occupy up to 32,767 UTF-16 units.
     // Reserve enough space for its UTF-8 representation.
     var environment = try core.mem.allocate_heap(heap, 3 * 32767, 0).map_err(native_alloc);
@@ -1744,9 +2041,11 @@ fn native_link(
             Option.Some(v) => {
                 try strings.append(&mut orig_path_buf, v).map_err(native_alloc);
             },
-            Option.None => {},
+            Option.None => {
+            },
         },
-        Result.Err(_) => {},
+        Result.Err(_) => {
+        },
     }
     const search = try strings.view(&orig_path_buf).map_err(native_text);
     var has_cc = false;
@@ -1758,7 +2057,8 @@ fn native_link(
             try strings.append(&mut cc_raw_buf, value).map_err(native_alloc);
             has_cc = true;
         },
-        Option.None => {},
+        Option.None => {
+        },
     }
     var is_gnu_clang = false;
     var is_clang_cl = false;
@@ -1775,14 +2075,9 @@ fn native_link(
         } else {}
         const resolved = try strings.view(&cc_resolved_buf).map_err(native_text);
         const base = native_basename(resolved);
-        const is_msvc_cc = native_equals_ignore_case(base, "cl.exe")
-            || native_equals_ignore_case(base, "cl")
-            || native_equals_ignore_case(base, "clang-cl.exe")
-            || native_equals_ignore_case(base, "clang-cl");
-        is_clang_cl = native_equals_ignore_case(base, "clang-cl.exe")
-            || native_equals_ignore_case(base, "clang-cl");
-        is_gnu_clang = native_equals_ignore_case(base, "clang.exe")
-            || native_equals_ignore_case(base, "clang");
+        const is_msvc_cc = native_equals_ignore_case(base, "cl.exe") || native_equals_ignore_case(base, "cl") || native_equals_ignore_case(base, "clang-cl.exe") || native_equals_ignore_case(base, "clang-cl");
+        is_clang_cl = native_equals_ignore_case(base, "clang-cl.exe") || native_equals_ignore_case(base, "clang-cl");
+        is_gnu_clang = native_equals_ignore_case(base, "clang.exe") || native_equals_ignore_case(base, "clang");
         if !is_msvc_cc && !is_gnu_clang {
             try native_run_custom_cc(heap, &mut environment, cc_raw, resolved, stage);
         } else {}
@@ -1803,7 +2098,8 @@ fn native_link(
                 return Result.Err(NativeError.Toolchain);
             }
         },
-        Option.None => {},
+        Option.None => {
+        },
     }
     if has_cc {
         const resolved = try strings.view(&cc_resolved_buf).map_err(native_text);
@@ -1814,7 +2110,8 @@ fn native_link(
     } else {}
     if strings.len(&bin_path) == 0 {
         match native_msvc(search, &mut scratch, &mut bin_path) {
-            Result.Ok => {},
+            Result.Ok => {
+            },
             Result.Err(_) => {
                 try native_ensure_msvc(heap, &mut environment, search, stage, &mut bin_path);
             },
@@ -1837,15 +2134,18 @@ fn native_link(
     };
     var lld_path_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move lld_path_buf);
-    const wants_lld = !archive && (request.linker == resolver.VerificationLinker.Lld ||
-        ((is_gnu_clang || is_clang_cl) && effective_lto != resolver.VerificationLto.Off));
+    const wants_lld = !archive &&(request.linker == resolver.VerificationLinker.Lld ||((is_gnu_clang || is_clang_cl) && effective_lto != resolver.VerificationLto.Off));
     const use_lld = wants_lld && native_find_lld_link(resolved_compiler, search, &mut scratch, &mut lld_path_buf);
     var linker_path = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move linker_path);
     const linker = if use_lld {
         try strings.view(&lld_path_buf).map_err(native_text)
     } else {
-        try native_join::<comptime 2>(&mut linker_path, [bin, if archive { "/lib.exe" } else { "/link.exe" }])
+        try native_join::<comptime 2>(&mut linker_path, [bin, if archive {
+            "/lib.exe"
+        } else {
+            "/link.exe"
+        }])
     };
     trace.leave(setup);
     setup = 0;
@@ -1887,15 +2187,21 @@ fn native_link(
     const reuse_disabled = compiler_support == NativeCompilerSupport.Replay || !native_include_validated(heap, &mut environment);
     const msvc_closure_context = if is_cl && !has_cc && request.cache && !reuse_disabled {
         native_msvc_closure_context(heap, bin)
-    } else { Option.None() };
+    } else {
+        Option.None()
+    };
     match msvc_closure_context {
         Option.Some(context) => try strings.append(&mut identity, try native_digest_text(&context)).map_err(native_alloc),
-        Option.None => {},
+        Option.None => {
+        },
     }
-    const uses_incremental_slot = is_cl && !archive && !use_lld && request.cache && !reuse_disabled &&
-        (request.incremental_link || effective_lto == resolver.VerificationLto.Thin);
+    const uses_incremental_slot = is_cl && !archive && !use_lld && request.cache && !reuse_disabled &&(request.incremental_link || effective_lto == resolver.VerificationLto.Thin);
     const build = NativeBuild {
-        request, format, stage, runtime, inputs,
+        request,
+        format,
+        stage,
+        runtime,
+        inputs,
         compiler: resolved_compiler,
         cache: NativeCache {
             directory: cache,
@@ -1920,14 +2226,42 @@ fn native_link(
             BuildProfile.Iteration => "iteration",
             BuildProfile.Shipping => "shipping",
         };
-        const opt = if request.profile == BuildProfile.Debug { "none" } else { "enabled" };
-        const dbg = if request.debug_info { "true" } else { "false" };
-        const xunit = if request.profile == BuildProfile.Shipping { "allowed" } else { "explicit" };
+        const opt = if request.profile == BuildProfile.Debug {
+            "none"
+        } else {
+            "enabled"
+        };
+        const dbg = if request.debug_info {
+            "true"
+        } else {
+            "false"
+        };
+        const xunit = if request.profile == BuildProfile.Shipping {
+            "allowed"
+        } else {
+            "explicit"
+        };
         const lto_s = native_lto_tag(effective_lto);
-        const linker_s = if use_lld { "lld" } else { "system" };
-        const inc_s = if uses_incremental_slot { "true" } else { "false" };
-        const checks_s = if request.checks { "on" } else { "off" };
-        const float_s = if request.fast_float { "fast" } else { "strict" };
+        const linker_s = if use_lld {
+            "lld"
+        } else {
+            "system"
+        };
+        const inc_s = if uses_incremental_slot {
+            "true"
+        } else {
+            "false"
+        };
+        const checks_s = if request.checks {
+            "on"
+        } else {
+            "off"
+        };
+        const float_s = if request.fast_float {
+            "fast"
+        } else {
+            "strict"
+        };
         native_explain_print(format, "profile: ");
         native_explain_print(format, profile_name);
         native_explain_print(format, "; optimization=");
@@ -1968,15 +2302,25 @@ fn native_link(
     (*timings).cpp_source_objects_compiled = link_state.cpp_source_objects_compiled;
     (*timings).cpp_source_objects_reused = link_state.cpp_source_objects_reused;
     (*timings).object_integrity_ns += link_state.object_integrity_ns;
-    if link_state.has_object_integrity { (*timings).has_object_integrity = true; }
+    if link_state.has_object_integrity {
+        (*timings).has_object_integrity = true;
+    }
     (*timings).native_dependency_validation_ns += link_state.native_dependency_validation_ns;
-    if link_state.has_native_dependency_validation { (*timings).has_native_dependency_validation = true; }
+    if link_state.has_native_dependency_validation {
+        (*timings).has_native_dependency_validation = true;
+    }
     (*timings).generated_c_probe_ns += link_state.generated_c_probe_ns;
-    if link_state.has_generated_c_probe { (*timings).has_generated_c_probe = true; }
+    if link_state.has_generated_c_probe {
+        (*timings).has_generated_c_probe = true;
+    }
     (*timings).native_compile_ns += link_state.native_compile_ns;
-    if link_state.has_native_compile { (*timings).has_native_compile = true; }
+    if link_state.has_native_compile {
+        (*timings).has_native_compile = true;
+    }
     (*timings).observation_load_ns += link_state.observation_load_ns;
-    if link_state.has_observation_load { (*timings).has_observation_load = true; }
+    if link_state.has_observation_load {
+        (*timings).has_observation_load = true;
+    }
     (*timings).observation_loads += link_state.observation_loads;
     (*timings).observation_files += link_state.observation_files;
     (*timings).observation_bytes += link_state.observation_bytes;
@@ -2001,19 +2345,29 @@ fn native_link(
     var stage_pdb_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move stage_pdb_buf);
     var link_key_bytes: [u8; 64] = [0; 64];
-    const linker_snapshot = if request.cache { try native_linker_digest(linker, &mut bytes) } else { [0; 64] };
+    const linker_snapshot = if request.cache {
+        try native_linker_digest(linker, &mut bytes)
+    } else {
+        [0; 64]
+    };
     var cached_image_digest: [u8; 64] = [0; 64];
     var cached_library_digest: [u8; 64] = [0; 64];
     const cached_image_policy = if request.mode == BuildMode.Build && request.kind != NativeKind.Shared {
         NativeCachedImage.ValidateAtPublication
-    } else { NativeCachedImage.Stage };
+    } else {
+        NativeCachedImage.Stage
+    };
     const want_pdb = !archive && request.debug_info;
     const stage_pdb = if want_pdb {
         try native_join::<comptime 2>(&mut stage_pdb_buf, [stage, "/image.pdb"])
-    } else { "" };
+    } else {
+        ""
+    };
     const stage_implib = if request.kind == NativeKind.Shared {
         try native_join::<comptime 2>(&mut stage_implib_buf, [stage, "/image.lib"])
-    } else { "" };
+    } else {
+        ""
+    };
     var slot_image_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move slot_image_buf);
     var slot_lib_buf = try strings.heap(heap, 0).map_err(native_alloc);
@@ -2052,14 +2406,28 @@ fn native_link(
         link_key_bytes = resolver.native_text_digest(try strings.view(&link_key_buf).map_err(native_text));
         const link_key = try native_digest_text(&link_key_bytes);
         link_reused = try native_read_link_meta(
-            heap, stage, cache, link_key, image, stage_pdb, stage_implib, archive,
-            request.kind == NativeKind.Shared, format, request.explain, &mut bytes,
-            &mut cached_image_digest, &mut cached_library_digest, cached_image_policy,
+            heap,
+            stage,
+            cache,
+            link_key,
+            image,
+            stage_pdb,
+            stage_implib,
+            archive,
+            request.kind == NativeKind.Shared,
+            format,
+            request.explain,
+            &mut bytes,
+            &mut cached_image_digest,
+            &mut cached_library_digest,
+            cached_image_policy,
         );
     } else {}
     var verbose_raw = try buffers.heap(heap, 0).map_err(native_alloc);
     defer buffers.release(move verbose_raw);
-    if link_reused { trace.count(trace.Event.LinkHit); }
+    if link_reused {
+        trace.count(trace.Event.LinkHit);
+    }
     const link_start = time.now().ticks_ns;
     var active_image = image;
     var active_implib = stage_implib;
@@ -2072,14 +2440,22 @@ fn native_link(
         try strings.append(&mut sk_buf, "\n").map_err(native_alloc);
         try strings.append(&mut sk_buf, native_kind_tag(request.kind)).map_err(native_alloc);
         try strings.append(&mut sk_buf, "\n").map_err(native_alloc);
-        try strings.append(&mut sk_buf, if effective_lto == resolver.VerificationLto.Thin { "thin" } else { "inc" }).map_err(native_alloc);
+        try strings.append(&mut sk_buf, if effective_lto == resolver.VerificationLto.Thin {
+            "thin"
+        } else {
+            "inc"
+        }).map_err(native_alloc);
         try strings.append(&mut sk_buf, "\n").map_err(native_alloc);
         try strings.append(&mut sk_buf, output).map_err(native_alloc);
         const sk_sum = resolver.native_text_digest(try strings.view(&sk_buf).map_err(native_text));
         const slot_key = try native_digest_text(&sk_sum);
         const slot_dir = try native_join::<comptime 3>(&mut slot_dir_buf, [cache, "/incremental-links/", slot_key]);
         try file.create_directory_all(slot_dir).map_err(native_file_error);
-        const slot_img_name = if request.kind == NativeKind.Shared { native_basename(output) } else { "program.exe" };
+        const slot_img_name = if request.kind == NativeKind.Shared {
+            native_basename(output)
+        } else {
+            "program.exe"
+        };
         const slot_image = try native_join::<comptime 3>(&mut slot_image_buf, [slot_dir, "/", slot_img_name]);
         const slot_pdb_local = try native_join::<comptime 2>(&mut slot_pdb_local_buf, [slot_dir, "/program.pdb"]);
         const slot_pdb_cache = try native_join::<comptime 4>(&mut slot_pdb_cache_buf, [cache, "/links/slot-", slot_key, ".pdb"]);
@@ -2133,7 +2509,11 @@ fn native_link(
         }
     } else if !link_reused {
         if want_pdb {
-            try link.arg(if use_lld { "/DEBUG:FULL" } else { "/DEBUG" }).map_err(native_process_error);
+            try link.arg(if use_lld {
+                "/DEBUG:FULL"
+            } else {
+                "/DEBUG"
+            }).map_err(native_process_error);
             try link.arg("/PDB:image.pdb").map_err(native_process_error);
         }
         if use_lld && effective_lto == resolver.VerificationLto.Thin && request.cache && !reuse_disabled {
@@ -2163,7 +2543,11 @@ fn native_link(
         if !archive && request.cache && !use_lld {
             try link.arg("/VERBOSE:LIB").map_err(native_process_error);
         }
-        const link_status = try native_link_timed(&link, &mut verbose_raw, if use_lld { NativeCaptureStream.Stderr } else { NativeCaptureStream.Stdout });
+        const link_status = try native_link_timed(&link, &mut verbose_raw, if use_lld {
+            NativeCaptureStream.Stderr
+        } else {
+            NativeCaptureStream.Stdout
+        });
         if link_status != 0 {
             return Result.Err(try native_link_failure(heap, request.path, program, format, buffers.view(&verbose_raw)));
         } else {}
@@ -2181,7 +2565,9 @@ fn native_link(
                 defer strings.release(move lp_tmp_buf);
                 const lp_dst = try native_join::<comptime 4>(&mut lp_buf, [cache, "/links/lld-", lld_pdb_key, ".pdb"]);
                 const lp_tmp = try native_atomic_tmp_path(&mut lp_tmp_buf, lp_dst, native_basename(stage));
-                defer { _ = file.remove_file(lp_tmp); }
+                defer {
+                    _ = file.remove_file(lp_tmp);
+                }
                 try native_copy_file(heap, stage_pdb, lp_tmp);
                 try file.rename(lp_tmp, lp_dst).map_err(native_file_error);
             }
@@ -2203,7 +2589,9 @@ fn native_link(
     }
     if request.cache {
         const current_linker = try native_linker_digest(linker, &mut bytes);
-        if !native_msvc_same_digest(&linker_snapshot, &current_linker) { return Result.Err(NativeError.ChangedInputs); }
+        if !native_msvc_same_digest(&linker_snapshot, &current_linker) {
+            return Result.Err(NativeError.ChangedInputs);
+        }
         match msvc_closure_context {
             Option.Some(_) => try native_msvc_verify_context(msvc_closure_context, native_msvc_closure_context(heap, bin)),
             Option.None => {
@@ -2217,23 +2605,39 @@ fn native_link(
         }
     }
     const proof_count = vectors.len::<MsvcSourceProof>(&link_state.source_proofs);
-    if link_state.source_proof_next != proof_count { return Result.Err(NativeError.ChangedInputs); }
+    if link_state.source_proof_next != proof_count {
+        return Result.Err(NativeError.ChangedInputs);
+    }
     try native_install_objects(heap, build, &link_state, &mut bytes);
     if proof_count != 0 {
         for i in 0..proof_count {
             const item = *vectors.get::<MsvcSourceProof>(&link_state.source_proofs, i);
             match item.use_kind {
-                MsvcProofUse.Confirmed => { _ = native_msvc_write_proof(heap, build, item); },
-                MsvcProofUse.Capture => {},
-                MsvcProofUse.Reuse => {},
+                MsvcProofUse.Confirmed => {
+                    _ = native_msvc_write_proof(heap, build, item);
+                },
+                MsvcProofUse.Capture => {
+                },
+                MsvcProofUse.Reuse => {
+                },
             }
         }
     }
     if !uses_incremental_slot && !use_lld && !link_reused && request.cache && !reuse_disabled {
         const link_key = try native_digest_text(&link_key_bytes);
         _ = native_write_link_meta(
-            heap, cache, native_basename(stage), link_key, image, stage_pdb, stage_implib,
-            want_pdb, archive, request.kind == NativeKind.Shared, &verbose_raw, &mut bytes,
+            heap,
+            cache,
+            native_basename(stage),
+            link_key,
+            image,
+            stage_pdb,
+            stage_implib,
+            want_pdb,
+            archive,
+            request.kind == NativeKind.Shared,
+            &verbose_raw,
+            &mut bytes,
         );
     } else {}
     if request.explain {
@@ -2329,10 +2733,14 @@ fn native_link(
         };
         var summary = try strings.heap(heap, 0).map_err(native_alloc);
         defer strings.release(move summary);
-        try strings.append(&mut summary, if check_reused { "summary: check reused; C " } else { "summary: check checked; C " }).map_err(native_alloc);
-        try strings.append_usize(&mut summary, (*timings).c_units_reused).map_err(native_format_error);
+        try strings.append(&mut summary, if check_reused {
+            "summary: check reused; C "
+        } else {
+            "summary: check checked; C "
+        }).map_err(native_alloc);
+        try strings.append_usize(&mut summary,(*timings).c_units_reused).map_err(native_format_error);
         try strings.append(&mut summary, " reused, ").map_err(native_alloc);
-        try strings.append_usize(&mut summary, (*timings).c_units_emitted).map_err(native_format_error);
+        try strings.append_usize(&mut summary,(*timings).c_units_emitted).map_err(native_format_error);
         try strings.append(&mut summary, " generated; objects ").map_err(native_alloc);
         try strings.append_usize(&mut summary, link_state.reused).map_err(native_format_error);
         try strings.append(&mut summary, " reused, ").map_err(native_alloc);
@@ -2340,7 +2748,11 @@ fn native_link(
         try strings.append(&mut summary, " compiled; link ").map_err(native_alloc);
         try strings.append(&mut summary, link_desc).map_err(native_alloc);
         native_explain_println(format, try strings.view(&summary).map_err(native_text));
-        const shown_output = if native_length(request.output) != 0 { request.output } else { output };
+        const shown_output = if native_length(request.output) != 0 {
+            request.output
+        } else {
+            output
+        };
         native_explain_print(format, "artifacts: output ");
         native_explain_print(format, shown_output);
         native_explain_print(format, "; cache ");
@@ -2349,12 +2761,23 @@ fn native_link(
     return Result.Ok();
 }
 
-struct NativeSlotPdb<'a> { staged: Text<'a>, destination: Text<'a> }
-struct NativeImportPublication<'a> { staged: Text<'a>, destination: Text<'a> }
+struct NativeSlotPdb<'a> {
+    staged: Text<'a>,
+    destination: Text<'a>,
+}
+struct NativeImportPublication<'a> {
+    staged: Text<'a>,
+    destination: Text<'a>,
+}
 
 fn native_publish_image(
-    heap: &HeapAllocator, stage: Text, image: Text, output: Text,
-    library: Option<NativeImportPublication>, slot_pdb: Option<NativeSlotPdb>, captured: Text,
+    heap: &HeapAllocator,
+    stage: Text,
+    image: Text,
+    output: Text,
+    library: Option<NativeImportPublication>,
+    slot_pdb: Option<NativeSlotPdb>,
+    captured: Text,
 ) -> Result<void, NativeError> {
     const pdb = match slot_pdb {
         Option.Some(value) => value,
@@ -2366,7 +2789,9 @@ fn native_publish_image(
     var pdb_tmp_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move pdb_tmp_buf);
     const pdb_tmp = try native_atomic_tmp_path(&mut pdb_tmp_buf, pdb.destination, native_basename(stage));
-    defer { _ = file.remove_file(pdb_tmp); }
+    defer {
+        _ = file.remove_file(pdb_tmp);
+    }
     try native_copy_file(heap, pdb.staged, pdb_tmp);
     var backup_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move backup_buf);
@@ -2391,16 +2816,23 @@ fn native_publish_image(
             };
             match library {
                 Option.Some(value) => try native_rollback_output(value.destination, library_backup, had_library),
-                Option.None => {},
+                Option.None => {
+                },
             }
-            if !restored_image { return Result.Err(NativeError.File); }
+            if !restored_image {
+                return Result.Err(NativeError.File);
+            }
             return Result.Err(native_file_error(problem));
         },
     }
 }
 
 fn native_replace_image(
-    heap: &HeapAllocator, stage: Text, image: Text, output: Text, library: Option<NativeImportPublication>,
+    heap: &HeapAllocator,
+    stage: Text,
+    image: Text,
+    output: Text,
+    library: Option<NativeImportPublication>,
 ) -> Result<void, NativeError> {
     return match library {
         Option.Some(value) => native_publish_dll(heap, stage, image, output, value.staged, value.destination),
@@ -2408,7 +2840,11 @@ fn native_replace_image(
     };
 }
 
-fn native_backup_output(heap: &HeapAllocator, output: Text, backup: Text) -> Result<bool, NativeError> {
+fn native_backup_output(
+    heap: &HeapAllocator,
+    output: Text,
+    backup: Text,
+) -> Result<bool, NativeError> {
     return match proof_path_kind(output) {
         ProofPathKind.Missing => Result.Ok(false),
         ProofPathKind.File => {
@@ -2419,19 +2855,34 @@ fn native_backup_output(heap: &HeapAllocator, output: Text, backup: Text) -> Res
     };
 }
 
-fn native_rollback_output(output: Text, backup: Text, had_output: bool) -> Result<void, NativeError> {
-    return if had_output { file.rename(backup, output).map_err(native_file_error) } else { file.remove_file(output).map_err(native_file_error) };
+fn native_rollback_output(
+    output: Text,
+    backup: Text,
+    had_output: bool,
+) -> Result<void, NativeError> {
+    return if had_output {
+        file.rename(backup, output).map_err(native_file_error)
+    } else {
+        file.remove_file(output).map_err(native_file_error)
+    };
 }
 
 fn native_publish_dll(
-    heap: &HeapAllocator, stage: Text, image: Text, output: Text, library: Text, import_path: Text,
+    heap: &HeapAllocator,
+    stage: Text,
+    image: Text,
+    output: Text,
+    library: Text,
+    import_path: Text,
 ) -> Result<void, NativeError> {
     // A loaded DLL can deny replacement after its import library was published.
     var scratch = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move scratch);
     const previous = try native_join::<comptime 2>(&mut scratch, [stage, "/previous.lib"]);
     const restore = native_exists(import_path);
-    if restore { try native_copy_file(heap, import_path, previous); }
+    if restore {
+        try native_copy_file(heap, import_path, previous);
+    }
     try file.rename(library, import_path).map_err(native_file_error);
     match file.rename(image, output) {
         Result.Ok => return Result.Ok(),
@@ -2446,7 +2897,12 @@ fn native_publish_dll(
     }
 }
 
-fn native_stage_image<'a>(heap: &HeapAllocator, stage: Text, image: Text, scratch: &'a mut strings.StringBuilder) -> Result<Text<'a>, NativeError> {
+fn native_stage_image<'a>(
+    heap: &HeapAllocator,
+    stage: Text,
+    image: Text,
+    scratch: &'a mut strings.StringBuilder,
+) -> Result<Text<'a>, NativeError> {
     const path = try native_join::<comptime 2>(scratch, [stage, "/publish.exe"]);
     try native_copy_file(heap, image, path);
     return Result.Ok(path);
@@ -2465,13 +2921,17 @@ fn native_output_matches(path: Text, expected: &[u8; 64], bytes: &mut Buffer) ->
     return proof_path_kind(path) == ProofPathKind.File && native_matches_digest(path, expected, bytes);
 }
 
-fn native_msvc(search: Text, scratch: &mut strings.StringBuilder, bin: &mut strings.StringBuilder) -> Result<void, NativeError> {
+fn native_msvc(
+    search: Text,
+    scratch: &mut strings.StringBuilder,
+    bin: &mut strings.StringBuilder,
+) -> Result<void, NativeError> {
     const data = core.text.bytes(search);
     const length = core.mem.len(data);
     var start: usize = 0;
     for index in 0..length + 1 {
         if index == length || data[index] == b';' {
-            if index > start + 2 && data[start + 1] == b':' && (data[start + 2] == b'/' || data[start + 2] == b'\\') {
+            if index > start + 2 && data[start + 1] == b':' &&(data[start + 2] == b'/' || data[start + 2] == b'\\') {
                 const dir = native_part(search, start, index);
                 const compiler = try native_join::<comptime 2>(&mut *scratch, [dir, "/cl.exe"]);
                 if native_exists(compiler) {
@@ -2487,12 +2947,23 @@ fn native_msvc(search: Text, scratch: &mut strings.StringBuilder, bin: &mut stri
     return Result.Err(NativeError.Toolchain);
 }
 
-fn native_units(heap: &HeapAllocator, build: NativeBuild, units: &NativeUnitList, link: &mut process.Command, pass: NativePass, link_state: &mut NativeLinkState) -> Result<void, NativeError> {
+fn native_units(
+    heap: &HeapAllocator,
+    build: NativeBuild,
+    units: &NativeUnitList,
+    link: &mut process.Command,
+    pass: NativePass,
+    link_state: &mut NativeLinkState,
+) -> Result<void, NativeError> {
     const unit_count = unit_list_count(units);
     var first: usize = 0;
     while first < unit_count {
         const remaining = unit_count - first;
-        const count = if remaining < MSVC_PREPROCESS_BATCH { remaining } else { MSVC_PREPROCESS_BATCH };
+        const count = if remaining < MSVC_PREPROCESS_BATCH {
+            remaining
+        } else {
+            MSVC_PREPROCESS_BATCH
+        };
         const end = first + count;
         const use_batch = build.batch_generated_c && count > 1 && native_batch_names(units, first, end);
         if !use_batch || !try native_generated_batch(heap, build, units, first, end, &mut *link, pass, link_state) {
@@ -2505,7 +2976,8 @@ fn native_units(heap: &HeapAllocator, build: NativeBuild, units: &NativeUnitList
     const next = try native_header_units(heap, build, link, unit_count, pass, link_state);
     match build.inputs {
         Option.Some(assets) => try native_link_inputs(heap, build, assets, link, next, pass, link_state),
-        Option.None => {},
+        Option.None => {
+        },
     }
     return Result.Ok();
 }
@@ -2519,8 +2991,7 @@ fn native_batch_names(units: &NativeUnitList, first: usize, end: usize) -> bool 
         const name = unit_list_filename(units, i);
         const data = core.text.bytes(name);
         const len = core.mem.len(data);
-        if len < 3 || len > MSVC_BATCH_NAME_LIMIT || !core.bytes.ends_with(data, b".c") ||
-            (!equals(name, "program.c") && !core.bytes.starts_with(data, b"zeo_")) {
+        if len < 3 || len > MSVC_BATCH_NAME_LIMIT || !core.bytes.ends_with(data, b".c") ||(!equals(name, "program.c") && !core.bytes.starts_with(data, b"zeo_")) {
             return false;
         }
         // These are private generated basenames. Reject paths, aliases and suffix collisions.
@@ -2531,24 +3002,68 @@ fn native_batch_names(units: &NativeUnitList, first: usize, end: usize) -> bool 
             }
         }
         for j in first..i {
-            if equals(name, unit_list_filename(units, j)) { return false; }
+            if equals(name, unit_list_filename(units, j)) {
+                return false;
+            }
         }
     }
     return true;
 }
 
 fn native_generated_batch(
-    heap: &HeapAllocator, build: NativeBuild, units: &NativeUnitList, first: usize, end: usize,
-    link: &mut process.Command, pass: NativePass, state: &mut NativeLinkState,
+    heap: &HeapAllocator,
+    build: NativeBuild,
+    units: &NativeUnitList,
+    first: usize,
+    end: usize,
+    link: &mut process.Command,
+    pass: NativePass,
+    state: &mut NativeLinkState,
 ) -> Result<bool, NativeError> {
     var parent_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move parent_buf);
     const parent = try native_join::<comptime 2>(&mut parent_buf, [build.stage, "/"]);
     var dir_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move dir_buf);
-    const directory = try native_stage(&mut dir_buf, parent, heap);
+    var disk = try native_buffer(heap);
+    defer core.mem.release(move disk);
+    const stage = try native_stage(&mut dir_buf, parent, heap);
+    // cl opens the full path of each .i, even with a relative /Fi. Switch
+    // the output spelling before any generated name reaches MAX_PATH.
+    var extended = false;
+    for i in first..end {
+        if native_length(stage) + 1 + native_length(unit_list_filename(units, i)) >= MSVC_LEGACY_PATH_LIMIT {
+            extended = true;
+            break;
+        }
+    }
+    const path: Result<Text,
+    FormatError> = if extended {
+        formatter_disk_path(stage, &mut disk)
+    } else {
+        Result.Ok(stage)
+    };
+    const directory = match path {
+        Result.Ok(value) => value,
+        Result.Err(_) => {
+            native_cleanup(heap, stage);
+            return Result.Ok(false);
+        },
+    };
     defer native_cleanup(heap, directory);
-    if !try native_preprocess_batch(heap, build, units, first, end, directory) {
+    const separator = if extended {
+        "\\"
+    } else {
+        "/"
+    };
+    // The driver just created this private directory. Its generated .i files
+    // can use the host digest without the native reader's namespace fallback.
+    const spelling = if extended {
+        HostDigestPath.Extended
+    } else {
+        HostDigestPath.Native
+    };
+    if !try native_preprocess_batch(heap, build, units, first, end, directory, separator) {
         return Result.Ok(false);
     }
     var name_buf = try strings.heap(heap, 0).map_err(native_alloc);
@@ -2562,16 +3077,25 @@ fn native_generated_batch(
     for i in first..end {
         const source = unit_list_filename(units, i);
         const stem = native_part(source, 0, native_length(source) - 2);
-        const observed = try native_join::<comptime 4>(&mut probe_buf, [directory, "/", stem, ".i"]);
+        const observed = try native_join::<comptime 4>(&mut probe_buf, [directory, separator, stem, ".i"]);
         const preprocessed = try native_index(&mut name_buf, "", i, ".i");
         if pass == NativePass.Verify {
-            try native_verify_snapshot(build.stage, preprocessed, observed, &mut scratch, &mut bytes);
+            try native_verify_snapshot(build.stage, preprocessed, observed, spelling, &mut scratch, &mut bytes);
         } else {
             const snapshot = try native_join::<comptime 3>(&mut scratch, [build.stage, "/", preprocessed]);
             try file.rename(observed, snapshot).map_err(native_file_error);
             try native_compile_generated(
-                heap, build, source, unit_list_label(units, i), preprocessed, i, snapshot,
-                native_standard_for(build.inputs, Option.None()), &mut bytes, &mut *link, state,
+                heap,
+                build,
+                source,
+                unit_list_label(units, i),
+                preprocessed,
+                i,
+                snapshot,
+                native_standard_for(build.inputs, Option.None()),
+                &mut bytes,
+                &mut *link,
+                state,
             );
         }
     }
@@ -2579,7 +3103,13 @@ fn native_generated_batch(
 }
 
 fn native_preprocess_batch(
-    heap: &HeapAllocator, build: NativeBuild, units: &NativeUnitList, first: usize, end: usize, directory: Text,
+    heap: &HeapAllocator,
+    build: NativeBuild,
+    units: &NativeUnitList,
+    first: usize,
+    end: usize,
+    directory: Text,
+    separator: Text,
 ) -> Result<bool, NativeError> {
     const scope = trace.enter("preprocess");
     defer trace.leave(scope);
@@ -2592,7 +3122,7 @@ fn native_preprocess_batch(
     defer strings.release(move scratch);
     // A separate directory lets cl name each .i by source basename without
     // exposing those names to include lookup in the staging directory.
-    try command.arg(try native_join::<comptime 3>(&mut scratch, ["/Fi", directory, "/"])).map_err(native_process_error);
+    try command.arg(try native_join::<comptime 3>(&mut scratch, ["/Fi", directory, separator])).map_err(native_process_error);
     try native_msvc_preprocess_roots(build, &mut command, &mut scratch, false, Option.None());
     for i in first..end {
         try command.arg(try native_join::<comptime 2>(&mut scratch, ["/Tc", unit_list_filename(units, i)])).map_err(native_process_error);
@@ -2602,19 +3132,27 @@ fn native_preprocess_batch(
     // Fall back to individual invocations when this driver rejects batching,
     // the packed command is too long, or an input needs normal diagnostics.
     match native_link_wait(&command, &mut diagnostics, NativeCaptureStream.Stderr) {
-        Result.Ok(status) => { if status != 0 { return Result.Ok(false); } },
+        Result.Ok(status) => {
+            if status != 0 {
+                return Result.Ok(false);
+            }
+        },
         Result.Err(_) => return Result.Ok(false),
     }
     for i in first..end {
         const source = unit_list_filename(units, i);
         const stem = native_part(source, 0, native_length(source) - 2);
-        const observed = try native_join::<comptime 4>(&mut scratch, [directory, "/", stem, ".i"]);
-        if !native_exists(observed) { return Result.Ok(false); }
+        const observed = try native_join::<comptime 4>(&mut scratch, [directory, separator, stem, ".i"]);
+        if !native_exists(observed) {
+            return Result.Ok(false);
+        }
     }
     const data = buffers.view(&diagnostics);
     var start: usize = 0;
     for i in 0..core.mem.len(data) {
-        if data[i] != b'\n' { continue; }
+        if data[i] != b'\n' {
+            continue;
+        }
         const line = core.mem.subslice(data, start, i + 1 - start);
         var progress = false;
         for j in first..end {
@@ -2623,7 +3161,9 @@ fn native_preprocess_batch(
                 break;
             }
         }
-        if !progress { try native_tool_stderr(line); }
+        if !progress {
+            try native_tool_stderr(line);
+        }
         start = i + 1;
     }
     try native_tool_stderr(core.mem.subslice(data, start, core.mem.len(data) - start));
@@ -2631,8 +3171,13 @@ fn native_preprocess_batch(
 }
 
 fn native_link_inputs(
-    heap: &HeapAllocator, build: NativeBuild, assets: &resolver.NativeInputs,
-    link: &mut process.Command, first: usize, pass: NativePass, link_state: &mut NativeLinkState,
+    heap: &HeapAllocator,
+    build: NativeBuild,
+    assets: &resolver.NativeInputs,
+    link: &mut process.Command,
+    first: usize,
+    pass: NativePass,
+    link_state: &mut NativeLinkState,
 ) -> Result<void, NativeError> {
     var next = first;
     for index in 0..assets.count() {
@@ -2645,7 +3190,13 @@ fn native_link_inputs(
     return Result.Ok();
 }
 
-fn native_libraries(heap: &HeapAllocator, build: NativeBuild, link: &mut process.Command, pass: NativePass, link_state: &mut NativeLinkState) -> Result<void, NativeError> {
+fn native_libraries(
+    heap: &HeapAllocator,
+    build: NativeBuild,
+    link: &mut process.Command,
+    pass: NativePass,
+    link_state: &mut NativeLinkState,
+) -> Result<void, NativeError> {
     var name = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move name);
     var scratch = try strings.heap(heap, 0).map_err(native_alloc);
@@ -2658,22 +3209,25 @@ fn native_libraries(heap: &HeapAllocator, build: NativeBuild, link: &mut process
         var cursor: usize = 2;
         while try cross_next_link(build.request, &mut cursor, &mut input) {
             const original = try build.request.arguments.read(cursor - 1, &mut input).map_err(native_argument_error);
-            const object = core.bytes.ends_with(core.text.bytes(original), b".obj") ||
-                core.bytes.ends_with(core.text.bytes(original), b".o");
+            const object = core.bytes.ends_with(core.text.bytes(original), b".obj") || core.bytes.ends_with(core.text.bytes(original), b".o");
             if build.request.kind == NativeKind.Static && !object {
                 return Result.Err(NativeError.ObjectInput);
             }
-            const asset = try native_index(&mut name, "explicit-", cursor, if object { ".obj" } else { ".lib" });
+            const asset = try native_index(&mut name, "explicit-", cursor, if object {
+                ".obj"
+            } else {
+                ".lib"
+            });
             const copy = try native_join::<comptime 3>(&mut scratch, [build.stage, "/", asset]);
             if pass == NativePass.Compile {
                 try native_copy_file(heap, original, copy);
                 const sum = try native_digest(copy, &mut bytes);
-                try strings.append(&mut (*link_state).manifest, asset).map_err(native_alloc);
-                try strings.append(&mut (*link_state).manifest, ":").map_err(native_alloc);
-                try strings.append(&mut (*link_state).manifest, try native_digest_text(&sum)).map_err(native_alloc);
-                try strings.append(&mut (*link_state).manifest, "\n").map_err(native_alloc);
-                try strings.append(&mut (*link_state).extra_link_args, copy).map_err(native_alloc);
-                try strings.append(&mut (*link_state).extra_link_args, "\n").map_err(native_alloc);
+                try strings.append(&mut(*link_state).manifest, asset).map_err(native_alloc);
+                try strings.append(&mut(*link_state).manifest, ":").map_err(native_alloc);
+                try strings.append(&mut(*link_state).manifest, try native_digest_text(&sum)).map_err(native_alloc);
+                try strings.append(&mut(*link_state).manifest, "\n").map_err(native_alloc);
+                try strings.append(&mut(*link_state).extra_link_args, copy).map_err(native_alloc);
+                try strings.append(&mut(*link_state).extra_link_args, "\n").map_err(native_alloc);
                 try link.arg(asset).map_err(native_process_error);
             } else {
                 try native_verify_library(original, copy, &mut bytes);
@@ -2695,12 +3249,12 @@ fn native_libraries(heap: &HeapAllocator, build: NativeBuild, link: &mut process
         if pass == NativePass.Compile {
             try native_copy_file(heap, original, snapshot);
             const sum = try native_digest(snapshot, &mut bytes);
-            try strings.append(&mut (*link_state).manifest, library).map_err(native_alloc);
-            try strings.append(&mut (*link_state).manifest, ":").map_err(native_alloc);
-            try strings.append(&mut (*link_state).manifest, try native_digest_text(&sum)).map_err(native_alloc);
-            try strings.append(&mut (*link_state).manifest, "\n").map_err(native_alloc);
-            try strings.append(&mut (*link_state).extra_link_args, snapshot).map_err(native_alloc);
-            try strings.append(&mut (*link_state).extra_link_args, "\n").map_err(native_alloc);
+            try strings.append(&mut(*link_state).manifest, library).map_err(native_alloc);
+            try strings.append(&mut(*link_state).manifest, ":").map_err(native_alloc);
+            try strings.append(&mut(*link_state).manifest, try native_digest_text(&sum)).map_err(native_alloc);
+            try strings.append(&mut(*link_state).manifest, "\n").map_err(native_alloc);
+            try strings.append(&mut(*link_state).extra_link_args, snapshot).map_err(native_alloc);
+            try strings.append(&mut(*link_state).extra_link_args, "\n").map_err(native_alloc);
             try link.arg(library).map_err(native_process_error);
         } else {
             try native_verify_library(original, snapshot, &mut bytes);
@@ -2715,7 +3269,11 @@ fn native_linker_digest(linker: Text, bytes: &mut Buffer) -> Result<[u8; 64], Na
     return native_digest(linker, bytes);
 }
 
-fn native_verify_library(original: Text, snapshot: Text, bytes: &mut Buffer) -> Result<void, NativeError> {
+fn native_verify_library(
+    original: Text,
+    snapshot: Text,
+    bytes: &mut Buffer,
+) -> Result<void, NativeError> {
     const expected = try native_digest(snapshot, &mut *bytes);
     const observed = match native_digest(original, bytes) {
         Result.Ok(value) => value,
@@ -2727,21 +3285,32 @@ fn native_verify_library(original: Text, snapshot: Text, bytes: &mut Buffer) -> 
     return Result.Ok();
 }
 
-fn native_clean_environment(scratch: &mut Buffer, name: Text, reason: NativeError) -> Result<void, NativeError> {
+fn native_clean_environment(
+    scratch: &mut Buffer,
+    name: Text,
+    reason: NativeError,
+) -> Result<void, NativeError> {
     match try process.environment(name, scratch).map_err(native_process_error) {
         Option.Some(value) => {
             if native_length(value) != 0 {
                 return Result.Err(reason);
             }
         },
-        Option.None => {},
+        Option.None => {
+        },
     }
     return Result.Ok();
 }
 
 fn native_unit(
-    heap: &HeapAllocator, build: NativeBuild, source: Text, index: usize,
-    owner: Option<usize>, link: &mut process.Command, pass: NativePass, link_state: &mut NativeLinkState,
+    heap: &HeapAllocator,
+    build: NativeBuild,
+    source: Text,
+    index: usize,
+    owner: Option<usize>,
+    link: &mut process.Command,
+    pass: NativePass,
+    link_state: &mut NativeLinkState,
 ) -> Result<void, NativeError> {
     var label_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move label_buf);
@@ -2750,8 +3319,15 @@ fn native_unit(
 }
 
 fn native_unit_labeled(
-    heap: &HeapAllocator, build: NativeBuild, source: Text, label: Text, index: usize,
-    owner: Option<usize>, link: &mut process.Command, pass: NativePass, link_state: &mut NativeLinkState,
+    heap: &HeapAllocator,
+    build: NativeBuild,
+    source: Text,
+    label: Text,
+    index: usize,
+    owner: Option<usize>,
+    link: &mut process.Command,
+    pass: NativePass,
+    link_state: &mut NativeLinkState,
 ) -> Result<void, NativeError> {
     var name = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move name);
@@ -2771,8 +3347,17 @@ fn native_unit_labeled(
 }
 
 fn native_compile_generated(
-    heap: &HeapAllocator, build: NativeBuild, source: Text, label: Text, preprocessed: Text, index: usize, snapshot: Text,
-    standard: resolver.NativeCppStandard, bytes: &mut Buffer, link: &mut process.Command, link_state: &mut NativeLinkState,
+    heap: &HeapAllocator,
+    build: NativeBuild,
+    source: Text,
+    label: Text,
+    preprocessed: Text,
+    index: usize,
+    snapshot: Text,
+    standard: resolver.NativeCppStandard,
+    bytes: &mut Buffer,
+    link: &mut process.Command,
+    link_state: &mut NativeLinkState,
 ) -> Result<void, NativeError> {
     var object_name = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move object_name);
@@ -2783,8 +3368,17 @@ fn native_compile_generated(
 }
 
 fn native_object(
-    heap: &HeapAllocator, build: NativeBuild, source: Text, label: Text, preprocessed: Text, object: Text,
-    index: usize, digest: Text, bytes: &mut Buffer, standard: resolver.NativeCppStandard, link_state: &mut NativeLinkState,
+    heap: &HeapAllocator,
+    build: NativeBuild,
+    source: Text,
+    label: Text,
+    preprocessed: Text,
+    object: Text,
+    index: usize,
+    digest: Text,
+    bytes: &mut Buffer,
+    standard: resolver.NativeCppStandard,
+    link_state: &mut NativeLinkState,
 ) -> Result<void, NativeError> {
     var scratch = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move scratch);
@@ -2792,11 +3386,21 @@ fn native_object(
     defer strings.release(move object_path);
     const absolute = try native_join::<comptime 3>(&mut object_path, [build.stage, "/", object]);
     const key_data = if build.request.cache {
-        const inputs = try native_join::<comptime 4>(&mut scratch, [build.cache.identity, if native_cpp_unit(source) { standard.msvc_flag() } else { "" }, digest, label]);
+        const inputs = try native_join::<comptime 4>(&mut scratch, [build.cache.identity, if native_cpp_unit(source) {
+            standard.msvc_flag()
+        } else {
+            ""
+        }, digest, label]);
         resolver.native_text_digest(inputs)
-    } else { [0; 64] };
+    } else {
+        [0; 64]
+    };
     const key = try native_digest_text(&key_data);
-    const object_bucket = if native_cpp_unit(source) { NativeObjectBucket.GeneratedCpp } else { NativeObjectBucket.GeneratedC };
+    const object_bucket = if native_cpp_unit(source) {
+        NativeObjectBucket.GeneratedCpp
+    } else {
+        NativeObjectBucket.GeneratedC
+    };
     const bucket = object_bucket.directory();
     if build.request.cache && !build.reuse_disabled {
         const int_start = time.now().ticks_ns;
@@ -2828,23 +3432,25 @@ fn native_object(
                     trace.count(trace.Event.ObjectHit);
                     (*link_state).reused += 1;
                     const obj_sha = try native_digest_text(&obj_sum);
-                    try strings.append(&mut (*link_state).manifest, object).map_err(native_alloc);
-                    try strings.append(&mut (*link_state).manifest, ":").map_err(native_alloc);
-                    try strings.append(&mut (*link_state).manifest, obj_sha).map_err(native_alloc);
-                    try strings.append(&mut (*link_state).manifest, "\n").map_err(native_alloc);
+                    try strings.append(&mut(*link_state).manifest, object).map_err(native_alloc);
+                    try strings.append(&mut(*link_state).manifest, ":").map_err(native_alloc);
+                    try strings.append(&mut(*link_state).manifest, obj_sha).map_err(native_alloc);
+                    try strings.append(&mut(*link_state).manifest, "\n").map_err(native_alloc);
                     const label_sum = resolver.native_text_digest(label);
                     const label_hex = native_part(try native_digest_text(&label_sum), 0, 32);
-                    try strings.append(&mut (*link_state).slot_entries, object).map_err(native_alloc);
-                    try strings.append(&mut (*link_state).slot_entries, "\tzeo_").map_err(native_alloc);
-                    try strings.append(&mut (*link_state).slot_entries, label_hex).map_err(native_alloc);
-                    try strings.append(&mut (*link_state).slot_entries, ".obj\t").map_err(native_alloc);
-                    try strings.append(&mut (*link_state).slot_entries, obj_sha).map_err(native_alloc);
-                    try strings.append(&mut (*link_state).slot_entries, "\n").map_err(native_alloc);
+                    try strings.append(&mut(*link_state).slot_entries, object).map_err(native_alloc);
+                    try strings.append(&mut(*link_state).slot_entries, "\tzeo_").map_err(native_alloc);
+                    try strings.append(&mut(*link_state).slot_entries, label_hex).map_err(native_alloc);
+                    try strings.append(&mut(*link_state).slot_entries, ".obj\t").map_err(native_alloc);
+                    try strings.append(&mut(*link_state).slot_entries, obj_sha).map_err(native_alloc);
+                    try strings.append(&mut(*link_state).slot_entries, "\n").map_err(native_alloc);
                     return Result.Ok();
                 },
-                Option.None => {},
+                Option.None => {
+                },
             },
-            Result.Err(_) => {},
+            Result.Err(_) => {
+            },
         }
     }
     if build.reuse_disabled {
@@ -2874,7 +3480,11 @@ fn native_object(
     if build.gnu_clang {
         try compile.arg("-c").map_err(native_process_error);
         try compile.arg("-x").map_err(native_process_error);
-        try compile.arg(if cpp_unit { "c++" } else { "c" }).map_err(native_process_error);
+        try compile.arg(if cpp_unit {
+            "c++"
+        } else {
+            "c"
+        }).map_err(native_process_error);
         try compile.arg(preprocessed).map_err(native_process_error);
         try compile.arg("-o").map_err(native_process_error);
         try compile.arg(object).map_err(native_process_error);
@@ -2882,7 +3492,11 @@ fn native_object(
         try compile.arg("/c").map_err(native_process_error);
         // The preprocessor output becomes the precise source consumed by the compiler.
         try compile.arg(try native_join::<comptime 2>(&mut scratch, ["/Fo", object])).map_err(native_process_error);
-        try compile.arg(try native_join::<comptime 2>(&mut scratch, [if cpp_unit { "/Tp" } else { "/Tc" }, preprocessed])).map_err(native_process_error);
+        try compile.arg(try native_join::<comptime 2>(&mut scratch, [if cpp_unit {
+            "/Tp"
+        } else {
+            "/Tc"
+        }, preprocessed])).map_err(native_process_error);
     }
     if try native_compile_wait(&compile, NativeToolOutput.Compile(native_basename(preprocessed)), label) != 0 {
         return Result.Err(NativeError.Compile);
@@ -2890,33 +3504,49 @@ fn native_object(
     (*link_state).native_compile_ns += time.now().ticks_ns - nc_start;
     (*link_state).has_native_compile = true;
     if build.request.cache && !build.reuse_disabled {
-        try native_queue_object(link_state, NativePendingObject { index, bucket: object_bucket, key: key_data, preprocessed: [0; 64] });
+        try native_queue_object(link_state, NativePendingObject {
+            index,
+            bucket: object_bucket,
+            key: key_data,
+            preprocessed: [0; 64],
+        });
         (*link_state).static_dependency_captures += 1;
         (*link_state).static_dependency_validations += 1;
         (*link_state).has_native_dependency_validation = true;
     }
     const obj_sum = try native_digest(absolute, bytes);
     const obj_sha = try native_digest_text(&obj_sum);
-    try strings.append(&mut (*link_state).manifest, object).map_err(native_alloc);
-    try strings.append(&mut (*link_state).manifest, ":").map_err(native_alloc);
-    try strings.append(&mut (*link_state).manifest, obj_sha).map_err(native_alloc);
-    try strings.append(&mut (*link_state).manifest, "\n").map_err(native_alloc);
+    try strings.append(&mut(*link_state).manifest, object).map_err(native_alloc);
+    try strings.append(&mut(*link_state).manifest, ":").map_err(native_alloc);
+    try strings.append(&mut(*link_state).manifest, obj_sha).map_err(native_alloc);
+    try strings.append(&mut(*link_state).manifest, "\n").map_err(native_alloc);
     const label_sum = resolver.native_text_digest(label);
     const label_hex = native_part(try native_digest_text(&label_sum), 0, 32);
-    try strings.append(&mut (*link_state).slot_entries, object).map_err(native_alloc);
-    try strings.append(&mut (*link_state).slot_entries, "\tzeo_").map_err(native_alloc);
-    try strings.append(&mut (*link_state).slot_entries, label_hex).map_err(native_alloc);
-    try strings.append(&mut (*link_state).slot_entries, ".obj\t").map_err(native_alloc);
-    try strings.append(&mut (*link_state).slot_entries, obj_sha).map_err(native_alloc);
-    try strings.append(&mut (*link_state).slot_entries, "\n").map_err(native_alloc);
+    try strings.append(&mut(*link_state).slot_entries, object).map_err(native_alloc);
+    try strings.append(&mut(*link_state).slot_entries, "\tzeo_").map_err(native_alloc);
+    try strings.append(&mut(*link_state).slot_entries, label_hex).map_err(native_alloc);
+    try strings.append(&mut(*link_state).slot_entries, ".obj\t").map_err(native_alloc);
+    try strings.append(&mut(*link_state).slot_entries, obj_sha).map_err(native_alloc);
+    try strings.append(&mut(*link_state).slot_entries, "\n").map_err(native_alloc);
     return Result.Ok();
 }
 
-fn native_compile_lto_flag(command: &mut process.Command, build: NativeBuild) -> Result<void, NativeError> {
+fn native_compile_lto_flag(
+    command: &mut process.Command,
+    build: NativeBuild,
+) -> Result<void, NativeError> {
     return match build.effective_lto {
         resolver.VerificationLto.Off => Result.Ok(),
-        resolver.VerificationLto.Thin => command.arg(if build.is_cl { "/GL" } else { "-flto=thin" }).map_err(native_process_error),
-        resolver.VerificationLto.Auto => command.arg(if build.is_cl { "/GL" } else { "-flto" }).map_err(native_process_error),
+        resolver.VerificationLto.Thin => command.arg(if build.is_cl {
+            "/GL"
+        } else {
+            "-flto=thin"
+        }).map_err(native_process_error),
+        resolver.VerificationLto.Auto => command.arg(if build.is_cl {
+            "/GL"
+        } else {
+            "-flto"
+        }).map_err(native_process_error),
     };
 }
 
@@ -2956,7 +3586,9 @@ fn native_remove_dir_recursive(heap: &HeapAllocator, dir: Text) -> void {
             },
             Result.Err(_) => break,
         };
-        if equals(name, ".") || equals(name, "..") { continue; }
+        if equals(name, ".") || equals(name, "..") {
+            continue;
+        }
         const child = match native_join::<comptime 3>(&mut scratch, [dir, "/", name]) {
             Result.Ok(p) => p,
             Result.Err(_) => continue,
@@ -2974,7 +3606,10 @@ fn native_remove_dir_recursive(heap: &HeapAllocator, dir: Text) -> void {
 }
 
 fn native_find_lld_link(
-    compiler: Text, search: Text, scratch: &mut strings.StringBuilder, out: &mut strings.StringBuilder,
+    compiler: Text,
+    search: Text,
+    scratch: &mut strings.StringBuilder,
+    out: &mut strings.StringBuilder,
 ) -> bool {
     strings.clear(out);
     const parent = native_parent_dir(compiler);
@@ -2983,7 +3618,8 @@ fn native_find_lld_link(
             Result.Ok(cand) if native_exists(cand) => {
                 return match strings.append(out, cand) { Result.Ok => true, Result.Err(_) => false };
             },
-            _ => {},
+            _ => {
+            },
         }
     }
     const data = core.text.bytes(search);
@@ -2997,7 +3633,8 @@ fn native_find_lld_link(
                     Result.Ok(cand) if native_exists(cand) => {
                         return match strings.append(out, cand) { Result.Ok => true, Result.Err(_) => false };
                     },
-                    _ => {},
+                    _ => {
+                    },
                 }
             }
             start = i + 1;
@@ -3010,13 +3647,18 @@ fn native_find_lld_link(
     return false;
 }
 
-fn native_append_extra_link_args(link: &mut process.Command, entries: Text) -> Result<void, NativeError> {
+fn native_append_extra_link_args(
+    link: &mut process.Command,
+    entries: Text,
+) -> Result<void, NativeError> {
     const data = core.text.bytes(entries);
     const n = core.mem.len(data);
     var start: usize = 0;
     while start < n {
         var end = start;
-        while end < n && data[end] != b'\n' { end += 1; }
+        while end < n && data[end] != b'\n' {
+            end += 1;
+        }
         const line = native_trim_ascii(native_part(entries, start, end));
         start = end + 1;
         if native_length(line) != 0 {
@@ -3032,10 +3674,14 @@ fn native_manifest_lookup_sha<'a>(manifest: Text<'a>, name: Text) -> Text<'a> {
     var start: usize = 0;
     while start < n {
         var end = start;
-        while end < n && data[end] != b'\n' { end += 1; }
+        while end < n && data[end] != b'\n' {
+            end += 1;
+        }
         const line = native_trim_ascii(native_part(manifest, start, end));
         start = end + 1;
-        if native_length(line) == 0 { continue; }
+        if native_length(line) == 0 {
+            continue;
+        }
         if equals(manifest_col(line, 0), name) {
             return manifest_col(line, 1);
         }
@@ -3044,8 +3690,13 @@ fn native_manifest_lookup_sha<'a>(manifest: Text<'a>, name: Text) -> Text<'a> {
 }
 
 fn native_stage_slot_objects(
-    heap: &HeapAllocator, stage: Text, slot_dir: Text, entries_text: Text,
-    link: &mut process.Command, scratch: &mut strings.StringBuilder, bytes: &mut Buffer,
+    heap: &HeapAllocator,
+    stage: Text,
+    slot_dir: Text,
+    entries_text: Text,
+    link: &mut process.Command,
+    scratch: &mut strings.StringBuilder,
+    bytes: &mut Buffer,
 ) -> Result<void, NativeError> {
     const objs_dir = try native_join::<comptime 2>(&mut *scratch, [slot_dir, "/objs"]);
     try file.create_directory_all(objs_dir).map_err(native_file_error);
@@ -3080,10 +3731,14 @@ fn native_stage_slot_objects(
     var start: usize = 0;
     while start < n {
         var end = start;
-        while end < n && data[end] != b'\n' { end += 1; }
+        while end < n && data[end] != b'\n' {
+            end += 1;
+        }
         const line = native_trim_ascii(native_part(entries_text, start, end));
         start = end + 1;
-        if native_length(line) == 0 { continue; }
+        if native_length(line) == 0 {
+            continue;
+        }
         const stage_obj = manifest_col(line, 0);
         const slot_name = manifest_col(line, 1);
         const obj_sha = manifest_col(line, 2);
@@ -3095,22 +3750,30 @@ fn native_stage_slot_objects(
                 Result.Ok(sum) => Option.Some(sum),
                 Result.Err(_) => Option.None(),
             }
-        } else { Option.None() };
+        } else {
+            Option.None()
+        };
         const current_matches = match actual {
             Option.Some(sum) => {
                 const actual_sha = try native_digest_text(&sum);
-                if !equals(actual_sha, prev_sha) { reset_link_state = true; }
+                if !equals(actual_sha, prev_sha) {
+                    reset_link_state = true;
+                }
                 equals(actual_sha, obj_sha)
             },
             Option.None => {
-                if kind != ProofPathKind.Missing || native_length(prev_sha) != 0 { reset_link_state = true; }
+                if kind != ProofPathKind.Missing || native_length(prev_sha) != 0 {
+                    reset_link_state = true;
+                }
                 false
             },
         };
         if !current_matches || !equals(prev_sha, obj_sha) {
             const src = try native_join::<comptime 3>(&mut src_buf, [stage, "/", stage_obj]);
             const tmp = try native_atomic_tmp_path(&mut tmp_buf, dst, stage_base);
-            defer { _ = file.remove_file(tmp); }
+            defer {
+                _ = file.remove_file(tmp);
+            }
             try native_copy_file(heap, src, tmp);
             try file.rename(tmp, dst).map_err(native_file_error);
         }
@@ -3138,7 +3801,9 @@ fn native_stage_slot_objects(
             _ = file.remove_file(stale);
         }
     }
-    if reset_link_state { try native_clear_slot_link_state(heap, slot_dir); }
+    if reset_link_state {
+        try native_clear_slot_link_state(heap, slot_dir);
+    }
     return manifest_write_atomic(heap, manifest_path, stage_base, try strings.view(&new_manifest).map_err(native_text));
 }
 
@@ -3156,14 +3821,19 @@ fn native_clear_slot_link_state(heap: &HeapAllocator, slot_dir: Text) -> Result<
             Option.Some(value) => value,
             Option.None => break,
         };
-        if equals(name, ".") || equals(name, "..") || equals(name, "objs") { continue; }
+        if equals(name, ".") || equals(name, "..") || equals(name, "objs") {
+            continue;
+        }
         const path = try native_join::<comptime 3>(&mut scratch, [slot_dir, "/", name]);
         try file.remove_file(path).map_err(native_file_error);
     }
     return Result.Ok();
 }
 
-fn native_append_padded_4(out: &mut strings.StringBuilder, value: usize) -> Result<void, NativeError> {
+fn native_append_padded_4(
+    out: &mut strings.StringBuilder,
+    value: usize,
+) -> Result<void, NativeError> {
     if value < 10 {
         try strings.append(out, "000").map_err(native_alloc);
     } else if value < 100 {
@@ -3175,14 +3845,22 @@ fn native_append_padded_4(out: &mut strings.StringBuilder, value: usize) -> Resu
 }
 
 fn native_defines_flags(
-    assets: &resolver.NativeInputs, command: &mut process.Command, scratch: &mut strings.StringBuilder,
-    owner: Option<usize>, cpp_unit: bool, gnu_clang: bool,
+    assets: &resolver.NativeInputs,
+    command: &mut process.Command,
+    scratch: &mut strings.StringBuilder,
+    owner: Option<usize>,
+    cpp_unit: bool,
+    gnu_clang: bool,
 ) -> Result<void, NativeError> {
     const pkg = match owner {
         Option.Some(v) => v,
         Option.None => return Result.Ok(),
     };
-    const flag = if gnu_clang { "-D" } else { "/D" };
+    const flag = if gnu_clang {
+        "-D"
+    } else {
+        "/D"
+    };
     for index in 0..assets.count() {
         if assets.defines_for(index, cpp_unit) && assets.owner(index) == pkg {
             try command.arg(try native_join::<comptime 2>(&mut *scratch, [flag, assets.path(index)])).map_err(native_process_error);
@@ -3192,7 +3870,11 @@ fn native_defines_flags(
 }
 
 fn native_defines_digest(
-    assets: &resolver.NativeInputs, owner: usize, cpp_unit: bool, buf: &mut strings.StringBuilder, out: &mut strings.StringBuilder,
+    assets: &resolver.NativeInputs,
+    owner: usize,
+    cpp_unit: bool,
+    buf: &mut strings.StringBuilder,
+    out: &mut strings.StringBuilder,
 ) -> Result<void, NativeError> {
     strings.clear(buf);
     for index in 0..assets.count() {
@@ -3207,7 +3889,11 @@ fn native_defines_digest(
 }
 
 fn native_include_dirs_digest(
-    heap: &HeapAllocator, assets: &resolver.NativeInputs, owner: usize, cpp_unit: bool, out: &mut strings.StringBuilder,
+    heap: &HeapAllocator,
+    assets: &resolver.NativeInputs,
+    owner: usize,
+    cpp_unit: bool,
+    out: &mut strings.StringBuilder,
 ) -> Result<void, NativeError> {
     var payload = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move payload);
@@ -3241,11 +3927,14 @@ fn native_include_dirs_digest(
                         },
                         Result.Err(_) => break,
                     };
-                    if equals(name, ".") || equals(name, "..") { continue; }
+                    if equals(name, ".") || equals(name, "..") {
+                        continue;
+                    }
                     try manifest_push_span(&mut pool, &mut spans, name);
                 }
             },
-            Result.Err(_) => {},
+            Result.Err(_) => {
+            },
         }
         const n = vectors.len::<NameSpan>(&spans);
         var i: usize = 1;
@@ -3276,8 +3965,14 @@ fn native_include_dirs_digest(
 }
 
 fn native_source_unit(
-    heap: &HeapAllocator, build: NativeBuild, assets: &resolver.NativeInputs,
-    asset_idx: usize, stage_idx: usize, link: &mut process.Command, pass: NativePass, link_state: &mut NativeLinkState,
+    heap: &HeapAllocator,
+    build: NativeBuild,
+    assets: &resolver.NativeInputs,
+    asset_idx: usize,
+    stage_idx: usize,
+    link: &mut process.Command,
+    pass: NativePass,
+    link_state: &mut NativeLinkState,
 ) -> Result<void, NativeError> {
     const source = assets.path(asset_idx);
     const rel = assets.relative_path(asset_idx);
@@ -3317,7 +4012,11 @@ fn native_source_unit(
     try strings.append(&mut key_payload, "\n").map_err(native_alloc);
     try strings.append(&mut key_payload, native_lto_tag(build.effective_lto)).map_err(native_alloc);
     try strings.append(&mut key_payload, "\n").map_err(native_alloc);
-    try strings.append(&mut key_payload, if cpp_unit { cpp_std.msvc_flag() } else { c_std.msvc_flag() }).map_err(native_alloc);
+    try strings.append(&mut key_payload, if cpp_unit {
+        cpp_std.msvc_flag()
+    } else {
+        c_std.msvc_flag()
+    }).map_err(native_alloc);
     try strings.append(&mut key_payload, "\n").map_err(native_alloc);
     try strings.append(&mut key_payload, try strings.view(&def_sha_buf).map_err(native_text)).map_err(native_alloc);
     try strings.append(&mut key_payload, "\n").map_err(native_alloc);
@@ -3335,7 +4034,11 @@ fn native_source_unit(
     defer strings.release(move cache_obj_buf);
     var cache_meta_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move cache_meta_buf);
-    const object_bucket = if cpp_unit { NativeObjectBucket.SourceCpp } else { NativeObjectBucket.SourceC };
+    const object_bucket = if cpp_unit {
+        NativeObjectBucket.SourceCpp
+    } else {
+        NativeObjectBucket.SourceC
+    };
     const bucket = object_bucket.directory();
     const cache_obj = try native_join::<comptime 4>(&mut cache_obj_buf, [build.cache.directory, bucket, slot_key, ".obj"]);
     const cache_meta = try native_join::<comptime 4>(&mut cache_meta_buf, [build.cache.directory, bucket, slot_key, ".meta"]);
@@ -3348,9 +4051,11 @@ fn native_source_unit(
                 prep_sum = saved;
                 restored = try native_source_restore(heap, cache_obj, cache_meta, absolute, &prep_sum, &mut bytes);
             },
-            Option.None => {},
+            Option.None => {
+            },
         },
-        Option.None => {},
+        Option.None => {
+        },
     }
     const proof_hit = match restored { Option.Some(_) => true, Option.None => false };
     if !proof_hit {
@@ -3366,27 +4071,39 @@ fn native_source_unit(
     }
     match closure_key {
         Option.Some(key) => {
-            try vectors.reserve::<MsvcSourceProof>(&mut (*link_state).source_proofs, 1).map_err(native_alloc);
-            match vectors.push::<MsvcSourceProof>(&mut (*link_state).source_proofs, MsvcSourceProof {
-                asset_index: asset_idx, key, preprocessed: prep_sum,
-                use_kind: if proof_hit { MsvcProofUse.Reuse } else { MsvcProofUse.Capture },
+            try vectors.reserve::<MsvcSourceProof>(&mut(*link_state).source_proofs, 1).map_err(native_alloc);
+            match vectors.push::<MsvcSourceProof>(&mut(*link_state).source_proofs, MsvcSourceProof {
+                asset_index: asset_idx,
+                key,
+                preprocessed: prep_sum,
+                use_kind: if proof_hit {
+                    MsvcProofUse.Reuse
+                } else {
+                    MsvcProofUse.Capture
+                },
             }) {
-                Result.Ok => {},
+                Result.Ok => {
+                },
                 Result.Err(_) => return Result.Err(NativeError.Storage),
             }
         },
-        Option.None => {},
+        Option.None => {
+        },
     }
     const final_sum = match restored {
         Option.Some(digest) => {
             trace.count(trace.Event.ObjectHit);
             (*link_state).native_source_objects_reused += 1;
-            if cpp_unit { (*link_state).cpp_source_objects_reused += 1; }
+            if cpp_unit {
+                (*link_state).cpp_source_objects_reused += 1;
+            }
             digest
         },
         Option.None => {
             (*link_state).native_source_objects_compiled += 1;
-            if cpp_unit { (*link_state).cpp_source_objects_compiled += 1; }
+            if cpp_unit {
+                (*link_state).cpp_source_objects_compiled += 1;
+            }
             var compile = try process.Command.new(build.compiler).map_err(native_process_error);
             defer process.Command.close(move compile);
             try native_command_flags_ext(&mut compile, build, cpp_unit, cpp_std, c_std);
@@ -3394,14 +4111,22 @@ fn native_source_unit(
             if build.gnu_clang {
                 try compile.arg("-c").map_err(native_process_error);
                 try compile.arg("-x").map_err(native_process_error);
-                try compile.arg(if cpp_unit { "c++" } else { "c" }).map_err(native_process_error);
+                try compile.arg(if cpp_unit {
+                    "c++"
+                } else {
+                    "c"
+                }).map_err(native_process_error);
                 try compile.arg(preprocessed).map_err(native_process_error);
                 try compile.arg("-o").map_err(native_process_error);
                 try compile.arg(object).map_err(native_process_error);
             } else {
                 try compile.arg("/c").map_err(native_process_error);
                 try compile.arg(try native_join::<comptime 2>(&mut scratch, ["/Fo", object])).map_err(native_process_error);
-                try compile.arg(try native_join::<comptime 2>(&mut scratch, [if cpp_unit { "/Tp" } else { "/Tc" }, preprocessed])).map_err(native_process_error);
+                try compile.arg(try native_join::<comptime 2>(&mut scratch, [if cpp_unit {
+                    "/Tp"
+                } else {
+                    "/Tc"
+                }, preprocessed])).map_err(native_process_error);
             }
             if try native_compile_wait(&compile, NativeToolOutput.Compile(native_basename(preprocessed)), rel) != 0 {
                 return Result.Err(NativeError.Compile);
@@ -3409,36 +4134,47 @@ fn native_source_unit(
             const new_obj_sum = try native_digest(absolute, &mut bytes);
             if can_reuse {
                 try native_queue_object(link_state, NativePendingObject {
-                    index: stage_idx, bucket: object_bucket, key: slot_sum, preprocessed: prep_sum,
+                    index: stage_idx,
+                    bucket: object_bucket,
+                    key: slot_sum,
+                    preprocessed: prep_sum,
                 });
             }
             new_obj_sum
         },
     };
     const final_sha = try native_digest_text(&final_sum);
-    try strings.append(&mut (*link_state).manifest, object).map_err(native_alloc);
-    try strings.append(&mut (*link_state).manifest, ":").map_err(native_alloc);
-    try strings.append(&mut (*link_state).manifest, final_sha).map_err(native_alloc);
-    try strings.append(&mut (*link_state).manifest, "\n").map_err(native_alloc);
-    try strings.append(&mut (*link_state).slot_entries, object).map_err(native_alloc);
-    try strings.append(&mut (*link_state).slot_entries, "\tnative_").map_err(native_alloc);
-    try native_append_padded_4(&mut (*link_state).slot_entries, (*link_state).native_slot_index);
+    try strings.append(&mut(*link_state).manifest, object).map_err(native_alloc);
+    try strings.append(&mut(*link_state).manifest, ":").map_err(native_alloc);
+    try strings.append(&mut(*link_state).manifest, final_sha).map_err(native_alloc);
+    try strings.append(&mut(*link_state).manifest, "\n").map_err(native_alloc);
+    try strings.append(&mut(*link_state).slot_entries, object).map_err(native_alloc);
+    try strings.append(&mut(*link_state).slot_entries, "\tnative_").map_err(native_alloc);
+    try native_append_padded_4(&mut(*link_state).slot_entries,(*link_state).native_slot_index);
     (*link_state).native_slot_index += 1;
-    try strings.append(&mut (*link_state).slot_entries, ".obj\t").map_err(native_alloc);
-    try strings.append(&mut (*link_state).slot_entries, final_sha).map_err(native_alloc);
-    try strings.append(&mut (*link_state).slot_entries, "\n").map_err(native_alloc);
+    try strings.append(&mut(*link_state).slot_entries, ".obj\t").map_err(native_alloc);
+    try strings.append(&mut(*link_state).slot_entries, final_sha).map_err(native_alloc);
+    try strings.append(&mut(*link_state).slot_entries, "\n").map_err(native_alloc);
     return Result.Ok();
 }
 
-fn native_queue_object(state: &mut NativeLinkState, object: NativePendingObject) -> Result<void, NativeError> {
-    try vectors.reserve::<NativePendingObject>(&mut (*state).pending_objects, 1).map_err(native_alloc);
-    return match vectors.push::<NativePendingObject>(&mut (*state).pending_objects, object) {
+fn native_queue_object(
+    state: &mut NativeLinkState,
+    object: NativePendingObject,
+) -> Result<void, NativeError> {
+    try vectors.reserve::<NativePendingObject>(&mut(*state).pending_objects, 1).map_err(native_alloc);
+    return match vectors.push::<NativePendingObject>(&mut(*state).pending_objects, object) {
         Result.Ok => Result.Ok(),
         Result.Err(_) => Result.Err(NativeError.Storage),
     };
 }
 
-fn native_install_objects(heap: &HeapAllocator, build: NativeBuild, state: &NativeLinkState, bytes: &mut Buffer) -> Result<void, NativeError> {
+fn native_install_objects(
+    heap: &HeapAllocator,
+    build: NativeBuild,
+    state: &NativeLinkState,
+    bytes: &mut Buffer,
+) -> Result<void, NativeError> {
     var name = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move name);
     var path_buf = try strings.heap(heap, 0).map_err(native_alloc);
@@ -3450,17 +4186,29 @@ fn native_install_objects(heap: &HeapAllocator, build: NativeBuild, state: &Nati
         const absolute = try native_join::<comptime 3>(&mut path_buf, [build.stage, "/", object]);
         const key = try native_digest_text(&pending.key);
         match pending.bucket {
-            NativeObjectBucket.GeneratedC => { _ = native_write_object_record(heap, build.cache.directory, pending.bucket.directory(), stage_base, key, absolute, bytes); },
-            NativeObjectBucket.GeneratedCpp => { _ = native_write_object_record(heap, build.cache.directory, pending.bucket.directory(), stage_base, key, absolute, bytes); },
-            NativeObjectBucket.SourceC => { _ = native_install_source_object(heap, build, pending, absolute, bytes); },
-            NativeObjectBucket.SourceCpp => { _ = native_install_source_object(heap, build, pending, absolute, bytes); },
+            NativeObjectBucket.GeneratedC => {
+                _ = native_write_object_record(heap, build.cache.directory, pending.bucket.directory(), stage_base, key, absolute, bytes);
+            },
+            NativeObjectBucket.GeneratedCpp => {
+                _ = native_write_object_record(heap, build.cache.directory, pending.bucket.directory(), stage_base, key, absolute, bytes);
+            },
+            NativeObjectBucket.SourceC => {
+                _ = native_install_source_object(heap, build, pending, absolute, bytes);
+            },
+            NativeObjectBucket.SourceCpp => {
+                _ = native_install_source_object(heap, build, pending, absolute, bytes);
+            },
         }
     }
     return Result.Ok();
 }
 
 fn native_install_source_object(
-    heap: &HeapAllocator, build: NativeBuild, pending: NativePendingObject, object: Text, bytes: &mut Buffer,
+    heap: &HeapAllocator,
+    build: NativeBuild,
+    pending: NativePendingObject,
+    object: Text,
+    bytes: &mut Buffer,
 ) -> Result<void, NativeError> {
     const publish = trace.enter("cache_publish");
     defer trace.leave(publish);
@@ -3475,7 +4223,9 @@ fn native_install_source_object(
     {
         const path = try native_join::<comptime 4>(&mut dest, [build.cache.directory, bucket, key, ".obj"]);
         const staging = try native_atomic_tmp_path(&mut tmp, path, stage_base);
-        defer { _ = file.remove_file(staging); }
+        defer {
+            _ = file.remove_file(staging);
+        }
         try native_copy_file(heap, object, staging);
         try file.rename(staging, path).map_err(native_file_error);
     }
@@ -3485,17 +4235,25 @@ fn native_install_source_object(
 }
 
 fn native_source_restore(
-    heap: &HeapAllocator, object: Text, meta: Text, destination: Text, preprocessed: &[u8; 64], bytes: &mut Buffer,
+    heap: &HeapAllocator,
+    object: Text,
+    meta: Text,
+    destination: Text,
+    preprocessed: &[u8; 64],
+    bytes: &mut Buffer,
 ) -> Result<Option<[u8; 64]>, NativeError> {
     const scope = trace.enter("cache_lookup");
     defer trace.leave(scope);
-    if !native_exists(object) || !native_exists(meta) { return Result.Ok(Option.None()); }
+    if !native_exists(object) || !native_exists(meta) {
+        return Result.Ok(Option.None());
+    }
     const validation = trace.enter("cache_validate");
     defer trace.leave(validation);
     var raw = try buffers.heap(heap, 0).map_err(native_alloc);
     defer buffers.release(move raw);
     match native_read_text_file(heap, meta, &mut raw) {
-        Result.Ok => {},
+        Result.Ok => {
+        },
         Result.Err(_) => return Result.Ok(Option.None()),
     }
     const text = match core.text.validate(buffers.view(&raw)) {
@@ -3509,12 +4267,22 @@ fn native_source_restore(
     }
     try native_restore_cached_file(heap, object, destination);
     const copied = try native_digest(destination, bytes);
-    return Result.Ok(if equals(try native_digest_text(&copied), stored_obj) { Option.Some(copied) } else { Option.None() });
+    return Result.Ok(if equals(try native_digest_text(&copied), stored_obj) {
+        Option.Some(copied)
+    } else {
+        Option.None()
+    });
 }
 
 fn native_verify_msvc_source(
-    heap: &HeapAllocator, build: NativeBuild, assets: &resolver.NativeInputs, asset_index: usize, preprocessed: Text,
-    scratch: &mut strings.StringBuilder, bytes: &mut Buffer, state: &mut NativeLinkState,
+    heap: &HeapAllocator,
+    build: NativeBuild,
+    assets: &resolver.NativeInputs,
+    asset_index: usize,
+    preprocessed: Text,
+    scratch: &mut strings.StringBuilder,
+    bytes: &mut Buffer,
+    state: &mut NativeLinkState,
 ) -> Result<void, NativeError> {
     const next = (*state).source_proof_next;
     var observed: Option<MsvcSourceProof> = Option.None();
@@ -3530,9 +4298,12 @@ fn native_verify_msvc_source(
             MsvcProofUse.Reuse => {
                 match native_msvc_source_key(heap, build, assets, asset_index, Option.None()) {
                     Option.Some(current) => {
-                        if native_msvc_same_digest(&current, &item.key) { return Result.Ok(); }
+                        if native_msvc_same_digest(&current, &item.key) {
+                            return Result.Ok();
+                        }
                     },
-                    Option.None => {},
+                    Option.None => {
+                    },
                 }
                 return Result.Err(NativeError.ChangedInputs);
             },
@@ -3541,34 +4312,49 @@ fn native_verify_msvc_source(
                     Option.Some(value) => value,
                     Option.None => return Result.Err(NativeError.ChangedInputs),
                 };
-                if !native_msvc_same_digest(&current, &item.key) { return Result.Err(NativeError.ChangedInputs); }
+                if !native_msvc_same_digest(&current, &item.key) {
+                    return Result.Err(NativeError.ChangedInputs);
+                }
             },
             MsvcProofUse.Confirmed => return Result.Err(NativeError.ChangedInputs),
         },
-        Option.None => {},
+        Option.None => {
+        },
     }
     const owner = assets.owner(asset_index);
     try native_preprocess_ext(
-        heap, build, assets.path(asset_index), "verify.i", Option.Some(owner),
-        assets.cpp_standard(Option.Some(owner)), assets.c_standard(asset_index),
+        heap,
+        build,
+        assets.path(asset_index),
+        "verify.i",
+        Option.Some(owner),
+        assets.cpp_standard(Option.Some(owner)),
+        assets.c_standard(asset_index),
     );
     try native_verify_preprocessed(heap, build.stage, preprocessed, scratch, bytes);
     match observed {
         Option.Some(item) => match native_msvc_source_key(heap, build, assets, asset_index, Option.None()) {
             Option.Some(current) => {
-                if !native_msvc_same_digest(&current, &item.key) { return Result.Err(NativeError.ChangedInputs); }
-                (*vectors.get_mut::<MsvcSourceProof>(&mut (*state).source_proofs, next)).use_kind = MsvcProofUse.Confirmed;
+                if !native_msvc_same_digest(&current, &item.key) {
+                    return Result.Err(NativeError.ChangedInputs);
+                }
+                (*vectors.get_mut::<MsvcSourceProof>(&mut(*state).source_proofs, next)).use_kind = MsvcProofUse.Confirmed;
             },
             Option.None => return Result.Err(NativeError.ChangedInputs),
         },
-        Option.None => {},
+        Option.None => {
+        },
     }
     return Result.Ok();
 }
 
 fn native_preprocess_frozen_source(
-    heap: &HeapAllocator, build: NativeBuild, assets: &resolver.NativeInputs, asset_index: usize,
-    expected: &[u8; 64], preprocessed: Text,
+    heap: &HeapAllocator,
+    build: NativeBuild,
+    assets: &resolver.NativeInputs,
+    asset_index: usize,
+    expected: &[u8; 64],
+    preprocessed: Text,
 ) -> Result<void, NativeError> {
     var parent_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move parent_buf);
@@ -3582,7 +4368,9 @@ fn native_preprocess_frozen_source(
         Option.Some(value) => value,
         Option.None => return Result.Err(NativeError.ChangedInputs),
     };
-    if !native_msvc_same_digest(&frozen, expected) { return Result.Err(NativeError.ChangedInputs); }
+    if !native_msvc_same_digest(&frozen, expected) {
+        return Result.Err(NativeError.ChangedInputs);
+    }
     const source = try native_join::<comptime 3>(&mut parent_buf, [directory, "/", native_basename(assets.path(asset_index))]);
     const owner = Option.Some(assets.owner(asset_index));
     return native_preprocess_ext(heap, build, source, preprocessed, owner, assets.cpp_standard(owner), assets.c_standard(asset_index));
@@ -3590,30 +4378,58 @@ fn native_preprocess_frozen_source(
 
 fn native_gnu_cpp_flag(standard: resolver.NativeCppStandard) -> Text<'static> {
     const msvc = standard.msvc_flag();
-    if equals(msvc, "/std:c++17") { return "-std=c++17"; }
-    if equals(msvc, "/std:c++20") { return "-std=c++20"; }
-    if equals(msvc, "/std:c++23") { return "-std=c++23"; }
-    if equals(msvc, "/std:c++latest") { return "-std=c++2b"; }
+    if equals(msvc, "/std:c++17") {
+        return "-std=c++17";
+    }
+    if equals(msvc, "/std:c++20") {
+        return "-std=c++20";
+    }
+    if equals(msvc, "/std:c++23") {
+        return "-std=c++23";
+    }
+    if equals(msvc, "/std:c++latest") {
+        return "-std=c++2b";
+    }
     return "-std=c++20";
 }
 
-fn native_command_flags(command: &mut process.Command, build: NativeBuild, cpp_unit: bool, standard: resolver.NativeCppStandard) -> Result<void, NativeError> {
+fn native_command_flags(
+    command: &mut process.Command,
+    build: NativeBuild,
+    cpp_unit: bool,
+    standard: resolver.NativeCppStandard,
+) -> Result<void, NativeError> {
     return native_command_flags_ext(command, build, cpp_unit, standard, resolver.NativeCStandard.C17);
 }
 
 fn native_command_flags_ext(
-    command: &mut process.Command, build: NativeBuild, cpp_unit: bool,
-    standard: resolver.NativeCppStandard, c_standard: resolver.NativeCStandard,
+    command: &mut process.Command,
+    build: NativeBuild,
+    cpp_unit: bool,
+    standard: resolver.NativeCppStandard,
+    c_standard: resolver.NativeCStandard,
 ) -> Result<void, NativeError> {
     try command.working_directory(build.stage).map_err(native_process_error);
     if build.gnu_clang {
-        try command.arg(if cpp_unit { native_gnu_cpp_flag(standard) } else { c_standard.flag() }).map_err(native_process_error);
+        try command.arg(if cpp_unit {
+            native_gnu_cpp_flag(standard)
+        } else {
+            c_standard.flag()
+        }).map_err(native_process_error);
         try command.arg("-Wno-parentheses-equality").map_err(native_process_error);
         if build.request.debug_info && !build.archive {
             try command.arg("-g").map_err(native_process_error);
         }
-        try command.arg(if build.request.profile == BuildProfile.Debug { "-O0" } else { "-O2" }).map_err(native_process_error);
-        return command.arg(if build.request.fast_float { "-ffast-math" } else { "-fno-fast-math" }).map_err(native_process_error);
+        try command.arg(if build.request.profile == BuildProfile.Debug {
+            "-O0"
+        } else {
+            "-O2"
+        }).map_err(native_process_error);
+        return command.arg(if build.request.fast_float {
+            "-ffast-math"
+        } else {
+            "-fno-fast-math"
+        }).map_err(native_process_error);
     }
     try command.arg("/nologo").map_err(native_process_error);
     if cpp_unit {
@@ -3629,21 +4445,42 @@ fn native_command_flags_ext(
     if build.request.debug_info && !build.archive {
         try command.arg("/Z7").map_err(native_process_error);
     }
-    try command.arg(if build.request.profile == BuildProfile.Debug { "/Od" } else { "/O2" }).map_err(native_process_error);
-    return command.arg(if build.request.fast_float { "/fp:fast" } else { "/fp:strict" }).map_err(native_process_error);
+    try command.arg(if build.request.profile == BuildProfile.Debug {
+        "/Od"
+    } else {
+        "/O2"
+    }).map_err(native_process_error);
+    return command.arg(if build.request.fast_float {
+        "/fp:fast"
+    } else {
+        "/fp:strict"
+    }).map_err(native_process_error);
 }
 
-fn native_verify_preprocessed(heap: &HeapAllocator, stage: Text, preprocessed: Text, scratch: &mut strings.StringBuilder, bytes: &mut Buffer) -> Result<void, NativeError> {
+fn native_verify_preprocessed(
+    heap: &HeapAllocator,
+    stage: Text,
+    preprocessed: Text,
+    scratch: &mut strings.StringBuilder,
+    bytes: &mut Buffer,
+) -> Result<void, NativeError> {
     var probe_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move probe_buf);
     const probe = try native_join::<comptime 2>(&mut probe_buf, [stage, "/verify.i"]);
-    return native_verify_snapshot(stage, preprocessed, probe, scratch, bytes);
+    return native_verify_snapshot(stage, preprocessed, probe, HostDigestPath.Native, scratch, bytes);
 }
 
-fn native_verify_snapshot(stage: Text, preprocessed: Text, probe: Text, scratch: &mut strings.StringBuilder, bytes: &mut Buffer) -> Result<void, NativeError> {
+fn native_verify_snapshot(
+    stage: Text,
+    preprocessed: Text,
+    probe: Text,
+    spelling: HostDigestPath,
+    scratch: &mut strings.StringBuilder,
+    bytes: &mut Buffer,
+) -> Result<void, NativeError> {
     const validation = trace.enter("cache_validate");
     defer trace.leave(validation);
-    const observed = try native_digest(probe, &mut *bytes);
+    const observed = try native_digest_with_spelling(probe, &mut *bytes, spelling);
     const snapshot = try native_join::<comptime 3>(&mut *scratch, [stage, "/", preprocessed]);
     const expected = try native_digest(snapshot, &mut *bytes);
     if !equals(try native_digest_text(&observed), try native_digest_text(&expected)) {
@@ -3652,13 +4489,25 @@ fn native_verify_snapshot(stage: Text, preprocessed: Text, probe: Text, scratch:
     return Result.Ok();
 }
 
-fn native_preprocess(heap: &HeapAllocator, build: NativeBuild, source: Text, preprocessed: Text, owner: Option<usize>, standard: resolver.NativeCppStandard) -> Result<void, NativeError> {
+fn native_preprocess(
+    heap: &HeapAllocator,
+    build: NativeBuild,
+    source: Text,
+    preprocessed: Text,
+    owner: Option<usize>,
+    standard: resolver.NativeCppStandard,
+) -> Result<void, NativeError> {
     return native_preprocess_ext(heap, build, source, preprocessed, owner, standard, resolver.NativeCStandard.C17);
 }
 
 fn native_preprocess_ext(
-    heap: &HeapAllocator, build: NativeBuild, source: Text, preprocessed: Text,
-    owner: Option<usize>, standard: resolver.NativeCppStandard, c_standard: resolver.NativeCStandard,
+    heap: &HeapAllocator,
+    build: NativeBuild,
+    source: Text,
+    preprocessed: Text,
+    owner: Option<usize>,
+    standard: resolver.NativeCppStandard,
+    c_standard: resolver.NativeCStandard,
 ) -> Result<void, NativeError> {
     const trace_scope = trace.enter("preprocess");
     defer trace.leave(trace_scope);
@@ -3680,17 +4529,26 @@ fn native_preprocess_ext(
                 try native_includes(assets, &mut command, &mut scratch, cpp_unit, owner, true);
                 try native_defines_flags(assets, &mut command, &mut scratch, owner, cpp_unit, true);
             },
-            Option.None => {},
+            Option.None => {
+            },
         }
         try command.arg("-x").map_err(native_process_error);
-        try command.arg(if cpp_unit { "c++" } else { "c" }).map_err(native_process_error);
+        try command.arg(if cpp_unit {
+            "c++"
+        } else {
+            "c"
+        }).map_err(native_process_error);
         try command.arg(source).map_err(native_process_error);
     } else {
         try command.arg("/P").map_err(native_process_error);
         try command.arg("/EP").map_err(native_process_error);
         try command.arg(try native_join::<comptime 2>(&mut scratch, ["/Fi", preprocessed])).map_err(native_process_error);
         try native_msvc_preprocess_roots(build, &mut command, &mut scratch, cpp_unit, owner);
-        try command.arg(try native_join::<comptime 2>(&mut scratch, [if cpp_unit { "/Tp" } else { "/Tc" }, source])).map_err(native_process_error);
+        try command.arg(try native_join::<comptime 2>(&mut scratch, [if cpp_unit {
+            "/Tp"
+        } else {
+            "/Tc"
+        }, source])).map_err(native_process_error);
     }
     if try native_tool_wait(&command, NativeToolOutput.Preprocess(native_basename(source))) != 0 {
         return Result.Err(NativeError.Preprocess);
@@ -3699,8 +4557,11 @@ fn native_preprocess_ext(
 }
 
 fn native_msvc_preprocess_roots(
-    build: NativeBuild, command: &mut process.Command, scratch: &mut strings.StringBuilder,
-    cpp_unit: bool, owner: Option<usize>,
+    build: NativeBuild,
+    command: &mut process.Command,
+    scratch: &mut strings.StringBuilder,
+    cpp_unit: bool,
+    owner: Option<usize>,
 ) -> Result<void, NativeError> {
     try command.arg(try native_join::<comptime 3>(&mut *scratch, ["/I", build.runtime, "/compiler/src/native"])).map_err(native_process_error);
     try command.arg(try native_join::<comptime 3>(&mut *scratch, ["/I", build.runtime, "/src/codegen/runtime"])).map_err(native_process_error);
@@ -3709,13 +4570,25 @@ fn native_msvc_preprocess_roots(
             try native_includes(assets, command, scratch, cpp_unit, owner, false);
             try native_defines_flags(assets, command, scratch, owner, cpp_unit, false);
         },
-        Option.None => {},
+        Option.None => {
+        },
     }
     return Result.Ok();
 }
 
-fn native_includes(assets: &resolver.NativeInputs, command: &mut process.Command, scratch: &mut strings.StringBuilder, cpp_unit: bool, owner: Option<usize>, gnu_clang: bool) -> Result<void, NativeError> {
-    const flag = if gnu_clang { "-I" } else { "/I" };
+fn native_includes(
+    assets: &resolver.NativeInputs,
+    command: &mut process.Command,
+    scratch: &mut strings.StringBuilder,
+    cpp_unit: bool,
+    owner: Option<usize>,
+    gnu_clang: bool,
+) -> Result<void, NativeError> {
+    const flag = if gnu_clang {
+        "-I"
+    } else {
+        "/I"
+    };
     for index in 0..assets.count() {
         if native_include_matches(assets, index, cpp_unit, owner) {
             try command.arg(try native_join::<comptime 2>(&mut *scratch, [flag, assets.path(index)])).map_err(native_process_error);
@@ -3729,18 +4602,25 @@ fn native_length(text: Text) -> usize {
 }
 
 fn native_trace_child(child: &process.Child) -> Option<u64> {
-    if trace.active() { return Option.Some(trace.child_begin(child.id())); }
+    if trace.active() {
+        return Option.Some(trace.child_begin(child.id()));
+    }
     return Option.None();
 }
 
 fn native_trace_child_end(token: Option<u64>) -> void {
     match token {
         Option.Some(value) => trace.child_end(value),
-        Option.None => {},
+        Option.None => {
+        },
     }
 }
 
-fn native_compile_wait(command: &process.Command, mode: NativeToolOutput, unit: Text) -> Result<i32, NativeError> {
+fn native_compile_wait(
+    command: &process.Command,
+    mode: NativeToolOutput,
+    unit: Text,
+) -> Result<i32, NativeError> {
     defer trace.scratch(trace.ScratchSample.Periodic);
     const scope = trace.enter_unit("compile_c", unit);
     defer trace.leave(scope);
@@ -3748,7 +4628,11 @@ fn native_compile_wait(command: &process.Command, mode: NativeToolOutput, unit: 
     return native_tool_wait(command, mode);
 }
 
-fn native_link_timed(command: &process.Command, captured: &mut buffers.ByteBuffer, stream: NativeCaptureStream) -> Result<i32, NativeError> {
+fn native_link_timed(
+    command: &process.Command,
+    captured: &mut buffers.ByteBuffer,
+    stream: NativeCaptureStream,
+) -> Result<i32, NativeError> {
     defer trace.scratch(trace.ScratchSample.Force);
     const scope = trace.enter("link");
     defer trace.leave(scope);
@@ -3757,10 +4641,20 @@ fn native_link_timed(command: &process.Command, captured: &mut buffers.ByteBuffe
 }
 
 extern C fn zdev_run_toolchain_probe(
-    packed: RawPointer, size: usize, out: RawPointer, err: RawPointer, limit: usize, cpu: RawPointer,
+    packed: RawPointer,
+    size: usize,
+    out: RawPointer,
+    err: RawPointer,
+    limit: usize,
+    cpu: RawPointer,
 ) -> NativeTestOutcome;
 
-fn native_run_toolchain_probe(args: Slice, out: &SliceMut, err: &SliceMut, limit: usize) -> NativeTestOutcome {
+fn native_run_toolchain_probe(
+    args: Slice,
+    out: &SliceMut,
+    err: &SliceMut,
+    limit: usize,
+) -> NativeTestOutcome {
     const size = core.mem.len(args);
     const packed: RawPointer;
     const stdout: RawPointer;
@@ -3773,12 +4667,16 @@ fn native_run_toolchain_probe(args: Slice, out: &SliceMut, err: &SliceMut, limit
     }
     if !trace.active() {
         // SAFETY: The caller supplies the live launch payload and bounded output slices.
-        unsafe { return zdev_run_test_case(packed, size, stdout, stderr, limit); }
+        unsafe {
+            return zdev_run_test_case(packed, size, stdout, stderr, limit);
+        }
     }
     var cpu: u64 = 0;
     var outcome: NativeTestOutcome;
     // SAFETY: The launch buffers are caller-owned and the additional output slot holds one u64.
-    unsafe { outcome = zdev_run_toolchain_probe(packed, size, stdout, stderr, limit, core.mem.raw_ref_mut(&mut cpu)); }
+    unsafe {
+        outcome = zdev_run_toolchain_probe(packed, size, stdout, stderr, limit, core.mem.raw_ref_mut(&mut cpu));
+    }
     trace.child_usage(cpu);
     return outcome;
 }

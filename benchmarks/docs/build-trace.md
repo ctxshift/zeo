@@ -169,6 +169,29 @@ executable. A deep expression fixture exercises C emission and executes a
 package build with both arithmetic association directions and a long conditional chain. It preserves
 the trace and process logs.
 
+On Windows x64 with the default MSVC toolchain, run the batch path regression
+with an ASCII scratch path whose absolute length is at most 96 characters.
+This keeps the driver's UTF-8 byte count equal to MSVC's UTF-16 path length.
+
+```sh
+mise run test:incremental-build -- --msvc-batch-paths --compiler PATH --work target/batch --output artifacts/batch-paths
+```
+
+The checked debug fixture places nine generated units under output parents
+of 100, 101, 106, 107 and 145 characters. MSVC counts the full generated path when it
+opens a source or preprocessor output. The former nested staging directory
+made the `.i` path reach 260 characters at the 101-character parent. The driver
+uses an extended-length `/Fi` path when a batch output would reach that limit.
+Windows host builds use a compact staging nonce to leave room for generated
+source basenames. With the compact nonce, a batch output reaches the threshold
+at a 107-character parent. The test compares warm validation CPU time across
+that boundary to detect a fallback to portable hashing. It compares generated
+C digests, executable behavior and process counts through cold builds, warm
+reuse and Zeo edits. A native header edit changes the program's exit status,
+and a fresh build checks the edited cached build's result. The regression also
+checks that a preprocessing failure reports the individual diagnostic and
+preserves the previous executable.
+
 On Windows x64, run the bounded native cache regression with a supplied
 self-hosted compiler and a fresh output directory.
 

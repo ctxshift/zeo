@@ -38,11 +38,28 @@ fn native_create_cache_dirs(heap: &HeapAllocator, cache: Text) -> Result<void, N
     var scratch = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move scratch);
     const subs = [
-        "/parsed", "/source-manifests", "/checked", "/checked-units",
-        "/semantic-state", "/semantic-units", "/codegen", "/generated",
-        "/test-plans", "/objects", "/observed", "/links",
-        "/object-closures", "/link-closures", "/native-probes",
-        "/c-import-observed", "/native-objects", "/cpp-import", "/cpp-objects", "/cpp-source-objects", "/incremental-links", "/thinlto",
+        "/parsed",
+        "/source-manifests",
+        "/checked",
+        "/checked-units",
+        "/semantic-state",
+        "/semantic-units",
+        "/codegen",
+        "/generated",
+        "/test-plans",
+        "/objects",
+        "/observed",
+        "/links",
+        "/object-closures",
+        "/link-closures",
+        "/native-probes",
+        "/c-import-observed",
+        "/native-objects",
+        "/cpp-import",
+        "/cpp-objects",
+        "/cpp-source-objects",
+        "/incremental-links",
+        "/thinlto",
     ];
     for i in 0..22 {
         const sub = try native_join::<comptime 2>(&mut scratch, [cache, subs[i]]);
@@ -85,20 +102,26 @@ fn native_trim_ascii(text: Text) -> Text {
     const data = core.text.bytes(text);
     var start: usize = 0;
     var end = core.mem.len(data);
-    while start < end && (data[start] == b' ' || data[start] == b'\t' || data[start] == b'\r' || data[start] == b'\n') {
+    while start < end &&(data[start] == b' ' || data[start] == b'\t' || data[start] == b'\r' || data[start] == b'\n') {
         start += 1;
     }
-    while end > start && (data[end - 1] == b' ' || data[end - 1] == b'\t' || data[end - 1] == b'\r' || data[end - 1] == b'\n') {
+    while end > start &&(data[end - 1] == b' ' || data[end - 1] == b'\t' || data[end - 1] == b'\r' || data[end - 1] == b'\n') {
         end -= 1;
     }
     return native_part(text, start, end);
 }
 
-fn native_read_text_file(heap: &HeapAllocator, path: Text, out: &mut buffers.ByteBuffer) -> Result<void, NativeError> {
+fn native_read_text_file(
+    heap: &HeapAllocator,
+    path: Text,
+    out: &mut buffers.ByteBuffer,
+) -> Result<void, NativeError> {
     var chunk = try core.mem.allocate_heap(heap, 32 * 1024, 0).map_err(native_alloc);
     defer core.mem.release(move chunk);
     var input = try file.open(path, file.Mode.Read).map_err(native_file_error);
-    defer { _ = file.close(move input); }
+    defer {
+        _ = file.close(move input);
+    }
     while true {
         const read = try file.read_some(&mut input, &mut chunk).map_err(native_file_error);
         if read.count != 0 {
@@ -113,15 +136,31 @@ fn native_read_text_file(heap: &HeapAllocator, path: Text, out: &mut buffers.Byt
 }
 
 fn native_write_profile_tag(
-    out: &mut strings.StringBuilder, profile: BuildProfile, checks: bool, fast_float: bool,
+    out: &mut strings.StringBuilder,
+    profile: BuildProfile,
+    checks: bool,
+    fast_float: bool,
 ) -> Result<void, NativeError> {
     try strings.append(out, native_profile_tag(profile)).map_err(native_alloc);
-    try strings.append(out, if checks { ":on:" } else { ":off:" }).map_err(native_alloc);
-    return strings.append(out, if fast_float { "fast" } else { "strict" }).map_err(native_alloc);
+    try strings.append(out, if checks {
+        ":on:"
+    } else {
+        ":off:"
+    }).map_err(native_alloc);
+    return strings.append(out, if fast_float {
+        "fast"
+    } else {
+        "strict"
+    }).map_err(native_alloc);
 }
 
 fn native_read_explain_state(
-    heap: &HeapAllocator, cache_dir: Text, kind: NativeKind, profile: BuildProfile, checks: bool, fast_float: bool,
+    heap: &HeapAllocator,
+    cache_dir: Text,
+    kind: NativeKind,
+    profile: BuildProfile,
+    checks: bool,
+    fast_float: bool,
 ) -> ExplainState {
     const cold = ExplainState { cold: true, kind_changed: false, profile_changed: false };
     var path = match strings.heap(heap, 0) {
@@ -142,7 +181,8 @@ fn native_read_explain_state(
     };
     defer buffers.release(move raw);
     match native_read_text_file(heap, state_path, &mut raw) {
-        Result.Ok => {},
+        Result.Ok => {
+        },
         Result.Err(_) => return cold,
     }
     const content = match core.text.validate(buffers.view(&raw)) {
@@ -169,7 +209,8 @@ fn native_read_explain_state(
     };
     defer strings.release(move expected);
     match native_write_profile_tag(&mut expected, profile, checks, fast_float) {
-        Result.Ok => {},
+        Result.Ok => {
+        },
         Result.Err(_) => return cold,
     }
     const expected_profile = match strings.view(&expected) {
@@ -184,7 +225,13 @@ fn native_read_explain_state(
 }
 
 fn native_write_explain_state(
-    heap: &HeapAllocator, cache_dir: Text, stage_name: Text, kind: NativeKind, profile: BuildProfile, checks: bool, fast_float: bool,
+    heap: &HeapAllocator,
+    cache_dir: Text,
+    stage_name: Text,
+    kind: NativeKind,
+    profile: BuildProfile,
+    checks: bool,
+    fast_float: bool,
 ) -> Result<void, NativeError> {
     var path = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move path);
@@ -194,7 +241,9 @@ fn native_write_explain_state(
     defer strings.release(move body);
     const state_path = try native_join::<comptime 2>(&mut path, [cache_dir, "/last-explain.txt"]);
     const staging = try native_join::<comptime 4>(&mut staging_buf, [cache_dir, "/", stage_name, ".explain.tmp"]);
-    defer { _ = file.remove_file(staging); }
+    defer {
+        _ = file.remove_file(staging);
+    }
     try strings.append(&mut body, native_kind_tag(kind)).map_err(native_alloc);
     try strings.append(&mut body, " ").map_err(native_alloc);
     try native_write_profile_tag(&mut body, profile, checks, fast_float);
@@ -202,7 +251,9 @@ fn native_write_explain_state(
     const data = try strings.view(&body).map_err(native_text);
     {
         var output = try file.open(staging, file.Mode.Write).map_err(native_file_error);
-        defer { _ = file.close(move output); }
+        defer {
+            _ = file.close(move output);
+        }
         try file.write_all(&mut output, core.text.bytes(data)).map_err(native_file_error);
         try file.flush(&mut output).map_err(native_file_error);
     }
@@ -227,7 +278,11 @@ fn native_seen_line(haystack: Text, needle: Text) -> bool {
 }
 
 fn native_verify_implicit_libs(
-    heap: &HeapAllocator, stage: Text, deps_path: Text, expected_record: Text, bytes: &mut Buffer,
+    heap: &HeapAllocator,
+    stage: Text,
+    deps_path: Text,
+    expected_record: Text,
+    bytes: &mut Buffer,
 ) -> Result<bool, NativeError> {
     const trace_scope = trace.enter("cache_validate");
     defer trace.leave(trace_scope);
@@ -249,11 +304,14 @@ fn native_verify_implicit_libs(
     var selected_path = try native_buffer(heap);
     defer core.mem.release(move selected_path);
     match native_read_text_file(heap, deps_path, &mut raw) {
-        Result.Ok => {},
+        Result.Ok => {
+        },
         Result.Err(_) => return Result.Ok(false),
     }
     const actual_record = resolver.native_bytes_digest(buffers.view(&raw));
-    if !equals(expected_record, try native_digest_text(&actual_record)) { return Result.Ok(false); }
+    if !equals(expected_record, try native_digest_text(&actual_record)) {
+        return Result.Ok(false);
+    }
     const text = match core.text.validate(buffers.view(&raw)) {
         Result.Ok(value) => value,
         Result.Err(_) => return Result.Ok(false),
@@ -295,13 +353,21 @@ fn native_verify_implicit_libs(
 }
 
 fn native_library_selection(
-    stage: Text, roots: Text, recorded: Text, scratch: &mut strings.StringBuilder,
-    root_path: &mut Buffer, selected_path: &mut Buffer,
+    stage: Text,
+    roots: Text,
+    recorded: Text,
+    scratch: &mut strings.StringBuilder,
+    root_path: &mut Buffer,
+    selected_path: &mut Buffer,
 ) -> Result<bool, NativeError> {
     const name = native_basename(recorded);
-    if native_length(name) == 0 || !native_ends_ignore_case(name, ".lib") { return Result.Ok(false); }
+    if native_length(name) == 0 || !native_ends_ignore_case(name, ".lib") {
+        return Result.Ok(false);
+    }
     const local = try native_join::<comptime 3>(&mut *scratch, [stage, "/", name]);
-    if proof_path_kind(local) != ProofPathKind.Missing { return Result.Ok(false); }
+    if proof_path_kind(local) != ProofPathKind.Missing {
+        return Result.Ok(false);
+    }
     const selected_parent = match proof_real(native_parent_dir(recorded), selected_path) {
         Result.Ok(value) => value,
         Result.Err(_) => return Result.Ok(false),
@@ -310,28 +376,46 @@ fn native_library_selection(
     const len = core.mem.len(list);
     var start: usize = 0;
     for i in 0..len + 1 {
-        if i < len && list[i] != b';' { continue; }
+        if i < len && list[i] != b';' {
+            continue;
+        }
         const root = native_part(roots, start, i);
         start = i + 1;
-        if native_length(root) == 0 { continue; }
-        if !proof_is_absolute_path(root) { return Result.Ok(false); }
-        if proof_path_kind(root) == ProofPathKind.Missing { continue; }
+        if native_length(root) == 0 {
+            continue;
+        }
+        if !proof_is_absolute_path(root) {
+            return Result.Ok(false);
+        }
+        if proof_path_kind(root) == ProofPathKind.Missing {
+            continue;
+        }
         const canonical = match proof_real(root, root_path) {
             Result.Ok(value) => value,
             Result.Err(_) => return Result.Ok(false),
         };
         const path = try native_join::<comptime 3>(&mut *scratch, [root, "/", name]);
         const kind = proof_path_kind(path);
-        if native_equals_ignore_case(canonical, selected_parent) { return Result.Ok(kind == ProofPathKind.File); }
-        if kind != ProofPathKind.Missing { return Result.Ok(false); }
+        if native_equals_ignore_case(canonical, selected_parent) {
+            return Result.Ok(kind == ProofPathKind.File);
+        }
+        if kind != ProofPathKind.Missing {
+            return Result.Ok(false);
+        }
     }
     return Result.Ok(false);
 }
 
 fn native_record_implicit_libs(
-    heap: &HeapAllocator, verbose: Text, deps_path: Text, staging: Text, bytes: &mut Buffer,
+    heap: &HeapAllocator,
+    verbose: Text,
+    deps_path: Text,
+    staging: Text,
+    bytes: &mut Buffer,
 ) -> Result<[u8; 64], NativeError> {
-    defer { _ = file.remove_file(staging); }
+    defer {
+        _ = file.remove_file(staging);
+    }
     var seen = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move seen);
     var out = try strings.heap(heap, 0).map_err(native_alloc);
@@ -353,21 +437,28 @@ fn native_record_implicit_libs(
         const lbytes = core.text.bytes(line);
         const llen = core.mem.len(lbytes);
         if equals(line, "Searching libraries") {
-            if inside_search { return Result.Err(NativeError.File); }
+            if inside_search {
+                return Result.Err(NativeError.File);
+            }
             inside_search = true;
             continue;
         }
         if equals(line, "Finished searching libraries") {
-            if !inside_search { return Result.Err(NativeError.File); }
+            if !inside_search {
+                return Result.Err(NativeError.File);
+            }
             inside_search = false;
             searched = true;
             continue;
         }
         if core.bytes.starts_with(lbytes, b"Searching ") {
-            if !inside_search || llen <= 11 || lbytes[llen - 1] != b':' { return Result.Err(NativeError.File); }
+            if !inside_search || llen <= 11 || lbytes[llen - 1] != b':' {
+                return Result.Err(NativeError.File);
+            }
             const lib_path = native_trim_ascii(native_part(line, 10, llen - 1));
-            if !proof_is_absolute_path(lib_path) || !native_ends_ignore_case(lib_path, ".lib") ||
-                proof_path_kind(lib_path) != ProofPathKind.File { return Result.Err(NativeError.File); }
+            if !proof_is_absolute_path(lib_path) || !native_ends_ignore_case(lib_path, ".lib") || proof_path_kind(lib_path) != ProofPathKind.File {
+                return Result.Err(NativeError.File);
+            }
             const name = native_basename(lib_path);
             ws2 = ws2 || native_equals_ignore_case(name, "ws2_32.lib");
             delayimp = delayimp || native_equals_ignore_case(name, "delayimp.lib");
@@ -383,11 +474,15 @@ fn native_record_implicit_libs(
             try strings.append(&mut out, "\n").map_err(native_alloc);
         } else {}
     }
-    if inside_search || !searched || !ws2 || !delayimp { return Result.Err(NativeError.File); }
+    if inside_search || !searched || !ws2 || !delayimp {
+        return Result.Err(NativeError.File);
+    }
     const content = try strings.view(&out).map_err(native_text);
     {
         var output = try file.open(staging, file.Mode.Write).map_err(native_file_error);
-        defer { _ = file.close(move output); }
+        defer {
+            _ = file.close(move output);
+        }
         try file.write_all(&mut output, core.text.bytes(content)).map_err(native_file_error);
         try file.flush(&mut output).map_err(native_file_error);
     }
@@ -395,7 +490,12 @@ fn native_record_implicit_libs(
     return Result.Ok(resolver.native_text_digest(content));
 }
 
-extern C fn zdev_proof_file_hash(path: RawPointer, length: usize, digest: RawPointer, native_path: u32) -> u32;
+extern C fn zdev_proof_file_hash(
+    path: RawPointer,
+    length: usize,
+    digest: RawPointer,
+    native_path: u32,
+) -> u32;
 
 enum HostDigestPath { Native, Extended }
 enum HostFileDigest { Hashed([u8; 64]), Unavailable, Failed }
@@ -420,7 +520,15 @@ fn host_file_digest(path: Text, spelling: HostDigestPath) -> HostFileDigest {
 }
 
 fn native_digest(path: Text, bytes: &mut Buffer) -> Result<[u8; 64], NativeError> {
-    return match host_file_digest(path, HostDigestPath.Native) {
+    return native_digest_with_spelling(path, bytes, HostDigestPath.Native);
+}
+
+fn native_digest_with_spelling(
+    path: Text,
+    bytes: &mut Buffer,
+    spelling: HostDigestPath,
+) -> Result<[u8; 64], NativeError> {
+    return match host_file_digest(path, spelling) {
         HostFileDigest.Hashed(digest) => Result.Ok(digest),
         HostFileDigest.Unavailable => resolver.native_file_digest(path, bytes).map_err(resolver_message),
         HostFileDigest.Failed => Result.Err(resolver_message(resolver.Error.Read)),
@@ -431,12 +539,20 @@ fn native_digest_text<'a>(sum: &'a [u8; 64]) -> Result<Text<'a>, NativeError> {
     return core.text.validate(core.mem.slice_from_array(sum)).map_err(native_text);
 }
 
-fn native_copy(input: &mut file.File, output: &mut file.File, bytes: &mut Buffer) -> Result<void, NativeError> {
+fn native_copy(
+    input: &mut file.File,
+    output: &mut file.File,
+    bytes: &mut Buffer,
+) -> Result<void, NativeError> {
     _ = try native_copy_counted(input, output, bytes);
     return Result.Ok();
 }
 
-fn native_copy_counted(input: &mut file.File, output: &mut file.File, bytes: &mut Buffer) -> Result<u64, NativeError> {
+fn native_copy_counted(
+    input: &mut file.File,
+    output: &mut file.File,
+    bytes: &mut Buffer,
+) -> Result<u64, NativeError> {
     var copied: u64 = 0;
     while true {
         const chunk = try file.read_some(&mut *input, &mut *bytes).map_err(native_file_error);
@@ -459,15 +575,23 @@ fn native_copy_file(heap: &HeapAllocator, source: Text, staging: Text) -> Result
     return Result.Ok();
 }
 
-fn native_copy_file_counted(heap: &HeapAllocator, source: Text, staging: Text) -> Result<u64, NativeError> {
+fn native_copy_file_counted(
+    heap: &HeapAllocator,
+    source: Text,
+    staging: Text,
+) -> Result<u64, NativeError> {
     var bytes = try core.mem.allocate_heap(heap, 32 * 1024, 0).map_err(native_alloc);
     defer core.mem.release(move bytes);
     const copied: u64;
     {
         var input = try file.open(source, file.Mode.Read).map_err(native_file_error);
-        defer { _ = file.close(move input); }
+        defer {
+            _ = file.close(move input);
+        }
         var output = try file.open(staging, file.Mode.Write).map_err(native_file_error);
-        defer { _ = file.close(move output); }
+        defer {
+            _ = file.close(move output);
+        }
         copied = try native_copy_counted(&mut input, &mut output, &mut bytes);
         try file.flush(&mut output).map_err(native_file_error);
     }
@@ -482,9 +606,16 @@ fn native_copy_file_counted(heap: &HeapAllocator, source: Text, staging: Text) -
     return Result.Ok(copied);
 }
 
-fn native_read_record(record: Text, key: Text, object: Text, bytes: &mut Buffer) -> Result<bool, NativeError> {
+fn native_read_record(
+    record: Text,
+    key: Text,
+    object: Text,
+    bytes: &mut Buffer,
+) -> Result<bool, NativeError> {
     var input = try file.open(record, file.Mode.Read).map_err(native_file_error);
-    defer { _ = file.close(move input); }
+    defer {
+        _ = file.close(move input);
+    }
     var stored_key: [u8; 64] = [0; 64];
     try file.read_exact_slice(&mut input, core.mem.slice_mut_from_array(&mut stored_key)).map_err(native_file_error);
     if !equals(key, try native_digest_text(&stored_key)) {
@@ -494,7 +625,9 @@ fn native_read_record(record: Text, key: Text, object: Text, bytes: &mut Buffer)
     try file.read_exact_slice(&mut input, core.mem.slice_mut_from_array(&mut expected)).map_err(native_file_error);
     {
         var output = try file.open(object, file.Mode.Write).map_err(native_file_error);
-        defer { _ = file.close(move output); }
+        defer {
+            _ = file.close(move output);
+        }
         try native_copy(&mut input, &mut output, bytes);
         try file.flush(&mut output).map_err(native_file_error);
     }
@@ -502,13 +635,23 @@ fn native_read_record(record: Text, key: Text, object: Text, bytes: &mut Buffer)
     return Result.Ok(equals(try native_digest_text(&expected), try native_digest_text(&hash)));
 }
 
-fn native_write_record(record: Text, key: Text, object: Text, scratch: Text, bytes: &mut Buffer) -> Result<void, NativeError> {
+fn native_write_record(
+    record: Text,
+    key: Text,
+    object: Text,
+    scratch: Text,
+    bytes: &mut Buffer,
+) -> Result<void, NativeError> {
     const hash = try native_digest(object, bytes);
     var input = try file.open(object, file.Mode.Read).map_err(native_file_error);
-    defer { _ = file.close(move input); }
+    defer {
+        _ = file.close(move input);
+    }
     {
         var output = try file.open(scratch, file.Mode.Write).map_err(native_file_error);
-        defer { _ = file.close(move output); }
+        defer {
+            _ = file.close(move output);
+        }
         try file.write_all(&mut output, core.text.bytes(key)).map_err(native_file_error);
         try native_record_contents(&mut input, &mut output, &hash, bytes);
         try file.flush(&mut output).map_err(native_file_error);
@@ -516,20 +659,34 @@ fn native_write_record(record: Text, key: Text, object: Text, scratch: Text, byt
     return file.rename(scratch, record).map_err(native_file_error);
 }
 
-fn native_record_contents(input: &mut file.File, output: &mut file.File, hash: &[u8; 64], bytes: &mut Buffer) -> Result<void, NativeError> {
+fn native_record_contents(
+    input: &mut file.File,
+    output: &mut file.File,
+    hash: &[u8; 64],
+    bytes: &mut Buffer,
+) -> Result<void, NativeError> {
     try file.write_all(&mut *output, core.mem.slice_from_array(hash)).map_err(native_file_error);
     return native_copy(input, output, bytes);
 }
 
 // Certain hits require a staging copy between two validation steps.
-fn native_restore_cached_file(heap: &HeapAllocator, source: Text, staged: Text) -> Result<void, NativeError> {
+fn native_restore_cached_file(
+    heap: &HeapAllocator,
+    source: Text,
+    staged: Text,
+) -> Result<void, NativeError> {
     const lookup = trace.enter("cache_lookup");
     defer trace.leave(lookup);
     return native_copy_file(heap, source, staged);
 }
 
 fn native_read_object_record(
-    heap: &HeapAllocator, cache_dir: Text, bucket: Text, key: Text, object: Text, bytes: &mut Buffer,
+    heap: &HeapAllocator,
+    cache_dir: Text,
+    bucket: Text,
+    key: Text,
+    object: Text,
+    bytes: &mut Buffer,
 ) -> Result<Option<[u8; 64]>, NativeError> {
     const trace_scope = trace.enter("cache_lookup");
     defer trace.leave(trace_scope);
@@ -548,7 +705,8 @@ fn native_read_object_record(
         var raw = try buffers.heap(heap, 0).map_err(native_alloc);
         defer buffers.release(move raw);
         match native_read_text_file(heap, sha_path, &mut raw) {
-            Result.Ok => {},
+            Result.Ok => {
+            },
             Result.Err(_) => return Result.Ok(Option.None()),
         }
         const text = match core.text.validate(buffers.view(&raw)) {
@@ -558,8 +716,12 @@ fn native_read_object_record(
         const tb = core.text.bytes(text);
         const tlen = core.mem.len(tb);
         var nl: usize = 0;
-        while nl < tlen && tb[nl] != b'\n' { nl += 1; }
-        if nl == tlen { return Result.Ok(Option.None()); }
+        while nl < tlen && tb[nl] != b'\n' {
+            nl += 1;
+        }
+        if nl == tlen {
+            return Result.Ok(Option.None());
+        }
         const stored_key = native_trim_ascii(native_part(text, 0, nl));
         const expected_hash = native_trim_ascii(native_part(text, nl + 1, tlen));
         if !equals(stored_key, key) || native_length(expected_hash) != 64 {
@@ -579,7 +741,13 @@ fn native_read_object_record(
 }
 
 fn native_write_object_record(
-    heap: &HeapAllocator, cache_dir: Text, bucket: Text, stage_base: Text, key: Text, object: Text, bytes: &mut Buffer,
+    heap: &HeapAllocator,
+    cache_dir: Text,
+    bucket: Text,
+    stage_base: Text,
+    key: Text,
+    object: Text,
+    bytes: &mut Buffer,
 ) -> Result<void, NativeError> {
     const trace_scope = trace.enter("cache_publish");
     defer trace.leave(trace_scope);
@@ -594,7 +762,9 @@ fn native_write_object_record(
     const obj_path = try native_join::<comptime 4>(&mut obj_path_buf, [cache_dir, bucket, key, ".obj"]);
     const obj_tmp = try native_atomic_tmp_path(&mut tmp_buf, obj_path, stage_base);
     {
-        defer { _ = file.remove_file(obj_tmp); }
+        defer {
+            _ = file.remove_file(obj_tmp);
+        }
         try native_copy_file(heap, object, obj_tmp);
         try file.rename(obj_tmp, obj_path).map_err(native_file_error);
     }
@@ -607,10 +777,14 @@ fn native_write_object_record(
     const sha_path = try native_join::<comptime 4>(&mut sha_path_buf, [cache_dir, bucket, key, ".sha256"]);
     const sha_tmp = try native_atomic_tmp_path(&mut tmp_buf, sha_path, stage_base);
     {
-        defer { _ = file.remove_file(sha_tmp); }
+        defer {
+            _ = file.remove_file(sha_tmp);
+        }
         {
             var out = try file.open(sha_tmp, file.Mode.Write).map_err(native_file_error);
-            defer { _ = file.close(move out); }
+            defer {
+                _ = file.close(move out);
+            }
             const data = try strings.view(&meta).map_err(native_text);
             try file.write_all(&mut out, core.text.bytes(data)).map_err(native_file_error);
             try file.flush(&mut out).map_err(native_file_error);
@@ -622,10 +796,14 @@ fn native_write_object_record(
         var obs_tmp_buf = try strings.heap(heap, 0).map_err(native_alloc);
         defer strings.release(move obs_tmp_buf);
         const obs_tmp = try native_atomic_tmp_path(&mut obs_tmp_buf, obs_path, stage_base);
-        defer { _ = file.remove_file(obs_tmp); }
+        defer {
+            _ = file.remove_file(obs_tmp);
+        }
         {
             var out = try file.open(obs_tmp, file.Mode.Write).map_err(native_file_error);
-            defer { _ = file.close(move out); }
+            defer {
+                _ = file.close(move out);
+            }
             try file.write_all(&mut out, core.text.bytes(key)).map_err(native_file_error);
             try file.write_all(&mut out, b"\n").map_err(native_file_error);
             try file.flush(&mut out).map_err(native_file_error);
@@ -664,16 +842,31 @@ fn native_acquire_cache_lock(heap: &HeapAllocator, cache: Text) -> usize {
 fn native_release_cache_lock(handle: usize) -> void {
     if handle != 0 {
         // SAFETY: handle was returned by zdev_cache_lock and is released once.
-        unsafe { zdev_cache_unlock(handle); }
+        unsafe {
+            zdev_cache_unlock(handle);
+        }
     }
 }
 
-fn native_cache_report(format: diagnostic.Format, cache: NativeCache, hit: bool, label: Text) -> void {
+fn native_cache_report(
+    format: diagnostic.Format,
+    cache: NativeCache,
+    hit: bool,
+    label: Text,
+) -> void {
     if cache.explain {
         const lbytes = core.text.bytes(label);
         const is_spec = bytes.starts_with(lbytes, b"spec:");
-        const kind = if is_spec { "specialization " } else { "object " };
-        const shown = if is_spec { native_part(label, 5, core.mem.len(lbytes)) } else { label };
+        const kind = if is_spec {
+            "specialization "
+        } else {
+            "object "
+        };
+        const shown = if is_spec {
+            native_part(label, 5, core.mem.len(lbytes))
+        } else {
+            label
+        };
         if hit {
             native_explain_print(format, kind);
             native_explain_print(format, shown);
@@ -702,9 +895,15 @@ fn native_cache_report(format: diagnostic.Format, cache: NativeCache, hit: bool,
 derive(Eq) enum NativeCompilerSupport { Verified, Replay }
 
 fn native_cache_identity(
-    heap: &HeapAllocator, compiler: Text, is_cl: bool, is_clang_cl: bool, is_gnu_clang: bool,
-    effective_lto: resolver.VerificationLto, request: BuildRequest,
-    path: &mut strings.StringBuilder, identity: &mut strings.StringBuilder,
+    heap: &HeapAllocator,
+    compiler: Text,
+    is_cl: bool,
+    is_clang_cl: bool,
+    is_gnu_clang: bool,
+    effective_lto: resolver.VerificationLto,
+    request: BuildRequest,
+    path: &mut strings.StringBuilder,
+    identity: &mut strings.StringBuilder,
 ) -> Result<NativeCompilerSupport, NativeError> {
     const trace_scope = trace.enter("toolchain");
     defer trace.leave(trace_scope);
@@ -726,9 +925,21 @@ fn native_cache_identity(
         NativeKind.Static => "static-",
         NativeKind.Shared => "shared-",
     }).map_err(native_alloc);
-    try strings.append(identity, if request.fast_float { "fast-" } else { "strict-" }).map_err(native_alloc);
-    try strings.append(identity, if request.checks { "checks-on-" } else { "checks-off-" }).map_err(native_alloc);
-    try strings.append(identity, if request.debug_info { "dbg-on-" } else { "dbg-off-" }).map_err(native_alloc);
+    try strings.append(identity, if request.fast_float {
+        "fast-"
+    } else {
+        "strict-"
+    }).map_err(native_alloc);
+    try strings.append(identity, if request.checks {
+        "checks-on-"
+    } else {
+        "checks-off-"
+    }).map_err(native_alloc);
+    try strings.append(identity, if request.debug_info {
+        "dbg-on-"
+    } else {
+        "dbg-off-"
+    }).map_err(native_alloc);
     try strings.append(identity, match effective_lto {
         resolver.VerificationLto.Thin => "lto-thin-",
         resolver.VerificationLto.Auto => "lto-auto-",
