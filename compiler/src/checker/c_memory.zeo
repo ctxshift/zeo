@@ -1877,7 +1877,8 @@ fn c_sync_or_interior(
                     CheckedOperation.Parameter(id) => id,
                     _ => return Result.Err(checked_invariant()),
                 };
-                try w.ids("zv@->live.zl@ = zv@.f@;\n", a, pid, b, pi);
+                const local = w.binding_in(tree.node(callee.declaration).first, pid);
+                try w.ids("zv@->live.zl@ = zv@.f@;\n", a, local, b, pi);
                 pi += 1;
                 p = c_next(input, tree, state, p);
             }
@@ -1938,7 +1939,8 @@ fn c_sync_or_interior(
                     CheckedOperation.Parameter(id) => id,
                     _ => return Result.Err(checked_invariant()),
                 };
-                try w.ids("zv@->live.zl@ = zv@.f@;\n", a, pid, b, pi);
+                const local = w.binding_in(tree.node(callee.declaration).first, pid);
+                try w.ids("zv@->live.zl@ = zv@.f@;\n", a, local, b, pi);
                 pi += 1;
                 p = c_next(input, tree, state, p);
             }

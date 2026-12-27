@@ -89,6 +89,13 @@ pub struct PackageNamespaceInfo<'a> {
 }
 
 impl Program {
+    pub fn package_manifest_digest(self: &Self, index: usize) -> [u8; SHA256_HEX] {
+        return (*vectors.get::<Package>(&(*self).graph.entries, index)).manifest_digest;
+    }
+
+    pub fn lock_digest(self: &Self) -> Option<[u8; SHA256_HEX]> {
+        return (*self).graph.lock_digest;
+    }
     pub fn file_editable(self: &Self, index: usize) -> bool {
         const file = *vectors.get::<Source>(&(*self).modules.files, index);
         const module = *vectors.get::<Module>(&(*self).modules.modules, file.module);
@@ -113,11 +120,15 @@ impl Program {
     }
 
     pub fn build_step_input_count(self: &Self) -> usize {
-        return vectors.len::<TextId>(&(*self).graph.build_step_inputs);
+        return vectors.len::<BuildStepInput>(&(*self).graph.build_step_inputs);
     }
 
     pub fn build_step_input<'a>(self: &'a Self, index: usize) -> Text<'a> {
-        return get(&(*self).pool, *vectors.get::<TextId>(&(*self).graph.build_step_inputs, index));
+        return get(&(*self).pool, (*vectors.get::<BuildStepInput>(&(*self).graph.build_step_inputs, index)).path);
+    }
+
+    pub fn build_step_input_digest(self: &Self, index: usize) -> [u8; SHA256_HEX] {
+        return (*vectors.get::<BuildStepInput>(&(*self).graph.build_step_inputs, index)).digest;
     }
 
     pub fn build_step_env_count(self: &Self) -> usize {
@@ -374,7 +385,7 @@ pub fn resolve_check_directory<'a>(path: Text, format: diagnostic.Format, heap: 
     try append::<Package>(&mut graph.entries, Package {
         id: empty, directory, source_root: empty, name: empty, namespace: empty,
         lock_entry: 0, editable: true, version: empty, origin: empty, location: empty, integrity: empty,
-        active: false, wasi_backend: false,
+        active: false, wasi_backend: false, manifest_digest: [0; SHA256_HEX],
     });
     const kind = try put(&mut pool, "executable");
     try append::<Target>(&mut selected, Target {
@@ -410,7 +421,7 @@ pub fn resolve_verify_directory<'a>(path: Text, format: diagnostic.Format, heap:
     try append::<Package>(&mut graph.entries, Package {
         id: empty, directory, source_root: empty, name: empty, namespace: empty,
         lock_entry: 0, editable: true, version: empty, origin: empty, location: empty, integrity: empty,
-        active: false, wasi_backend: false,
+        active: false, wasi_backend: false, manifest_digest: [0; SHA256_HEX],
     });
     const kind = try put(&mut pool, "executable");
     try append::<Target>(&mut selected, Target {
@@ -477,7 +488,7 @@ fn resolve_loose_file_inner<'a>(
     try append::<Package>(&mut graph.entries, Package {
         id: empty, directory, source_root: empty, name: empty, namespace: empty,
         lock_entry: 0, editable: true, version: empty, origin: empty, location: empty, integrity: empty,
-        active: false, wasi_backend: false,
+        active: false, wasi_backend: false, manifest_digest: [0; SHA256_HEX],
     });
     const kind = try put(&mut pool, "executable");
     try append::<Target>(&mut selected, Target {
@@ -706,6 +717,9 @@ fn resolve_graph<'a>(
     errdefer release_text_pool(move pool);
     var graph = try packages(heap);
     errdefer release_packages(move graph);
+    if length(input) != 0 {
+        graph.lock_digest = Option.Some(native_text_digest(input));
+    }
     var root = "";
     var entry: usize = 0;
     if length(input) != 0 {

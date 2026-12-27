@@ -2577,6 +2577,7 @@ struct CheckedCleanup {
 
 struct CheckedFunction {
     declaration: usize,
+    first_node: usize,
     arguments: usize,
     result: usize,
     async_task_ty: usize,

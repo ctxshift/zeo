@@ -93,8 +93,10 @@ and linking. Unattributed setup, cache serialization, filesystem publication and
 process overhead remain part of total wall time. Absent counters indicate
 no observed events. Cached comptime work yields no execution events.
 `emit_frames` and the accumulated `emit_unit` phase are nested within `emit_c`.
-The `c_units_emitted` and `c_units_reused` counters distinguish generated text
-from checked-unit codegen cache hits.
+For the self-hosted compiler, `c_units_emitted` counts newly written generated
+C cache entries. `c_units_reused` counts verified C cache entries, including
+identical results found after regeneration. Use `generated_files` to count
+the actual emission writes.
 During reuse, `toolchain_identity` measures driver discovery, persistent probe
 validation, and shared context creation or revalidation.
 `native_dependency_validation` separately measures compile and link closure

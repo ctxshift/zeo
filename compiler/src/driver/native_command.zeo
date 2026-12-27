@@ -41,7 +41,7 @@ struct NativeTimings {
     source_manifest_misses: usize,
     parser_invocations: usize,
     parsed_source_files: usize,
-    parsed_ast_hits: usize,
+    validated_source_files: usize,
     checker_invocations: usize,
     c_units: usize,
     c_units_reused: usize,
@@ -125,7 +125,7 @@ fn new_native_timings() -> NativeTimings {
         source_manifest_misses: 0,
         parser_invocations: 0,
         parsed_source_files: 0,
-        parsed_ast_hits: 0,
+        validated_source_files: 0,
         checker_invocations: 0,
         c_units: 0,
         c_units_reused: 0,
@@ -291,9 +291,9 @@ fn native_emit_timings(heap: &HeapAllocator, t: &NativeTimings, success: bool) -
         _ = strings.append(&mut out, ",\"parsed_source_files\":");
         _ = strings.append_usize(&mut out, (*t).parsed_source_files);
     }
-    if (*t).parsed_ast_hits > 0 {
-        _ = strings.append(&mut out, ",\"parsed_ast_hits\":");
-        _ = strings.append_usize(&mut out, (*t).parsed_ast_hits);
+    if (*t).validated_source_files > 0 {
+        _ = strings.append(&mut out, ",\"validated_source_files\":");
+        _ = strings.append_usize(&mut out, (*t).validated_source_files);
     }
     if (*t).checker_invocations > 0 {
         _ = strings.append(&mut out, ",\"checker_invocations\":");
@@ -542,7 +542,7 @@ derive(Eq) enum BuildProfile { Debug, Iteration, Shipping }
 
 enum NativeError {
     Storage, Path, Process, File, MissingValue, Profile, Checks, Float, Option, Target, Input, Absolute, Temporary, Index, Link, AmbientCl, AmbientClSuffix, AmbientLink, AmbientLinkSuffix, EmptyCompiler, CompilerUnavailable, Compile,
-    Toolchain, Preprocess, ChangedInputs, TestTarget, OutputIsInput,
+    Toolchain, Preprocess, ChangedInputs, ChangedZeoInputs, TestTarget, OutputIsInput,
     CacheConflict, CacheOverlapsOutput, TestCacheDirectory, RuntimeInputs,
     EmptyInput, DuplicateOutput, EmitNoCache, EmitRuntimeRoot,
     DllExtension, ObjectInput, OutputIsZeoSource, OutputIsNativeSource, OutputIsLinkInput,
@@ -603,6 +603,7 @@ impl NativeError {
             },
             NativeError.Preprocess => "native C preprocessing failed",
             NativeError.ChangedInputs => "native C inputs changed during the build",
+            NativeError.ChangedZeoInputs => "Zeo inputs changed during the build",
             NativeError.Cross(problem) => problem.message(),
             NativeError.Reported => "native build failed",
             NativeError.CachedOnlyMiss => "cached test harness unavailable",
@@ -1050,6 +1051,11 @@ fn native_build(heap: &HeapAllocator, parsed: BuildRequest, format: diagnostic.F
             const manifest_buf = try source.load(request.path, heap).map_err(native_source_error);
             defer source.release(move manifest_buf);
             const manifest_view = try source.view(&manifest_buf, source.SourceId.new(request.path)).map_err(native_source_error);
+            const digest = resolver.native_text_digest(manifest_view.text());
+            const loaded_digest = program.package_manifest_digest(0);
+            if !bytes.equal(core.mem.slice_from_array(&digest), core.mem.slice_from_array(&loaded_digest)) {
+                return Result.Err(NativeError.ChangedZeoInputs);
+            }
             const profile_kind = match request.profile {
                 BuildProfile.Debug => resolver.VerificationProfileKind.Debug,
                 BuildProfile.Iteration => resolver.VerificationProfileKind.Iteration,
@@ -1328,7 +1334,7 @@ fn run_manifest_test_batches(
                         match native_output_inner(
                             heap, full_req, format, key, Option.Some(&mod_prog), Option.Some(&mod_inputs),
                             prefix, timings, true, true, spec.match_count, &mut total_passed, &mut total_failed,
-                            true, request.test_filter,
+                            true, request.test_filter, "",
                         ) {
                             Result.Ok(_) => { cached_hit = true; },
                             Result.Err(problem) => {
@@ -1348,7 +1354,7 @@ fn run_manifest_test_batches(
         _ = try native_output_inner(
             heap, batch_req, format, batch_label, Option.Some(&mod_prog), Option.Some(&mod_inputs),
             prefix, timings, true, !single, spec.match_count, &mut total_passed, &mut total_failed,
-            false, "",
+            false, "", "",
         );
     }
     strings.clear(&mut report_buf);
@@ -1376,11 +1382,25 @@ fn native_output(
     prefix: &CrossPrefix,
     timings: &mut NativeTimings,
 ) -> Result<Exit, NativeError> {
+    return native_output_observing(heap, request, format, name, program, inputs, prefix, timings, "");
+}
+
+fn native_output_observing(
+    heap: &HeapAllocator,
+    request: BuildRequest,
+    format: diagnostic.Format,
+    name: Text,
+    program: Option<&resolver.Program>,
+    inputs: Option<&resolver.NativeInputs>,
+    prefix: &CrossPrefix,
+    timings: &mut NativeTimings,
+    prior_inputs: Text,
+) -> Result<Exit, NativeError> {
     var dummy_passed: usize = 0;
     var dummy_failed: usize = 0;
     return native_output_inner(
         heap, request, format, name, program, inputs, prefix, timings,
-        false, false, 1, &mut dummy_passed, &mut dummy_failed, false, "",
+        false, false, 1, &mut dummy_passed, &mut dummy_failed, false, "", prior_inputs,
     );
 }
 
@@ -1400,6 +1420,7 @@ fn native_output_inner(
     batch_failed: &mut usize,
     cached_only: bool,
     filtered_run_filter: Text,
+    prior_inputs: Text,
 ) -> Result<Exit, NativeError> {
     var cwd_data = try native_buffer(heap);
     defer core.mem.release(move cwd_data);
@@ -1525,19 +1546,43 @@ fn native_output_inner(
     };
     var units = try new_native_unit_list(heap);
     defer release_native_unit_list(move units);
-    const use_manifest_cache = request.cache && !equals(cache, "") && !request.list_tests &&
+    const has_source = match program {
+        Option.Some(_) => true,
+        Option.None => native_exists(request.path),
+    };
+    const native_source = has_source && !request.list_tests &&
         (request.cross == CrossTarget.Host || request.mode == BuildMode.EmitC) && !request.selection.is_wasm() &&
-        !request.has_comptime_inputs && (prefix.driver() == NativeDriver.Host || request.mode == BuildMode.EmitC);
+        (prefix.driver() == NativeDriver.Host || request.mode == BuildMode.EmitC);
+    const use_manifest_cache = native_source && request.cache && !equals(cache, "") && !request.has_comptime_inputs;
     var canon_input_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move canon_input_buf);
     var manifest_key_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move manifest_key_buf);
+    var snapshot_key_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move snapshot_key_buf);
     var codegen_key_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move codegen_key_buf);
     var exe_digest_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move exe_digest_buf);
-    var mstatus = ManifestStatus { lookup: ManifestLookup.Miss, had_prior: false, codegen_repair: false, transfer_changed: false, ast_hits: 0, ast_misses: 0 };
+    var mstatus = ManifestStatus { lookup: ManifestLookup.Miss, had_prior: false, checked_source: Option.None(), transfer_changed: false };
+    var source_inputs = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move source_inputs);
+    try strings.append(&mut source_inputs, prior_inputs).map_err(native_alloc);
+    const loose_digest = if native_source {
+        try manifest_capture_inputs(heap, cwd, request.path, program, &mut source_inputs)
+    } else {
+        match program {
+            Option.Some(pkg) => try manifest_append_build_step_inputs(pkg, &mut source_inputs),
+            Option.None => {},
+        }
+        Option.None()
+    };
+    var observation_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move observation_buf);
+    var prior_key_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move prior_key_buf);
     var manifest_key = "";
+    var snapshot_key = "";
     var codegen_key = "";
     var exe_digest = "";
     if use_manifest_cache {
@@ -1559,23 +1604,22 @@ fn native_output_inner(
         exe_digest = try strings.view(&exe_digest_buf).map_err(native_text);
         try manifest_compute_key(heap, request, cwd, &mut canon_input_buf, &mut manifest_key_buf);
         manifest_key = try strings.view(&manifest_key_buf).map_err(native_text);
-        const layout_tag = if request.mode == BuildMode.Test {
-            "units"
-        } else if request.mode == BuildMode.EmitC && !manifest_path(request.path) && !native_is_directory(request.path) {
-            "single"
-        } else {
-            match program {
-                Option.None if request.mode == BuildMode.EmitC => "single",
-                Option.None if (request.mode == BuildMode.Build || request.mode == BuildMode.Run) && request.cross == CrossTarget.Host && !request.selection.is_wasm() && equals(request.test_name, "") => "public",
-                Option.None if equals(request.test_name, "") => "single",
-                Option.Some(_) if request.mode == BuildMode.EmitC && (request.kind == NativeKind.Static || request.kind == NativeKind.Shared) => "single",
-                Option.Some(_) if equals(request.test_name, "") => "public",
-                _ => "units",
-            }
+        const captured = try strings.view(&source_inputs).map_err(native_text);
+        const digest = resolver.native_text_digest(captured);
+        const digest_text = try native_digest_text(&digest);
+        try manifest_snapshot_key(heap, manifest_key, exe_digest, digest_text, &mut snapshot_key_buf);
+        snapshot_key = try strings.view(&snapshot_key_buf).map_err(native_text);
+        const layout_tag = match native_emit_layout(request, program, prefix.driver() == NativeDriver.Zig) {
+            checker.CLayout.Units => "units",
+            checker.CLayout.PublicUnits => "public",
+            checker.CLayout.SingleFile => "single",
         };
-        try manifest_codegen_key(heap, manifest_key, layout_tag, request.profile == BuildProfile.Debug, &mut codegen_key_buf);
+        try manifest_codegen_key(heap, snapshot_key, layout_tag, request, &mut codegen_key_buf);
         codegen_key = try strings.view(&codegen_key_buf).map_err(native_text);
-        try manifest_check_cached(heap, cache, manifest_key, codegen_key, exe_digest, request.path, cwd, program, stage, &mut units, &mut mstatus, timings);
+        try manifest_check_cached(heap, cache, snapshot_key, codegen_key, exe_digest, digest_text, stage, &mut units, &mut mstatus, &mut observation_buf, timings);
+        if mstatus.lookup != ManifestLookup.Hit && !cached_only {
+            try manifest_last_observation(heap, cwd, cache, manifest_key, exe_digest, request.path, program, &mut prior_key_buf, &mut mstatus, timings);
+        }
     }
     const check_reused = use_manifest_cache && mstatus.lookup == ManifestLookup.Hit;
     if use_manifest_cache {
@@ -1594,56 +1638,34 @@ fn native_output_inner(
     } else if cached_only {
         return Result.Err(NativeError.CachedOnlyMiss);
     } else {
+        if mstatus.lookup == ManifestLookup.CodegenCorrupt || mstatus.lookup == ManifestLookup.GeneratedCorrupt {
+            native_cleanup(heap, stage);
+            try file.create_directory(stage).map_err(native_file_error);
+        }
+        (*timings).checker_invocations = 1;
+        (*timings).parser_invocations = 1;
+        (*timings).parsed_source_files = (*timings).source_files;
         if use_manifest_cache {
-            if mstatus.lookup == ManifestLookup.ErrHit {
+            if mstatus.lookup == ManifestLookup.CheckedCorrupt ||
+                mstatus.lookup == ManifestLookup.CodegenCorrupt || mstatus.lookup == ManifestLookup.GeneratedCorrupt {
                 (*timings).source_manifest_hits = 1;
-                if request.explain {
-                    native_explain_println(format, "load: reused checked source manifest;");
-                }
-            } else if mstatus.lookup == ManifestLookup.CheckedCorrupt {
-                (*timings).source_manifest_hits = 1;
-                (*timings).parsed_ast_hits = (*timings).source_files;
-                (*timings).parsed_source_files = 0;
-                (*timings).checker_invocations = 1;
-            } else if mstatus.lookup == ManifestLookup.CodegenCorrupt || mstatus.lookup == ManifestLookup.GeneratedCorrupt {
-                (*timings).source_manifest_hits = 1;
-                (*timings).parsed_ast_hits = (*timings).source_files;
-                (*timings).parsed_source_files = 0;
-                (*timings).checker_invocations = 0;
             } else {
                 (*timings).source_manifest_misses = 1;
-                (*timings).parser_invocations = 1;
-                (*timings).checker_invocations = 1;
-                if mstatus.lookup == ManifestLookup.CompilerChanged {
-                    (*timings).parsed_source_files = (*timings).source_files;
-                    if request.explain {
+                if request.explain {
+                    if mstatus.lookup == ManifestLookup.CompilerChanged {
                         native_explain_println(format, "check: compiler changed");
-                    }
-                } else {
-                    const ast_hits = if mstatus.ast_hits < (*timings).source_files {
-                        mstatus.ast_hits
-                    } else {
-                        (*timings).source_files
-                    };
-                    (*timings).parsed_ast_hits = ast_hits;
-                    (*timings).parsed_source_files = (*timings).source_files - ast_hits;
-                    if request.explain {
-                        if mstatus.had_prior || manifest_path(request.path) {
-                            native_explain_println(format, "load: source manifest missing, invalid, or source graph changed");
-                        }
+                    } else if mstatus.had_prior || manifest_path(request.path) {
+                        native_explain_println(format, "load: source manifest missing, invalid, or source graph changed");
                     }
                 }
             }
         }
         const check_start = time.now().ticks_ns;
-        const emitted = try native_emit_for_driver(heap, request, report, stage, output, program, emission, prefix.driver() == NativeDriver.Zig);
+        const emitted = try native_emit_for_driver(heap, request, report, stage, output, program, emission, prefix.driver() == NativeDriver.Zig, loose_digest, &mut source_inputs);
         const check_end = time.now().ticks_ns;
         (*timings).check_ns = check_end - check_start;
         (*timings).has_check = true;
         if emitted.status() != 0 {
-            if use_manifest_cache && request.mode != BuildMode.EmitC {
-                _ = manifest_save_failure(heap, cwd, cache, manifest_key, exe_digest, request, program, stage);
-            }
             match report {
                 diagnostic.Format.Test => {
                     _ = console.print("FAIL ");
@@ -1676,7 +1698,7 @@ fn native_output_inner(
             }
             return Result.Ok(emitted);
         }
-        if use_manifest_cache && request.explain && mstatus.lookup != ManifestLookup.ErrHit {
+        if use_manifest_cache && request.explain {
             native_explain_println(format, "check: checked;");
             if mstatus.transfer_changed {
                 native_explain_println(format, "check: transfer changed");
@@ -1685,24 +1707,26 @@ fn native_output_inner(
         try manifest_populate_units(heap, program, request.path, stage, &mut units);
         (*timings).c_units = unit_list_count(&units);
         if use_manifest_cache {
+            const captured = try strings.view(&source_inputs).map_err(native_text);
+            try manifest_revalidate_inputs(heap, captured);
             _ = manifest_record_cpp_import_cache(heap, cwd, cache, exe_digest, inputs, stage, timings);
-            if mstatus.lookup == ManifestLookup.GeneratedCorrupt {
-                _ = manifest_repair_generated(heap, cache, stage, native_basename(stage), &units, timings);
-            } else if mstatus.lookup == ManifestLookup.CodegenCorrupt {
-                _ = manifest_repair_codegen_units(heap, cwd, cache, codegen_key, request, program, stage, &units, timings);
-            } else {
-                _ = manifest_save_success(heap, cwd, cache, manifest_key, codegen_key, exe_digest, request, format, program, stage, &units, timings);
+            const prior_key = try strings.view(&prior_key_buf).map_err(native_text);
+            match manifest_save_success(heap, cwd, cache, prior_key, snapshot_key, codegen_key, exe_digest, request, format, program, captured, mstatus.checked_source, stage, &units, &mut observation_buf, timings) {
+                Result.Err(problem) => match problem {
+                    NativeError.ChangedZeoInputs => return Result.Err(problem),
+                    _ => {},
+                },
+                Result.Ok => {},
             }
         }
     }
+    const captured = try strings.view(&source_inputs).map_err(native_text);
     if request.mode == BuildMode.EmitC {
         trace.scratch(trace.ScratchSample.Force);
         const trace_scope = trace.enter("publish");
         defer trace.leave(trace_scope);
         if !use_manifest_cache {
             try cross_generated(heap, stage, cache);
-        } else {
-            _ = native_prune_cache(heap, cache, "", timings);
         }
         var meta_clean = try strings.heap(heap, 0).map_err(native_alloc);
         defer strings.release(move meta_clean);
@@ -1718,6 +1742,7 @@ fn native_output_inner(
                     const root = try native_runtime_root(heap, request.runtime, cwd, &mut root_data);
                     try publish_standalone_directory(heap, root, request.fast_float, stage);
                 } else {}
+                try manifest_revalidate_inputs(heap, captured);
                 try native_publish_directory(stage, output);
             },
             Option.None => {
@@ -1726,14 +1751,21 @@ fn native_output_inner(
                 const root = try native_runtime_root(heap, request.runtime, cwd, &mut root_data);
                 if try native_has_header_units(heap, stage) {
                     try publish_header_runtime(heap, root, request.fast_float, stage);
+                    try manifest_revalidate_inputs(heap, captured);
                     try native_publish_directory(stage, output);
-                    return Result.Ok(Exit.Success);
+                } else {
+                    var generated_path = try strings.heap(heap, 0).map_err(native_alloc);
+                    defer strings.release(move generated_path);
+                    const generated = try native_join::<comptime 2>(&mut generated_path, [stage, "/program.c"]);
+                    try publish_standalone_c(heap, root, request.fast_float, generated, generated, false);
+                    try manifest_revalidate_inputs(heap, captured);
+                    try file.rename(generated, output).map_err(native_file_error);
                 }
-                var generated_path = try strings.heap(heap, 0).map_err(native_alloc);
-                defer strings.release(move generated_path);
-                const generated = try native_join::<comptime 2>(&mut generated_path, [stage, "/program.c"]);
-                try publish_standalone_c(heap, root, request.fast_float, generated, output, false);
             },
+        }
+        if use_manifest_cache {
+            manifest_commit_observation(heap, cache, manifest_key, stage, try strings.view(&observation_buf).map_err(native_text));
+            _ = native_prune_cache(heap, cache, "", timings);
         }
         return Result.Ok(Exit.Success);
     }
@@ -1748,6 +1780,7 @@ fn native_output_inner(
         var direct_data = try strings.heap(heap, 0).map_err(native_alloc);
         defer strings.release(move direct_data);
         const image = try native_join::<comptime 2>(&mut direct_data, [stage, "/image.wasm"]);
+        try manifest_revalidate_inputs(heap, captured);
         try file.rename(image, output).map_err(native_file_error);
         return Result.Ok(Exit.Success);
     }
@@ -1756,7 +1789,7 @@ fn native_output_inner(
     const runtime = try native_runtime_root(heap, request.runtime, cwd, &mut runtime_data);
     if request.selection.is_wasm() {
         const source = if mixed { WasmLinkInput.DirectObject } else { WasmLinkInput.GeneratedC };
-        try link_freestanding(heap, request, stage, runtime, inputs, output, source);
+        try link_freestanding(heap, request, stage, runtime, inputs, output, source, captured);
         return Result.Ok(Exit.Success);
     }
     trace.scratch(trace.ScratchSample.Force);
@@ -1785,46 +1818,45 @@ fn native_output_inner(
         try cross_link(heap, request, prefix, cwd, stage, runtime, inputs, image, output, format);
         try cross_generated(heap, stage, cache);
         if request.mode == BuildMode.Build {
+            try manifest_revalidate_inputs(heap, captured);
             try file.rename(image, output).map_err(native_file_error);
         } else {
             comptime if core.comptime.is_windows() {
                 var publication = try strings.heap(heap, 0).map_err(native_alloc);
                 defer strings.release(move publication);
                 const copied = try native_stage_image(heap, stage, image, &mut publication);
+                try manifest_revalidate_inputs(heap, captured);
                 try file.rename(copied, output).map_err(native_file_error);
             } else {
-                try posix_publish(heap, image, stage, output, request.mode);
+                try posix_publish(heap, image, stage, output, request.mode, captured);
             }
         }
     } else { comptime if core.comptime.is_windows() {
-        const force_recompile = use_manifest_cache && mstatus.lookup == ManifestLookup.GeneratedCorrupt;
-        try native_link(heap, request, format, stage, runtime, program, inputs, &units, output, cache, image, import_path, check_reused, force_recompile, timings);
-        if use_manifest_cache {
-            _ = native_prune_cache(heap, cache, "", timings);
-        }
+        try native_link(heap, request, format, stage, runtime, program, inputs, &units, output, cache, image, import_path, check_reused, captured, timings);
     } else {
         if unit_list_count(&units) == 0 {
             try manifest_populate_units(heap, program, request.path, stage, &mut units);
         }
-        const force_recompile = use_manifest_cache && mstatus.lookup == ManifestLookup.GeneratedCorrupt;
-        try native_link_posix(heap, request, format, program, stage, runtime, inputs, &units, cache, image, output, check_reused, force_recompile, cached_only, timings);
+        try native_link_posix(heap, request, format, program, stage, runtime, inputs, &units, cache, image, output, check_reused, cached_only, timings);
         if cached_only {
+            try manifest_revalidate_inputs(heap, captured);
             try run_native_tests_batch_filtered(heap, output, stage, cwd, filtered_run_filter, batch_passed, batch_failed);
             return Result.Ok(Exit.Success);
-        }
-        if use_manifest_cache {
-            _ = native_prune_cache(heap, cache, "", timings);
         }
         trace.scratch(trace.ScratchSample.Force);
         const pub_start = time.now().ticks_ns;
         const pub_bytes = native_file_size(image);
-        try posix_publish(heap, image, stage, output, request.mode);
+        try posix_publish(heap, image, stage, output, request.mode, captured);
         (*timings).final_image_publish_ns = time.now().ticks_ns - pub_start;
         (*timings).has_final_image_publish = true;
         (*timings).final_image_publications = 1;
         (*timings).final_image_files = 1;
         (*timings).final_image_bytes = pub_bytes;
     }}
+    if use_manifest_cache {
+        manifest_commit_observation(heap, cache, manifest_key, stage, try strings.view(&observation_buf).map_err(native_text));
+        _ = native_prune_cache(heap, cache, "", timings);
+    }
     if request.mode == BuildMode.Build {
         if request.kind != NativeKind.Static && request.kind != NativeKind.Shared { trace.storage(trace.Storage.Executable, output); }
         return Result.Ok(Exit.Success);
@@ -1943,14 +1975,17 @@ fn native_emit(
     heap: &HeapAllocator, request: BuildRequest, format: diagnostic.Format, directory: Text, destination: Text,
     program: Option<&resolver.Program>, wasm: checker.WasmOutput,
 ) -> Result<Exit, NativeError> {
-    return native_emit_for_driver(heap, request, format, directory, destination, program, wasm, false);
+    var observed = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move observed);
+    const emitted = try native_emit_for_driver(heap, request, format, directory, destination, program, wasm, false, Option.None(), &mut observed);
+    if emitted.status() == 0 {
+        try manifest_revalidate_inputs(heap, try strings.view(&observed).map_err(native_text));
+    }
+    return Result.Ok(emitted);
 }
 
-fn native_emit_for_driver(
-    heap: &HeapAllocator, request: BuildRequest, format: diagnostic.Format, directory: Text, destination: Text,
-    program: Option<&resolver.Program>, wasm: checker.WasmOutput, zig_driver: bool,
-) -> Result<Exit, NativeError> {
-    const layout = if request.mode == BuildMode.EmitC && !manifest_path(request.path) && !native_is_directory(request.path) {
+fn native_emit_layout(request: BuildRequest, program: Option<&resolver.Program>, zig_driver: bool) -> checker.CLayout {
+    return if request.mode == BuildMode.EmitC && !manifest_path(request.path) && !native_is_directory(request.path) {
         checker.CLayout.SingleFile
     } else {
         match program {
@@ -1962,6 +1997,14 @@ fn native_emit_for_driver(
             _ => checker.CLayout.Units,
         }
     };
+}
+
+fn native_emit_for_driver(
+    heap: &HeapAllocator, request: BuildRequest, format: diagnostic.Format, directory: Text, destination: Text,
+    program: Option<&resolver.Program>, wasm: checker.WasmOutput, zig_driver: bool, loose_digest: Option<[u8; 64]>,
+    observed: &mut strings.StringBuilder,
+) -> Result<Exit, NativeError> {
+    const layout = native_emit_layout(request, program, zig_driver);
     const emission = checker.COutput {
         directory, layout, loose_site_path: Option.None(), checks: request.checks, locations: request.profile == BuildProfile.Debug,
         fast_float: request.fast_float, tests: request.mode == BuildMode.Test || !equals(request.test_name, ""),
@@ -1980,7 +2023,7 @@ fn native_emit_for_driver(
     };
     var inputs = try checker.comptime_inputs(heap).map_err(checker_message);
     if request.has_comptime_inputs {
-        match load_build_comptime_inputs(heap, request.arguments, format, &mut inputs) {
+        match load_build_comptime_inputs(heap, request.arguments, format, &mut inputs, observed) {
             Result.Ok => {},
             Result.Err(problem) => {
                 checker.release_inputs(move inputs);
@@ -2013,9 +2056,9 @@ fn native_emit_for_driver(
                 defer core.mem.release(move site);
                 var located = emission;
                 located.loose_site_path = native_debug_site(request.path, &mut site);
-                return emit_loose_with_options(heap, request.path, format, &mut scratch, located, output_checker_target(request), request.limits, move inputs);
+                return emit_loose_with_options(heap, request.path, format, &mut scratch, located, output_checker_target(request), request.limits, loose_digest, move inputs);
             }
-            return emit_loose_with_options(heap, request.path, format, &mut scratch, emission, output_checker_target(request), request.limits, move inputs);
+            return emit_loose_with_options(heap, request.path, format, &mut scratch, emission, output_checker_target(request), request.limits, loose_digest, move inputs);
         },
     }
 }
@@ -2025,6 +2068,7 @@ fn load_build_comptime_inputs(
     arguments: Arguments,
     format: diagnostic.Format,
     inputs: &mut checker.ComptimeInputs,
+    observed: &mut strings.StringBuilder,
 ) -> Result<void, NativeError> {
     var flag_buf = try native_buffer(heap);
     defer core.mem.release(move flag_buf);
@@ -2042,7 +2086,11 @@ fn load_build_comptime_inputs(
             if index + 1 < arguments.count && equals(flag, "--comptime-input") {
                 const value = try arguments.read(index + 1, &mut val_buf).map_err(native_argument_error);
                 match read_comptime_input(heap, value, inputs, &mut details) {
-                    Result.Ok => {},
+                    Result.Ok(digest) => {
+                        const raw = core.text.bytes(value);
+                        const path = option_fragment(raw, argument_separator(value, b'=') + 1, core.mem.len(raw));
+                        try manifest_append_consumed_input(observed, path, &digest);
+                    },
                     Result.Err(message) => {
                         const detail = match strings.view(&details) {
                             Result.Ok(text) if !equals(text, "") => text,
@@ -2110,7 +2158,7 @@ fn emit_loose(heap: &HeapAllocator, path: Text, format: diagnostic.Format, scrat
 
 fn emit_loose_for_target(heap: &HeapAllocator, path: Text, format: diagnostic.Format, scratch: &mut Buffer, output: checker.COutput, target: checker.Target) -> Result<Exit, NativeError> {
     const inputs = try checker.comptime_inputs(heap).map_err(checker_message);
-    return emit_loose_with_options(heap, path, format, scratch, output, target, checker.default_limits(), move inputs);
+    return emit_loose_with_options(heap, path, format, scratch, output, target, checker.default_limits(), Option.None(), move inputs);
 }
 
 fn emit_loose_with_options(
@@ -2121,6 +2169,7 @@ fn emit_loose_with_options(
     output: checker.COutput,
     target: checker.Target,
     limits: checker.Limits,
+    loose_digest: Option<[u8; 64]>,
     inputs: checker.ComptimeInputs,
 ) -> Result<Exit, NativeError> {
     const buffer = match source.load(path, heap) {
@@ -2139,6 +2188,16 @@ fn emit_loose_with_options(
             return Result.Err(native_source_error(problem));
         },
     };
+    match loose_digest {
+        Option.Some(expected) => {
+            const digest = resolver.native_text_digest(input.text());
+            if !bytes.equal(core.mem.slice_from_array(&digest), core.mem.slice_from_array(&expected)) {
+                checker.release_inputs(move inputs);
+                return Result.Err(NativeError.ChangedZeoInputs);
+            }
+        },
+        _ => {},
+    }
     var tree = match parser.parse(input.text(), heap) {
         Result.Ok(value) => move value,
         Result.Err(_) => {

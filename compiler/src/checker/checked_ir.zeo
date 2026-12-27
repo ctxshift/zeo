@@ -218,6 +218,7 @@ fn lower_function(
     if !checked_supported_type(&*state, returns) || (!foreign && !test && !plain_checked_function(prefix)) {
         return Result.Err(at_node(s, tree, declaration, ProblemKind.LoweringUnsupported));
     }
+    const first_node = (*state).checked.node_count();
     const sequence = try lower_parameters(s, tree, declaration, cx, state);
     const lowered = if body == declaration && foreign {
         CheckedBody.CImport
@@ -254,6 +255,7 @@ fn lower_function(
     } else {}
     const function = CheckedFunction {
         declaration,
+        first_node,
         arguments: (*state).lowering_arguments,
         result: returns,
         async_task_ty,
@@ -295,6 +297,7 @@ fn lower_law(s: Text, tree: &parser.Tree, declaration: usize, requires: usize, e
         facts, rows, returns: BOOL, function: declaration, function_body: declaration,
         cleanup: Option.None(),
     };
+    const first_node = (*state).checked.node_count();
     const parameters = try lower_parameters(s, tree, declaration, cx, state);
     const precondition = if requires == declaration {
         NO_NODE
@@ -303,7 +306,7 @@ fn lower_law(s: Text, tree: &parser.Tree, declaration: usize, requires: usize, e
     };
     const body = try lower_expression(s, tree, first_child(s, tree, ensures), cx, state);
     const function = CheckedFunction {
-        declaration, arguments: END, result: BOOL, async_task_ty: END, inline_fn: false, private_fn: false, parameters, body: CheckedBody.Zeo(body),
+        declaration, first_node, arguments: END, result: BOOL, async_task_ty: END, inline_fn: false, private_fn: false, parameters, body: CheckedBody.Zeo(body),
     };
     return push::<Row>(&mut (*state).checked.functions, Row {
         kind: RowKind.Local, node: declaration, target: precondition, ty: BOOL,

@@ -65,7 +65,10 @@ fn wasm_package_output(
     defer strings.release(move directory);
     const stage = try native_stage(&mut directory, parent, heap);
     defer native_cleanup(heap, stage);
-    match try native_emit(heap, request, format, stage, output, Option.Some(program), checker.WasmOutput.NativeImports) {
+    var observed = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move observed);
+    match try native_emit_for_driver(heap, request, format, stage, output, Option.Some(program),
+        checker.WasmOutput.NativeImports, false, Option.None(), &mut observed) {
         Exit.Success => {},
         _ => return Result.Ok(Exit.Failure),
     }
@@ -83,7 +86,8 @@ fn wasm_package_output(
         defer native_release_cache_lock(lock);
         return wasm_cached_package(heap, request, format, program, stage, cache, output);
     }
-    return native_output(heap, request, format, name, Option.Some(program), Option.Some(&inputs), prefix, timings);
+    return native_output_observing(heap, request, format, name, Option.Some(program), Option.Some(&inputs), prefix, timings,
+        try strings.view(&observed).map_err(native_text));
 }
 
 fn wasm_read_native_imports(heap: &HeapAllocator, stage: Text, imports: &mut Buffer) -> Result<void, NativeError> {
@@ -98,7 +102,7 @@ fn wasm_read_native_imports(heap: &HeapAllocator, stage: Text, imports: &mut Buf
 
 fn link_freestanding(
     heap: &HeapAllocator, request: BuildRequest, stage: Text, runtime: Text,
-    inputs: Option<&resolver.NativeInputs>, output: Text, source: WasmLinkInput,
+    inputs: Option<&resolver.NativeInputs>, output: Text, source: WasmLinkInput, captured: Text,
 ) -> Result<void, NativeError> {
     var receipt_path = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move receipt_path);
@@ -106,7 +110,7 @@ fn link_freestanding(
     const receipt = try wasi_read_receipt(heap, path).map_err(wasm_toolchain_error);
     defer json.release(move receipt);
     if source == WasmLinkInput.DirectObject {
-        return wasm_link_direct(heap, request, stage, runtime, inputs, output, &receipt);
+        return wasm_link_direct(heap, request, stage, runtime, inputs, output, &receipt, captured);
     }
     const tools = try wasi_selected_freestanding(heap, &receipt).map_err(wasm_toolchain_error);
     const triple = if output_checker_target(request).bits == 64 {
@@ -136,6 +140,7 @@ fn link_freestanding(
     try wasm_tool_status(&link, NativeError.Link);
     const image = try native_join::<comptime 2>(&mut scratch, [stage, "/image.wasm"]);
     try validate_wasm_image(tools.validator, image);
+    try manifest_revalidate_inputs(heap, captured);
     return file.rename(image, output).map_err(native_file_error);
 }
 
@@ -317,6 +322,10 @@ fn wasm_cached_package(
     heap: &HeapAllocator, request: BuildRequest, format: diagnostic.Format, program: &resolver.Program,
     stage: Text, cache: Text, output: Text,
 ) -> Result<Exit, NativeError> {
+    var observed = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move observed);
+    try manifest_append_build_step_inputs(program, &mut observed);
+    const captured = try strings.view(&observed).map_err(native_text);
     var bytes = try core.mem.allocate_heap(heap, 32 * 1024, 0).map_err(native_alloc);
     defer core.mem.release(move bytes);
     const digest = try wasm_package_key(heap, request, program, &mut bytes);
@@ -344,9 +353,11 @@ fn wasm_cached_package(
         var temp_path = try strings.heap(heap, 0).map_err(native_alloc);
         defer strings.release(move temp_path);
         const temp = try native_join::<comptime 2>(&mut temp_path, [stage, "/wasm-record.tmp"]);
+        try manifest_revalidate_inputs(heap, captured);
         _ = native_write_record(record, key, image, temp, &mut bytes);
         try wasm_cache_companion(heap, request, stage, cache, key, temp, &mut bytes);
     }
+    try manifest_revalidate_inputs(heap, captured);
     try file.rename(image, output).map_err(native_file_error);
     return Result.Ok(Exit.Success);
 }
@@ -369,7 +380,7 @@ fn wasm_cache_companion(
 
 fn wasm_link_direct(
     heap: &HeapAllocator, request: BuildRequest, stage: Text, runtime: Text,
-    inputs: Option<&resolver.NativeInputs>, output: Text, receipt: &json.Value,
+    inputs: Option<&resolver.NativeInputs>, output: Text, receipt: &json.Value, captured: Text,
 ) -> Result<void, NativeError> {
     const selected = try wasi_read_selection(receipt).map_err(wasm_toolchain_error);
     const host = wasi_host();
@@ -414,6 +425,7 @@ fn wasm_link_direct(
     try wasm_tool_status(&link, NativeError.Link);
     const image = try native_join::<comptime 2>(&mut scratch, [stage, "/image.wasm"]);
     try validate_wasm_image(validator.path, image);
+    try manifest_revalidate_inputs(heap, captured);
     return file.rename(image, output).map_err(native_file_error);
 }
 

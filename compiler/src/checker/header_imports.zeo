@@ -1889,6 +1889,7 @@ fn lower_header_functions(tree: &parser.Tree, state: &mut State) -> Result<void,
     for index in 0..vectors.len::<HeaderBinding>(&(*state).headers.functions) {
         const function = *vectors.get::<HeaderBinding>(&(*state).headers.functions, index);
         const span = tree.node(function.selection).span;
+        const first_node = (*state).checked.node_count();
         var params = checked_empty();
         for slot in function.first + 1..function.end {
             const ty = (*vectors.get::<HeaderType>(&(*state).headers.types, slot)).ty;
@@ -1905,6 +1906,7 @@ fn lower_header_functions(tree: &parser.Tree, state: &mut State) -> Result<void,
             &mut (*state).checked.functions,
             FlowEntry.CheckedFunction(CheckedFunction {
                 declaration: function.selection,
+                first_node,
                 arguments: END,
                 result: function.result,
                 async_task_ty: END,

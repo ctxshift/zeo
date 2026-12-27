@@ -27,6 +27,7 @@ fn c_statement(
             return Result.Ok(continues);
         },
         CheckedOperation.Declare(binding, init) => {
+            const local = w.binding(binding);
             const value: Option<usize> = match init {
                 Option.Some(item) => match try c_operand(w, input, tree, state, item) {
                     Option.Some(temporary) => Option.Some(temporary),
@@ -36,13 +37,13 @@ fn c_statement(
             };
             if (*w).in_async {
                 match value {
-                    Option.Some(temporary) => try w.ids("zeo_frame->zl@ = zv@;\n", binding, temporary, 0, 0),
+                    Option.Some(temporary) => try w.ids("zeo_frame->zl@ = zv@;\n", local, temporary, 0, 0),
                     Option.None => {
                     },
                 }
             } else {
                 try c_type(w, input, tree, state, node.ty);
-                try w.ids(" zl@", binding, 0, 0, 0);
+                try w.ids(" zl@", local, 0, 0, 0);
                 match value {
                     Option.Some(temporary) => try w.ids(" = zv@", temporary, 0, 0, 0),
                     Option.None => {
@@ -105,7 +106,8 @@ fn c_statement(
             c_match(w, input, tree, state, subject, arms, destination)
         },
         CheckedOperation.While(condition, body) => {
-            if !(*w).in_async && try c_try_threaded_dispatch_while(w, input, tree, state, node.span.start, condition, body) {
+            const label = w.loop_label(node.span.start);
+            if !(*w).in_async && try c_try_threaded_dispatch_while(w, input, tree, state, label, condition, body) {
                 return Result.Ok(true);
             } else {}
             try w.put("for (;;) {\n");
@@ -118,25 +120,30 @@ fn c_statement(
                 },
             };
             try w.ids("if (!zv@) break;\n", value, 0, 0, 0);
-            const label = node.span.start;
             _ = try c_statement(w, input, tree, state, body, Option.None());
             const copy = (*w).cleanup_copy;
             try w.ids("zn@_@: ;\n}\nzb@_@: ;\n", label, copy, label, copy);
             return Result.Ok(true);
         },
-        CheckedOperation.ForRange(binding, lower, upper, body, end) => return c_range(w, input, tree, state, node.span.start, node.ty, binding, lower, upper, body, end),
+        CheckedOperation.ForRange(binding, lower, upper, body, end) => {
+            const label = w.loop_label(node.span.start);
+            const local = w.binding(binding);
+            return c_range(w, input, tree, state, label, node.ty, local, lower, upper, body, end);
+        },
         CheckedOperation.Unsafe(body) => return c_statement(w, input, tree, state, body, destination),
         CheckedOperation.Defer(_) => return Result.Ok(true),
         CheckedOperation.Break(label, cleanup) => {
             try c_cleanups(w, input, tree, state, cleanup, FlowOutcome.Normal, Option.None());
             const copy = (*w).cleanup_copy;
-            try w.ids("goto zb@_@;\n", label, copy, 0, 0);
+            const local_label = w.loop_label(label);
+            try w.ids("goto zb@_@;\n", local_label, copy, 0, 0);
             return Result.Ok(false);
         },
         CheckedOperation.Continue(label, cleanup) => {
             try c_cleanups(w, input, tree, state, cleanup, FlowOutcome.Normal, Option.None());
             const copy = (*w).cleanup_copy;
-            try w.ids("goto zn@_@;\n", label, copy, 0, 0);
+            const local_label = w.loop_label(label);
+            try w.ids("goto zn@_@;\n", local_label, copy, 0, 0);
             return Result.Ok(false);
         },
         CheckedOperation.Evaluate(value) => {
@@ -575,10 +582,12 @@ fn c_dispatch_pattern_bindings(
         match node.operation {
             CheckedOperation.PatternBinding(field, binding) => {
                 if (*w).in_async {
-                    try w.ids("zeo_frame->zl@ = ", binding, 0, 0, 0);
+                    const local = w.binding(binding);
+                    try w.ids("zeo_frame->zl@ = ", local, 0, 0, 0);
                 } else {
                     try c_type(w, input, tree, state, node.ty);
-                    try w.ids(" zl@ = ", binding, 0, 0, 0);
+                    const local = w.binding(binding);
+                    try w.ids(" zl@ = ", local, 0, 0, 0);
                 }
                 try w.put(subject_prefix);
                 try w.ids("@.payload.v@.f@;\n", subject_id, tag, field, 0);
@@ -764,7 +773,10 @@ fn c_emit_preamble_hoisted(
         match node.operation {
             CheckedOperation.Declare(binding, init) => match init {
                 Option.Some(expr) => match try c_operand(w, input, tree, state, expr) {
-                    Option.Some(tmp) => try w.ids("zl@ = zv@;\n", binding, tmp, 0, 0),
+                    Option.Some(tmp) => {
+                        const local = w.binding(binding);
+                        try w.ids("zl@ = zv@;\n", local, tmp, 0, 0);
+                    },
                     Option.None => {},
                 },
                 Option.None => {},
@@ -889,7 +901,8 @@ fn c_try_threaded_dispatch_while(
         match dnode.operation {
             CheckedOperation.Declare(binding, _) => {
                 try c_type(w, input, tree, state, dnode.ty);
-                try w.ids(" zl@;\n", binding, 0, 0, 0);
+                const local = w.binding(binding);
+                try w.ids(" zl@;\n", local, 0, 0, 0);
             },
             _ => {},
         }
@@ -1062,10 +1075,12 @@ fn c_pattern_bindings(
         match node.operation {
             CheckedOperation.PatternBinding(field, binding) => {
                 if (*w).in_async {
-                    try w.ids("zeo_frame->zl@ = zv@.payload.v@.f@;\n", binding, value, tag, field);
+                    const local = w.binding(binding);
+                    try w.ids("zeo_frame->zl@ = zv@.payload.v@.f@;\n", local, value, tag, field);
                 } else {
                     try c_type(w, input, tree, state, node.ty);
-                    try w.ids(" zl@ = zv@.payload.v@.f@;\n", binding, value, tag, field);
+                    const local = w.binding(binding);
+                    try w.ids(" zl@ = zv@.payload.v@.f@;\n", local, value, tag, field);
                 }
             },
             _ => return Result.Err(checked_invariant()),

@@ -23,6 +23,7 @@ struct Package {
     integrity: TextId,
     active: bool,
     wasi_backend: bool,
+    manifest_digest: [u8; SHA256_HEX],
 }
 
 struct Edge {
@@ -45,6 +46,11 @@ struct Target {
     single_threaded: bool,
 }
 
+struct BuildStepInput {
+    path: TextId,
+    digest: [u8; SHA256_HEX],
+}
+
 struct BuildStepEnv {
     name: TextId,
     value: TextId,
@@ -63,9 +69,10 @@ resource struct Packages {
     edges: vectors.Vec<Edge>,
     targets: vectors.Vec<Target>,
     generated: vectors.Vec<GeneratedModule>,
-    build_step_inputs: vectors.Vec<TextId>,
+    build_step_inputs: vectors.Vec<BuildStepInput>,
     build_step_envs: vectors.Vec<BuildStepEnv>,
     build_step_metas: vectors.Vec<BuildStepMeta>,
+    lock_digest: Option<[u8; SHA256_HEX]>,
 }
 
 fn packages(heap: &HeapAllocator) -> Result<Packages, Error> {
@@ -77,12 +84,13 @@ fn packages(heap: &HeapAllocator) -> Result<Packages, Error> {
     errdefer vectors.release::<Target>(move targets);
     var generated = try vectors.heap::<GeneratedModule>(heap, 0).map_err(storage);
     errdefer vectors.release::<GeneratedModule>(move generated);
-    var build_step_inputs = try vectors.heap::<TextId>(heap, 0).map_err(storage);
-    errdefer vectors.release::<TextId>(move build_step_inputs);
+    var build_step_inputs = try vectors.heap::<BuildStepInput>(heap, 0).map_err(storage);
+    errdefer vectors.release::<BuildStepInput>(move build_step_inputs);
     var build_step_envs = try vectors.heap::<BuildStepEnv>(heap, 0).map_err(storage);
     errdefer vectors.release::<BuildStepEnv>(move build_step_envs);
     const build_step_metas = try vectors.heap::<BuildStepMeta>(heap, 0).map_err(storage);
     return Result.Ok(Packages {
+        lock_digest: Option.None(),
         entries: move entries,
         edges: move edges,
         targets: move targets,
@@ -98,7 +106,7 @@ fn release_packages(graph: Packages) -> void {
     vectors.release::<Edge>(move graph.edges);
     vectors.release::<Target>(move graph.targets);
     vectors.release::<GeneratedModule>(move graph.generated);
-    vectors.release::<TextId>(move graph.build_step_inputs);
+    vectors.release::<BuildStepInput>(move graph.build_step_inputs);
     vectors.release::<BuildStepEnv>(move graph.build_step_envs);
     vectors.release::<BuildStepMeta>(move graph.build_step_metas);
 }
@@ -651,6 +659,7 @@ fn resolve_package_entry(
         integrity: try put(pool, integrity),
         active: true,
         wasi_backend: try wasi_package_backend(input, &fields),
+        manifest_digest: native_text_digest(input),
     };
     const owner = vectors.len::<Package>(&(*graph).entries);
     try append::<Package>(&mut (*graph).entries, package);

@@ -30,3 +30,39 @@ or thread-permission contract can require a safety recheck even with identical
 machine layout. A clean debug build and a failing check establish different
 baselines from a warm edit. For diagnostics, record time to the first useful
 diagnostic and overall check time.
+
+Run the focused scenario with an existing self-hosted compiler from the
+repository root. Supply new evidence and scratch directories.
+
+```sh
+mise run test:incremental-build -- --compiler PATH --output artifacts/incremental --work target/incremental
+```
+
+The runner records separate fresh-process check and native build times and
+keeps stderr traces for each control. It compares incremental and fresh
+diagnostics, executable behavior and generated C digests. It checks recovery
+when an index from another source snapshot, profile or emission mode appears
+at the current cache path. It also exercises source edits during cold and
+warm publication, warm builds and C emission with a header import, comptime
+file and limit changes, template and comptime input races, exact build-step
+environment values, damaged content,
+missing sidecars and a cache below the fixture's working set.
+It rejects malformed or overflowing edge records before caching metadata.
+The C header case needs libclang and the configured native toolchain.
+For comptime file inputs, the runner measures checking inside the build
+trace because the manifest check command accepts no file input options.
+
+The checker invocation count records calls to the build's frontend.
+The self-hosted parser invocation count records frontend parse passes, and
+the parsed-source count records the files presented to those passes.
+Validated-source counts report matching file digests. Use the trace phases
+for individual parse calls, including source resolution, and for checking,
+specialization, lowering and emission. Semantic-unit differences compare
+the current checked snapshot with the last successful output for the
+checking configuration. Generic validation has a separate count, and a
+generic body edit can change a specialization without changing the
+non-generic semantic-unit comparison. Generated-unit cache writes
+describe persistence of new C bytes. A novel source snapshot can still
+require full checking and emission before identical C stops native
+invalidation. An unchanged or reverted input can restore a complete retained
+snapshot before those phases run.

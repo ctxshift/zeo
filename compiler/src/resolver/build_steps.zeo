@@ -559,8 +559,12 @@ fn snapshot_template_file(
     if length(view.text()) > TEMPLATE_LIMIT {
         return Result.Err(Error.BuildStep);
     }
-    try append::<TextId>(&mut (*graph).build_step_inputs, try put(pool, path));
-    return put(data, view.text());
+    const text = view.text();
+    const path_id = try put(pool, path);
+    try append::<BuildStepInput>(&mut (*graph).build_step_inputs, BuildStepInput {
+        path: path_id, digest: native_text_digest(text),
+    });
+    return put(data, text);
 }
 
 fn template_source_error(_: source.LoadError) -> Error {

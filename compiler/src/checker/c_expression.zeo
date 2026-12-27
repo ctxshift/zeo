@@ -433,16 +433,18 @@ fn c_expression(
             return Result.Ok(CExpression.Value(result));
         },
         CheckedOperation.AwaitSuspend => {
-            try w.ids("zeo_frame->pc = @; return false; zeo_resume_@: ;\n", index + 1, index, 0, 0);
+            const site = try w.await_site(index);
+            try w.ids("zeo_frame->pc = @; return false; zeo_resume_@: ;\n", site + 1, site, 0, 0);
             return Result.Ok(CExpression.Void);
         },
         CheckedOperation.AwaitTask(child_fn, child_args, task_expr) => {
+            const site = try w.await_site(index);
             const captured = match try c_operand(w, input, tree, state, task_expr) {
                 Option.Some(t) => t,
                 Option.None => return Result.Ok(CExpression.Diverges),
             };
             const child = try c_find_function(input, tree, state, child_fn, child_args);
-            try w.ids("zeo_frame->child_@.pc = 0;\n", index, 0, 0, 0);
+            try w.ids("zeo_frame->child_@.pc = 0;\n", site, 0, 0, 0);
             var p = c_optional(child.parameters.first);
             var pi: usize = 0;
             while p != NO_NODE {
@@ -451,21 +453,23 @@ fn c_expression(
                     CheckedOperation.Parameter(id) => id,
                     _ => return Result.Err(checked_invariant()),
                 };
-                try w.ids("zeo_frame->child_@.zl@ = zv@.f@;\n", index, pid, captured, pi);
+                const local = w.binding_in(tree.node(child.declaration).first, pid);
+                try w.ids("zeo_frame->child_@.zl@ = zv@.f@;\n", site, local, captured, pi);
                 pi += 1;
                 p = c_next(input, tree, state, p);
             }
-            try w.ids("zeo_frame->pc = @; zeo_resume_@: ; if (!", index + 1, index, 0, 0);
+            try w.ids("zeo_frame->pc = @; zeo_resume_@: ; if (!", site + 1, site, 0, 0);
             try c_symbol(w, input, tree, state, child);
-            try w.ids("_poll(&zeo_frame->child_@)) return false;\n", index, 0, 0, 0);
+            try w.ids("_poll(&zeo_frame->child_@)) return false;\n", site, 0, 0, 0);
             if node.ty == VOID || node.ty == NEVER {
                 return Result.Ok(CExpression.Void);
             }
             const res = try c_temp(w, input, tree, state, node.ty);
-            try w.ids(" = zeo_frame->child_@.result;\n", index, 0, 0, 0);
+            try w.ids(" = zeo_frame->child_@.result;\n", site, 0, 0, 0);
             return Result.Ok(CExpression.Value(res));
         },
         CheckedOperation.AwaitScoped(tasks_seq, src_expr) => {
+            const site = try w.await_site(index);
             var count: usize = 0;
             var cursor = c_optional(tasks_seq.first);
             while cursor != NO_NODE {
@@ -490,7 +494,7 @@ fn c_expression(
                 Option.Some(t) => t,
                 Option.None => return Result.Ok(CExpression.Diverges),
             };
-            try w.ids("zeo_frame->scope_src_@ = zv@;\n", index, src_tmp, 0, 0);
+            try w.ids("zeo_frame->scope_src_@ = zv@;\n", site, src_tmp, 0, 0);
             cursor = c_optional(tasks_seq.first);
             k = 0;
             while k < count {
@@ -500,7 +504,7 @@ fn c_expression(
                     _ => return Result.Err(checked_invariant()),
                 };
                 const child = try c_find_function(input, tree, state, info.0, info.1);
-                try w.ids("zeo_frame->scope_@_@.pc = 0;\n", index, k, 0, 0);
+                try w.ids("zeo_frame->scope_@_@.pc = 0;\n", site, k, 0, 0);
                 var p = c_optional(child.parameters.first);
                 var pi: usize = 0;
                 while p != NO_NODE {
@@ -509,7 +513,8 @@ fn c_expression(
                         CheckedOperation.Parameter(id) => id,
                         _ => return Result.Err(checked_invariant()),
                     };
-                    try w.ids("zeo_frame->scope_@_@.zl@ = ", index, k, pid, 0);
+                    const local = w.binding_in(tree.node(child.declaration).first, pid);
+                    try w.ids("zeo_frame->scope_@_@.zl@ = ", site, k, local, 0);
                     try w.ids("zv@.f@;\n", first_val + k, pi, 0, 0);
                     pi += 1;
                     p = c_next(input, tree, state, p);
@@ -517,7 +522,7 @@ fn c_expression(
                 cursor = c_next(input, tree, state, cursor);
                 k += 1;
             }
-            try w.ids("zeo_frame->pc = @; zeo_resume_@: ;\n", index + 1, index, 0, 0);
+            try w.ids("zeo_frame->pc = @; zeo_resume_@: ;\n", site + 1, site, 0, 0);
             const first_ready = (*w).next + 1;
             (*w).next += count;
             cursor = c_optional(tasks_seq.first);
@@ -531,9 +536,9 @@ fn c_expression(
                 const child = try c_find_function(input, tree, state, info.0, info.1);
                 try w.ids("bool zv@ = ", first_ready + k, 0, 0, 0);
                 try c_symbol(w, input, tree, state, child);
-                try w.ids("_poll(&zeo_frame->scope_@_@);\n", index, k, 0, 0);
-                try w.ids("if (zv@ && zeo_frame->scope_@_@.result.tag == 1) ", first_ready + k, index, k, 0);
-                try w.ids("*((bool *)&zeo_frame->scope_src_@->requested) = true;\n", index, 0, 0, 0);
+                try w.ids("_poll(&zeo_frame->scope_@_@);\n", site, k, 0, 0);
+                try w.ids("if (zv@ && zeo_frame->scope_@_@.result.tag == 1) ", first_ready + k, site, k, 0);
+                try w.ids("*((bool *)&zeo_frame->scope_src_@->requested) = true;\n", site, 0, 0, 0);
                 cursor = c_next(input, tree, state, cursor);
                 k += 1;
             }
@@ -548,24 +553,25 @@ fn c_expression(
             const res = try c_zero(w, input, tree, state, node.ty);
             k = 0;
             while k < count {
-                try w.ids("zv@.f@ = zeo_frame->scope_@_@.result;\n", res, k, index, k);
+                try w.ids("zv@.f@ = zeo_frame->scope_@_@.result;\n", res, k, site, k);
                 k += 1;
             }
             return Result.Ok(CExpression.Value(res));
         },
         CheckedOperation.AwaitCpuJoin(worker_expr) => {
+            const site = try w.await_site(index);
             const wt = match try c_operand(w, input, tree, state, worker_expr) {
                 Option.Some(t) => t,
                 Option.None => return Result.Ok(CExpression.Diverges),
             };
-            try w.ids("zeo_frame->worker_@ = zv@;\n", index, wt, 0, 0);
-            try w.ids("zeo_frame->pc = @; zeo_resume_@: ; if (!zeo_atomic_load(&zeo_frame->worker_@.worker->done)) return false;\n", index + 1, index, index, 0);
-            try w.ids("zeo_worker_join(zeo_frame->worker_@.worker);\n", index, 0, 0, 0);
+            try w.ids("zeo_frame->worker_@ = zv@;\n", site, wt, 0, 0);
+            try w.ids("zeo_frame->pc = @; zeo_resume_@: ; if (!zeo_atomic_load(&zeo_frame->worker_@.worker->done)) return false;\n", site + 1, site, site, 0);
+            try w.ids("zeo_worker_join(zeo_frame->worker_@.worker);\n", site, 0, 0, 0);
             if node.ty == VOID || node.ty == NEVER {
                 return Result.Ok(CExpression.Void);
             }
             const res = try c_temp(w, input, tree, state, node.ty);
-            try w.ids(" = zeo_frame->worker_@.frame->result;\n", index, 0, 0, 0);
+            try w.ids(" = zeo_frame->worker_@.frame->result;\n", site, 0, 0, 0);
             return Result.Ok(CExpression.Value(res));
         },
         _ => return Result.Err(checked_invariant()),
@@ -649,10 +655,11 @@ fn c_place(
     const result = w.fresh();
     match item.operation {
         CheckedOperation.Local(binding) => {
+            const name = w.binding(binding);
             if (*w).in_async {
-                try w.ids("uint8_t *zp@ = (uint8_t *)(void *)&zeo_frame->zl@;\n", result, binding, 0, 0);
+                try w.ids("uint8_t *zp@ = (uint8_t *)(void *)&zeo_frame->zl@;\n", result, name, 0, 0);
             } else {
-                try w.ids("uint8_t *zp@ = (uint8_t *)(void *)&zl@;\n", result, binding, 0, 0);
+                try w.ids("uint8_t *zp@ = (uint8_t *)(void *)&zl@;\n", result, name, 0, 0);
             }
         },
         CheckedOperation.Static(declaration) => try w.ids("uint8_t *zp@ = (uint8_t *)(void *)&zs@;\n", result, declaration, 0, 0),

@@ -43,6 +43,9 @@ resource struct CWriter {
     inlined_callees: vectors.Vec<usize>,
     inlined_helper_protos: vectors.Vec<usize>,
     current_inlined_fn: usize,
+    binding_origin: usize,
+    first_byte: usize,
+    await_nodes: vectors.Vec<usize>,
     next: usize,
     dispatch_id: usize,
     cleanup_copy: usize,
@@ -56,6 +59,60 @@ resource struct CWriter {
 }
 
 impl CWriter {
+    fn enter_function(self: &mut Self, tree: &parser.Tree, item: CheckedFunction) -> void {
+        (*self).binding_origin = tree.node(item.declaration).first;
+        (*self).first_byte = tree.node(item.declaration).span.start;
+        (*self).next = 0;
+        (*self).dispatch_id = 0;
+    }
+
+    fn binding_in(self: &Self, origin: usize, id: usize) -> usize {
+        // Generated bodies can bind a node outside the declaration's source range.
+        // Wrapping subtraction still gives every binding a distinct identifier.
+        return if (*self).public_units { core.num.wrapping_sub(id, origin) } else { id };
+    }
+
+    fn binding(self: &Self, id: usize) -> usize {
+        return self.binding_in((*self).binding_origin, id);
+    }
+
+    fn loop_label(self: &Self, offset: usize) -> usize {
+        return if (*self).public_units { core.num.wrapping_sub(offset, (*self).first_byte) } else { offset };
+    }
+
+    fn collect_await_sites(self: &mut Self, input: CheckInput, tree: &parser.Tree, state: &State, first: usize, body: usize) -> Result<void, Problem> {
+        vectors.clear::<usize>(&mut (*self).await_nodes);
+        for index in first..(body + 1) {
+            const node = try c_node(input, tree, state, index);
+            const suspends = match node.operation {
+                CheckedOperation.AwaitSuspend => true,
+                CheckedOperation.AwaitTask(_, _, _) => true,
+                CheckedOperation.AwaitScoped(_, _) => true,
+                CheckedOperation.AwaitCpuJoin(_) => true,
+                _ => false,
+            };
+            if suspends {
+                match vectors.push::<usize>(&mut (*self).await_nodes, index) {
+                    Result.Ok => {},
+                    Result.Err(_) => return Result.Err(storage(AllocError.OutOfMemory)),
+                }
+            }
+        }
+        return Result.Ok();
+    }
+
+    fn await_site(self: &Self, index: usize) -> Result<usize, Problem> {
+        var first: usize = 0;
+        var end = vectors.len::<usize>(&(*self).await_nodes);
+        while first < end {
+            const middle = first + (end - first) / 2;
+            const node = *vectors.get::<usize>(&(*self).await_nodes, middle);
+            if node == index { return Result.Ok(middle); }
+            if node < index { first = middle + 1; } else { end = middle; }
+        }
+        return Result.Err(checked_invariant());
+    }
+
     fn put_raw(self: &mut Self, text: Text) -> Result<void, Problem> {
         return add(&mut (*self).text, text);
     }
@@ -333,7 +390,8 @@ fn c_signature(
         if form == CSignature.Prototype || form == CSignature.InlinedPrototype {
             try w.ids(" zeo_v@", ordinal, 0, 0, 0);
         } else {
-            try w.ids(" zl@", id, 0, 0, 0);
+            const local = w.binding_in(tree.node(item.declaration).first, id);
+            try w.ids(" zl@", local, 0, 0, 0);
         }
         ordinal += 1;
         param = c_next(input, tree, state, param);
@@ -432,6 +490,8 @@ fn new_c_writer(
     var inlined_callees = try vectors.heap::<usize>(heap, 0).map_err(storage);
     errdefer vectors.release::<usize>(move inlined_callees);
     var inlined_helper_protos = try vectors.heap::<usize>(heap, 0).map_err(storage);
+    errdefer vectors.release::<usize>(move inlined_helper_protos);
+    var await_nodes = try vectors.heap::<usize>(heap, 0).map_err(storage);
     return Result.Ok(CWriter {
         text: move text,
         line_prefix: move line_prefix,
@@ -442,6 +502,7 @@ fn new_c_writer(
         inlined_callees: move inlined_callees,
         inlined_helper_protos: move inlined_helper_protos,
         current_inlined_fn: NO_NODE,
+        binding_origin: 0, first_byte: 0, await_nodes: move await_nodes,
         next: 0, dispatch_id: 0, cleanup_copy: 0,
         fast_float,
         strict_float,
@@ -479,12 +540,14 @@ fn emit_checked_c(
     defer strings.release(move w.sym_scratch);
     defer vectors.release::<usize>(move w.inlined_callees);
     defer vectors.release::<usize>(move w.inlined_helper_protos);
+    defer vectors.release::<usize>(move w.await_nodes);
     var path = try new_c_writer(heap, false, false, false, false);
     defer strings.release(move path.text);
     defer strings.release(move path.line_prefix);
     defer strings.release(move path.sym_scratch);
     defer vectors.release::<usize>(move path.inlined_callees);
     defer vectors.release::<usize>(move path.inlined_helper_protos);
+    defer vectors.release::<usize>(move path.await_nodes);
     try w.put("#ifndef ZEO_PROGRAM_H\n#define ZEO_PROGRAM_H\n");
     if wasm {
         try c_wasm_header(&mut w);
@@ -811,12 +874,14 @@ fn emit_checked_c(
         defer strings.release(move spec_w.sym_scratch);
         defer vectors.release::<usize>(move spec_w.inlined_callees);
         defer vectors.release::<usize>(move spec_w.inlined_helper_protos);
+        defer vectors.release::<usize>(move spec_w.await_nodes);
         var sym_w = try new_c_writer(heap, true, output.fast_float, floating && !output.fast_float, output.checks);
         defer strings.release(move sym_w.text);
         defer strings.release(move sym_w.line_prefix);
         defer strings.release(move sym_w.sym_scratch);
         defer vectors.release::<usize>(move sym_w.inlined_callees);
         defer vectors.release::<usize>(move sym_w.inlined_helper_protos);
+        defer vectors.release::<usize>(move sym_w.await_nodes);
         var spec_name_buf = try strings.heap(heap, 0).map_err(storage);
         defer strings.release(move spec_name_buf);
         var spec_args_buf = try strings.heap(heap, 0).map_err(storage);
@@ -916,6 +981,7 @@ fn emit_checked_c(
         defer strings.release(move plan.sym_scratch);
         defer vectors.release::<usize>(move plan.inlined_callees);
         defer vectors.release::<usize>(move plan.inlined_helper_protos);
+        defer vectors.release::<usize>(move plan.await_nodes);
         try c_test_plan(&mut plan, input, tree, heap);
         try c_save_unit(&mut plan, &mut path, output.directory, ".test-plan", Option.None());
         if length(output.test_name) != 0 {
@@ -992,6 +1058,7 @@ fn emit_checked_c(
                 try w.put("_poll(");
                 try c_symbol(&mut w, input, tree, state, item);
                 try w.put("_frame *zeo_frame) {\nswitch (zeo_frame->pc) { case 0: break; ");
+                try w.collect_await_sites(input, tree, state, item.first_node, body);
                 try c_async_dispatch_cases(&mut w, input, tree, state, body);
                 try w.put("default: return true; }\n");
                 w.current_params = item.parameters;
@@ -1055,6 +1122,7 @@ fn c_save_header_imports_meta(
     defer strings.release(move meta.sym_scratch);
     defer vectors.release::<usize>(move meta.inlined_callees);
     defer vectors.release::<usize>(move meta.inlined_helper_protos);
+    defer vectors.release::<usize>(move meta.await_nodes);
     var key_buf = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move key_buf);
     var content_buf = try strings.heap(heap, 0).map_err(storage);
@@ -1437,16 +1505,18 @@ fn c_emit_public_unit(
         if !spec_mode && item.private_fn && item_file == file_idx && !c_is_specialization_unit(input.text(), tree, item) {
             continue;
         }
-        if wasm {
-            try c_wasm_declaration(w, item);
-        } else if output.artifact == CArtifact.SharedLibrary {
-            match item.body {
-                CheckedBody.CExport(_) => try (*w).put("ZEO_EXPORT "),
-                _ => {},
+        if core.mem.slice(&unit_fns)[i] != 0 {
+            if wasm {
+                try c_wasm_declaration(w, item);
+            } else if output.artifact == CArtifact.SharedLibrary {
+                match item.body {
+                    CheckedBody.CExport(_) => try (*w).put("ZEO_EXPORT "),
+                    _ => {},
+                }
             }
+            try c_signature(CSignature.Prototype, w, input, tree, state, item);
+            try (*w).put(";\n");
         }
-        try c_signature(CSignature.Prototype, w, input, tree, state, item);
-        try (*w).put(";\n");
         if item.async_task_ty != END && core.mem.slice(&unit_frames)[i] != 0 {
             try (*w).put("bool ");
             try c_symbol(w, input, tree, state, item);
@@ -1509,7 +1579,7 @@ fn c_emit_public_unit(
             CheckedBody.Zeo(node) => node,
             _ => continue,
         };
-        (*w).next = 0;
+        w.enter_function(tree, callee);
         (*w).test_sites = false;
         (*w).current_inlined_fn = callee_idx;
         (*w).current_params = callee.parameters;
@@ -1522,6 +1592,8 @@ fn c_emit_public_unit(
         (*w).at_line_start = true;
     }
     (*w).current_inlined_fn = NO_NODE;
+    (*w).binding_origin = 0;
+    (*w).first_byte = 0;
     if !spec_mode && file_idx == entry_file {
         if !wasm && output.artifact != CArtifact.StaticLibrary && (output.artifact == CArtifact.Executable || output.tests || uses_host_os) {
             try (*w).put_raw("#line 1 \"<zeo-generated>\"\nint zeo_process_argc = 0; char **zeo_process_argv = 0;\n");
@@ -1571,7 +1643,7 @@ fn c_emit_public_unit(
         if !owned {
             continue;
         } else {}
-        (*w).next = 0;
+        w.enter_function(tree, item);
         const named_test = node_kind(input.text(), tree, item.declaration) == parser.Kind.Test;
         (*w).test_sites = output.tests && named_test;
         try c_function_location(w, input, tree, heap, item);
@@ -1592,7 +1664,8 @@ fn c_emit_public_unit(
                     CheckedOperation.Parameter(id) => id,
                     _ => return Result.Err(checked_invariant()),
                 };
-                try (*w).ids("zl@", pid, 0, 0, 0);
+                const local = w.binding(pid);
+                try (*w).ids("zl@", local, 0, 0, 0);
                 pi += 1;
                 param = c_next(input, tree, state, param);
             }
@@ -1604,6 +1677,7 @@ fn c_emit_public_unit(
             try (*w).put("_poll(");
             try c_symbol(w, input, tree, state, item);
             try (*w).put("_frame *zeo_frame) {\nswitch (zeo_frame->pc) { case 0: break; ");
+            try w.collect_await_sites(input, tree, state, item.first_node, body);
             try c_async_dispatch_cases(w, input, tree, state, body);
             try (*w).put("default: return true; }\n");
             (*w).current_params = item.parameters;
@@ -1764,11 +1838,13 @@ fn c_async_dispatch_cases(
     const node = try c_node(input, tree, state, index);
     match node.operation {
         CheckedOperation.AwaitSuspend => {
-            try w.ids("case @: goto zeo_resume_@; ", index + 1, index, 0, 0);
+            const site = try w.await_site(index);
+            try w.ids("case @: goto zeo_resume_@; ", site + 1, site, 0, 0);
         },
         CheckedOperation.AwaitTask(_, _, task_expr) => {
             try c_async_dispatch_cases(w, input, tree, state, task_expr);
-            try w.ids("case @: goto zeo_resume_@; ", index + 1, index, 0, 0);
+            const site = try w.await_site(index);
+            try w.ids("case @: goto zeo_resume_@; ", site + 1, site, 0, 0);
         },
         CheckedOperation.AwaitScoped(tasks_seq, src_expr) => {
             var cursor = c_optional(tasks_seq.first);
@@ -1777,11 +1853,13 @@ fn c_async_dispatch_cases(
                 cursor = c_next(input, tree, state, cursor);
             }
             try c_async_dispatch_cases(w, input, tree, state, src_expr);
-            try w.ids("case @: goto zeo_resume_@; ", index + 1, index, 0, 0);
+            const site = try w.await_site(index);
+            try w.ids("case @: goto zeo_resume_@; ", site + 1, site, 0, 0);
         },
         CheckedOperation.AwaitCpuJoin(worker_expr) => {
             try c_async_dispatch_cases(w, input, tree, state, worker_expr);
-            try w.ids("case @: goto zeo_resume_@; ", index + 1, index, 0, 0);
+            const site = try w.await_site(index);
+            try w.ids("case @: goto zeo_resume_@; ", site + 1, site, 0, 0);
         },
         CheckedOperation.Block(items, _) => {
             var item = c_optional(items.first);

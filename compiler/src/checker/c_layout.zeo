@@ -1065,7 +1065,8 @@ fn c_frame_fields(
         },
         CheckedOperation.Declare(binding, init) => {
             try c_type(w, input, tree, state, node.ty);
-            try w.ids(" zl@;\n", binding, 0, 0, 0);
+            const local = w.binding(binding);
+            try w.ids(" zl@;\n", local, 0, 0, 0);
             match init {
                 Option.Some(v) => try c_frame_fields(w, input, tree, state, v),
                 Option.None => {},
@@ -1096,7 +1097,8 @@ fn c_frame_fields(
                             match bnode.operation {
                                 CheckedOperation.PatternBinding(_, binding) => {
                                     try c_type(w, input, tree, state, bnode.ty);
-                                    try w.ids(" zl@;\n", binding, 0, 0, 0);
+                                    const local = w.binding(binding);
+                                    try w.ids(" zl@;\n", local, 0, 0, 0);
                                 },
                                 _ => {},
                             }
@@ -1119,7 +1121,8 @@ fn c_frame_fields(
         },
         CheckedOperation.ForRange(binding, lower, upper, body, _) => {
             try c_type(w, input, tree, state, node.ty);
-            try w.ids(" zl@;\n", binding, 0, 0, 0);
+            const local = w.binding(binding);
+            try w.ids(" zl@;\n", local, 0, 0, 0);
             try c_frame_fields(w, input, tree, state, lower);
             try c_frame_fields(w, input, tree, state, upper);
             try c_frame_fields(w, input, tree, state, body);
@@ -1138,13 +1141,15 @@ fn c_frame_fields(
             try c_frame_fields(w, input, tree, state, task_expr);
             const child = try c_find_function(input, tree, state, child_fn, child_args);
             try c_symbol(w, input, tree, state, child);
-            try w.ids("_frame child_@;\n", index, 0, 0, 0);
+            const site = try w.await_site(index);
+            try w.ids("_frame child_@;\n", site, 0, 0, 0);
         },
         CheckedOperation.AwaitScoped(tasks_seq, src_expr) => {
             try c_frame_fields(w, input, tree, state, src_expr);
             const src_ty = (try c_node(input, tree, state, src_expr)).ty;
             try c_type(w, input, tree, state, src_ty);
-            try w.ids(" scope_src_@;\n", index, 0, 0, 0);
+            const site = try w.await_site(index);
+            try w.ids(" scope_src_@;\n", site, 0, 0, 0);
             var cursor = c_optional(tasks_seq.first);
             var k: usize = 0;
             while cursor != NO_NODE {
@@ -1154,7 +1159,8 @@ fn c_frame_fields(
                     Shape.Task(tk, child_fn, child_args, _, _) if tk == TaskKind.Value => {
                         const child = try c_find_function(input, tree, state, child_fn, child_args);
                         try c_symbol(w, input, tree, state, child);
-                        try w.ids("_frame scope_@_@;\n", index, k, 0, 0);
+                        const site = try w.await_site(index);
+                        try w.ids("_frame scope_@_@;\n", site, k, 0, 0);
                     },
                     _ => return Result.Err(checked_invariant()),
                 }
@@ -1166,7 +1172,8 @@ fn c_frame_fields(
             try c_frame_fields(w, input, tree, state, worker_expr);
             const worker_ty = (try c_node(input, tree, state, worker_expr)).ty;
             try c_type(w, input, tree, state, worker_ty);
-            try w.ids(" worker_@;\n", index, 0, 0, 0);
+            const site = try w.await_site(index);
+            try w.ids(" worker_@;\n", site, 0, 0, 0);
         },
         CheckedOperation.Call(_, _, args) => {
             var cursor = c_optional(args.first);
@@ -1270,6 +1277,7 @@ fn c_define_frame(
     if body != NO_NODE {
         try c_frame_deps(w, input, tree, state, body, emitted, emitted_frames);
     }
+    (*w).binding_origin = tree.node(item.declaration).first;
     try w.put("struct ");
     try c_symbol(w, input, tree, state, item);
     try w.put("_frame {\nunsigned pc;\n");
@@ -1281,10 +1289,12 @@ fn c_define_frame(
             _ => return Result.Err(checked_invariant()),
         };
         try c_type(w, input, tree, state, pnode.ty);
-        try w.ids(" zl@;\n", id, 0, 0, 0);
+        const local = w.binding(id);
+        try w.ids(" zl@;\n", local, 0, 0, 0);
         param = c_next(input, tree, state, param);
     }
     if body != NO_NODE {
+        try w.collect_await_sites(input, tree, state, item.first_node, body);
         try c_frame_fields(w, input, tree, state, body);
     }
     if item.result != VOID && item.result != NEVER {

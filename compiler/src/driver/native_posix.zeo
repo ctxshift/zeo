@@ -30,7 +30,6 @@ struct PosixBuild<'a> {
     use_cache: bool,
     reuse_disabled: bool,
     had_prior: bool,
-    force_recompile: bool,
     env_inc_c: Text<'a>,
     env_inc_cpp: Text<'a>,
     inputs: Option<&'a resolver.NativeInputs>,
@@ -1367,7 +1366,6 @@ fn native_link_posix(
     image: Text,
     output: Text,
     check_reused: bool,
-    force_recompile: bool,
     cached_only: bool,
     timings: &mut NativeTimings,
 ) -> Result<void, NativeError> {
@@ -1547,7 +1545,6 @@ fn native_link_posix(
         use_cache,
         reuse_disabled,
         had_prior: !explain_state.cold,
-        force_recompile,
         env_inc_c: try strings.view(&env_inc_c_buf).map_err(native_text),
         env_inc_cpp: try strings.view(&env_inc_cpp_buf).map_err(native_text),
         inputs,
@@ -1825,7 +1822,7 @@ fn native_link_posix(
         (*timings).link_input_bytes += core.num.assert_exact(u64, strings.len(&state.manifest));
         (*timings).link_input_digest_ns += time.now().ticks_ns - ld_start;
         (*timings).has_link_input_digest = true;
-    } else if state.apple_active && !force_recompile {
+    } else if state.apple_active {
         link_key_data = resolver.native_text_digest(try strings.view(&link_key_buf).map_err(native_text));
         const link_key = try native_digest_text(&link_key_data);
         link_reused = apple_read_link_cache(
@@ -1852,7 +1849,7 @@ fn native_link_posix(
             (*timings).fingerprint_bytes += state.apple_digest.bytes;
             return Result.Ok();
         }
-    } else if use_cache && !force_recompile {
+    } else if use_cache {
         link_key_data = resolver.native_text_digest(try strings.view(&link_key_buf).map_err(native_text));
         const link_key = try native_digest_text(&link_key_data);
         link_reused = match posix_read_link_cache(heap, cache, debug_cache_dir, link_key, image, format, request.explain, &mut bytes_buf) {
@@ -1877,7 +1874,7 @@ fn native_link_posix(
         if used_thinlto_cache {
             (*timings).thinlto_links = 1;
         }
-        if state.apple_active && !force_recompile {
+        if state.apple_active {
             link_key_data = resolver.native_text_digest(try strings.view(&link_key_buf).map_err(native_text));
             const link_key = try native_digest_text(&link_key_data);
             var ldeps_in = try apple_new_text_set(heap);
@@ -1923,7 +1920,7 @@ fn native_link_posix(
                 }
                 _ = apple_write_link_cache(heap, cache, debug_cache_dir, native_basename(stage), link_key, image, &filtered_in, &ldeps.missing, &mut state.apple_digest, &mut bytes_buf, &mut apple_canon_buf);
             }
-        } else if use_cache && !reuse_disabled && !state.apple_unvalidated && !force_recompile {
+        } else if use_cache && !reuse_disabled && !state.apple_unvalidated {
             link_key_data = resolver.native_text_digest(try strings.view(&link_key_buf).map_err(native_text));
             const link_key = try native_digest_text(&link_key_data);
             _ = posix_write_link_cache(heap, cache, debug_cache_dir, native_basename(stage), link_key, image, &mut bytes_buf);
@@ -2189,11 +2186,11 @@ fn posix_unit(
             _ = apple_sync_gen_file(heap, src_abs, eff_src_abs, native_basename(build.stage), &mut bytes_buf);
         }
     }
-    const is_macos_dbg = core.comptime.is_macos() && build.request.debug_info && build.use_cache && !skip_cache && !build.force_recompile && !uncacheable;
+    const is_macos_dbg = core.comptime.is_macos() && build.request.debug_info && build.use_cache && !skip_cache && !uncacheable;
     const use_debug_copy = is_macos_dbg && is_zeo_unit;
     const use_direct_native_oso = is_macos_dbg && equals(bucket, "/native-objects/");
     const use_persistent_oso = use_debug_copy || use_direct_native_oso;
-    if use_apple_unit && !build.force_recompile && !uncacheable {
+    if use_apple_unit && !uncacheable {
         const lookup = trace.enter("cache_lookup");
         defer trace.leave(lookup);
         const int_start = time.now().ticks_ns;
@@ -2339,7 +2336,7 @@ fn posix_unit(
         }
     } else if (*state).cached_only {
         return Result.Err(NativeError.CachedOnlyMiss);
-    } else if build.use_cache && !skip_cache && !build.force_recompile && !uncacheable {
+    } else if build.use_cache && !skip_cache && !uncacheable {
         const int_start = time.now().ticks_ns;
         var deps_size: u64 = 0;
         const hit = match posix_read_object_cache(heap, build.cache.directory, bucket, ext, build.checkout_root, expected_incdirs, expected_envinc, key, object_abs, !use_persistent_oso, &mut bytes_buf, &mut deps_size) {
@@ -2487,7 +2484,7 @@ fn posix_unit(
         Option.None => {},
     }
     const raw_depfile = try native_join::<comptime 3>(&mut dep_tmp_buf, [build.stage, "/", try native_index(&mut scratch, "object-", index, ".d")]);
-    if build.use_cache && !skip_cache && !build.force_recompile {
+    if build.use_cache && !skip_cache {
         try command.arg("-MMD").map_err(native_process_error);
         try command.arg("-MF").map_err(native_process_error);
         try command.arg(raw_depfile).map_err(native_process_error);
@@ -2512,7 +2509,7 @@ fn posix_unit(
     (*state).native_compile_ns += time.now().ticks_ns - nc_start;
     (*state).has_native_compile = true;
     var cached_ok = false;
-    if use_apple_unit && !build.force_recompile && !uncacheable {
+    if use_apple_unit && !uncacheable {
         var uroots = try apple_new_text_set(heap);
         defer apple_release_text_set(move uroots);
         try posix_apple_unit_roots(build, &(*state).apple_probe, owner, cpp_unit, is_zeo_unit, apple_gen_t, &mut scratch, &mut uroots);
@@ -2552,7 +2549,7 @@ fn posix_unit(
                 (*state).transcript_dependency_captures += 1;
             }
         }
-    } else if build.use_cache && !skip_cache && !build.force_recompile && !uncacheable {
+    } else if build.use_cache && !skip_cache && !uncacheable {
         match posix_write_object_cache(
             heap, build.cache.directory, bucket, ext, build.stage, build.canon_stage,
             build.checkout_root, build.canon_checkout_root, base_dir, expected_incdirs, expected_envinc,
@@ -2624,10 +2621,12 @@ fn posix_publish(
     stage: Text,
     output: Text,
     mode: BuildMode,
+    captured: Text,
 ) -> Result<void, NativeError> {
     const trace_scope = trace.enter("publish");
     defer trace.leave(trace_scope);
     if mode == BuildMode.Build {
+        try manifest_revalidate_inputs(heap, captured);
         return file.rename(image, output).map_err(native_file_error);
     }
     var scratch = try strings.heap(heap, 0).map_err(native_alloc);
@@ -2643,5 +2642,6 @@ fn posix_publish(
     if linked == 0 {
         return Result.Err(NativeError.File);
     }
+    try manifest_revalidate_inputs(heap, captured);
     return file.rename(publication, output).map_err(native_file_error);
 }

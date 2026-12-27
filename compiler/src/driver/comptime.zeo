@@ -3,6 +3,7 @@ use core;
 use core.decimal;
 use core.string_builder as builder;
 use std.file;
+use resolver;
 
 struct CheckOptions {
     mode: checker.Mode,
@@ -74,7 +75,7 @@ fn check_options(
             options.target = try parse_check_target(flag, value, &mut *details);
             selected_native = true;
         } else if equals(flag, "--comptime-input") {
-            try read_comptime_input(heap, value, inputs, &mut *details);
+            _ = try read_comptime_input(heap, value, inputs, &mut *details);
         } else if equals(flag, "--target-pointer-bits") {
             pointer_bits = Option.Some(try parse_pointer_width(value));
         } else if equals(flag, "--target-atomics") {
@@ -287,7 +288,7 @@ fn read_comptime_input(
     value: Text,
     inputs: &mut checker.ComptimeInputs,
     details: &mut builder.StringBuilder,
-) -> Result<void, Text<'static>> {
+) -> Result<[u8; 64], Text<'static>> {
     const split = argument_separator(value, b'=');
     const bytes = core.text.bytes(value);
     const length = core.mem.len(bytes);
@@ -312,7 +313,7 @@ fn read_comptime_input(
         Result.Err(_) => return Result.Err("comptime input must be UTF-8"),
     };
     return match inputs.insert(name, text) {
-        Result.Ok => Result.Ok(),
+        Result.Ok => Result.Ok(resolver.native_text_digest(text)),
         Result.Err(problem) => Result.Err(match problem {
             checker.InputError.Identifier => "comptime input needs an identifier",
             checker.InputError.Duplicate => {

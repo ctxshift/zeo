@@ -93,6 +93,10 @@ fn wasi_build(
     defer json.release(move receipt);
     const selected = try wasi_selected(heap, &receipt).map_err(wasi_error);
 
+    var observed = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move observed);
+    try manifest_append_build_step_inputs(program, &mut observed);
+    const captured = try strings.view(&observed).map_err(native_text);
     const wb_start = time.now().ticks_ns;
     var cache_root_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move cache_root_buf);
@@ -201,6 +205,7 @@ fn wasi_build(
             {
                 defer { _ = file.remove_file(wtmp); }
                 try native_copy_file(heap, image, wtmp);
+                try manifest_revalidate_inputs(heap, captured);
                 try file.rename(wtmp, wasm_cached).map_err(native_file_error);
             }
             _ = manifest_write_atomic(heap, wasm_sha, stage_base, out_sha);
@@ -208,6 +213,7 @@ fn wasi_build(
     }
     (*timings).wasm_backend_ns = time.now().ticks_ns - wb_start;
     (*timings).has_wasm_backend = true;
+    try manifest_revalidate_inputs(heap, captured);
     try file.rename(image, output).map_err(native_file_error);
     if request.explain {
         if wasi_cache_hit {

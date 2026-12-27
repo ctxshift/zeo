@@ -34,6 +34,37 @@ Share compatible semantic results across checking and building. A check must
 be able to produce diagnostics without generating or linking a native executable.
 Keep work specific to shipping optimization out of ordinary edit checks.
 
+Generated C for separately compiled units uses function-relative identities
+for local bindings and loop labels. Task suspension sites use their order
+within the function's checked body, shared by frame fields, dispatch and
+resumption. An edit to an await operand can leave its suspension site and
+frame layout intact. Changes to consumed layout or body facts can still
+change the emitted bytes.
+
+Keep checked and generated snapshots by compiler, build configuration,
+comptime resource limits and input content within the cache retention
+limits. A revert can restore a verified snapshot without checking or
+generating C again. Derive source digests from the bytes that the checker
+consumed. Verify live inputs before publishing a snapshot and again before
+installing the output, including after a cache hit. Observe the exact bytes
+read by template build steps and comptime file inputs, and carry their
+digests to publication even when frontend caching is disabled. Observe
+build-step environment values by their exact byte digests. Bind a generated-unit index
+to its snapshot and emission configuration, including the target guards for
+native builds and C export.
+
+Keep the last successful observation for each checking configuration as
+the baseline for compiler and transfer diagnostics and semantic comparisons.
+Advance it when output publication succeeds. A retained snapshot restored
+by a revert becomes the baseline for the next edit.
+
+After regeneration, the verified C bytes are the observed result for native
+compilation. Regenerate C when its cache artifact is damaged, then apply
+normal object and link validation to the regenerated input. Header imports
+require a complete record of the header bytes the checker observed and any
+generated adapters before the driver can restore them through the
+generated-unit index.
+
 ## Consequences
 
 Include relevant compiler and format identities, target, ABI, safety and

@@ -311,6 +311,10 @@ fn sem_parse_usize_col(text: Text) -> usize {
     };
 }
 
+fn semantic_number_error(_: decimal.ParseError) -> NativeError {
+    return NativeError.Storage;
+}
+
 fn sem_load_snapshot_file(heap: &HeapAllocator, path: Text, snap: &mut SemSnapshot) -> Result<bool, NativeError> {
     if !native_exists(path) {
         return Result.Ok(false);
@@ -386,11 +390,17 @@ fn sem_load_snapshot_file(heap: &HeapAllocator, path: Text, snap: &mut SemSnapsh
                 Result.Err(_) => return Result.Err(NativeError.Storage),
             }
         } else if equals(tag, "edge") {
-            const from_idx = sem_parse_usize_col(manifest_col(line, 1));
-            const to_idx = sem_parse_usize_col(manifest_col(line, 2));
-            const kind = core.num.truncate(u8, sem_parse_usize_col(manifest_col(line, 3)));
+            const from_idx = try decimal.parse_usize(manifest_col(line, 1)).map_err(semantic_number_error);
+            const to_idx = try decimal.parse_usize(manifest_col(line, 2)).map_err(semantic_number_error);
+            const kind = try decimal.parse_usize(manifest_col(line, 3)).map_err(semantic_number_error);
+            const unit_count = vectors.len::<SemSnapUnit>(&(*snap).units);
+            const edge_count = vectors.len::<SemSnapEdge>(&(*snap).edges);
+            if from_idx >= unit_count || to_idx >= unit_count || kind > 2 ||
+                (edge_count != 0 && from_idx < (*vectors.get::<SemSnapEdge>(&(*snap).edges, edge_count - 1)).from_idx) {
+                return Result.Err(NativeError.Storage);
+            }
             try vectors.reserve::<SemSnapEdge>(&mut (*snap).edges, 1).map_err(native_alloc);
-            match vectors.push::<SemSnapEdge>(&mut (*snap).edges, SemSnapEdge { from_idx, to_idx, kind }) {
+            match vectors.push::<SemSnapEdge>(&mut (*snap).edges, SemSnapEdge { from_idx, to_idx, kind: core.num.assert_exact(u8, kind) }) {
                 Result.Ok => {},
                 Result.Err(_) => return Result.Err(NativeError.Storage),
             }
@@ -421,8 +431,17 @@ fn sem_load_snapshot_file(heap: &HeapAllocator, path: Text, snap: &mut SemSnapsh
     return Result.Ok(vectors.len::<SemSnapUnit>(&(*snap).units) != 0);
 }
 
+fn sem_next_edge(snap: &SemSnapshot, unit_idx: usize, first: usize) -> usize {
+    const edge_count = vectors.len::<SemSnapEdge>(&(*snap).edges);
+    var end = first;
+    while end < edge_count && (*vectors.get::<SemSnapEdge>(&(*snap).edges, end)).from_idx == unit_idx {
+        end += 1;
+    }
+    return end;
+}
+
 fn codec_encode_function_shard(
-    snap: &SemSnapshot, unit_idx: usize, out: &mut buffers.ByteBuffer,
+    snap: &SemSnapshot, unit_idx: usize, first_edge: usize, end_edge: usize, out: &mut buffers.ByteBuffer,
 ) -> Result<void, NativeError> {
     const u = *vectors.get::<SemSnapUnit>(&(*snap).units, unit_idx);
     buffers.clear(out);
@@ -446,17 +465,9 @@ fn codec_encode_function_shard(
     try codec_write_varint(out, 0); // parameters: []
     try codec_write_varint(out, 3); // result: Type::Void
     try codec_write_varint(out, 0); // contracts: []
-    var ecount: usize = 0;
-    const total_edges = vectors.len::<SemSnapEdge>(&(*snap).edges);
-    for ei in 0..total_edges {
-        if (*vectors.get::<SemSnapEdge>(&(*snap).edges, ei)).from_idx == unit_idx {
-            ecount += 1;
-        }
-    }
-    try codec_write_usize(out, ecount);
-    for ei in 0..total_edges {
+    try codec_write_usize(out, end_edge - first_edge);
+    for ei in first_edge..end_edge {
         const e = *vectors.get::<SemSnapEdge>(&(*snap).edges, ei);
-        if e.from_idx != unit_idx { continue; }
         try codec_write_varint(out, 9); // Statement::Expression
         try codec_write_varint(out, 3); // Expression.ty: Type::Void
         if e.kind == 1 {
@@ -579,31 +590,26 @@ fn codec_decode_function_shard(
 fn codec_edge_list_digest(snap: &SemSnapshot, buf: &mut buffers.ByteBuffer) -> Result<[u8; 64], NativeError> {
     buffers.clear(buf);
     const ucount = vectors.len::<SemSnapUnit>(&(*snap).units);
-    const ecount = vectors.len::<SemSnapEdge>(&(*snap).edges);
+    var first_edge: usize = 0;
     try codec_write_usize(buf, ucount);
     for ui in 0..ucount {
         const u = *vectors.get::<SemSnapUnit>(&(*snap).units, ui);
         try codec_write_str(buf, sem_snap_str(snap, u.sym_off, u.sym_len));
-        var dcount: usize = 0;
-        for ei in 0..ecount {
-            if (*vectors.get::<SemSnapEdge>(&(*snap).edges, ei)).from_idx == ui {
-                dcount += 1;
-            }
-        }
-        try codec_write_usize(buf, dcount);
-        for ei in 0..ecount {
+        const end_edge = sem_next_edge(snap, ui, first_edge);
+        try codec_write_usize(buf, end_edge - first_edge);
+        for ei in first_edge..end_edge {
             const e = *vectors.get::<SemSnapEdge>(&(*snap).edges, ei);
-            if e.from_idx != ui { continue; }
             const tgt = *vectors.get::<SemSnapUnit>(&(*snap).units, e.to_idx);
             try codec_write_str(buf, sem_snap_str(snap, tgt.sym_off, tgt.sym_len));
             try codec_write_varint(buf, core.num.assert_exact(u64, e.kind));
         }
+        first_edge = end_edge;
     }
     return Result.Ok(resolver.native_bytes_digest(buffers.view(&*buf)));
 }
 
 fn codec_write_checked_and_semantic(
-    heap: &HeapAllocator, cache: Text, stage_base: Text, manifest_key: Text,
+    heap: &HeapAllocator, cache: Text, stage_base: Text, snapshot_key: Text,
     snap: &SemSnapshot, checked_digest_out: &mut strings.StringBuilder,
 ) -> Result<void, NativeError> {
     var payload = try buffers.heap(heap, 0).map_err(native_alloc);
@@ -615,10 +621,12 @@ fn codec_write_checked_and_semantic(
     var shard_pool = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move shard_pool);
     const ucount = vectors.len::<SemSnapUnit>(&(*snap).units);
-    const ecount = vectors.len::<SemSnapEdge>(&(*snap).edges);
+    var first_edge: usize = 0;
 
     for ui in 0..ucount {
-        try codec_encode_function_shard(snap, ui, &mut payload);
+        const end_edge = sem_next_edge(snap, ui, first_edge);
+        try codec_encode_function_shard(snap, ui, first_edge, end_edge, &mut payload);
+        first_edge = end_edge;
         const csum = try codec_encode_envelope("zeo-checked-unit-v4", buffers.view(&payload), &mut env);
         const chex = try native_digest_text(&csum);
         const cpath = try native_join::<comptime 4>(&mut shard_path_buf, [cache, "/checked-units/", chex, ".bin"]);
@@ -648,7 +656,7 @@ fn codec_write_checked_and_semantic(
         try codec_write_str(&mut payload, native_part(shard_hexes, ui * 64, (ui + 1) * 64));
     }
     const idx_sum = try codec_encode_envelope("zeo-checked-index-v4", buffers.view(&payload), &mut env);
-    const idx_path = try native_join::<comptime 4>(&mut shard_path_buf, [cache, "/checked/", manifest_key, ".bin"]);
+    const idx_path = try native_join::<comptime 4>(&mut shard_path_buf, [cache, "/checked/", snapshot_key, ".bin"]);
     try codec_write_bytes_atomic(heap, idx_path, stage_base, buffers.view(&env));
     strings.clear(checked_digest_out);
     try strings.append(checked_digest_out, try native_digest_text(&idx_sum)).map_err(native_alloc);
@@ -685,33 +693,29 @@ fn codec_write_checked_and_semantic(
     try codec_write_varint(&mut payload, 0); // test_cases
     try codec_write_str(&mut payload, try native_digest_text(&edge_digest));
     try codec_write_usize(&mut payload, ucount);
+    first_edge = 0;
     for ui in 0..ucount {
         const u = *vectors.get::<SemSnapUnit>(&(*snap).units, ui);
         try codec_write_str(&mut payload, sem_snap_str(snap, u.sym_off, u.sym_len));
         try codec_write_str(&mut payload, sem_snap_str(snap, u.log_off, u.log_len));
         try codec_write_str(&mut payload, sem_snap_str(snap, u.body_sha_off, 64));
         try codec_write_str(&mut payload, sem_snap_str(snap, u.safety_off, 64));
-        var dcount: usize = 0;
-        for ei in 0..ecount {
-            if (*vectors.get::<SemSnapEdge>(&(*snap).edges, ei)).from_idx == ui {
-                dcount += 1;
-            }
-        }
-        try codec_write_usize(&mut payload, dcount);
-        for ei in 0..ecount {
+        const end_edge = sem_next_edge(snap, ui, first_edge);
+        try codec_write_usize(&mut payload, end_edge - first_edge);
+        for ei in first_edge..end_edge {
             const e = *vectors.get::<SemSnapEdge>(&(*snap).edges, ei);
-            if e.from_idx != ui { continue; }
             const tgt = *vectors.get::<SemSnapUnit>(&(*snap).units, e.to_idx);
             try codec_write_str(&mut payload, sem_snap_str(snap, tgt.sym_off, tgt.sym_len));
             try codec_write_varint(&mut payload, core.num.assert_exact(u64, e.kind));
         }
+        first_edge = end_edge;
     }
     try codec_write_usize(&mut payload, ucount);
     for ui in 0..ucount {
         try codec_write_str(&mut payload, native_part(shard_hexes, ui * 64, (ui + 1) * 64));
     }
     _ = try codec_encode_envelope("zeo-semantic-manifest-v7", buffers.view(&payload), &mut env);
-    const sem_path = try native_join::<comptime 4>(&mut shard_path_buf, [cache, "/semantic-state/", manifest_key, ".bin"]);
+    const sem_path = try native_join::<comptime 4>(&mut shard_path_buf, [cache, "/semantic-state/", snapshot_key, ".bin"]);
     return codec_write_bytes_atomic(heap, sem_path, stage_base, buffers.view(&env));
 }
 
@@ -1550,68 +1554,4 @@ fn native_prune_cache(heap: &HeapAllocator, cache: Text, pinned: Text, timings: 
         }
     }
     return Result.Ok();
-}
-
-fn codec_write_codegen_unit(
-    heap: &HeapAllocator, cache: Text, stage_base: Text, unit_id_hex: Text,
-    input_key: Text, c_sha: Text,
-) -> Result<void, NativeError> {
-    var payload = try buffers.heap(heap, 0).map_err(native_alloc);
-    defer buffers.release(move payload);
-    var env = try buffers.heap(heap, 0).map_err(native_alloc);
-    defer buffers.release(move env);
-    try codec_write_str(&mut payload, input_key);
-    try codec_write_str(&mut payload, c_sha);
-    try codec_write_varint(&mut payload, 0); // frames
-    try codec_write_varint(&mut payload, 0); // inlined
-    try codec_write_varint(&mut payload, 0); // referenced_fns
-    try codec_write_varint(&mut payload, 0); // referenced_statics
-    try codec_write_bool(&mut payload, false); // threads
-    try codec_write_bool(&mut payload, false); // floating
-    try codec_write_bool(&mut payload, false); // net
-    try codec_write_bool(&mut payload, false); // dl
-    _ = try codec_encode_envelope("zeo-codegen-unit-v3", buffers.view(&payload), &mut env);
-    var path_buf = try strings.heap(heap, 0).map_err(native_alloc);
-    defer strings.release(move path_buf);
-    const cg_path = try native_join::<comptime 4>(&mut path_buf, [cache, "/codegen/", unit_id_hex, ".bin"]);
-    return codec_write_bytes_atomic(heap, cg_path, stage_base, buffers.view(&env));
-}
-
-fn codec_read_codegen_unit(
-    heap: &HeapAllocator, cache: Text, unit_id_hex: Text,
-    input_key_out: &mut strings.StringBuilder, c_sha_out: &mut strings.StringBuilder,
-) -> Result<bool, NativeError> {
-    strings.clear(input_key_out);
-    strings.clear(c_sha_out);
-    var path_buf = try strings.heap(heap, 0).map_err(native_alloc);
-    defer strings.release(move path_buf);
-    const cg_path = try native_join::<comptime 4>(&mut path_buf, [cache, "/codegen/", unit_id_hex, ".bin"]);
-    if !native_exists(cg_path) {
-        return Result.Ok(false);
-    }
-    var raw = try buffers.heap(heap, 0).map_err(native_alloc);
-    defer buffers.release(move raw);
-    match codec_read_bytes_file(heap, cg_path, &mut raw) {
-        Result.Ok => {},
-        Result.Err(_) => return Result.Ok(false),
-    }
-    const decoded = match codec_decode_envelope(buffers.view(&raw), "zeo-codegen-unit-v3") {
-        Option.Some(v) => v,
-        Option.None => return Result.Ok(false),
-    };
-    var r = CodecReader { data: decoded.0, pos: 0 };
-    const ik = match codec_read_str(&mut r, decoded.0) { Option.Some(v) => v, Option.None => return Result.Ok(false) };
-    const cs = match codec_read_str(&mut r, decoded.0) { Option.Some(v) => v, Option.None => return Result.Ok(false) };
-    if native_length(cs) != 64 { return Result.Ok(false); }
-    for _ in 0..4 {
-        const z = match codec_read_usize(&mut r) { Option.Some(v) => v, Option.None => return Result.Ok(false) };
-        if z != 0 { return Result.Ok(false); }
-    }
-    for _ in 0..4 {
-        match codec_read_bool(&mut r) { Option.Some(_) => {}, Option.None => return Result.Ok(false) }
-    }
-    if r.pos != core.mem.len(decoded.0) { return Result.Ok(false); }
-    try strings.append(input_key_out, ik).map_err(native_alloc);
-    try strings.append(c_sha_out, cs).map_err(native_alloc);
-    return Result.Ok(true);
 }

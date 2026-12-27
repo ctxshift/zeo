@@ -630,6 +630,7 @@ fn c_save_semantic_snapshot(
     defer strings.release(move out.sym_scratch);
     defer vectors.release::<usize>(move out.inlined_callees);
     defer vectors.release::<usize>(move out.inlined_helper_protos);
+    defer vectors.release::<usize>(move out.await_nodes);
 
     var impl_counter: usize = 0;
     var node = first_child(s, tree, root);

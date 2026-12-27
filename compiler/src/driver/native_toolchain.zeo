@@ -369,7 +369,6 @@ struct NativeBuild<'a> {
     batch_generated_c: bool,
     msvc_closure_context: Option<[u8; 64]>,
     archive: bool,
-    force_recompile: bool,
     effective_lto: resolver.VerificationLto,
 }
 
@@ -1722,7 +1721,7 @@ fn native_write_link_meta(
 fn native_link(
     heap: &HeapAllocator, request: BuildRequest, format: diagnostic.Format, stage: Text, runtime: Text,
     program: Option<&resolver.Program>, inputs: Option<&resolver.NativeInputs>, units: &NativeUnitList, output: Text, cache: Text, image: Text, import_path: Text,
-    check_reused: bool, force_recompile: bool, timings: &mut NativeTimings,
+    check_reused: bool, captured: Text, timings: &mut NativeTimings,
 ) -> Result<void, NativeError> {
     var setup = trace.enter("toolchain");
     defer { trace.leave(setup); }
@@ -1911,9 +1910,8 @@ fn native_link(
         clang_cl: is_clang_cl,
         is_cl,
         batch_generated_c: is_cl && !has_cc && request.cache && !reuse_disabled,
-        msvc_closure_context: if force_recompile { Option.None() } else { msvc_closure_context },
+        msvc_closure_context,
         archive,
-        force_recompile,
         effective_lto,
     };
     if request.explain {
@@ -2272,7 +2270,7 @@ fn native_link(
             active_implib
         };
         const library = NativeImportPublication { staged: pub_lib, destination: import_path };
-        try native_publish_image(heap, stage, pub_img, output, Option.Some(library), active_pdb);
+        try native_publish_image(heap, stage, pub_img, output, Option.Some(library), active_pdb, captured);
         (*timings).final_image_publish_ns = time.now().ticks_ns - pub_start;
         (*timings).has_final_image_publish = true;
         (*timings).final_image_publications = 1;
@@ -2302,12 +2300,14 @@ fn native_link(
                 }
             }
             const pub_bytes = native_file_size(publication);
-            try native_publish_image(heap, stage, publication, output, Option.None(), active_pdb);
+            try native_publish_image(heap, stage, publication, output, Option.None(), active_pdb, captured);
             (*timings).final_image_publish_ns = time.now().ticks_ns - pub_start;
             (*timings).has_final_image_publish = true;
             (*timings).final_image_publications = 1;
             (*timings).final_image_files = 1;
             (*timings).final_image_bytes = pub_bytes;
+        } else {
+            try manifest_revalidate_inputs(heap, captured);
         }
     }
     if request.cache {
@@ -2354,11 +2354,14 @@ struct NativeImportPublication<'a> { staged: Text<'a>, destination: Text<'a> }
 
 fn native_publish_image(
     heap: &HeapAllocator, stage: Text, image: Text, output: Text,
-    library: Option<NativeImportPublication>, slot_pdb: Option<NativeSlotPdb>,
+    library: Option<NativeImportPublication>, slot_pdb: Option<NativeSlotPdb>, captured: Text,
 ) -> Result<void, NativeError> {
     const pdb = match slot_pdb {
         Option.Some(value) => value,
-        Option.None => return native_replace_image(heap, stage, image, output, library),
+        Option.None => {
+            try manifest_revalidate_inputs(heap, captured);
+            return native_replace_image(heap, stage, image, output, library);
+        },
     };
     var pdb_tmp_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move pdb_tmp_buf);
@@ -2377,6 +2380,7 @@ fn native_publish_image(
         Option.None => false,
     };
     // Leave the active PDB untouched until the image has replaced the old one.
+    try manifest_revalidate_inputs(heap, captured);
     try native_replace_image(heap, stage, image, output, library);
     match file.rename(pdb_tmp, pdb.destination) {
         Result.Ok => return Result.Ok(),
@@ -2794,7 +2798,7 @@ fn native_object(
     const key = try native_digest_text(&key_data);
     const object_bucket = if native_cpp_unit(source) { NativeObjectBucket.GeneratedCpp } else { NativeObjectBucket.GeneratedC };
     const bucket = object_bucket.directory();
-    if build.request.cache && !build.reuse_disabled && !build.force_recompile {
+    if build.request.cache && !build.reuse_disabled {
         const int_start = time.now().ticks_ns;
         match native_read_object_record(heap, build.cache.directory, bucket, key, absolute, &mut *bytes) {
             Result.Ok(hit) => match hit {
@@ -2885,7 +2889,7 @@ fn native_object(
     }
     (*link_state).native_compile_ns += time.now().ticks_ns - nc_start;
     (*link_state).has_native_compile = true;
-    if build.request.cache && !build.reuse_disabled && !build.force_recompile {
+    if build.request.cache && !build.reuse_disabled {
         try native_queue_object(link_state, NativePendingObject { index, bucket: object_bucket, key: key_data, preprocessed: [0; 64] });
         (*link_state).static_dependency_captures += 1;
         (*link_state).static_dependency_validations += 1;
@@ -3335,7 +3339,7 @@ fn native_source_unit(
     const bucket = object_bucket.directory();
     const cache_obj = try native_join::<comptime 4>(&mut cache_obj_buf, [build.cache.directory, bucket, slot_key, ".obj"]);
     const cache_meta = try native_join::<comptime 4>(&mut cache_meta_buf, [build.cache.directory, bucket, slot_key, ".meta"]);
-    const can_reuse = build.request.cache && !build.reuse_disabled && !build.force_recompile;
+    const can_reuse = build.request.cache && !build.reuse_disabled;
     var prep_sum: [u8; 64] = [0; 64];
     var restored: Option<[u8; 64]> = Option.None();
     match closure_key {
