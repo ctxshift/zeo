@@ -35,7 +35,7 @@ function cargoLane(
 }
 
 export const catalog = [
-    { ...suite("test", selfHosted, "Loose-source checking, JSON diagnostics, native build and execution, and a filtered package test.",
+    { ...suite("test", selfHosted, "Loose-source checking, JSON diagnostics, native build and execution, loose-file tests, and a filtered package test.",
         "Ordinary self-hosted compiler development and repairs. Select cases with --list and --case NAME.",
         "An already built self-hosted --compiler PATH and the host C SDK for native cases", 180),
         command: "mise run test -- --compiler PATH" },

@@ -11,7 +11,7 @@ const valid = "fn identity<T>(value: T) -> T { return move value; }\n" +
 const invalid = "fn main() -> i32 { return true; }\n";
 const layout = join(root, "tests/fixtures/test_layout");
 const runtimeArgs = ["--profile", "iteration", "--runtime-root", root];
-type Run = (step: string, argv: string[], cwd: string, expected: number) => ReturnType<typeof command>;
+type Run = (step: string, argv: string[], cwd: string, expected: number, env?: NodeJS.ProcessEnv) => ReturnType<typeof command>;
 type Case = (zeo: string, cwd: string, run: Run) => void;
 
 const cases = new Map<string, { native: boolean; verify: Case }>([
@@ -43,6 +43,23 @@ const cases = new Map<string, { native: boolean; verify: Case }>([
         const expected = "PASS app::counter_test::paired private case\n1 passed; 0 failed\n";
         require(text(result.stdout) === expected && result.stderr.length === 0, "Expected exactly the selected package test to pass");
     } }],
+    ["loose-tests", { native: true, verify(zeo, cwd, run) {
+        const source = join(cwd, "main.zeo");
+        const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toUpperCase() !== "ZEO_TEST_INDEX"));
+        const args = [zeo, "test", "main.zeo", ...runtimeArgs];
+        const first = 'test "first" {}\n';
+        writeFileSync(source, first + 'test "second" {}\n');
+        const passed = run("loose-tests-pass", args, cwd, 0, env);
+        require(text(passed.stdout) === "PASS first\nPASS second\n2 passed; 0 failed\n" && passed.stderr.length === 0,
+            "Expected both loose-file tests to pass");
+
+        writeFileSync(source, first + 'test "second" { return Result.Err(17); }\n');
+        const failed = run("loose-tests-fail", args, cwd, 1, env);
+        const output = text(failed.stdout);
+        require(output.startsWith("PASS first\nFAIL second: propagated Result error\n") &&
+            output.includes("Zeo test error code: 17\n") && output.endsWith("1 passed; 1 failed\n"),
+            "Expected the second loose-file test to report its own Result error");
+    } }],
 ]);
 
 export function prepareSelfHostedTests(args: string[], identify: (digest: string, native: boolean) => void) {
@@ -73,8 +90,8 @@ export function prepareSelfHostedTests(args: string[], identify: (digest: string
     mkdirSync(evidenceRoot, { recursive: true });
     const evidence = mkdtempSync(join(evidenceRoot, "run-"));
     console.log(`Self-hosted test logs: ${evidence}`);
-    const run: Run = (step, argv, cwd, expected) => {
-        const result = command(argv, cwd, 60);
+    const run: Run = (step, argv, cwd, expected, env) => {
+        const result = command(argv, cwd, 60, env);
         const exit = exitCode(result.status, result.signal);
         writeFileSync(join(evidence, `${step}.stdout`), result.stdout ?? "");
         writeFileSync(join(evidence, `${step}.stderr`), result.stderr ?? "");

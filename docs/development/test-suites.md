@@ -32,9 +32,10 @@ On Windows, use the candidate's `.exe` path. The default runs these cases.
 | `diagnostics` | A wrong return type exits with status 1 and reports the expected JSON diagnostic at the expression. |
 | `native` | The compiler builds the loose source and the resulting native program exits with status 42. |
 | `package-tests` | The compiler discovers, builds and passes exactly the selected paired unit test in the test-layout fixture. |
+| `loose-tests` | A loose source runs two test cases without an inherited harness index and reports an error from the selected failing case. |
 
 Select exact case names with repeated `--case` flags. Unknown and duplicate
-names fail, and `--list` is a compiler-free inspection. The two native cases
+names fail, and `--list` is a compiler-free inspection. The native cases
 use the checkout runtime sources, x64 MSVC on Windows and the host C toolchain
 on Unix. They build only the test inputs. Each invocation uses a fresh scratch
 workspace and retains the compiler identity and command output in

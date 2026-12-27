@@ -30,7 +30,11 @@ repr(C) struct NativeTestOutcome {
 }
 
 extern C fn zdev_run_test_case(
-    command: RawPointer, length: usize, stdout: RawPointer, stderr: RawPointer, limit: usize,
+    command: RawPointer,
+    length: usize,
+    stdout: RawPointer,
+    stderr: RawPointer,
+    limit: usize,
 ) -> NativeTestOutcome;
 
 struct NativeTestCase<'a> {
@@ -57,7 +61,11 @@ struct NativeTestRun<'a> {
 }
 
 fn run_native_tests(
-    heap: &HeapAllocator, image: Text, stage: Text, cwd: Text, format: diagnostic.Format,
+    heap: &HeapAllocator,
+    image: Text,
+    stage: Text,
+    cwd: Text,
+    format: diagnostic.Format,
 ) -> Result<Exit, NativeError> {
     var path = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move path);
@@ -65,13 +73,24 @@ fn run_native_tests(
     const plan = try native_test_output(heap, plan_path);
     defer file.release_contents(move plan);
     const records = try core.text.validate(file.contents_view(&plan)).map_err(native_text);
-    const run = NativeTestRun { image, cwd, wasi_runtime: "", wasi_args: "", use_harness_env: false };
+    const run = NativeTestRun {
+        image,
+        cwd,
+        wasi_runtime: "",
+        wasi_args: "",
+        use_harness_env: true,
+    };
     return run_native_plan(heap, run, records, format);
 }
 
 fn run_native_tests_batch(
-    heap: &HeapAllocator, image: Text, stage: Text, cwd: Text, use_harness_env: bool,
-    passed: &mut usize, failed: &mut usize,
+    heap: &HeapAllocator,
+    image: Text,
+    stage: Text,
+    cwd: Text,
+    use_harness_env: bool,
+    passed: &mut usize,
+    failed: &mut usize,
 ) -> Result<void, NativeError> {
     var path = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move path);
@@ -79,13 +98,24 @@ fn run_native_tests_batch(
     const plan = try native_test_output(heap, plan_path);
     defer file.release_contents(move plan);
     const records = try core.text.validate(file.contents_view(&plan)).map_err(native_text);
-    const run = NativeTestRun { image, cwd, wasi_runtime: "", wasi_args: "", use_harness_env };
+    const run = NativeTestRun {
+        image,
+        cwd,
+        wasi_runtime: "",
+        wasi_args: "",
+        use_harness_env,
+    };
     return run_native_plan_batch(heap, run, records, "", passed, failed);
 }
 
 fn run_native_tests_batch_filtered(
-    heap: &HeapAllocator, image: Text, stage: Text, cwd: Text, filter: Text,
-    passed: &mut usize, failed: &mut usize,
+    heap: &HeapAllocator,
+    image: Text,
+    stage: Text,
+    cwd: Text,
+    filter: Text,
+    passed: &mut usize,
+    failed: &mut usize,
 ) -> Result<void, NativeError> {
     var path = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move path);
@@ -93,13 +123,23 @@ fn run_native_tests_batch_filtered(
     const plan = try native_test_output(heap, plan_path);
     defer file.release_contents(move plan);
     const records = try core.text.validate(file.contents_view(&plan)).map_err(native_text);
-    const run = NativeTestRun { image, cwd, wasi_runtime: "", wasi_args: "", use_harness_env: true };
+    const run = NativeTestRun {
+        image,
+        cwd,
+        wasi_runtime: "",
+        wasi_args: "",
+        use_harness_env: true,
+    };
     return run_native_plan_batch(heap, run, records, filter, passed, failed);
 }
 
 fn run_native_plan_batch(
-    heap: &HeapAllocator, run: NativeTestRun, records: Text, filter: Text,
-    passed: &mut usize, failed: &mut usize,
+    heap: &HeapAllocator,
+    run: NativeTestRun,
+    records: Text,
+    filter: Text,
+    passed: &mut usize,
+    failed: &mut usize,
 ) -> Result<void, NativeError> {
     var report = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move report);
@@ -119,7 +159,12 @@ fn run_native_plan_batch(
     return Result.Ok();
 }
 
-fn run_native_plan(heap: &HeapAllocator, run: NativeTestRun, records: Text, format: diagnostic.Format) -> Result<Exit, NativeError> {
+fn run_native_plan(
+    heap: &HeapAllocator,
+    run: NativeTestRun,
+    records: Text,
+    format: diagnostic.Format,
+) -> Result<Exit, NativeError> {
     var report = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move report);
     var passed: usize = 0;
@@ -140,7 +185,11 @@ fn run_native_plan(heap: &HeapAllocator, run: NativeTestRun, records: Text, form
 }
 
 fn native_test_one(
-    heap: &HeapAllocator, run: NativeTestRun, item: NativeTestCase, index: usize, report: &mut strings.StringBuilder,
+    heap: &HeapAllocator,
+    run: NativeTestRun,
+    item: NativeTestCase,
+    index: usize,
+    report: &mut strings.StringBuilder,
 ) -> Result<bool, NativeError> {
     var stdout = try core.mem.allocate_heap(heap, TEST_TAIL_LIMIT, 0).map_err(native_alloc);
     defer core.mem.release(move stdout);
@@ -161,13 +210,23 @@ fn native_test_one(
 }
 
 fn native_test_execute(
-    command: &mut strings.StringBuilder, run: NativeTestRun, index: usize, stdout: &mut Buffer, stderr: &mut Buffer,
+    command: &mut strings.StringBuilder,
+    run: NativeTestRun,
+    index: usize,
+    stdout: &mut Buffer,
+    stderr: &mut Buffer,
 ) -> Result<NativeTestOutcome, NativeError> {
     if equals(run.wasi_runtime, "") {
         _ = try native_join::<comptime 4>(&mut *command, [run.image, "\0", run.cwd, "\0\0\0"]);
     } else {
         _ = try native_join::<comptime 7>(&mut *command, [
-            run.wasi_runtime, "\0", run.cwd, "\0\0\0", run.wasi_args, run.image, "\0",
+            run.wasi_runtime,
+            "\0",
+            run.cwd,
+            "\0\0\0",
+            run.wasi_args,
+            run.image,
+            "\0",
         ]);
         try strings.append_usize(&mut *command, index).map_err(native_test_format_error);
         try strings.append(&mut *command, "\0").map_err(native_alloc);
@@ -198,8 +257,7 @@ fn native_test_execute(
     const outcome: NativeTestOutcome;
     // SAFETY: The adapter drains both streams synchronously and bounds writes to the supplied slices.
     unsafe {
-        outcome = zdev_run_test_case(core.mem.raw_slice(args), core.mem.len(args),
-            core.mem.raw_slice_mut(&out), core.mem.raw_slice_mut(&err), TEST_TAIL_LIMIT);
+        outcome = zdev_run_test_case(core.mem.raw_slice(args), core.mem.len(args), core.mem.raw_slice_mut(&out), core.mem.raw_slice_mut(&err), TEST_TAIL_LIMIT);
     }
     if use_env {
         _ = resolver.set_env_var("ZEO_TEST_INDEX", "");
@@ -207,14 +265,24 @@ fn native_test_execute(
     return Result.Ok(outcome);
 }
 
-fn native_test_case<'a>(plan: Text<'a>, offset: &mut usize) -> Result<NativeTestCase<'a>, NativeError> {
+fn native_test_case<'a>(
+    plan: Text<'a>,
+    offset: &mut usize,
+) -> Result<NativeTestCase<'a>, NativeError> {
     const named = try native_plan_number(plan, &mut *offset);
     const line = try native_plan_number(plan, &mut *offset);
     const column = try native_plan_number(plan, &mut *offset);
     const label = try native_plan_text(plan, &mut *offset);
     const path = try native_plan_text(plan, &mut *offset);
     const source_lines = try native_plan_text(plan, offset);
-    return Result.Ok(NativeTestCase { named: named != 0, line, column, label, path, source_lines });
+    return Result.Ok(NativeTestCase {
+        named: named != 0,
+        line,
+        column,
+        label,
+        path,
+        source_lines,
+    });
 }
 
 fn native_plan_number(plan: Text, offset: &mut usize) -> Result<usize, NativeError> {
@@ -242,8 +310,11 @@ fn native_plan_text<'a>(plan: Text<'a>, offset: &mut usize) -> Result<Text<'a>, 
 }
 
 fn native_test_failure(
-    report: &mut strings.StringBuilder, item: NativeTestCase,
-    outcome: NativeTestOutcome, output: Slice, errors: Slice,
+    report: &mut strings.StringBuilder,
+    item: NativeTestCase,
+    outcome: NativeTestOutcome,
+    output: Slice,
+    errors: Slice,
 ) -> Result<void, NativeError> {
     _ = try native_join::<comptime 3>(&mut *report, ["FAIL ", item.label, ": "]);
     try native_test_reason(&mut *report, item.named, outcome, errors);
@@ -254,18 +325,29 @@ fn native_test_failure(
 }
 
 fn native_test_reason(
-    report: &mut strings.StringBuilder, named: bool, outcome: NativeTestOutcome, errors: Slice,
+    report: &mut strings.StringBuilder,
+    named: bool,
+    outcome: NativeTestOutcome,
+    errors: Slice,
 ) -> Result<void, NativeError> {
     if native_report_contains(errors, b"Zeo test assertion failed at ") {
         try strings.append(&mut *report, "assertion failed").map_err(native_alloc);
     } else if native_report_contains(errors, b"Zeo test failure at ") || native_report_contains(errors, b"Zeo test error code: ") {
         try strings.append(&mut *report, "propagated Result error").map_err(native_alloc);
     } else if outcome.kind == TEST_PROCESS_EXITED {
-        const reason = if named { "runtime trap; exit " } else { "runtime exited " };
+        const reason = if named {
+            "runtime trap; exit "
+        } else {
+            "runtime exited "
+        };
         try strings.append(&mut *report, reason).map_err(native_alloc);
         try strings.append_i64(&mut *report, outcome.code).map_err(native_test_format_error);
     } else if outcome.kind == TEST_PROCESS_SIGNALLED {
-        const reason = if named { "runtime trap; exit without an exit code" } else { "runtime exited without an exit code" };
+        const reason = if named {
+            "runtime trap; exit without an exit code"
+        } else {
+            "runtime exited without an exit code"
+        };
         try strings.append(&mut *report, reason).map_err(native_alloc);
     } else {
         try strings.append(&mut *report, "could not run test").map_err(native_alloc);
@@ -273,7 +355,11 @@ fn native_test_reason(
     return Result.Ok();
 }
 
-fn native_test_site(report: &mut strings.StringBuilder, item: NativeTestCase, errors: Slice) -> Result<void, NativeError> {
+fn native_test_site(
+    report: &mut strings.StringBuilder,
+    item: NativeTestCase,
+    errors: Slice,
+) -> Result<void, NativeError> {
     const site = match native_reported_site(item, errors) {
         Option.Some(value) => value,
         Option.None => {
@@ -290,7 +376,11 @@ fn native_test_site(report: &mut strings.StringBuilder, item: NativeTestCase, er
     try strings.append(&mut *report, "\n  | ").map_err(native_alloc);
     try strings.append(&mut *report, site.excerpt).map_err(native_alloc);
     try strings.append(&mut *report, "\n  | ").map_err(native_alloc);
-    const indent: usize = if site.column > TEST_EXCERPT_COLUMNS + 1 { TEST_EXCERPT_COLUMNS + 1 } else { site.column };
+    const indent: usize = if site.column > TEST_EXCERPT_COLUMNS + 1 {
+        TEST_EXCERPT_COLUMNS + 1
+    } else {
+        site.column
+    };
     for _ in 1..indent {
         try strings.append(&mut *report, " ").map_err(native_alloc);
     }
@@ -305,8 +395,14 @@ fn native_reported_site<'a>(item: NativeTestCase<'a>, errors: Slice) -> Option<N
     var start: usize = 0;
     while start < size {
         var end = start;
-        while end < size && errors[end] != b'\n' { end += 1; }
-        const limit = if end > start && errors[end - 1] == b'\r' { end - 1 } else { end };
+        while end < size && errors[end] != b'\n' {
+            end += 1;
+        }
+        const limit = if end > start && errors[end - 1] == b'\r' {
+            end - 1
+        } else {
+            end
+        };
         const line = core.mem.subslice(errors, start, limit - start);
         const prefix = if core.bytes.starts_with(line, propagation) {
             core.mem.len(propagation)
@@ -323,7 +419,10 @@ fn native_reported_site<'a>(item: NativeTestCase<'a>, errors: Slice) -> Option<N
     return Option.None();
 }
 
-fn native_parse_test_site<'a>(item: NativeTestCase<'a>, marker: Slice) -> Option<NativeTestSite<'a>> {
+fn native_parse_test_site<'a>(
+    item: NativeTestCase<'a>,
+    marker: Slice,
+) -> Option<NativeTestSite<'a>> {
     // Only read the snapshot carried by the test plan, even if native code prints its own marker.
     const path = core.text.bytes(item.path);
     const length = core.mem.len(marker);
@@ -333,8 +432,12 @@ fn native_parse_test_site<'a>(item: NativeTestCase<'a>, marker: Slice) -> Option
     }
     const start = path_length + 1;
     var split = start;
-    while split < length && marker[split] != b':' { split += 1; }
-    if split == length { return Option.None(); }
+    while split < length && marker[split] != b':' {
+        split += 1;
+    }
+    if split == length {
+        return Option.None();
+    }
     const line = native_test_coordinate(core.mem.subslice(marker, start, split - start));
     const column = native_test_coordinate(core.mem.subslice(marker, split + 1, length - split - 1));
     if line < item.line || column == 0 || column > TEST_EXCERPT_COLUMNS + 1 {
@@ -345,13 +448,19 @@ fn native_parse_test_site<'a>(item: NativeTestCase<'a>, marker: Slice) -> Option
     var current = item.line;
     var offset: usize = 0;
     while current < line {
-        while offset < size && data[offset] != b'\n' { offset += 1; }
-        if offset == size { return Option.None(); }
+        while offset < size && data[offset] != b'\n' {
+            offset += 1;
+        }
+        if offset == size {
+            return Option.None();
+        }
         offset += 1;
         current += 1;
     }
     const excerpt = native_test_excerpt(item.source_lines, offset);
-    if column > excerpt.1 + 1 { return Option.None(); }
+    if column > excerpt.1 + 1 {
+        return Option.None();
+    }
     return Option.Some(NativeTestSite { line, column, excerpt: excerpt.0 });
 }
 
@@ -365,15 +474,19 @@ fn native_test_coordinate(bytes: Slice) -> usize {
     };
 }
 
-fn native_test_excerpt(text: Text, first: usize) -> (Text, usize) {
+fn native_test_excerpt(text: Text, first: usize) ->(Text, usize) {
     const data = core.text.bytes(text);
     const size = core.mem.len(data);
     var end = first;
     var columns: usize = 0;
     while end < size && data[end] != b'\n' {
-        if data[end] == b'\r' && (end + 1 == size || data[end + 1] == b'\n') { break; }
+        if data[end] == b'\r' &&(end + 1 == size || data[end + 1] == b'\n') {
+            break;
+        }
         if data[end] & 0xc0 != 0x80 {
-            if columns == TEST_EXCERPT_COLUMNS { break; }
+            if columns == TEST_EXCERPT_COLUMNS {
+                break;
+            }
             columns += 1;
         }
         end += 1;
@@ -381,7 +494,10 @@ fn native_test_excerpt(text: Text, first: usize) -> (Text, usize) {
     return (native_part(text, first, end), columns);
 }
 
-fn native_test_output<'a>(heap: &'a HeapAllocator, path: Text) -> Result<file.Contents<'a>, NativeError> {
+fn native_test_output<'a>(
+    heap: &'a HeapAllocator,
+    path: Text,
+) -> Result<file.Contents<'a>, NativeError> {
     var disk = try native_buffer(heap);
     defer core.mem.release(move disk);
     const absolute = try formatter_disk_path(path, &mut disk).map_err(native_test_path_error);
@@ -408,7 +524,11 @@ fn native_report_stream(data: Slice, heading: Text, truncated: bool) -> Result<v
         while end < size && data[end] != b'\n' {
             end += 1;
         }
-        const line_end = if end < size && end > start && data[end - 1] == b'\r' { end - 1 } else { end };
+        const line_end = if end < size && end > start && data[end - 1] == b'\r' {
+            end - 1
+        } else {
+            end
+        };
         try console.print("    ").map_err(native_test_console_error);
         try native_report_utf8(core.mem.subslice(data, start, line_end - start));
         try console.println("").map_err(native_test_console_error);
@@ -444,32 +564,44 @@ fn native_report_bytes(data: Slice) -> Result<void, NativeError> {
 }
 
 // Consume the maximal valid prefix of an incomplete sequence before replacing it.
-fn native_test_scalar(data: Slice, offset: usize) -> (usize, bool) {
+fn native_test_scalar(data: Slice, offset: usize) ->(usize, bool) {
     const lead = data[offset];
     if lead < 0x80 {
         return (1, true);
     }
-    const width: usize = if lead >= 0xc2 && lead <= 0xdf { 2 }
-        else if lead >= 0xe0 && lead <= 0xef { 3 }
-        else if lead >= 0xf0 && lead <= 0xf4 { 4 }
-        else { return (1, false); };
+    const width: usize = if lead >= 0xc2 && lead <= 0xdf {
+        2
+    } else if lead >= 0xe0 && lead <= 0xef {
+        3
+    } else if lead >= 0xf0 && lead <= 0xf4 {
+        4
+    } else {
+        return (1, false);
+    };
     for index in 1..width {
         if index >= core.mem.len(data) - offset {
             return (index, false);
         }
         const byte = data[offset + index];
-        if byte < 0x80 || byte > 0xbf || (index == 1 && ((lead == 0xe0 && byte < 0xa0) ||
-            (lead == 0xed && byte > 0x9f) || (lead == 0xf0 && byte < 0x90) || (lead == 0xf4 && byte > 0x8f))) {
+        if byte < 0x80 || byte > 0xbf ||(index == 1 &&((lead == 0xe0 && byte < 0xa0) ||(lead == 0xed && byte > 0x9f) ||(lead == 0xf0 && byte < 0x90) ||(lead == 0xf4 && byte > 0x8f))) {
             return (index, false);
         }
     }
     return (width, true);
 }
 
-fn native_test_console_error(_: console.WriteError) -> NativeError { return NativeError.Process; }
-fn native_test_format_error(_: formatting.FormatError) -> NativeError { return NativeError.Storage; }
-fn native_test_plan_error(_: decimal.ParseError) -> NativeError { return NativeError.Process; }
-fn native_test_path_error(_: FormatError) -> NativeError { return NativeError.Path; }
+fn native_test_console_error(_: console.WriteError) -> NativeError {
+    return NativeError.Process;
+}
+fn native_test_format_error(_: formatting.FormatError) -> NativeError {
+    return NativeError.Storage;
+}
+fn native_test_plan_error(_: decimal.ParseError) -> NativeError {
+    return NativeError.Process;
+}
+fn native_test_path_error(_: FormatError) -> NativeError {
+    return NativeError.Path;
+}
 
 struct ListedSpan {
     start: usize,
@@ -484,9 +616,13 @@ fn manifest_source_root(text: Text, out: &mut strings.StringBuilder) -> Result<v
     var start: usize = 0;
     while start < n {
         var end = start;
-        while end < n && tbytes[end] != b'\n' { end += 1; }
+        while end < n && tbytes[end] != b'\n' {
+            end += 1;
+        }
         var line_end = end;
-        if line_end > start && tbytes[line_end - 1] == b'\r' { line_end -= 1; } else {}
+        if line_end > start && tbytes[line_end - 1] == b'\r' {
+            line_end -= 1;
+        } else {}
         const line = proof_trim(native_part(text, start, line_end));
         if bytes.starts_with(core.text.bytes(line), b"[") {
             in_package = equals(line, "[package]");
@@ -494,13 +630,15 @@ fn manifest_source_root(text: Text, out: &mut strings.StringBuilder) -> Result<v
             const lb = core.text.bytes(line);
             const llen = core.mem.len(lb);
             var eq: usize = 0;
-            while eq < llen && lb[eq] != b'=' { eq += 1; }
+            while eq < llen && lb[eq] != b'=' {
+                eq += 1;
+            }
             if eq < llen {
                 const raw = proof_trim(native_part(line, eq + 1, llen));
                 const rlen = native_length(raw);
                 if rlen >= 2 {
                     const rb = core.text.bytes(raw);
-                    if (rb[0] == b'"' && rb[rlen - 1] == b'"') || (rb[0] == b'\'' && rb[rlen - 1] == b'\'') {
+                    if (rb[0] == b'"' && rb[rlen - 1] == b'"') ||(rb[0] == b'\'' && rb[rlen - 1] == b'\'') {
                         try strings.append(out, native_part(raw, 1, rlen - 1)).map_err(native_alloc);
                         return Result.Ok();
                     } else {}
@@ -540,7 +678,11 @@ fn collect_list_tests_in_file(
     } else {}
     const root = tree.len() - 1;
     const rlen = native_length(rel_path);
-    const stem_end = if rlen >= 4 { rlen - 4 } else { rlen };
+    const stem_end = if rlen >= 4 {
+        rlen - 4
+    } else {
+        rlen
+    };
     const rel_no_ext = native_part(rel_path, 0, stem_end);
     var mod_buf = try strings.heap(heap, rlen).map_err(native_alloc);
     defer strings.release(move mod_buf);
@@ -585,10 +727,14 @@ fn collect_list_tests_in_file(
                     if need > core.mem.len(core.mem.slice(&decoded)) {
                         _ = core.mem.resize(&mut decoded, need, 0);
                     } else {}
-                    const abs_tok = lexer.Token { kind: tok.kind, span: lexer.Span { start: name_start, end: name_end } };
+                    const abs_tok = lexer.Token {
+                        kind: tok.kind,
+                        span: lexer.Span { start: name_start, end: name_end },
+                    };
                     match lexer.decode(abs_tok, core.text.bytes(text), &mut decoded) {
                         Result.Ok(count) => { name_len = count; },
-                        Result.Err(_) => {},
+                        Result.Err(_) => {
+                        },
                     }
                     break;
                 } else {}
@@ -610,7 +756,8 @@ fn collect_list_tests_in_file(
                     line_no = loc.start.line;
                     col_no = loc.start.column;
                 },
-                Result.Err(_) => {},
+                Result.Err(_) => {
+                },
             }
             strings.clear(&mut line_buf);
             try strings.append(&mut line_buf, mod_prefix).map_err(native_alloc);
@@ -634,7 +781,9 @@ fn collect_list_tests_in_file(
     return Result.Ok();
 }
 
-fn native_listed_storage(_: ListedSpan) -> NativeError { return NativeError.Storage; }
+fn native_listed_storage(_: ListedSpan) -> NativeError {
+    return NativeError.Storage;
+}
 
 fn collect_list_tests_dir(
     heap: &HeapAllocator,
@@ -660,7 +809,9 @@ fn collect_list_tests_dir(
             Option.Some(v) => v,
             Option.None => break,
         };
-        if equals(name, ".") || equals(name, "..") { continue; } else {}
+        if equals(name, ".") || equals(name, "..") {
+            continue;
+        } else {}
         strings.clear(&mut child_abs);
         const next_abs = try native_join::<comptime 3>(&mut child_abs, [abs_root, "/", name]);
         strings.clear(&mut child_rel);
@@ -815,7 +966,10 @@ fn test_batch_storage(_: TestBatchSpec) -> NativeError {
     return NativeError.Storage;
 }
 
-fn test_batch_append_text(pool: &mut buffers.ByteBuffer, text: Text) -> Result<(usize, usize), NativeError> {
+fn test_batch_append_text(
+    pool: &mut buffers.ByteBuffer,
+    text: Text,
+) -> Result<(usize, usize), NativeError> {
     const off = buffers.len(&*pool);
     const raw = core.text.bytes(text);
     try buffers.append(pool, raw).map_err(native_alloc);
@@ -843,14 +997,14 @@ fn test_batch_record(
                 if is_main {
                     updated.has_main_match = true;
                 }
-                *vectors.get_mut::<TestBatchSpec>(&mut (*list).items, i) = updated;
+                *vectors.get_mut::<TestBatchSpec>(&mut(*list).items, i) = updated;
                 return Result.Ok();
             }
         }
     }
-    const key_span = try test_batch_append_text(&mut (*list).pool, key);
-    const first_span = try test_batch_append_text(&mut (*list).pool, label);
-    return vectors.push::<TestBatchSpec>(&mut (*list).items, TestBatchSpec {
+    const key_span = try test_batch_append_text(&mut(*list).pool, key);
+    const first_span = try test_batch_append_text(&mut(*list).pool, label);
+    return vectors.push::<TestBatchSpec>(&mut(*list).items, TestBatchSpec {
         is_integration,
         key_off: key_span.0,
         key_len: key_span.1,
@@ -887,7 +1041,10 @@ fn test_batch_fn_is_main(text: Text, span_start: usize, span_end: usize) -> bool
 }
 
 fn test_batch_decode_name<'a>(
-    text: Text, span_start: usize, span_end: usize, decoded: &'a mut Buffer,
+    text: Text,
+    span_start: usize,
+    span_end: usize,
+    decoded: &'a mut Buffer,
 ) -> Text<'a> {
     var scan = lexer.Scanner.new(native_part(text, span_start, span_end));
     while true {
@@ -905,7 +1062,10 @@ fn test_batch_decode_name<'a>(
             if need > core.mem.len(core.mem.slice(&*decoded)) {
                 _ = core.mem.resize(&mut *decoded, need, 0);
             }
-            const abs_tok = lexer.Token { kind: tok.kind, span: lexer.Span { start: abs_start, end: abs_end } };
+            const abs_tok = lexer.Token {
+                kind: tok.kind,
+                span: lexer.Span { start: abs_start, end: abs_end },
+            };
             return match lexer.decode(abs_tok, core.text.bytes(text), &mut *decoded) {
                 Result.Ok(count) => match core.text.validate(core.mem.subslice(core.mem.slice(&*decoded), 0, count)) {
                     Result.Ok(v) => v,
@@ -918,7 +1078,10 @@ fn test_batch_decode_name<'a>(
     return "";
 }
 
-fn test_batch_append_mod_colons(mod_name: Text, out: &mut strings.StringBuilder) -> Result<void, NativeError> {
+fn test_batch_append_mod_colons(
+    mod_name: Text,
+    out: &mut strings.StringBuilder,
+) -> Result<void, NativeError> {
     const mbytes = core.text.bytes(mod_name);
     var start: usize = 0;
     for i in 0..core.mem.len(mbytes) {
@@ -1016,7 +1179,11 @@ fn discover_test_batches(
                 continue;
             }
             const nlen = native_length(src.name);
-            const stem_end = if nlen >= 4 { nlen - 4 } else { nlen };
+            const stem_end = if nlen >= 4 {
+                nlen - 4
+            } else {
+                nlen
+            };
             const stem = native_part(src.name, 0, stem_end);
             const root = tree.len() - 1;
             var child = root;
@@ -1068,10 +1235,10 @@ fn discover_test_batches(
             if !earlier {
                 break;
             }
-            *vectors.get_mut::<TestBatchSpec>(&mut (*batches).items, sj) = prev_item;
+            *vectors.get_mut::<TestBatchSpec>(&mut(*batches).items, sj) = prev_item;
             sj -= 1;
         }
-        *vectors.get_mut::<TestBatchSpec>(&mut (*batches).items, sj) = key_item;
+        *vectors.get_mut::<TestBatchSpec>(&mut(*batches).items, sj) = key_item;
         si += 1;
     }
     return Result.Ok();

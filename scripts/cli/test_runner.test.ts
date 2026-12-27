@@ -73,7 +73,7 @@ test("the default suite and self-hosted precommit share selection and require an
     for (const lane of [["test"], ["precommit", "self-hosted"]]) {
         const listed = cli(...lane, "--list");
         assert.equal(listed.status, 0, listed.stderr);
-        assert.deepEqual(listed.stdout.trim().split(/\r?\n/), ["check", "diagnostics", "native", "package-tests"]);
+        assert.deepEqual(listed.stdout.trim().split(/\r?\n/), ["check", "diagnostics", "native", "package-tests", "loose-tests"]);
         const missing = cli(...lane);
         assert.equal(missing.status, 1);
         assert.match(missing.stderr, /Supply an already built self-hosted Zeo/);
