@@ -84,6 +84,8 @@ send(1, { serverInfo: { name: "zeo-lsp", version: "0.3.5" }, capabilities: {} })
 const mode = process.argv[1];
 if (mode === "unsolicited") {
     send(2, null);
+    // Let the client finish writing before it rejects the unsolicited reply.
+    while (!(await input.next()).done) {}
 } else {
     assert.equal((await receive()).method, "initialized");
     const shutdown = await receive();
