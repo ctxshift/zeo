@@ -4,11 +4,20 @@ use core.vector as vectors;
 use parser;
 
 fn wasm_fma(
-    tree: &parser.Tree, state: &State, cx: WasmContext, body: &mut WasmBody,
-    relocations: &mut vectors.Vec<WasmRelocation>, first: usize, width: u8,
+    tree: &parser.Tree,
+    state: &State,
+    cx: WasmContext,
+    body: &mut WasmBody,
+    relocations: &mut vectors.Vec<WasmRelocation>,
+    first: usize,
+    width: u8,
 ) -> Result<void, Problem> {
     const narrow = width == WASM_F32;
-    const limbs: usize = if narrow { 9 } else { 66 };
+    const limbs: usize = if narrow {
+        9
+    } else {
+        66
+    };
     const sum = try wasm_temporary_address(&mut *body, cx, WasmLayout { size: limbs * 8, align: 8 });
     const x = try wasm_declare(&mut *body, Option.None(), WASM_I64);
     const y = try wasm_declare(&mut *body, Option.None(), WASM_I64);
@@ -19,616 +28,630 @@ fn wasm_fma(
         const slot = inputs[i];
         try wasm_expression(tree, state, cx, &mut *body, &mut *relocations, operand);
         if narrow {
-            try wasm_bytes(&mut (*body).code, b"\xbc\xad"); // i64.extend_i32_u(i32.reinterpret_f32(x))
+            try wasm_bytes(&mut(*body).code, b"\xbc\xad"); // i64.extend_i32_u(i32.reinterpret_f32(x))
         } else {
-            try wasm_byte(&mut (*body).code, 0xbd); // i64.reinterpret_f64
+            try wasm_byte(&mut(*body).code, 0xbd); // i64.reinterpret_f64
         }
-        try wasm_local(&mut (*body).code, WASM_SET_LOCAL, slot);
+        try wasm_local(&mut(*body).code, WASM_SET_LOCAL, slot);
         operand = c_next(cx.input, tree, state, operand);
     }
-    const fraction = try wasm_fma_parameter(&mut *body, if narrow { 23 } else { 52 });
-    const bias = try wasm_fma_parameter(&mut *body, if narrow { 127 } else { 1023 });
+    const fraction = try wasm_fma_parameter(&mut *body, if narrow {
+        23
+    } else {
+        52
+    });
+    const bias = try wasm_fma_parameter(&mut *body, if narrow {
+        127
+    } else {
+        1023
+    });
     const words = try wasm_fma_parameter(&mut *body, core.num.assert_exact(u64, limbs));
     try wasm_fma_bits(&mut *body, cx, x, y, z, fraction, bias, sum, words);
     if narrow {
-        return wasm_bytes(&mut (*body).code, b"\xa7\xbe"); // f32.reinterpret_i32(i32.wrap_i64(x))
+        return wasm_bytes(&mut(*body).code, b"\xa7\xbe"); // f32.reinterpret_i32(i32.wrap_i64(x))
     }
-    return wasm_byte(&mut (*body).code, 0xbf); // f64.reinterpret_i64
+    return wasm_byte(&mut(*body).code, 0xbf); // f64.reinterpret_i64
 }
 
 fn wasm_fma_parameter(body: &mut WasmBody, value: u64) -> Result<usize, Problem> {
     const slot = try wasm_declare(&mut *body, Option.None(), WASM_I32);
-    try wasm_integer(&mut (*body).code, WASM_I32, value);
-    try wasm_local(&mut (*body).code, WASM_SET_LOCAL, slot);
+    try wasm_integer(&mut(*body).code, WASM_I32, value);
+    try wasm_local(&mut(*body).code, WASM_SET_LOCAL, slot);
     return Result.Ok(slot);
+}
+
+struct WasmFmaLocals {
+    x: usize,
+    y: usize,
+    z: usize,
+    fraction: usize,
+    bias: usize,
+    sum: usize,
+    words: usize,
+    fraction_bits: usize,
+    hidden: usize,
+    mask: usize,
+    infinity: usize,
+    sign: usize,
+    nan: usize,
+    product_sign: usize,
+    addend_sign: usize,
+    a: usize,
+    b: usize,
+    c: usize,
+    ea: usize,
+    eb: usize,
+    ec: usize,
+    min_shift: usize,
+    p_shift: usize,
+    q_shift: usize,
+    low: usize,
+    middle: usize,
+    cross: usize,
+    high: usize,
+    a_lo: usize,
+    b_lo: usize,
+    a_hi: usize,
+    b_hi: usize,
+    product_offset: usize,
+    addend_offset: usize,
+    p0: usize,
+    p1: usize,
+    p2: usize,
+    q0: usize,
+    q1: usize,
+    invert: usize,
+    carry: usize,
+    index: usize,
+    relative: usize,
+    lhs: usize,
+    rhs: usize,
+    pair: usize,
+    limb_value: usize,
+    top: usize,
+    rounding_shift: usize,
+    rounding_word: usize,
+    offset: usize,
+    guard: usize,
+    sticky: usize,
+    rounded: usize,
 }
 
 // Accumulate the exact product and addend as signed limbs in units of the
 // least subnormal squared, then round the combined value once.
 fn wasm_fma_bits(
-    body: &mut WasmBody, cx: WasmContext, x: usize, y: usize, z: usize,
-    fraction: usize, bias: usize, sum: usize, words: usize,
+    body: &mut WasmBody,
+    cx: WasmContext,
+    x: usize,
+    y: usize,
+    z: usize,
+    fraction: usize,
+    bias: usize,
+    sum: usize,
+    words: usize,
 ) -> Result<void, Problem> {
-    const fraction_bits = try wasm_declare(&mut *body, Option.None(), WASM_I64);
-    const hidden = try wasm_declare(&mut *body, Option.None(), WASM_I64);
-    const mask = try wasm_declare(&mut *body, Option.None(), WASM_I64);
-    const infinity = try wasm_declare(&mut *body, Option.None(), WASM_I64);
-    const sign = try wasm_declare(&mut *body, Option.None(), WASM_I64);
-    const nan = try wasm_declare(&mut *body, Option.None(), WASM_I64);
-    const product_sign = try wasm_declare(&mut *body, Option.None(), WASM_I64);
-    const addend_sign = try wasm_declare(&mut *body, Option.None(), WASM_I64);
-    const a = try wasm_declare(&mut *body, Option.None(), WASM_I64);
-    const b = try wasm_declare(&mut *body, Option.None(), WASM_I64);
-    const c = try wasm_declare(&mut *body, Option.None(), WASM_I64);
-    const ea = try wasm_declare(&mut *body, Option.None(), WASM_I32);
-    const eb = try wasm_declare(&mut *body, Option.None(), WASM_I32);
-    const ec = try wasm_declare(&mut *body, Option.None(), WASM_I32);
-    const min_shift = try wasm_declare(&mut *body, Option.None(), WASM_I32);
-    const p_shift = try wasm_declare(&mut *body, Option.None(), WASM_I32);
-    const q_shift = try wasm_declare(&mut *body, Option.None(), WASM_I32);
-    const low = try wasm_declare(&mut *body, Option.None(), WASM_I64);
-    const middle = try wasm_declare(&mut *body, Option.None(), WASM_I64);
-    const cross = try wasm_declare(&mut *body, Option.None(), WASM_I64);
-    const high = try wasm_declare(&mut *body, Option.None(), WASM_I64);
-    const a_lo = try wasm_declare(&mut *body, Option.None(), WASM_I64);
-    const b_lo = try wasm_declare(&mut *body, Option.None(), WASM_I64);
-    const a_hi = try wasm_declare(&mut *body, Option.None(), WASM_I64);
-    const b_hi = try wasm_declare(&mut *body, Option.None(), WASM_I64);
-    const product_offset = try wasm_declare(&mut *body, Option.None(), WASM_I64);
-    const addend_offset = try wasm_declare(&mut *body, Option.None(), WASM_I64);
-    const p0 = try wasm_declare(&mut *body, Option.None(), WASM_I64);
-    const p1 = try wasm_declare(&mut *body, Option.None(), WASM_I64);
-    const p2 = try wasm_declare(&mut *body, Option.None(), WASM_I64);
-    const q0 = try wasm_declare(&mut *body, Option.None(), WASM_I64);
-    const q1 = try wasm_declare(&mut *body, Option.None(), WASM_I64);
-    const invert = try wasm_declare(&mut *body, Option.None(), WASM_I64);
-    const carry = try wasm_declare(&mut *body, Option.None(), WASM_I64);
-    const index = try wasm_declare(&mut *body, Option.None(), WASM_I32);
-    const relative = try wasm_declare(&mut *body, Option.None(), WASM_I32);
-    const lhs = try wasm_declare(&mut *body, Option.None(), WASM_I64);
-    const rhs = try wasm_declare(&mut *body, Option.None(), WASM_I64);
-    const pair = try wasm_declare(&mut *body, Option.None(), WASM_I64);
-    const limb_value = try wasm_declare(&mut *body, Option.None(), WASM_I64);
-    const top = try wasm_declare(&mut *body, Option.None(), WASM_I32);
-    const rounding_shift = try wasm_declare(&mut *body, Option.None(), WASM_I32);
-    const rounding_word = try wasm_declare(&mut *body, Option.None(), WASM_I32);
-    const offset = try wasm_declare(&mut *body, Option.None(), WASM_I64);
-    const guard = try wasm_declare(&mut *body, Option.None(), WASM_I64);
-    const sticky = try wasm_declare(&mut *body, Option.None(), WASM_I64);
-    const rounded = try wasm_declare(&mut *body, Option.None(), WASM_I64);
+    const locals = WasmFmaLocals {
+        x: x,
+        y: y,
+        z: z,
+        fraction: fraction,
+        bias: bias,
+        sum: sum,
+        words: words,
+        fraction_bits: try wasm_declare(&mut *body, Option.None(), WASM_I64),
+        hidden: try wasm_declare(&mut *body, Option.None(), WASM_I64),
+        mask: try wasm_declare(&mut *body, Option.None(), WASM_I64),
+        infinity: try wasm_declare(&mut *body, Option.None(), WASM_I64),
+        sign: try wasm_declare(&mut *body, Option.None(), WASM_I64),
+        nan: try wasm_declare(&mut *body, Option.None(), WASM_I64),
+        product_sign: try wasm_declare(&mut *body, Option.None(), WASM_I64),
+        addend_sign: try wasm_declare(&mut *body, Option.None(), WASM_I64),
+        a: try wasm_declare(&mut *body, Option.None(), WASM_I64),
+        b: try wasm_declare(&mut *body, Option.None(), WASM_I64),
+        c: try wasm_declare(&mut *body, Option.None(), WASM_I64),
+        ea: try wasm_declare(&mut *body, Option.None(), WASM_I32),
+        eb: try wasm_declare(&mut *body, Option.None(), WASM_I32),
+        ec: try wasm_declare(&mut *body, Option.None(), WASM_I32),
+        min_shift: try wasm_declare(&mut *body, Option.None(), WASM_I32),
+        p_shift: try wasm_declare(&mut *body, Option.None(), WASM_I32),
+        q_shift: try wasm_declare(&mut *body, Option.None(), WASM_I32),
+        low: try wasm_declare(&mut *body, Option.None(), WASM_I64),
+        middle: try wasm_declare(&mut *body, Option.None(), WASM_I64),
+        cross: try wasm_declare(&mut *body, Option.None(), WASM_I64),
+        high: try wasm_declare(&mut *body, Option.None(), WASM_I64),
+        a_lo: try wasm_declare(&mut *body, Option.None(), WASM_I64),
+        b_lo: try wasm_declare(&mut *body, Option.None(), WASM_I64),
+        a_hi: try wasm_declare(&mut *body, Option.None(), WASM_I64),
+        b_hi: try wasm_declare(&mut *body, Option.None(), WASM_I64),
+        product_offset: try wasm_declare(&mut *body, Option.None(), WASM_I64),
+        addend_offset: try wasm_declare(&mut *body, Option.None(), WASM_I64),
+        p0: try wasm_declare(&mut *body, Option.None(), WASM_I64),
+        p1: try wasm_declare(&mut *body, Option.None(), WASM_I64),
+        p2: try wasm_declare(&mut *body, Option.None(), WASM_I64),
+        q0: try wasm_declare(&mut *body, Option.None(), WASM_I64),
+        q1: try wasm_declare(&mut *body, Option.None(), WASM_I64),
+        invert: try wasm_declare(&mut *body, Option.None(), WASM_I64),
+        carry: try wasm_declare(&mut *body, Option.None(), WASM_I64),
+        index: try wasm_declare(&mut *body, Option.None(), WASM_I32),
+        relative: try wasm_declare(&mut *body, Option.None(), WASM_I32),
+        lhs: try wasm_declare(&mut *body, Option.None(), WASM_I64),
+        rhs: try wasm_declare(&mut *body, Option.None(), WASM_I64),
+        pair: try wasm_declare(&mut *body, Option.None(), WASM_I64),
+        limb_value: try wasm_declare(&mut *body, Option.None(), WASM_I64),
+        top: try wasm_declare(&mut *body, Option.None(), WASM_I32),
+        rounding_shift: try wasm_declare(&mut *body, Option.None(), WASM_I32),
+        rounding_word: try wasm_declare(&mut *body, Option.None(), WASM_I32),
+        offset: try wasm_declare(&mut *body, Option.None(), WASM_I64),
+        guard: try wasm_declare(&mut *body, Option.None(), WASM_I64),
+        sticky: try wasm_declare(&mut *body, Option.None(), WASM_I64),
+        rounded: try wasm_declare(&mut *body, Option.None(), WASM_I64),
+    };
+    const code = &mut(*body).code;
+    // The special cases branch to the end of the result block closed by rounding.
+    try wasm_fma_special_cases(&mut *code, &locals);
+    try wasm_fma_decode(&mut *code, &locals);
+    try wasm_fma_product(&mut *code, &locals);
+    try wasm_fma_accumulate(&mut *code, cx, &locals);
+    try wasm_fma_leading_bit(&mut *code, cx, &locals);
+    return wasm_fma_round(code, cx, &locals);
+}
 
-    const code = &mut (*body).code;
-    try wasm_byte(&mut *code, WASM_BLOCK);
-    try wasm_byte(&mut *code, WASM_I64);
+fn wasm_fma_special_cases(
+    code: &mut binary.ByteBuffer,
+    locals: &WasmFmaLocals,
+) -> Result<void, Problem> {
+    try wasm_bytes(&mut *code, b"\x02\x7e"); // block, i64 block type
     try wasm_integer(&mut *code, WASM_I32, 0);
-    try wasm_local(&mut *code, WASM_SET_LOCAL, index);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, fraction);
+    try wasm_local(&mut *code, WASM_SET_LOCAL, locals.index);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.fraction);
     try wasm_byte(&mut *code, 0xad); // I64ExtendI32U
-    try wasm_local(&mut *code, WASM_SET_LOCAL, fraction_bits);
+    try wasm_local(&mut *code, WASM_SET_LOCAL, locals.fraction_bits);
     try wasm_integer(&mut *code, WASM_I64, 1);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, fraction_bits);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.fraction_bits);
     try wasm_byte(&mut *code, 0x86); // I64Shl
-    try wasm_local(&mut *code, WASM_SET_LOCAL, hidden);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, hidden);
+    try wasm_local(&mut *code, WASM_SET_LOCAL, locals.hidden);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.hidden);
     try wasm_integer(&mut *code, WASM_I64, 1);
     try wasm_byte(&mut *code, 0x7d); // I64Sub
-    try wasm_local(&mut *code, WASM_SET_LOCAL, mask);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, bias);
+    try wasm_local(&mut *code, WASM_SET_LOCAL, locals.mask);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.bias);
     try wasm_integer(&mut *code, WASM_I32, 1);
     try wasm_byte(&mut *code, 0x74); // I32Shl
     try wasm_integer(&mut *code, WASM_I32, 1);
-    try wasm_byte(&mut *code, 0x6a); // I32Add
-    try wasm_byte(&mut *code, 0xad); // I64ExtendI32U
-    try wasm_local(&mut *code, WASM_GET_LOCAL, fraction_bits);
+    try wasm_bytes(&mut *code, b"\x6a\xad"); // I32Add, I64ExtendI32U
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.fraction_bits);
     try wasm_byte(&mut *code, 0x86); // I64Shl
-    try wasm_local(&mut *code, WASM_SET_LOCAL, infinity);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, infinity);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, hidden);
-    try wasm_byte(&mut *code, 0x7c); // I64Add
-    try wasm_local(&mut *code, WASM_SET_LOCAL, sign);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, infinity);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, hidden);
+    try wasm_local(&mut *code, WASM_SET_LOCAL, locals.infinity);
+    try wasm_fma_binary_to_local(&mut *code, locals.infinity, locals.hidden, 0x7c, locals.sign); // I64Add
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.infinity);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.hidden);
     try wasm_integer(&mut *code, WASM_I64, 1);
-    try wasm_byte(&mut *code, 0x88); // I64ShrU
-    try wasm_byte(&mut *code, 0x84); // I64Or
-    try wasm_local(&mut *code, WASM_SET_LOCAL, nan);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, x);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, y);
-    try wasm_byte(&mut *code, 0x85); // I64Xor
-    try wasm_local(&mut *code, WASM_GET_LOCAL, sign);
+    try wasm_bytes(&mut *code, b"\x88\x84"); // I64ShrU, I64Or
+    try wasm_local(&mut *code, WASM_SET_LOCAL, locals.nan);
+    try wasm_fma_binary(&mut *code, locals.x, locals.y, 0x85); // I64Xor
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.sign);
     try wasm_byte(&mut *code, 0x83); // I64And
-    try wasm_local(&mut *code, WASM_SET_LOCAL, product_sign);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, z);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, sign);
-    try wasm_byte(&mut *code, 0x83); // I64And
-    try wasm_local(&mut *code, WASM_SET_LOCAL, addend_sign);
-    const magnitudes = [(x, a), (y, b), (z, c)];
+    try wasm_local(&mut *code, WASM_SET_LOCAL, locals.product_sign);
+    try wasm_fma_binary_to_local(&mut *code, locals.z, locals.sign, 0x83, locals.addend_sign); // I64And
+    const magnitudes = [(locals.x, locals.a),(locals.y, locals.b),(locals.z, locals.c)];
     for i in 0..3 {
         const operand = magnitudes[i];
         const input = operand.0;
         const absolute = operand.1;
         try wasm_local(&mut *code, WASM_GET_LOCAL, input);
-        try wasm_local(&mut *code, WASM_GET_LOCAL, sign);
+        try wasm_local(&mut *code, WASM_GET_LOCAL, locals.sign);
         try wasm_integer(&mut *code, WASM_I64, 1);
-        try wasm_byte(&mut *code, 0x7d); // I64Sub
-        try wasm_byte(&mut *code, 0x83); // I64And
+        try wasm_bytes(&mut *code, b"\x7d\x83"); // I64Sub, I64And
         try wasm_local(&mut *code, WASM_SET_LOCAL, absolute);
     }
-    try wasm_local(&mut *code, WASM_GET_LOCAL, a);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, infinity);
-    try wasm_byte(&mut *code, 0x56); // I64GtU
-    try wasm_local(&mut *code, WASM_GET_LOCAL, b);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, infinity);
-    try wasm_byte(&mut *code, 0x56); // I64GtU
-    try wasm_local(&mut *code, WASM_GET_LOCAL, c);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, infinity);
-    try wasm_byte(&mut *code, 0x56); // I64GtU
-    try wasm_byte(&mut *code, 0x72); // I32Or
-    try wasm_byte(&mut *code, 0x72); // I32Or
-    try wasm_byte(&mut *code, WASM_IF);
-    try wasm_byte(&mut *code, WASM_EMPTY_BLOCK);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, nan);
+    try wasm_fma_binary(&mut *code, locals.a, locals.infinity, 0x56); // I64GtU
+    try wasm_fma_binary(&mut *code, locals.b, locals.infinity, 0x56); // I64GtU
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.c);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.infinity);
+    try wasm_bytes(&mut *code, b"\x56\x72\x72\x04\x40"); // I64GtU, I32Or, I32Or, if, empty block type
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.nan);
     try wasm_local(&mut *code, WASM_BRANCH, 1);
     try wasm_byte(&mut *code, WASM_END);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, a);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, infinity);
-    try wasm_byte(&mut *code, 0x51); // I64Eq
-    try wasm_local(&mut *code, WASM_GET_LOCAL, b);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, infinity);
-    try wasm_byte(&mut *code, 0x51); // I64Eq
-    try wasm_byte(&mut *code, 0x72); // I32Or
-    try wasm_byte(&mut *code, WASM_IF);
-    try wasm_byte(&mut *code, WASM_EMPTY_BLOCK);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, a);
+    try wasm_fma_binary(&mut *code, locals.a, locals.infinity, 0x51); // I64Eq
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.b);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.infinity);
+    try wasm_bytes(&mut *code, b"\x51\x72\x04\x40"); // I64Eq, I32Or, if, empty block type
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.a);
     try wasm_byte(&mut *code, 0x50); // I64Eqz
-    try wasm_local(&mut *code, WASM_GET_LOCAL, b);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.b);
     try wasm_byte(&mut *code, 0x50); // I64Eqz
-    try wasm_local(&mut *code, WASM_GET_LOCAL, c);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, infinity);
-    try wasm_byte(&mut *code, 0x51); // I64Eq
-    try wasm_local(&mut *code, WASM_GET_LOCAL, product_sign);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, addend_sign);
-    try wasm_byte(&mut *code, 0x52); // I64Ne
-    try wasm_byte(&mut *code, 0x71); // I32And
-    try wasm_byte(&mut *code, 0x72); // I32Or
-    try wasm_byte(&mut *code, 0x72); // I32Or
-    try wasm_byte(&mut *code, WASM_IF);
-    try wasm_byte(&mut *code, WASM_EMPTY_BLOCK);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, nan);
+    try wasm_fma_binary(&mut *code, locals.c, locals.infinity, 0x51); // I64Eq
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.product_sign);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.addend_sign);
+    try wasm_bytes(&mut *code, b"\x52\x71\x72\x72\x04\x40"); // I64Ne, I32And, I32Or, I32Or, if, empty block type
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.nan);
     try wasm_local(&mut *code, WASM_BRANCH, 2);
     try wasm_byte(&mut *code, WASM_END);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, product_sign);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, infinity);
-    try wasm_byte(&mut *code, 0x84); // I64Or
+    try wasm_fma_binary(&mut *code, locals.product_sign, locals.infinity, 0x84); // I64Or
     try wasm_local(&mut *code, WASM_BRANCH, 1);
     try wasm_byte(&mut *code, WASM_END);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, c);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, infinity);
-    try wasm_byte(&mut *code, 0x51); // I64Eq
-    try wasm_byte(&mut *code, WASM_IF);
-    try wasm_byte(&mut *code, WASM_EMPTY_BLOCK);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, z);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.c);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.infinity);
+    try wasm_bytes(&mut *code, b"\x51\x04\x40"); // I64Eq, if, empty block type
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.z);
     try wasm_local(&mut *code, WASM_BRANCH, 1);
     try wasm_byte(&mut *code, WASM_END);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, a);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.a);
     try wasm_byte(&mut *code, 0x50); // I64Eqz
-    try wasm_local(&mut *code, WASM_GET_LOCAL, b);
-    try wasm_byte(&mut *code, 0x50); // I64Eqz
-    try wasm_byte(&mut *code, 0x72); // I32Or
-    try wasm_byte(&mut *code, WASM_IF);
-    try wasm_byte(&mut *code, WASM_EMPTY_BLOCK);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, product_sign);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, addend_sign);
-    try wasm_byte(&mut *code, 0x83); // I64And
-    try wasm_local(&mut *code, WASM_GET_LOCAL, z);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, c);
-    try wasm_byte(&mut *code, 0x50); // I64Eqz
-    try wasm_byte(&mut *code, 0x1b); // Select
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.b);
+    try wasm_bytes(&mut *code, b"\x50\x72\x04\x40"); // I64Eqz, I32Or, if, empty block type
+    try wasm_fma_binary(&mut *code, locals.product_sign, locals.addend_sign, 0x83); // I64And
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.z);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.c);
+    try wasm_bytes(&mut *code, b"\x50\x1b"); // I64Eqz, Select
     try wasm_local(&mut *code, WASM_BRANCH, 1);
     try wasm_byte(&mut *code, WASM_END);
+    return Result.Ok();
+}
 
-    // Decode finite significands and place each term on the same fixed-point scale.
-    const exponents = [(a, ea), (b, eb), (c, ec)];
+// Decode finite significands and place each term on the same fixed-point scale.
+fn wasm_fma_decode(code: &mut binary.ByteBuffer, locals: &WasmFmaLocals) -> Result<void, Problem> {
+    const exponents = [(locals.a, locals.ea),(locals.b, locals.eb),(locals.c, locals.ec)];
     for i in 0..3 {
         const operand = exponents[i];
         const value = operand.0;
         const exponent = operand.1;
         try wasm_local(&mut *code, WASM_GET_LOCAL, value);
-        try wasm_local(&mut *code, WASM_GET_LOCAL, fraction_bits);
-        try wasm_byte(&mut *code, 0x88); // I64ShrU
-        try wasm_byte(&mut *code, 0xa7); // I32WrapI64
+        try wasm_local(&mut *code, WASM_GET_LOCAL, locals.fraction_bits);
+        try wasm_bytes(&mut *code, b"\x88\xa7"); // I64ShrU, I32WrapI64
         try wasm_local(&mut *code, WASM_TEE_LOCAL, exponent);
         try wasm_byte(&mut *code, 0x1a); // Drop
-        try wasm_local(&mut *code, WASM_GET_LOCAL, value);
-        try wasm_local(&mut *code, WASM_GET_LOCAL, mask);
-        try wasm_byte(&mut *code, 0x83); // I64And
+        try wasm_fma_binary(&mut *code, value, locals.mask, 0x83); // I64And
         try wasm_integer(&mut *code, WASM_I64, 0);
-        try wasm_local(&mut *code, WASM_GET_LOCAL, hidden);
+        try wasm_local(&mut *code, WASM_GET_LOCAL, locals.hidden);
         try wasm_local(&mut *code, WASM_GET_LOCAL, exponent);
-        try wasm_byte(&mut *code, 0x45); // I32Eqz
-        try wasm_byte(&mut *code, 0x1b); // Select
-        try wasm_byte(&mut *code, 0x84); // I64Or
+        try wasm_bytes(&mut *code, b"\x45\x1b\x84"); // I32Eqz, Select, I64Or
         try wasm_local(&mut *code, WASM_SET_LOCAL, value);
         try wasm_local(&mut *code, WASM_GET_LOCAL, exponent);
         try wasm_local(&mut *code, WASM_GET_LOCAL, exponent);
         try wasm_integer(&mut *code, WASM_I32, 0);
-        try wasm_byte(&mut *code, 0x47); // I32Ne
-        try wasm_byte(&mut *code, 0x6b); // I32Sub
+        try wasm_bytes(&mut *code, b"\x47\x6b"); // I32Ne, I32Sub
         try wasm_local(&mut *code, WASM_SET_LOCAL, exponent);
     }
-    try wasm_local(&mut *code, WASM_GET_LOCAL, bias);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, fraction);
-    try wasm_byte(&mut *code, 0x6a); // I32Add
+    try wasm_fma_binary(&mut *code, locals.bias, locals.fraction, 0x6a); // I32Add
     try wasm_integer(&mut *code, WASM_I32, 1);
     try wasm_byte(&mut *code, 0x6b); // I32Sub
-    try wasm_local(&mut *code, WASM_SET_LOCAL, min_shift);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, ea);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, eb);
-    try wasm_byte(&mut *code, 0x6a); // I32Add
-    try wasm_local(&mut *code, WASM_SET_LOCAL, p_shift);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, min_shift);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, ec);
-    try wasm_byte(&mut *code, 0x6a); // I32Add
-    try wasm_local(&mut *code, WASM_SET_LOCAL, q_shift);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, p_shift);
+    try wasm_local(&mut *code, WASM_SET_LOCAL, locals.min_shift);
+    try wasm_fma_binary_to_local(&mut *code, locals.ea, locals.eb, 0x6a, locals.p_shift); // I32Add
+    try wasm_fma_binary_to_local(&mut *code, locals.min_shift, locals.ec, 0x6a, locals.q_shift); // I32Add
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.p_shift);
     try wasm_integer(&mut *code, WASM_I32, 63);
-    try wasm_byte(&mut *code, 0x71); // I32And
-    try wasm_byte(&mut *code, 0xad); // I64ExtendI32U
-    try wasm_local(&mut *code, WASM_SET_LOCAL, product_offset);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, q_shift);
+    try wasm_bytes(&mut *code, b"\x71\xad"); // I32And, I64ExtendI32U
+    try wasm_local(&mut *code, WASM_SET_LOCAL, locals.product_offset);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.q_shift);
     try wasm_integer(&mut *code, WASM_I32, 63);
-    try wasm_byte(&mut *code, 0x71); // I32And
-    try wasm_byte(&mut *code, 0xad); // I64ExtendI32U
-    try wasm_local(&mut *code, WASM_SET_LOCAL, addend_offset);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, p_shift);
+    try wasm_bytes(&mut *code, b"\x71\xad"); // I32And, I64ExtendI32U
+    try wasm_local(&mut *code, WASM_SET_LOCAL, locals.addend_offset);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.p_shift);
     try wasm_integer(&mut *code, WASM_I32, 6);
     try wasm_byte(&mut *code, 0x76); // I32ShrU
-    try wasm_local(&mut *code, WASM_SET_LOCAL, p_shift);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, q_shift);
+    try wasm_local(&mut *code, WASM_SET_LOCAL, locals.p_shift);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.q_shift);
     try wasm_integer(&mut *code, WASM_I32, 6);
     try wasm_byte(&mut *code, 0x76); // I32ShrU
-    try wasm_local(&mut *code, WASM_SET_LOCAL, q_shift);
+    try wasm_local(&mut *code, WASM_SET_LOCAL, locals.q_shift);
+    return Result.Ok();
+}
 
-    // Multiply the 53-bit significands with 32-bit halves and retain all 106 bits.
-    try wasm_local(&mut *code, WASM_GET_LOCAL, a);
+// Multiply the 53-bit significands with 32-bit halves and retain all 106 bits.
+fn wasm_fma_product(code: &mut binary.ByteBuffer, locals: &WasmFmaLocals) -> Result<void, Problem> {
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.a);
     try wasm_integer(&mut *code, WASM_I64, 0xffff_ffff);
     try wasm_byte(&mut *code, 0x83); // I64And
-    try wasm_local(&mut *code, WASM_SET_LOCAL, a_lo);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, b);
+    try wasm_local(&mut *code, WASM_SET_LOCAL, locals.a_lo);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.b);
     try wasm_integer(&mut *code, WASM_I64, 0xffff_ffff);
     try wasm_byte(&mut *code, 0x83); // I64And
-    try wasm_local(&mut *code, WASM_SET_LOCAL, b_lo);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, a);
+    try wasm_local(&mut *code, WASM_SET_LOCAL, locals.b_lo);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.a);
     try wasm_integer(&mut *code, WASM_I64, 32);
     try wasm_byte(&mut *code, 0x88); // I64ShrU
-    try wasm_local(&mut *code, WASM_SET_LOCAL, a_hi);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, b);
+    try wasm_local(&mut *code, WASM_SET_LOCAL, locals.a_hi);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.b);
     try wasm_integer(&mut *code, WASM_I64, 32);
     try wasm_byte(&mut *code, 0x88); // I64ShrU
-    try wasm_local(&mut *code, WASM_SET_LOCAL, b_hi);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, a_lo);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, b_lo);
-    try wasm_byte(&mut *code, 0x7e); // I64Mul
-    try wasm_local(&mut *code, WASM_SET_LOCAL, low);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, a_hi);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, b_lo);
-    try wasm_byte(&mut *code, 0x7e); // I64Mul
-    try wasm_local(&mut *code, WASM_GET_LOCAL, low);
+    try wasm_local(&mut *code, WASM_SET_LOCAL, locals.b_hi);
+    try wasm_fma_binary_to_local(&mut *code, locals.a_lo, locals.b_lo, 0x7e, locals.low); // I64Mul
+    try wasm_fma_binary(&mut *code, locals.a_hi, locals.b_lo, 0x7e); // I64Mul
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.low);
     try wasm_integer(&mut *code, WASM_I64, 32);
-    try wasm_byte(&mut *code, 0x88); // I64ShrU
-    try wasm_byte(&mut *code, 0x7c); // I64Add
-    try wasm_local(&mut *code, WASM_SET_LOCAL, middle);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, a_lo);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, b_hi);
-    try wasm_byte(&mut *code, 0x7e); // I64Mul
-    try wasm_local(&mut *code, WASM_GET_LOCAL, middle);
+    try wasm_bytes(&mut *code, b"\x88\x7c"); // I64ShrU, I64Add
+    try wasm_local(&mut *code, WASM_SET_LOCAL, locals.middle);
+    try wasm_fma_binary(&mut *code, locals.a_lo, locals.b_hi, 0x7e); // I64Mul
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.middle);
     try wasm_integer(&mut *code, WASM_I64, 0xffff_ffff);
-    try wasm_byte(&mut *code, 0x83); // I64And
-    try wasm_byte(&mut *code, 0x7c); // I64Add
-    try wasm_local(&mut *code, WASM_SET_LOCAL, cross);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, a_hi);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, b_hi);
-    try wasm_byte(&mut *code, 0x7e); // I64Mul
-    try wasm_local(&mut *code, WASM_GET_LOCAL, middle);
+    try wasm_bytes(&mut *code, b"\x83\x7c"); // I64And, I64Add
+    try wasm_local(&mut *code, WASM_SET_LOCAL, locals.cross);
+    try wasm_fma_binary(&mut *code, locals.a_hi, locals.b_hi, 0x7e); // I64Mul
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.middle);
     try wasm_integer(&mut *code, WASM_I64, 32);
     try wasm_byte(&mut *code, 0x88); // I64ShrU
-    try wasm_local(&mut *code, WASM_GET_LOCAL, cross);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.cross);
     try wasm_integer(&mut *code, WASM_I64, 32);
-    try wasm_byte(&mut *code, 0x88); // I64ShrU
-    try wasm_byte(&mut *code, 0x7c); // I64Add
-    try wasm_byte(&mut *code, 0x7c); // I64Add
-    try wasm_local(&mut *code, WASM_SET_LOCAL, high);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, cross);
+    try wasm_bytes(&mut *code, b"\x88\x7c\x7c"); // I64ShrU, I64Add, I64Add
+    try wasm_local(&mut *code, WASM_SET_LOCAL, locals.high);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.cross);
     try wasm_integer(&mut *code, WASM_I64, 32);
     try wasm_byte(&mut *code, 0x86); // I64Shl
-    try wasm_local(&mut *code, WASM_GET_LOCAL, low);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.low);
     try wasm_integer(&mut *code, WASM_I64, 0xffff_ffff);
-    try wasm_byte(&mut *code, 0x83); // I64And
+    try wasm_bytes(&mut *code, b"\x83\x84"); // I64And, I64Or
+    try wasm_local(&mut *code, WASM_SET_LOCAL, locals.low);
+    try wasm_fma_binary_to_local(&mut *code, locals.low, locals.product_offset, 0x86, locals.p0); // I64Shl
+    try wasm_fma_binary(&mut *code, locals.high, locals.product_offset, 0x86); // I64Shl
+    try wasm_fma_cross(code, locals.low, locals.product_offset);
     try wasm_byte(&mut *code, 0x84); // I64Or
-    try wasm_local(&mut *code, WASM_SET_LOCAL, low);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, low);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, product_offset);
-    try wasm_byte(&mut *code, 0x86); // I64Shl
-    try wasm_local(&mut *code, WASM_SET_LOCAL, p0);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, high);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, product_offset);
-    try wasm_byte(&mut *code, 0x86); // I64Shl
-    try wasm_fma_cross(code, low, product_offset);
-    try wasm_byte(&mut *code, 0x84); // I64Or
-    try wasm_local(&mut *code, WASM_SET_LOCAL, p1);
-    try wasm_fma_cross(code, high, product_offset);
-    try wasm_local(&mut *code, WASM_SET_LOCAL, p2);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, c);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, addend_offset);
-    try wasm_byte(&mut *code, 0x86); // I64Shl
-    try wasm_local(&mut *code, WASM_SET_LOCAL, q0);
-    try wasm_fma_cross(code, c, addend_offset);
-    try wasm_local(&mut *code, WASM_SET_LOCAL, q1);
+    try wasm_local(&mut *code, WASM_SET_LOCAL, locals.p1);
+    try wasm_fma_cross(code, locals.high, locals.product_offset);
+    try wasm_local(&mut *code, WASM_SET_LOCAL, locals.p2);
+    try wasm_fma_binary_to_local(&mut *code, locals.c, locals.addend_offset, 0x86, locals.q0); // I64Shl
+    try wasm_fma_cross(code, locals.c, locals.addend_offset);
+    try wasm_local(&mut *code, WASM_SET_LOCAL, locals.q1);
+    return Result.Ok();
+}
 
-    // Accumulate in the direction of the product sign. Opposite signs use
-    // the two's complement of the addend over the entire accumulator.
+// Accumulate in the direction of the product sign. Opposite signs use
+// the two's complement of the addend over the entire accumulator.
+fn wasm_fma_accumulate(
+    code: &mut binary.ByteBuffer,
+    cx: WasmContext,
+    locals: &WasmFmaLocals,
+) -> Result<void, Problem> {
     try wasm_integer(&mut *code, WASM_I64, 0xffff_ffff_ffff_ffff);
     try wasm_integer(&mut *code, WASM_I64, 0);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, product_sign);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, addend_sign);
-    try wasm_byte(&mut *code, 0x52); // I64Ne
-    try wasm_byte(&mut *code, 0x1b); // Select
-    try wasm_local(&mut *code, WASM_SET_LOCAL, invert);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, invert);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.product_sign);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.addend_sign);
+    try wasm_bytes(&mut *code, b"\x52\x1b"); // I64Ne, Select
+    try wasm_local(&mut *code, WASM_SET_LOCAL, locals.invert);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.invert);
     try wasm_integer(&mut *code, WASM_I64, 1);
     try wasm_byte(&mut *code, 0x83); // I64And
-    try wasm_local(&mut *code, WASM_SET_LOCAL, carry);
-    try wasm_byte(&mut *code, WASM_LOOP);
-    try wasm_byte(&mut *code, WASM_EMPTY_BLOCK);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, index);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, p_shift);
-    try wasm_byte(&mut *code, 0x6b); // I32Sub
-    try wasm_local(&mut *code, WASM_SET_LOCAL, relative);
-    try wasm_fma_limb::<comptime 3>(code, relative, [p0, p1, p2]);
-    try wasm_local(&mut *code, WASM_SET_LOCAL, lhs);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, index);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, q_shift);
-    try wasm_byte(&mut *code, 0x6b); // I32Sub
-    try wasm_local(&mut *code, WASM_SET_LOCAL, relative);
-    try wasm_fma_limb::<comptime 2>(code, relative, [q0, q1]);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, invert);
+    try wasm_local(&mut *code, WASM_SET_LOCAL, locals.carry);
+    try wasm_bytes(&mut *code, b"\x03\x40"); // loop, empty block type
+    try wasm_fma_binary_to_local(&mut *code, locals.index, locals.p_shift, 0x6b, locals.relative); // I32Sub
+    try wasm_fma_limb::<comptime 3>(code, locals.relative, [locals.p0, locals.p1, locals.p2]);
+    try wasm_local(&mut *code, WASM_SET_LOCAL, locals.lhs);
+    try wasm_fma_binary_to_local(&mut *code, locals.index, locals.q_shift, 0x6b, locals.relative); // I32Sub
+    try wasm_fma_limb::<comptime 2>(code, locals.relative, [locals.q0, locals.q1]);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.invert);
     try wasm_byte(&mut *code, 0x85); // I64Xor
-    try wasm_local(&mut *code, WASM_SET_LOCAL, rhs);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, lhs);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, rhs);
-    try wasm_byte(&mut *code, 0x7c); // I64Add
-    try wasm_local(&mut *code, WASM_SET_LOCAL, pair);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, pair);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, carry);
-    try wasm_byte(&mut *code, 0x7c); // I64Add
-    try wasm_local(&mut *code, WASM_SET_LOCAL, limb_value);
-    try wasm_fma_address(code, cx, sum, index);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, limb_value);
+    try wasm_local(&mut *code, WASM_SET_LOCAL, locals.rhs);
+    try wasm_fma_binary_to_local(&mut *code, locals.lhs, locals.rhs, 0x7c, locals.pair); // I64Add
+    try wasm_fma_binary_to_local(&mut *code, locals.pair, locals.carry, 0x7c, locals.limb_value); // I64Add
+    try wasm_fma_address(code, cx, locals.sum, locals.index);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.limb_value);
     try wasm_bytes(&mut *code, b"\x37\x03\x00");
-    try wasm_local(&mut *code, WASM_GET_LOCAL, pair);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, lhs);
-    try wasm_byte(&mut *code, 0x54); // I64LtU
-    try wasm_local(&mut *code, WASM_GET_LOCAL, limb_value);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, pair);
-    try wasm_byte(&mut *code, 0x54); // I64LtU
-    try wasm_byte(&mut *code, 0x72); // I32Or
-    try wasm_byte(&mut *code, 0xad); // I64ExtendI32U
-    try wasm_local(&mut *code, WASM_SET_LOCAL, carry);
-    try wasm_fma_next(code, index, words);
+    try wasm_fma_binary(&mut *code, locals.pair, locals.lhs, 0x54); // I64LtU
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.limb_value);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.pair);
+    try wasm_bytes(&mut *code, b"\x54\x72\xad"); // I64LtU, I32Or, I64ExtendI32U
+    try wasm_local(&mut *code, WASM_SET_LOCAL, locals.carry);
+    try wasm_fma_next(code, locals.index, locals.words);
 
-    try wasm_local(&mut *code, WASM_GET_LOCAL, words);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.words);
     try wasm_integer(&mut *code, WASM_I32, 1);
     try wasm_byte(&mut *code, 0x6b); // I32Sub
-    try wasm_local(&mut *code, WASM_SET_LOCAL, top);
-    try wasm_fma_load(code, cx, sum, top);
+    try wasm_local(&mut *code, WASM_SET_LOCAL, locals.top);
+    try wasm_fma_load(code, cx, locals.sum, locals.top);
     try wasm_integer(&mut *code, WASM_I64, 0);
-    try wasm_byte(&mut *code, 0x53); // I64LtS
-    try wasm_byte(&mut *code, WASM_IF);
-    try wasm_byte(&mut *code, WASM_EMPTY_BLOCK);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, product_sign);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, sign);
-    try wasm_byte(&mut *code, 0x85); // I64Xor
-    try wasm_local(&mut *code, WASM_SET_LOCAL, product_sign);
+    try wasm_bytes(&mut *code, b"\x53\x04\x40"); // I64LtS, if, empty block type
+    try wasm_fma_binary_to_local(&mut *code, locals.product_sign, locals.sign, 0x85, locals.product_sign); // I64Xor
     try wasm_integer(&mut *code, WASM_I64, 1);
-    try wasm_local(&mut *code, WASM_SET_LOCAL, carry);
+    try wasm_local(&mut *code, WASM_SET_LOCAL, locals.carry);
     try wasm_integer(&mut *code, WASM_I32, 0);
-    try wasm_local(&mut *code, WASM_SET_LOCAL, index);
-    try wasm_byte(&mut *code, WASM_LOOP);
-    try wasm_byte(&mut *code, WASM_EMPTY_BLOCK);
-    try wasm_fma_address(code, cx, sum, index);
-    try wasm_fma_load(code, cx, sum, index);
+    try wasm_local(&mut *code, WASM_SET_LOCAL, locals.index);
+    try wasm_bytes(&mut *code, b"\x03\x40"); // loop, empty block type
+    try wasm_fma_address(code, cx, locals.sum, locals.index);
+    try wasm_fma_load(code, cx, locals.sum, locals.index);
     try wasm_integer(&mut *code, WASM_I64, 0xffff_ffff_ffff_ffff);
     try wasm_byte(&mut *code, 0x85); // I64Xor
-    try wasm_local(&mut *code, WASM_GET_LOCAL, carry);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.carry);
     try wasm_byte(&mut *code, 0x7c); // I64Add
-    try wasm_local(&mut *code, WASM_TEE_LOCAL, limb_value);
+    try wasm_local(&mut *code, WASM_TEE_LOCAL, locals.limb_value);
     try wasm_bytes(&mut *code, b"\x37\x03\x00");
-    try wasm_local(&mut *code, WASM_GET_LOCAL, limb_value);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, carry);
-    try wasm_byte(&mut *code, 0x54); // I64LtU
-    try wasm_byte(&mut *code, 0xad); // I64ExtendI32U
-    try wasm_local(&mut *code, WASM_SET_LOCAL, carry);
-    try wasm_fma_next(code, index, words);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.limb_value);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.carry);
+    try wasm_bytes(&mut *code, b"\x54\xad"); // I64LtU, I64ExtendI32U
+    try wasm_local(&mut *code, WASM_SET_LOCAL, locals.carry);
+    try wasm_fma_next(code, locals.index, locals.words);
     try wasm_byte(&mut *code, WASM_END);
+    return Result.Ok();
+}
 
-    // Find the leading bit, preserving the subnormal exponent floor.
-    try wasm_byte(&mut *code, WASM_BLOCK);
-    try wasm_byte(&mut *code, WASM_EMPTY_BLOCK);
-    try wasm_byte(&mut *code, WASM_LOOP);
-    try wasm_byte(&mut *code, WASM_EMPTY_BLOCK);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, top);
+// Find the leading bit, preserving the subnormal exponent floor.
+fn wasm_fma_leading_bit(
+    code: &mut binary.ByteBuffer,
+    cx: WasmContext,
+    locals: &WasmFmaLocals,
+) -> Result<void, Problem> {
+    try wasm_bytes(&mut *code, b"\x02\x40\x03\x40"); // block, empty block type, loop, empty block type
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.top);
     try wasm_integer(&mut *code, WASM_I32, 0);
-    try wasm_byte(&mut *code, 0x48); // I32LtS
-    try wasm_byte(&mut *code, WASM_IF);
-    try wasm_byte(&mut *code, WASM_EMPTY_BLOCK);
+    try wasm_bytes(&mut *code, b"\x48\x04\x40"); // I32LtS, if, empty block type
     try wasm_integer(&mut *code, WASM_I64, 0);
     try wasm_local(&mut *code, WASM_BRANCH, 3);
     try wasm_byte(&mut *code, WASM_END);
-    try wasm_fma_load(code, cx, sum, top);
-    try wasm_local(&mut *code, WASM_TEE_LOCAL, limb_value);
-    try wasm_byte(&mut *code, 0x50); // I64Eqz
-    try wasm_byte(&mut *code, 0x45); // I32Eqz
+    try wasm_fma_load(code, cx, locals.sum, locals.top);
+    try wasm_local(&mut *code, WASM_TEE_LOCAL, locals.limb_value);
+    try wasm_bytes(&mut *code, b"\x50\x45"); // I64Eqz, I32Eqz
     try wasm_local(&mut *code, WASM_BRANCH_IF, 1);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, top);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.top);
     try wasm_integer(&mut *code, WASM_I32, 1);
     try wasm_byte(&mut *code, 0x6b); // I32Sub
-    try wasm_local(&mut *code, WASM_SET_LOCAL, top);
+    try wasm_local(&mut *code, WASM_SET_LOCAL, locals.top);
     try wasm_local(&mut *code, WASM_BRANCH, 0);
-    try wasm_byte(&mut *code, WASM_END);
-    try wasm_byte(&mut *code, WASM_END);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, top);
+    try wasm_bytes(&mut *code, b"\x0b\x0b"); // end, end
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.top);
     try wasm_integer(&mut *code, WASM_I32, 6);
     try wasm_byte(&mut *code, 0x74); // I32Shl
     try wasm_integer(&mut *code, WASM_I32, 63);
     try wasm_byte(&mut *code, 0x6a); // I32Add
-    try wasm_local(&mut *code, WASM_GET_LOCAL, limb_value);
-    try wasm_byte(&mut *code, 0x79); // I64Clz
-    try wasm_byte(&mut *code, 0xa7); // I32WrapI64
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.limb_value);
+    try wasm_bytes(&mut *code, b"\x79\xa7\x6b"); // I64Clz, I32WrapI64, I32Sub
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.fraction);
     try wasm_byte(&mut *code, 0x6b); // I32Sub
-    try wasm_local(&mut *code, WASM_GET_LOCAL, fraction);
-    try wasm_byte(&mut *code, 0x6b); // I32Sub
-    try wasm_local(&mut *code, WASM_SET_LOCAL, rounding_shift);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, rounding_shift);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, min_shift);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, rounding_shift);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, min_shift);
-    try wasm_byte(&mut *code, 0x4a); // I32GtS
-    try wasm_byte(&mut *code, 0x1b); // Select
-    try wasm_local(&mut *code, WASM_SET_LOCAL, rounding_shift);
+    try wasm_local(&mut *code, WASM_SET_LOCAL, locals.rounding_shift);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.rounding_shift);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.min_shift);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.rounding_shift);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.min_shift);
+    try wasm_bytes(&mut *code, b"\x4a\x1b"); // I32GtS, Select
+    try wasm_local(&mut *code, WASM_SET_LOCAL, locals.rounding_shift);
+    return Result.Ok();
+}
 
-    // Round to nearest even using the guard bit and every lower limb.
-    try wasm_local(&mut *code, WASM_GET_LOCAL, rounding_shift);
+// Round to nearest even using the guard bit and every lower limb.
+fn wasm_fma_round(
+    code: &mut binary.ByteBuffer,
+    cx: WasmContext,
+    locals: &WasmFmaLocals,
+) -> Result<void, Problem> {
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.rounding_shift);
     try wasm_integer(&mut *code, WASM_I32, 6);
     try wasm_byte(&mut *code, 0x76); // I32ShrU
-    try wasm_local(&mut *code, WASM_SET_LOCAL, rounding_word);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, rounding_shift);
+    try wasm_local(&mut *code, WASM_SET_LOCAL, locals.rounding_word);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.rounding_shift);
     try wasm_integer(&mut *code, WASM_I32, 63);
-    try wasm_byte(&mut *code, 0x71); // I32And
-    try wasm_byte(&mut *code, 0xad); // I64ExtendI32U
-    try wasm_local(&mut *code, WASM_SET_LOCAL, offset);
-    try wasm_fma_load(code, cx, sum, rounding_word);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, offset);
+    try wasm_bytes(&mut *code, b"\x71\xad"); // I32And, I64ExtendI32U
+    try wasm_local(&mut *code, WASM_SET_LOCAL, locals.offset);
+    try wasm_fma_load(code, cx, locals.sum, locals.rounding_word);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.offset);
     try wasm_byte(&mut *code, 0x88); // I64ShrU
-    try wasm_local(&mut *code, WASM_SET_LOCAL, rounded);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, offset);
-    try wasm_byte(&mut *code, 0x50); // I64Eqz
-    try wasm_byte(&mut *code, 0x45); // I32Eqz
-    try wasm_local(&mut *code, WASM_GET_LOCAL, rounding_word);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, top);
-    try wasm_byte(&mut *code, 0x49); // I32LtU
-    try wasm_byte(&mut *code, 0x71); // I32And
-    try wasm_byte(&mut *code, WASM_IF);
-    try wasm_byte(&mut *code, WASM_EMPTY_BLOCK);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, rounding_word);
+    try wasm_local(&mut *code, WASM_SET_LOCAL, locals.rounded);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.offset);
+    try wasm_bytes(&mut *code, b"\x50\x45"); // I64Eqz, I32Eqz
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.rounding_word);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.top);
+    try wasm_bytes(&mut *code, b"\x49\x71\x04\x40"); // I32LtU, I32And, if, empty block type
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.rounding_word);
     try wasm_integer(&mut *code, WASM_I32, 1);
     try wasm_byte(&mut *code, 0x6a); // I32Add
-    try wasm_local(&mut *code, WASM_SET_LOCAL, index);
-    try wasm_fma_load(code, cx, sum, index);
+    try wasm_local(&mut *code, WASM_SET_LOCAL, locals.index);
+    try wasm_fma_load(code, cx, locals.sum, locals.index);
     try wasm_integer(&mut *code, WASM_I64, 64);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, offset);
-    try wasm_byte(&mut *code, 0x7d); // I64Sub
-    try wasm_byte(&mut *code, 0x86); // I64Shl
-    try wasm_local(&mut *code, WASM_GET_LOCAL, rounded);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.offset);
+    try wasm_bytes(&mut *code, b"\x7d\x86"); // I64Sub, I64Shl
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.rounded);
     try wasm_byte(&mut *code, 0x84); // I64Or
-    try wasm_local(&mut *code, WASM_SET_LOCAL, rounded);
+    try wasm_local(&mut *code, WASM_SET_LOCAL, locals.rounded);
     try wasm_byte(&mut *code, WASM_END);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, rounding_shift);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.rounding_shift);
     try wasm_integer(&mut *code, WASM_I32, 1);
     try wasm_byte(&mut *code, 0x6b); // I32Sub
-    try wasm_local(&mut *code, WASM_SET_LOCAL, index);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, index);
+    try wasm_local(&mut *code, WASM_SET_LOCAL, locals.index);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.index);
     try wasm_integer(&mut *code, WASM_I32, 6);
     try wasm_byte(&mut *code, 0x76); // I32ShrU
-    try wasm_local(&mut *code, WASM_SET_LOCAL, rounding_word);
+    try wasm_local(&mut *code, WASM_SET_LOCAL, locals.rounding_word);
     try wasm_integer(&mut *code, WASM_I64, 1);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, index);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.index);
     try wasm_integer(&mut *code, WASM_I32, 63);
-    try wasm_byte(&mut *code, 0x71); // I32And
-    try wasm_byte(&mut *code, 0xad); // I64ExtendI32U
-    try wasm_byte(&mut *code, 0x86); // I64Shl
-    try wasm_local(&mut *code, WASM_SET_LOCAL, guard);
-    try wasm_fma_load(code, cx, sum, rounding_word);
-    try wasm_local(&mut *code, WASM_TEE_LOCAL, limb_value);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, guard);
-    try wasm_byte(&mut *code, 0x83); // I64And
-    try wasm_byte(&mut *code, 0x50); // I64Eqz
-    try wasm_byte(&mut *code, 0x45); // I32Eqz
-    try wasm_byte(&mut *code, WASM_IF);
-    try wasm_byte(&mut *code, WASM_EMPTY_BLOCK);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, limb_value);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, guard);
+    try wasm_bytes(&mut *code, b"\x71\xad\x86"); // I32And, I64ExtendI32U, I64Shl
+    try wasm_local(&mut *code, WASM_SET_LOCAL, locals.guard);
+    try wasm_fma_load(code, cx, locals.sum, locals.rounding_word);
+    try wasm_local(&mut *code, WASM_TEE_LOCAL, locals.limb_value);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.guard);
+    try wasm_bytes(&mut *code, b"\x83\x50\x45\x04\x40"); // I64And, I64Eqz, I32Eqz, if, empty block type
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.limb_value);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.guard);
     try wasm_integer(&mut *code, WASM_I64, 1);
-    try wasm_byte(&mut *code, 0x7d); // I64Sub
-    try wasm_byte(&mut *code, 0x83); // I64And
-    try wasm_local(&mut *code, WASM_SET_LOCAL, sticky);
+    try wasm_bytes(&mut *code, b"\x7d\x83"); // I64Sub, I64And
+    try wasm_local(&mut *code, WASM_SET_LOCAL, locals.sticky);
     try wasm_integer(&mut *code, WASM_I32, 0);
-    try wasm_local(&mut *code, WASM_SET_LOCAL, index);
-    try wasm_byte(&mut *code, WASM_BLOCK);
-    try wasm_byte(&mut *code, WASM_EMPTY_BLOCK);
-    try wasm_byte(&mut *code, WASM_LOOP);
-    try wasm_byte(&mut *code, WASM_EMPTY_BLOCK);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, index);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, rounding_word);
+    try wasm_local(&mut *code, WASM_SET_LOCAL, locals.index);
+    try wasm_bytes(&mut *code, b"\x02\x40\x03\x40"); // block, empty block type, loop, empty block type
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.index);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.rounding_word);
     try wasm_byte(&mut *code, 0x4f); // I32GeU
-    try wasm_local(&mut *code, WASM_GET_LOCAL, sticky);
-    try wasm_byte(&mut *code, 0x50); // I64Eqz
-    try wasm_byte(&mut *code, 0x45); // I32Eqz
-    try wasm_byte(&mut *code, 0x72); // I32Or
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.sticky);
+    try wasm_bytes(&mut *code, b"\x50\x45\x72"); // I64Eqz, I32Eqz, I32Or
     try wasm_local(&mut *code, WASM_BRANCH_IF, 1);
-    try wasm_fma_load(code, cx, sum, index);
-    try wasm_local(&mut *code, WASM_SET_LOCAL, sticky);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, index);
+    try wasm_fma_load(code, cx, locals.sum, locals.index);
+    try wasm_local(&mut *code, WASM_SET_LOCAL, locals.sticky);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.index);
     try wasm_integer(&mut *code, WASM_I32, 1);
     try wasm_byte(&mut *code, 0x6a); // I32Add
-    try wasm_local(&mut *code, WASM_SET_LOCAL, index);
+    try wasm_local(&mut *code, WASM_SET_LOCAL, locals.index);
     try wasm_local(&mut *code, WASM_BRANCH, 0);
-    try wasm_byte(&mut *code, WASM_END);
-    try wasm_byte(&mut *code, WASM_END);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, rounded);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, sticky);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, rounded);
+    try wasm_bytes(&mut *code, b"\x0b\x0b"); // end, end
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.rounded);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.sticky);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.rounded);
     try wasm_integer(&mut *code, WASM_I64, 1);
-    try wasm_byte(&mut *code, 0x83); // I64And
-    try wasm_byte(&mut *code, 0x84); // I64Or
-    try wasm_byte(&mut *code, 0x50); // I64Eqz
-    try wasm_byte(&mut *code, 0x45); // I32Eqz
-    try wasm_byte(&mut *code, 0xad); // I64ExtendI32U
-    try wasm_byte(&mut *code, 0x7c); // I64Add
-    try wasm_local(&mut *code, WASM_SET_LOCAL, rounded);
+    try wasm_bytes(&mut *code, b"\x83\x84\x50\x45\xad\x7c"); // I64And, I64Or, I64Eqz, I32Eqz, I64ExtendI32U, I64Add
+    try wasm_local(&mut *code, WASM_SET_LOCAL, locals.rounded);
     try wasm_byte(&mut *code, WASM_END);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, rounding_shift);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, min_shift);
-    try wasm_byte(&mut *code, 0x6b); // I32Sub
-    try wasm_byte(&mut *code, 0xad); // I64ExtendI32U
-    try wasm_local(&mut *code, WASM_GET_LOCAL, fraction_bits);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.rounding_shift);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.min_shift);
+    try wasm_bytes(&mut *code, b"\x6b\xad"); // I32Sub, I64ExtendI32U
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.fraction_bits);
     try wasm_byte(&mut *code, 0x86); // I64Shl
-    try wasm_local(&mut *code, WASM_GET_LOCAL, rounded);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.rounded);
     try wasm_byte(&mut *code, 0x7c); // I64Add
-    try wasm_local(&mut *code, WASM_SET_LOCAL, limb_value);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, product_sign);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, infinity);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, limb_value);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, limb_value);
-    try wasm_local(&mut *code, WASM_GET_LOCAL, infinity);
-    try wasm_byte(&mut *code, 0x5a); // I64GeU
-    try wasm_byte(&mut *code, 0x1b); // Select
-    try wasm_byte(&mut *code, 0x84); // I64Or
+    try wasm_local(&mut *code, WASM_SET_LOCAL, locals.limb_value);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.product_sign);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.infinity);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.limb_value);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.limb_value);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, locals.infinity);
+    try wasm_bytes(&mut *code, b"\x5a\x1b\x84"); // I64GeU, Select, I64Or
     return wasm_byte(code, WASM_END);
 }
 
-fn wasm_fma_address(code: &mut binary.ByteBuffer, cx: WasmContext, sum: usize, index: usize) -> Result<void, Problem> {
+fn wasm_fma_binary(
+    code: &mut binary.ByteBuffer,
+    left: usize,
+    right: usize,
+    opcode: u8,
+) -> Result<void, Problem> {
+    try wasm_local(&mut *code, WASM_GET_LOCAL, left);
+    try wasm_local(&mut *code, WASM_GET_LOCAL, right);
+    return wasm_byte(code, opcode);
+}
+
+fn wasm_fma_binary_to_local(
+    code: &mut binary.ByteBuffer,
+    left: usize,
+    right: usize,
+    opcode: u8,
+    target: usize,
+) -> Result<void, Problem> {
+    try wasm_fma_binary(&mut *code, left, right, opcode);
+    return wasm_local(code, WASM_SET_LOCAL, target);
+}
+
+fn wasm_fma_address(
+    code: &mut binary.ByteBuffer,
+    cx: WasmContext,
+    sum: usize,
+    index: usize,
+) -> Result<void, Problem> {
     try wasm_local(&mut *code, WASM_GET_LOCAL, sum);
     try wasm_local(&mut *code, WASM_GET_LOCAL, index);
     try wasm_rewidth(&mut *code, WASM_I32, wasm_pointer_type(cx), false);
     return wasm_scaled_address(code, cx, 8);
 }
 
-fn wasm_fma_load(code: &mut binary.ByteBuffer, cx: WasmContext, sum: usize, index: usize) -> Result<void, Problem> {
+fn wasm_fma_load(
+    code: &mut binary.ByteBuffer,
+    cx: WasmContext,
+    sum: usize,
+    index: usize,
+) -> Result<void, Problem> {
     try wasm_fma_address(&mut *code, cx, sum, index);
     return wasm_bytes(code, b"\x29\x03\x00"); // i64.load aligned limb
 }
 
-fn wasm_fma_cross(code: &mut binary.ByteBuffer, value: usize, offset: usize) -> Result<void, Problem> {
+fn wasm_fma_cross(
+    code: &mut binary.ByteBuffer,
+    value: usize,
+    offset: usize,
+) -> Result<void, Problem> {
     try wasm_local(&mut *code, WASM_GET_LOCAL, value);
     try wasm_integer(&mut *code, WASM_I64, 64);
     try wasm_local(&mut *code, WASM_GET_LOCAL, offset);
@@ -638,7 +661,11 @@ fn wasm_fma_cross(code: &mut binary.ByteBuffer, value: usize, offset: usize) -> 
     return wasm_bytes(code, b"\x50\x45\x1b"); // offset != 0 selects the cross-limb contribution
 }
 
-fn wasm_fma_limb<comptime N: usize>(code: &mut binary.ByteBuffer, relative: usize, limbs: [usize; N]) -> Result<void, Problem> {
+fn wasm_fma_limb<comptime N: usize>(
+    code: &mut binary.ByteBuffer,
+    relative: usize,
+    limbs: [usize; N],
+) -> Result<void, Problem> {
     try wasm_integer(&mut *code, WASM_I64, 0);
     for i in 0..N {
         try wasm_local(&mut *code, WASM_GET_LOCAL, limbs[i]);

@@ -107,6 +107,68 @@ compiler's build and language identities and use it to build and run
 `examples/atomics.zeo` with exit code 42. Compare warm frontend hits and
 eviction counts with the [historical cache experiment](../evidence/observations/self-build-baseline.md#cache-entry-experiment-on-apple-m2-pro).
 
+## Direct-Wasm FMA emitter
+
+Use two clean source checkouts at the revisions under comparison and one
+compatible [self-hosted seed](../../docs/development/self-hosting.md). To repeat
+the [recorded source comparison](../evidence/observations/self-build-baseline.md#isolating-the-direct-wasm-fma-emitter),
+use `76d4e565b18f7ca54da1c00758a6e7db0c19b631` as the baseline. For the
+candidate, use the commit that introduced this benchmark. Find it with
+`git log --diff-filter=A --format=%H -- benchmarks/src/self-host/fma_units.ts`.
+Verify that `git rev-parse HEAD:compiler` in the candidate checkout returns
+`8e7a8d3c78e742dc86a5f4022b88b1a99650d69b`.
+Supply a package store hydrated with the releases in the checkouts' compiler
+locks. Each capture runs a checked debug compiler build with strict floating
+point and a fresh native cache. It saves the generated FMA C unit and makes
+hard links to the object and explicit library inputs while the native stage
+is live. Use a volume that supports hard links, such as NTFS. Run from the
+checkout containing the benchmark harness. Set `$seed`, `$packages`,
+`$before`, and `$after` to the seed executable, package store, and two source
+checkouts, respectively. All output names below must be new.
+
+```powershell
+mise run toolchain -- node benchmarks/src/self-host/fma_units.ts capture --seed $seed --package-cache $packages --source $before --output build/fma-before
+mise run toolchain -- node benchmarks/src/self-host/fma_units.ts capture --seed $seed --package-cache $packages --source $after --output build/fma-after
+mise run toolchain -- node benchmarks/src/self-host/fma_units.ts measure --tool msvc --baseline build/fma-before/fma.c --samples 1 --output build/fma-msvc-before
+mise run toolchain -- node benchmarks/src/self-host/fma_units.ts measure --tool msvc --candidate build/fma-after/fma.c --output build/fma-msvc-after
+```
+
+The measured MSVC baseline used one pair of `/Od` and `/O2` invocations. The
+candidate used three samples at each optimization level, with the phases
+grouped and in seven units. For Linux or WSL2, copy the generated C inputs to
+an ext4 checkout of the benchmark and run both variants together. Keep the
+runtime headers from the same source revision for the comparison. Record the
+native compiler versions with the results.
+
+```sh
+mise run toolchain -- node benchmarks/src/self-host/fma_units.ts measure --tool gcc --baseline build/fma-before/fma.c --candidate build/fma-after/fma.c --output build/fma-gcc
+mise run toolchain -- node benchmarks/src/self-host/fma_units.ts measure --tool clang --baseline build/fma-before/fma.c --candidate build/fma-after/fma.c --output build/fma-clang
+```
+
+The runner removes the Windows OS guard for both POSIX inputs. It records
+per-invocation elapsed time and the sum for a layout. The seven-unit sum
+includes seven sequential compiler launches. Use it to compare aggregate
+compilation work in this setup. Parallel-build latency is a separate
+measurement.
+
+On Windows, recompile just the FMA object at `/Od` and `/O2` with `/Z7`, then
+relink each version against the same captured objects and libraries. Use the
+source checkout used for the capture so both replacements see the same headers.
+
+```powershell
+mise run toolchain -- node benchmarks/src/self-host/fma_units.ts relink --capture build/fma-after --source $after --output build/fma-relink
+mise exec -- node benchmarks/src/self-host/fma_workload.ts --baseline build/fma-relink/zeo-Od.exe --candidate build/fma-relink/zeo-O2.exe --output build/fma-workload
+```
+
+The workload runner generates 64 exported FMA functions with alternating
+f32 and f64 parameter types. It times a checked Wasm32 build in each order
+across nine pairs after warmup, compares module bytes, and calls each export.
+For the downstream VM controls, use the [VM commands](vm.md) with two modules
+of size 32. Run the build harness with both captured compilers, the iteration
+profile, and `cold` and `unchanged` cases. Alternate compiler order across
+five measured pairs after warmup. Run the runtime harness with 350,000 rounds
+and use its iteration and shipping outputs for the paired checksum control.
+
 ## Rust compiler build
 
 Run the opt-in comparator from a clean checkout with the pinned
