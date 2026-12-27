@@ -67,6 +67,43 @@ async function main(): Promise<number> {
     // One function, the header bindings pass and the layout collection pass.
     assert.equal(minimalTrace.phases.lower.calls, 3);
 
+    const deepFixture = join(output, "deep-fixture");
+    newDirectory(deepFixture);
+    const deepSource = join(deepFixture, "main.zeo");
+    const deepManifest = join(deepFixture, "package.toml");
+    const depth = 96;
+    const sum = Array.from({ length: depth }, () => "x").join(" + ");
+    const rightDepth = 32;
+    const difference = "x - (".repeat(rightDepth - 1) + "x" + ")".repeat(rightDepth - 1);
+    const branches = Array.from({ length: 120 }, (_, i) => `if x == ${i} { ${i} } else `).join("");
+    writeFileSync(deepSource, `fn sum(x: i32) -> i32 { return ${sum}; }
+fn difference(x: i32) -> i32 { return ${difference}; }
+fn pick(x: i32) -> i32 { const value = ${branches}{ -1 }; return value; }
+fn main() -> i32 {
+    if pick(0) != 0 || pick(119) != 119 || pick(120) != -1 { return 1; }
+    return sum(1) + difference(1);
+}
+`);
+    writeFileSync(deepManifest, `manifest-version = 1
+[package]
+name = "deep-emission"
+version = "0.1.0"
+source-root = "."
+[targets.fixture]
+kind = "executable"
+root-module = ""
+`);
+    const deepLogs = join(output, "deep-emit");
+    newDirectory(deepLogs);
+    const deepC = join(output, "deep.c");
+    const deepEmit = await capture([compiler, "emit-c", deepSource, "-o", deepC,
+        "--profile", "debug", "--runtime-checks", "on", "--float-mode", "strict"],
+        deepLogs, timeout, traceEnvironment(true, false, false));
+    assert.equal(deepEmit.timedOut, false, deepEmit.stderr);
+    assert.equal(deepEmit.exit, 0, deepEmit.stderr);
+    assert.ok(existsSync(deepC));
+    await build("deep-package", "deep", [deepManifest, "--target", "fixture"], true, 0, depth);
+
     const { trace: cold } = await build("cold", "traced", [source], true, 0, 42);
     assert.ok(cold);
     assert.ok(cold.generated_files && cold.generated_bytes);

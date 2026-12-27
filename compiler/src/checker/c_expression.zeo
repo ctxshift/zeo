@@ -58,6 +58,32 @@ fn c_expression(
     index: usize,
 ) -> Result<CExpression, Problem> {
     const node = try c_node(input, tree, state, index);
+    // Keep the recursive arithmetic path out of the frame for the full dispatcher.
+    match node.operation {
+        CheckedOperation.Binary(op, left, right) => return c_binary(w, input, tree, state, node, op, left, right),
+        CheckedOperation.Unary(op, item) => {
+            const value = match try c_operand(w, input, tree, state, item) {
+                Option.Some(temporary) => temporary,
+                Option.None => return Result.Ok(CExpression.Diverges),
+            };
+            return Result.Ok(CExpression.Value(try c_unary(w, input, tree, state, node, op, value)));
+        },
+        CheckedOperation.Transfer(value) => return c_expression(w, input, tree, state, value),
+        CheckedOperation.Reborrow(value) => return c_expression(w, input, tree, state, value),
+        CheckedOperation.If(_, _, _) => return c_control_value(w, input, tree, state, index, node.ty),
+        CheckedOperation.Block(_, _) => return c_control_value(w, input, tree, state, index, node.ty),
+        _ => return c_expression_operation(w, input, tree, state, index, node),
+    }
+}
+
+fn c_expression_operation(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    index: usize,
+    node: CheckedNode,
+) -> Result<CExpression, Problem> {
     match node.operation {
         CheckedOperation.Integer(value) => {
             const result = try c_temp(w, input, tree, state, node.ty);
@@ -108,8 +134,6 @@ fn c_expression(
         },
         CheckedOperation.Bytes(items) => return c_bytes(w, input, tree, state, node.ty, items),
         CheckedOperation.Void => return Result.Ok(CExpression.Void),
-        CheckedOperation.Transfer(value) => return c_expression(w, input, tree, state, value),
-        CheckedOperation.Reborrow(value) => return c_expression(w, input, tree, state, value),
         CheckedOperation.Discard(value) => return c_discard(w, input, tree, state, value),
         CheckedOperation.Discharge(_, value) => return c_discard(w, input, tree, state, value),
         CheckedOperation.Borrow(value) => {
@@ -139,14 +163,6 @@ fn c_expression(
         CheckedOperation.Index(_, _, _) => return c_load(w, input, tree, state, index, node.ty),
         CheckedOperation.SliceIndex(_, _) => return c_load(w, input, tree, state, index, node.ty),
         CheckedOperation.RawPtrIndex(_, _) => return c_load(w, input, tree, state, index, node.ty),
-        CheckedOperation.Unary(op, item) => {
-            const value = match try c_operand(w, input, tree, state, item) {
-                Option.Some(temporary) => temporary,
-                Option.None => return Result.Ok(CExpression.Diverges),
-            };
-            return Result.Ok(CExpression.Value(try c_unary(w, input, tree, state, node, op, value)));
-        },
-        CheckedOperation.Binary(op, left, right) => return c_binary(w, input, tree, state, node, op, left, right),
         CheckedOperation.Assign(place, item) => {
             const value = match try c_operand(w, input, tree, state, item) {
                 Option.Some(temporary) => temporary,
@@ -257,8 +273,6 @@ fn c_expression(
             try w.put(" 1);\n");
             return Result.Ok(CExpression.Value(result));
         },
-        CheckedOperation.Block(_, _) => return c_control_value(w, input, tree, state, index, node.ty),
-        CheckedOperation.If(_, _, _) => return c_control_value(w, input, tree, state, index, node.ty),
         CheckedOperation.Match(_, _, _) => return c_control_value(w, input, tree, state, index, node.ty),
         CheckedOperation.Unsafe(_) => return c_control_value(w, input, tree, state, index, node.ty),
         CheckedOperation.MakeView(impl_node, data_node) => {
@@ -271,30 +285,7 @@ fn c_expression(
             try w.ids("zv@.table = &zt_vt_@_@;\n", result, node.ty, impl_node, 0);
             return Result.Ok(CExpression.Value(result));
         },
-        CheckedOperation.MakeOwnView(impl_node, release_fn, data_node) => {
-            const data_tmp = match try c_operand(w, input, tree, state, data_node) {
-                Option.Some(t) => t,
-                Option.None => return Result.Ok(CExpression.Diverges),
-            };
-            const view_ty = match (*state).shape(node.ty) {
-                Shape.OwnedView(v) => v,
-                _ => return Result.Err(checked_invariant()),
-            };
-            const data_ty = (try c_node(input, tree, state, data_node)).ty;
-            const concrete = match (*state).shape(data_ty) {
-                Shape.MemoryOwner(kind) => match kind {
-                    MemoryOwner.RegionOwner(inner) => inner,
-                    _ => return Result.Err(checked_invariant()),
-                },
-                _ => return Result.Err(checked_invariant()),
-            };
-            const result = try c_zero(w, input, tree, state, node.ty);
-            try w.ids("zv@.data = &zv@.slot->payload.value;\n", result, data_tmp, 0, 0);
-            try w.ids("zv@.slot = zv@.slot;\n", result, data_tmp, 0, 0);
-            try w.ids("zv@.table = &zt_vt_@_@;\n", result, view_ty, impl_node, 0);
-            try w.ids("zv@.release = zt_rel_@_@;\n", result, concrete, release_fn, 0);
-            return Result.Ok(CExpression.Value(result));
-        },
+        CheckedOperation.MakeOwnView(impl_node, release_fn, data_node) => return c_make_owned_view(w, input, tree, state, node.ty, impl_node, release_fn, data_node),
         CheckedOperation.BorrowView(owner_node) => {
             const owner_tmp = match try c_operand(w, input, tree, state, owner_node) {
                 Option.Some(t) => t,
@@ -313,42 +304,7 @@ fn c_expression(
             try w.ids("zv@.release(zv@.slot);\n", owner_tmp, owner_tmp, 0, 0);
             return Result.Ok(CExpression.Void);
         },
-        CheckedOperation.DynamicCall(view_node, slot, args_seq) => {
-            const view_tmp = match try c_operand(w, input, tree, state, view_node) {
-                Option.Some(t) => t,
-                Option.None => return Result.Ok(CExpression.Diverges),
-            };
-            const saved = match try c_save_operands(w, input, tree, state, args_seq) {
-                Option.Some(pair) => pair,
-                Option.None => return Result.Ok(CExpression.Diverges),
-            };
-            const view_node_ty = (try c_node(input, tree, state, view_node)).ty;
-            const sep = match (*state).shape(view_node_ty) {
-                Shape.Reference(_, _) => "->",
-                _ => ".",
-            };
-            const result = if node.ty == NEVER {
-                CExpression.Diverges
-            } else if node.ty == VOID {
-                CExpression.Void
-            } else {
-                const res = try c_temp(w, input, tree, state, node.ty);
-                try w.put(" = ");
-                CExpression.Value(res)
-            };
-            try w.ids("zv@", view_tmp, 0, 0, 0);
-            try w.put(sep);
-            try w.ids("table->m@(zv@", slot, view_tmp, 0, 0);
-            try w.put(sep);
-            try w.put("data");
-            var i: usize = 0;
-            while i < saved.0 {
-                try w.ids(", zv@", saved.1 + i, 0, 0, 0);
-                i += 1;
-            }
-            try w.put(");\n");
-            return Result.Ok(result);
-        },
+        CheckedOperation.DynamicCall(view_node, slot, args_seq) => return c_dynamic_call(w, input, tree, state, node.ty, view_node, slot, args_seq),
         CheckedOperation.Closure(captures_seq) => {
             const saved = match try c_save_operands(w, input, tree, state, captures_seq) {
                 Option.Some(pair) => pair,
@@ -362,220 +318,353 @@ fn c_expression(
             }
             return Result.Ok(CExpression.Value(result));
         },
-        CheckedOperation.ClosureCall(fn_decl, env_node, args_seq) => {
-            const env_tmp = match try c_operand(w, input, tree, state, env_node) {
-                Option.Some(t) => t,
-                Option.None => return Result.Ok(CExpression.Diverges),
-            };
-            const saved = match try c_save_operands(w, input, tree, state, args_seq) {
-                Option.Some(pair) => pair,
-                Option.None => return Result.Ok(CExpression.Diverges),
-            };
-            const callee = try c_find_function(input, tree, state, fn_decl, END);
-            const env_ty = (try c_node(input, tree, state, env_node)).ty;
-            var cap_list = match (*state).shape(env_ty) {
-                Shape.Closure(_, captures, _, _) => captures,
-                _ => return Result.Err(checked_invariant()),
-            };
-            var cap_count: usize = 0;
-            while cap_list != END {
-                cap_list = match (*state).shape(cap_list) {
-                    Shape.Pair(_, next) => next,
-                    _ => return Result.Err(checked_invariant()),
-                };
-                cap_count += 1;
-            }
-            const result = if callee.result == NEVER {
-                CExpression.Diverges
-            } else if callee.result == VOID {
-                CExpression.Void
-            } else {
-                const res = try c_temp(w, input, tree, state, callee.result);
-                try w.put(" = ");
-                CExpression.Value(res)
-            };
-            try c_symbol(w, input, tree, state, callee);
-            try w.put("(");
-            var i: usize = 0;
-            while i < cap_count {
-                if i != 0 {
-                    try w.put(", ");
-                } else {}
-                try w.ids("zv@.f@", env_tmp, i, 0, 0);
-                i += 1;
-            }
-            i = 0;
-            while i < saved.0 {
-                if cap_count != 0 || i != 0 {
-                    try w.put(", ");
-                } else {}
-                try w.ids("zv@", saved.1 + i, 0, 0, 0);
-                i += 1;
-            }
-            try w.put(");\n");
-            try c_restore_float(w, callee);
-            return Result.Ok(result);
-        },
-        CheckedOperation.SyncSpawnClosure(fn_decl, closure_node) => {
-            const env_tmp = match try c_operand(w, input, tree, state, closure_node) {
-                Option.Some(t) => t,
-                Option.None => return Result.Ok(CExpression.Diverges),
-            };
-            const closure_ty = (try c_node(input, tree, state, closure_node)).ty;
-            const handle_ty = node.ty;
-            const result = try c_zero(w, input, tree, state, handle_ty);
-            try w.ids("{ zeo_spawn_@_zeo_type_@_zeo_type_@_ctx *zeo_ctx = ", fn_decl, closure_ty, handle_ty, 0);
-            try w.ids("(zeo_spawn_@_zeo_type_@_zeo_type_@_ctx *)malloc(sizeof(", fn_decl, closure_ty, handle_ty, 0);
-            try w.ids("zeo_spawn_@_zeo_type_@_zeo_type_@_ctx)); ", fn_decl, closure_ty, handle_ty, 0);
-            try w.ids("if (zeo_ctx == NULL) zeo_sync_abort(); zeo_ctx->env = zv@; ", env_tmp, 0, 0, 0);
-            try w.ids("zv@.slot = &zeo_ctx->slot; zv@.ctx = zeo_ctx; ", result, result, 0, 0);
-            try w.ids("zv@.handle = zeo_thread_spawn(zeo_spawn_@_zeo_type_@_zeo_type_@_fn, (uint8_t *)zeo_ctx); }\n", result, fn_decl, closure_ty, handle_ty);
-            return Result.Ok(CExpression.Value(result));
-        },
+        CheckedOperation.ClosureCall(fn_decl, env_node, args_seq) => return c_closure_call(w, input, tree, state, fn_decl, env_node, args_seq),
+        CheckedOperation.SyncSpawnClosure(fn_decl, closure_node) => return c_spawn_closure(w, input, tree, state, node.ty, fn_decl, closure_node),
         CheckedOperation.AwaitSuspend => {
             const site = try w.await_site(index);
             try w.ids("zeo_frame->pc = @; return false; zeo_resume_@: ;\n", site + 1, site, 0, 0);
             return Result.Ok(CExpression.Void);
         },
-        CheckedOperation.AwaitTask(child_fn, child_args, task_expr) => {
-            const site = try w.await_site(index);
-            const captured = match try c_operand(w, input, tree, state, task_expr) {
-                Option.Some(t) => t,
-                Option.None => return Result.Ok(CExpression.Diverges),
-            };
-            const child = try c_find_function(input, tree, state, child_fn, child_args);
-            try w.ids("zeo_frame->child_@.pc = 0;\n", site, 0, 0, 0);
-            var p = c_optional(child.parameters.first);
-            var pi: usize = 0;
-            while p != NO_NODE {
-                const pnode = try c_node(input, tree, state, p);
-                const pid = match pnode.operation {
-                    CheckedOperation.Parameter(id) => id,
-                    _ => return Result.Err(checked_invariant()),
-                };
-                const local = w.binding_in(tree.node(child.declaration).first, pid);
-                try w.ids("zeo_frame->child_@.zl@ = zv@.f@;\n", site, local, captured, pi);
-                pi += 1;
-                p = c_next(input, tree, state, p);
-            }
-            try w.ids("zeo_frame->pc = @; zeo_resume_@: ; if (!", site + 1, site, 0, 0);
-            try c_symbol(w, input, tree, state, child);
-            try w.ids("_poll(&zeo_frame->child_@)) return false;\n", site, 0, 0, 0);
-            if node.ty == VOID || node.ty == NEVER {
-                return Result.Ok(CExpression.Void);
-            }
-            const res = try c_temp(w, input, tree, state, node.ty);
-            try w.ids(" = zeo_frame->child_@.result;\n", site, 0, 0, 0);
-            return Result.Ok(CExpression.Value(res));
-        },
-        CheckedOperation.AwaitScoped(tasks_seq, src_expr) => {
-            const site = try w.await_site(index);
-            var count: usize = 0;
-            var cursor = c_optional(tasks_seq.first);
-            while cursor != NO_NODE {
-                count += 1;
-                cursor = c_next(input, tree, state, cursor);
-            }
-            const first_val = (*w).next + 1;
-            (*w).next += count;
-            cursor = c_optional(tasks_seq.first);
-            var k: usize = 0;
-            while k < count {
-                const val = match try c_operand(w, input, tree, state, cursor) {
-                    Option.Some(t) => t,
-                    Option.None => return Result.Ok(CExpression.Diverges),
-                };
-                try c_type(w, input, tree, state, (try c_node(input, tree, state, cursor)).ty);
-                try w.ids(" zv@ = zv@;\n", first_val + k, val, 0, 0);
-                cursor = c_next(input, tree, state, cursor);
-                k += 1;
-            }
-            const src_tmp = match try c_operand(w, input, tree, state, src_expr) {
-                Option.Some(t) => t,
-                Option.None => return Result.Ok(CExpression.Diverges),
-            };
-            try w.ids("zeo_frame->scope_src_@ = zv@;\n", site, src_tmp, 0, 0);
-            cursor = c_optional(tasks_seq.first);
-            k = 0;
-            while k < count {
-                const tnode = try c_node(input, tree, state, cursor);
-                const info = match (*state).shape(tnode.ty) {
-                    Shape.Task(tk, child_fn, child_args, _, _) if tk == TaskKind.Value => (child_fn, child_args),
-                    _ => return Result.Err(checked_invariant()),
-                };
-                const child = try c_find_function(input, tree, state, info.0, info.1);
-                try w.ids("zeo_frame->scope_@_@.pc = 0;\n", site, k, 0, 0);
-                var p = c_optional(child.parameters.first);
-                var pi: usize = 0;
-                while p != NO_NODE {
-                    const pnode = try c_node(input, tree, state, p);
-                    const pid = match pnode.operation {
-                        CheckedOperation.Parameter(id) => id,
-                        _ => return Result.Err(checked_invariant()),
-                    };
-                    const local = w.binding_in(tree.node(child.declaration).first, pid);
-                    try w.ids("zeo_frame->scope_@_@.zl@ = ", site, k, local, 0);
-                    try w.ids("zv@.f@;\n", first_val + k, pi, 0, 0);
-                    pi += 1;
-                    p = c_next(input, tree, state, p);
-                }
-                cursor = c_next(input, tree, state, cursor);
-                k += 1;
-            }
-            try w.ids("zeo_frame->pc = @; zeo_resume_@: ;\n", site + 1, site, 0, 0);
-            const first_ready = (*w).next + 1;
-            (*w).next += count;
-            cursor = c_optional(tasks_seq.first);
-            k = 0;
-            while k < count {
-                const tnode = try c_node(input, tree, state, cursor);
-                const info = match (*state).shape(tnode.ty) {
-                    Shape.Task(tk, child_fn, child_args, _, _) if tk == TaskKind.Value => (child_fn, child_args),
-                    _ => return Result.Err(checked_invariant()),
-                };
-                const child = try c_find_function(input, tree, state, info.0, info.1);
-                try w.ids("bool zv@ = ", first_ready + k, 0, 0, 0);
-                try c_symbol(w, input, tree, state, child);
-                try w.ids("_poll(&zeo_frame->scope_@_@);\n", site, k, 0, 0);
-                try w.ids("if (zv@ && zeo_frame->scope_@_@.result.tag == 1) ", first_ready + k, site, k, 0);
-                try w.ids("*((bool *)&zeo_frame->scope_src_@->requested) = true;\n", site, 0, 0, 0);
-                cursor = c_next(input, tree, state, cursor);
-                k += 1;
-            }
-            try w.put("if (");
-            k = 0;
-            while k < count {
-                if k != 0 { try w.put(" || "); }
-                try w.ids("!zv@", first_ready + k, 0, 0, 0);
-                k += 1;
-            }
-            try w.put(") return false;\n");
-            const res = try c_zero(w, input, tree, state, node.ty);
-            k = 0;
-            while k < count {
-                try w.ids("zv@.f@ = zeo_frame->scope_@_@.result;\n", res, k, site, k);
-                k += 1;
-            }
-            return Result.Ok(CExpression.Value(res));
-        },
-        CheckedOperation.AwaitCpuJoin(worker_expr) => {
-            const site = try w.await_site(index);
-            const wt = match try c_operand(w, input, tree, state, worker_expr) {
-                Option.Some(t) => t,
-                Option.None => return Result.Ok(CExpression.Diverges),
-            };
-            try w.ids("zeo_frame->worker_@ = zv@;\n", site, wt, 0, 0);
-            try w.ids("zeo_frame->pc = @; zeo_resume_@: ; if (!zeo_atomic_load(&zeo_frame->worker_@.worker->done)) return false;\n", site + 1, site, site, 0);
-            try w.ids("zeo_worker_join(zeo_frame->worker_@.worker);\n", site, 0, 0, 0);
-            if node.ty == VOID || node.ty == NEVER {
-                return Result.Ok(CExpression.Void);
-            }
-            const res = try c_temp(w, input, tree, state, node.ty);
-            try w.ids(" = zeo_frame->worker_@.frame->result;\n", site, 0, 0, 0);
-            return Result.Ok(CExpression.Value(res));
-        },
+        CheckedOperation.AwaitTask(child_fn, child_args, task_expr) => return c_await_task(w, input, tree, state, index, node.ty, child_fn, child_args, task_expr),
+        CheckedOperation.AwaitScoped(tasks_seq, src_expr) => return c_await_scoped(w, input, tree, state, index, node.ty, tasks_seq, src_expr),
+        CheckedOperation.AwaitCpuJoin(worker_expr) => return c_await_cpu_join(w, input, tree, state, index, node.ty, worker_expr),
         _ => return Result.Err(checked_invariant()),
     }
+}
+
+fn c_make_owned_view(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    ty: usize,
+    impl_node: usize,
+    release_fn: usize,
+    data_node: usize,
+) -> Result<CExpression, Problem> {
+    const data_tmp = match try c_operand(w, input, tree, state, data_node) {
+        Option.Some(t) => t,
+        Option.None => return Result.Ok(CExpression.Diverges),
+    };
+    const view_ty = match (*state).shape(ty) {
+        Shape.OwnedView(v) => v,
+        _ => return Result.Err(checked_invariant()),
+    };
+    const data_ty = (try c_node(input, tree, state, data_node)).ty;
+    const concrete = match (*state).shape(data_ty) {
+        Shape.MemoryOwner(kind) => match kind {
+            MemoryOwner.RegionOwner(inner) => inner,
+            _ => return Result.Err(checked_invariant()),
+        },
+        _ => return Result.Err(checked_invariant()),
+    };
+    const result = try c_zero(w, input, tree, state, ty);
+    try w.ids("zv@.data = &zv@.slot->payload.value;\n", result, data_tmp, 0, 0);
+    try w.ids("zv@.slot = zv@.slot;\n", result, data_tmp, 0, 0);
+    try w.ids("zv@.table = &zt_vt_@_@;\n", result, view_ty, impl_node, 0);
+    try w.ids("zv@.release = zt_rel_@_@;\n", result, concrete, release_fn, 0);
+    return Result.Ok(CExpression.Value(result));
+}
+
+fn c_dynamic_call(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    ty: usize,
+    view_node: usize,
+    slot: usize,
+    args_seq: CheckedSequence,
+) -> Result<CExpression, Problem> {
+    const view_tmp = match try c_operand(w, input, tree, state, view_node) {
+        Option.Some(t) => t,
+        Option.None => return Result.Ok(CExpression.Diverges),
+    };
+    const saved = match try c_save_operands(w, input, tree, state, args_seq) {
+        Option.Some(pair) => pair,
+        Option.None => return Result.Ok(CExpression.Diverges),
+    };
+    const view_node_ty = (try c_node(input, tree, state, view_node)).ty;
+    const sep = match (*state).shape(view_node_ty) {
+        Shape.Reference(_, _) => "->",
+        _ => ".",
+    };
+    const result = if ty == NEVER {
+        CExpression.Diverges
+    } else if ty == VOID {
+        CExpression.Void
+    } else {
+        const res = try c_temp(w, input, tree, state, ty);
+        try w.put(" = ");
+        CExpression.Value(res)
+    };
+    try w.ids("zv@", view_tmp, 0, 0, 0);
+    try w.put(sep);
+    try w.ids("table->m@(zv@", slot, view_tmp, 0, 0);
+    try w.put(sep);
+    try w.put("data");
+    var i: usize = 0;
+    while i < saved.0 {
+        try w.ids(", zv@", saved.1 + i, 0, 0, 0);
+        i += 1;
+    }
+    try w.put(");\n");
+    return Result.Ok(result);
+}
+
+fn c_closure_call(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    fn_decl: usize,
+    env_node: usize,
+    args_seq: CheckedSequence,
+) -> Result<CExpression, Problem> {
+    const env_tmp = match try c_operand(w, input, tree, state, env_node) {
+        Option.Some(t) => t,
+        Option.None => return Result.Ok(CExpression.Diverges),
+    };
+    const saved = match try c_save_operands(w, input, tree, state, args_seq) {
+        Option.Some(pair) => pair,
+        Option.None => return Result.Ok(CExpression.Diverges),
+    };
+    const callee = try c_find_function(input, tree, state, fn_decl, END);
+    const env_ty = (try c_node(input, tree, state, env_node)).ty;
+    var cap_list = match (*state).shape(env_ty) {
+        Shape.Closure(_, captures, _, _) => captures,
+        _ => return Result.Err(checked_invariant()),
+    };
+    var cap_count: usize = 0;
+    while cap_list != END {
+        cap_list = match (*state).shape(cap_list) {
+            Shape.Pair(_, next) => next,
+            _ => return Result.Err(checked_invariant()),
+        };
+        cap_count += 1;
+    }
+    const result = if callee.result == NEVER {
+        CExpression.Diverges
+    } else if callee.result == VOID {
+        CExpression.Void
+    } else {
+        const res = try c_temp(w, input, tree, state, callee.result);
+        try w.put(" = ");
+        CExpression.Value(res)
+    };
+    try c_symbol(w, input, tree, state, callee);
+    try w.put("(");
+    var i: usize = 0;
+    while i < cap_count {
+        if i != 0 {
+            try w.put(", ");
+        } else {}
+        try w.ids("zv@.f@", env_tmp, i, 0, 0);
+        i += 1;
+    }
+    i = 0;
+    while i < saved.0 {
+        if cap_count != 0 || i != 0 {
+            try w.put(", ");
+        } else {}
+        try w.ids("zv@", saved.1 + i, 0, 0, 0);
+        i += 1;
+    }
+    try w.put(");\n");
+    try c_restore_float(w, callee);
+    return Result.Ok(result);
+}
+
+fn c_spawn_closure(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    ty: usize,
+    fn_decl: usize,
+    closure_node: usize,
+) -> Result<CExpression, Problem> {
+    const env_tmp = match try c_operand(w, input, tree, state, closure_node) {
+        Option.Some(t) => t,
+        Option.None => return Result.Ok(CExpression.Diverges),
+    };
+    const closure_ty = (try c_node(input, tree, state, closure_node)).ty;
+    const handle_ty = ty;
+    const result = try c_zero(w, input, tree, state, handle_ty);
+    try w.ids("{ zeo_spawn_@_zeo_type_@_zeo_type_@_ctx *zeo_ctx = ", fn_decl, closure_ty, handle_ty, 0);
+    try w.ids("(zeo_spawn_@_zeo_type_@_zeo_type_@_ctx *)malloc(sizeof(", fn_decl, closure_ty, handle_ty, 0);
+    try w.ids("zeo_spawn_@_zeo_type_@_zeo_type_@_ctx)); ", fn_decl, closure_ty, handle_ty, 0);
+    try w.ids("if (zeo_ctx == NULL) zeo_sync_abort(); zeo_ctx->env = zv@; ", env_tmp, 0, 0, 0);
+    try w.ids("zv@.slot = &zeo_ctx->slot; zv@.ctx = zeo_ctx; ", result, result, 0, 0);
+    try w.ids("zv@.handle = zeo_thread_spawn(zeo_spawn_@_zeo_type_@_zeo_type_@_fn, (uint8_t *)zeo_ctx); }\n", result, fn_decl, closure_ty, handle_ty);
+    return Result.Ok(CExpression.Value(result));
+}
+
+fn c_await_task(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    index: usize,
+    ty: usize,
+    child_fn: usize,
+    child_args: usize,
+    task_expr: usize,
+) -> Result<CExpression, Problem> {
+    const site = try w.await_site(index);
+    const captured = match try c_operand(w, input, tree, state, task_expr) {
+        Option.Some(t) => t,
+        Option.None => return Result.Ok(CExpression.Diverges),
+    };
+    const child = try c_find_function(input, tree, state, child_fn, child_args);
+    try w.ids("zeo_frame->child_@.pc = 0;\n", site, 0, 0, 0);
+    var p = c_optional(child.parameters.first);
+    var pi: usize = 0;
+    while p != NO_NODE {
+        const pnode = try c_node(input, tree, state, p);
+        const pid = match pnode.operation {
+            CheckedOperation.Parameter(id) => id,
+            _ => return Result.Err(checked_invariant()),
+        };
+        const local = w.binding_in(tree.node(child.declaration).first, pid);
+        try w.ids("zeo_frame->child_@.zl@ = zv@.f@;\n", site, local, captured, pi);
+        pi += 1;
+        p = c_next(input, tree, state, p);
+    }
+    try w.ids("zeo_frame->pc = @; zeo_resume_@: ; if (!", site + 1, site, 0, 0);
+    try c_symbol(w, input, tree, state, child);
+    try w.ids("_poll(&zeo_frame->child_@)) return false;\n", site, 0, 0, 0);
+    if ty == VOID || ty == NEVER {
+        return Result.Ok(CExpression.Void);
+    }
+    const res = try c_temp(w, input, tree, state, ty);
+    try w.ids(" = zeo_frame->child_@.result;\n", site, 0, 0, 0);
+    return Result.Ok(CExpression.Value(res));
+}
+
+fn c_await_scoped(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    index: usize,
+    ty: usize,
+    tasks_seq: CheckedSequence,
+    src_expr: usize,
+) -> Result<CExpression, Problem> {
+    const site = try w.await_site(index);
+    var count: usize = 0;
+    var cursor = c_optional(tasks_seq.first);
+    while cursor != NO_NODE {
+        count += 1;
+        cursor = c_next(input, tree, state, cursor);
+    }
+    const first_val = (*w).next + 1;
+    (*w).next += count;
+    cursor = c_optional(tasks_seq.first);
+    var k: usize = 0;
+    while k < count {
+        const val = match try c_operand(w, input, tree, state, cursor) {
+            Option.Some(t) => t,
+            Option.None => return Result.Ok(CExpression.Diverges),
+        };
+        try c_type(w, input, tree, state, (try c_node(input, tree, state, cursor)).ty);
+        try w.ids(" zv@ = zv@;\n", first_val + k, val, 0, 0);
+        cursor = c_next(input, tree, state, cursor);
+        k += 1;
+    }
+    const src_tmp = match try c_operand(w, input, tree, state, src_expr) {
+        Option.Some(t) => t,
+        Option.None => return Result.Ok(CExpression.Diverges),
+    };
+    try w.ids("zeo_frame->scope_src_@ = zv@;\n", site, src_tmp, 0, 0);
+    cursor = c_optional(tasks_seq.first);
+    k = 0;
+    while k < count {
+        const tnode = try c_node(input, tree, state, cursor);
+        const info = match (*state).shape(tnode.ty) {
+            Shape.Task(tk, child_fn, child_args, _, _) if tk == TaskKind.Value => (child_fn, child_args),
+            _ => return Result.Err(checked_invariant()),
+        };
+        const child = try c_find_function(input, tree, state, info.0, info.1);
+        try w.ids("zeo_frame->scope_@_@.pc = 0;\n", site, k, 0, 0);
+        var p = c_optional(child.parameters.first);
+        var pi: usize = 0;
+        while p != NO_NODE {
+            const pnode = try c_node(input, tree, state, p);
+            const pid = match pnode.operation {
+                CheckedOperation.Parameter(id) => id,
+                _ => return Result.Err(checked_invariant()),
+            };
+            const local = w.binding_in(tree.node(child.declaration).first, pid);
+            try w.ids("zeo_frame->scope_@_@.zl@ = ", site, k, local, 0);
+            try w.ids("zv@.f@;\n", first_val + k, pi, 0, 0);
+            pi += 1;
+            p = c_next(input, tree, state, p);
+        }
+        cursor = c_next(input, tree, state, cursor);
+        k += 1;
+    }
+    try w.ids("zeo_frame->pc = @; zeo_resume_@: ;\n", site + 1, site, 0, 0);
+    const first_ready = (*w).next + 1;
+    (*w).next += count;
+    cursor = c_optional(tasks_seq.first);
+    k = 0;
+    while k < count {
+        const tnode = try c_node(input, tree, state, cursor);
+        const info = match (*state).shape(tnode.ty) {
+            Shape.Task(tk, child_fn, child_args, _, _) if tk == TaskKind.Value => (child_fn, child_args),
+            _ => return Result.Err(checked_invariant()),
+        };
+        const child = try c_find_function(input, tree, state, info.0, info.1);
+        try w.ids("bool zv@ = ", first_ready + k, 0, 0, 0);
+        try c_symbol(w, input, tree, state, child);
+        try w.ids("_poll(&zeo_frame->scope_@_@);\n", site, k, 0, 0);
+        try w.ids("if (zv@ && zeo_frame->scope_@_@.result.tag == 1) ", first_ready + k, site, k, 0);
+        try w.ids("*((bool *)&zeo_frame->scope_src_@->requested) = true;\n", site, 0, 0, 0);
+        cursor = c_next(input, tree, state, cursor);
+        k += 1;
+    }
+    try w.put("if (");
+    k = 0;
+    while k < count {
+        if k != 0 { try w.put(" || "); }
+        try w.ids("!zv@", first_ready + k, 0, 0, 0);
+        k += 1;
+    }
+    try w.put(") return false;\n");
+    const res = try c_zero(w, input, tree, state, ty);
+    k = 0;
+    while k < count {
+        try w.ids("zv@.f@ = zeo_frame->scope_@_@.result;\n", res, k, site, k);
+        k += 1;
+    }
+    return Result.Ok(CExpression.Value(res));
+}
+
+fn c_await_cpu_join(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    index: usize,
+    ty: usize,
+    worker_expr: usize,
+) -> Result<CExpression, Problem> {
+    const site = try w.await_site(index);
+    const wt = match try c_operand(w, input, tree, state, worker_expr) {
+        Option.Some(t) => t,
+        Option.None => return Result.Ok(CExpression.Diverges),
+    };
+    try w.ids("zeo_frame->worker_@ = zv@;\n", site, wt, 0, 0);
+    try w.ids("zeo_frame->pc = @; zeo_resume_@: ; if (!zeo_atomic_load(&zeo_frame->worker_@.worker->done)) return false;\n", site + 1, site, site, 0);
+    try w.ids("zeo_worker_join(zeo_frame->worker_@.worker);\n", site, 0, 0, 0);
+    if ty == VOID || ty == NEVER {
+        return Result.Ok(CExpression.Void);
+    }
+    const res = try c_temp(w, input, tree, state, ty);
+    try w.ids(" = zeo_frame->worker_@.frame->result;\n", site, 0, 0, 0);
+    return Result.Ok(CExpression.Value(res));
 }
 
 fn c_discard(

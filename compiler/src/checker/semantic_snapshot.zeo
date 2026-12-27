@@ -257,6 +257,27 @@ fn sem_scan_node(
     const node = try c_node(input, tree, state, index);
     try sem_mark_task_type(state, units, edges, from_idx, node.ty);
     match node.operation {
+        CheckedOperation.Binary(_, left, right) => {
+            try sem_scan_node(input, tree, state, left, units, edges, from_idx);
+            return sem_scan_node(input, tree, state, right, units, edges, from_idx);
+        },
+        CheckedOperation.If(cond, yes, no) => {
+            try sem_scan_node(input, tree, state, cond, units, edges, from_idx);
+            try sem_scan_node(input, tree, state, yes, units, edges, from_idx);
+            match no {
+                Option.Some(v) => return sem_scan_node(input, tree, state, v, units, edges, from_idx),
+                Option.None => return Result.Ok(),
+            }
+        },
+        _ => return sem_scan_operation(input, tree, state, node.operation, units, edges, from_idx),
+    }
+}
+
+fn sem_scan_operation(
+    input: CheckInput, tree: &parser.Tree, state: &State, operation: CheckedOperation,
+    units: &vectors.Vec<SemUnit>, edges: &mut vectors.Vec<SemEdge>, from_idx: usize,
+) -> Result<void, Problem> {
+    match operation {
         CheckedOperation.Block(items, _) => try sem_scan_seq(input, tree, state, items, units, edges, from_idx),
         CheckedOperation.Declare(_, init) => match init {
             Option.Some(v) => try sem_scan_node(input, tree, state, v, units, edges, from_idx),
@@ -265,14 +286,6 @@ fn sem_scan_node(
         CheckedOperation.Return(value, _, _, _) => match value {
             Option.Some(v) => try sem_scan_node(input, tree, state, v, units, edges, from_idx),
             Option.None => {},
-        },
-        CheckedOperation.If(cond, yes, no) => {
-            try sem_scan_node(input, tree, state, cond, units, edges, from_idx);
-            try sem_scan_node(input, tree, state, yes, units, edges, from_idx);
-            match no {
-                Option.Some(v) => try sem_scan_node(input, tree, state, v, units, edges, from_idx),
-                Option.None => {},
-            }
         },
         CheckedOperation.Match(subj, arms, _) => {
             try sem_scan_node(input, tree, state, subj, units, edges, from_idx);
@@ -371,10 +384,6 @@ fn sem_scan_node(
         CheckedOperation.Array(items, _) => try sem_scan_seq(input, tree, state, items, units, edges, from_idx),
         CheckedOperation.Repeat(v, _, _) => try sem_scan_node(input, tree, state, v, units, edges, from_idx),
         CheckedOperation.Unary(_, v) => try sem_scan_node(input, tree, state, v, units, edges, from_idx),
-        CheckedOperation.Binary(_, l, r) => {
-            try sem_scan_node(input, tree, state, l, units, edges, from_idx);
-            try sem_scan_node(input, tree, state, r, units, edges, from_idx);
-        },
         CheckedOperation.VariantEqual(l, r) => {
             try sem_scan_node(input, tree, state, l, units, edges, from_idx);
             try sem_scan_node(input, tree, state, r, units, edges, from_idx);

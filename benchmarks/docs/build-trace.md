@@ -161,7 +161,9 @@ mise run test:build-trace -- --compiler target/zeo-dev --output artifacts/trace-
 
 The regression task uses exit-status oracles for traced and trace-disabled cold and warm builds,
 an edit to a native source file, and a failure that preserves the previous
-executable. It preserves the trace and process logs.
+executable. A deep expression fixture exercises C emission and executes a
+package build with both arithmetic association directions and a long conditional chain. It preserves
+the trace and process logs.
 
 On Windows x64, run the bounded native cache regression with a supplied
 self-hosted compiler and a fresh output directory.

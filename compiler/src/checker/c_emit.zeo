@@ -2458,6 +2458,32 @@ fn c_collect_inlined_mode(
     }
     const node = try c_node(input, tree, state, index);
     match node.operation {
+        CheckedOperation.Binary(_, left, right) => {
+            try c_collect_inlined_mode(callees, input, tree, state, file_idx, left, private_helpers);
+            return c_collect_inlined_mode(callees, input, tree, state, file_idx, right, private_helpers);
+        },
+        CheckedOperation.If(cond, yes, no) => {
+            try c_collect_inlined_mode(callees, input, tree, state, file_idx, cond, private_helpers);
+            try c_collect_inlined_mode(callees, input, tree, state, file_idx, yes, private_helpers);
+            match no {
+                Option.Some(other) => return c_collect_inlined_mode(callees, input, tree, state, file_idx, other, private_helpers),
+                Option.None => return Result.Ok(),
+            }
+        },
+        _ => return c_collect_inlined_operation(callees, input, tree, state, file_idx, node.operation, private_helpers),
+    }
+}
+
+fn c_collect_inlined_operation(
+    callees: &mut vectors.Vec<usize>,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    file_idx: usize,
+    operation: CheckedOperation,
+    private_helpers: bool,
+) -> Result<void, Problem> {
+    match operation {
         CheckedOperation.Call(declaration, types, args) => {
             try c_push_inlined_callee_mode(callees, input, tree, state, file_idx, declaration, types, private_helpers);
             try c_collect_inlined_seq_mode(callees, input, tree, state, file_idx, args, private_helpers);
@@ -2491,14 +2517,6 @@ fn c_collect_inlined_mode(
             Option.Some(item) => try c_collect_inlined_mode(callees, input, tree, state, file_idx, item, private_helpers),
             Option.None => {},
         },
-        CheckedOperation.If(cond, yes, no) => {
-            try c_collect_inlined_mode(callees, input, tree, state, file_idx, cond, private_helpers);
-            try c_collect_inlined_mode(callees, input, tree, state, file_idx, yes, private_helpers);
-            match no {
-                Option.Some(other) => try c_collect_inlined_mode(callees, input, tree, state, file_idx, other, private_helpers),
-                Option.None => {},
-            }
-        },
         CheckedOperation.Match(subject, arms, _) => {
             try c_collect_inlined_mode(callees, input, tree, state, file_idx, subject, private_helpers);
             try c_collect_inlined_seq_mode(callees, input, tree, state, file_idx, arms, private_helpers);
@@ -2524,10 +2542,6 @@ fn c_collect_inlined_mode(
         CheckedOperation.Tail(value) => try c_collect_inlined_mode(callees, input, tree, state, file_idx, value, private_helpers),
         CheckedOperation.Discard(value) => try c_collect_inlined_mode(callees, input, tree, state, file_idx, value, private_helpers),
         CheckedOperation.Unary(_, value) => try c_collect_inlined_mode(callees, input, tree, state, file_idx, value, private_helpers),
-        CheckedOperation.Binary(_, left, right) => {
-            try c_collect_inlined_mode(callees, input, tree, state, file_idx, left, private_helpers);
-            try c_collect_inlined_mode(callees, input, tree, state, file_idx, right, private_helpers);
-        },
         CheckedOperation.Assign(target, value) => {
             try c_collect_inlined_mode(callees, input, tree, state, file_idx, target, private_helpers);
             try c_collect_inlined_mode(callees, input, tree, state, file_idx, value, private_helpers);
@@ -2709,7 +2723,36 @@ fn c_unit_scan_node(
     if node.ty != END {
         core.mem.slice_mut(&mut *unit_types)[node.ty] = 1;
     }
+    // Keep the frame for a binary chain independent of the full dependency dispatcher.
     match node.operation {
+        CheckedOperation.Binary(_, left, right) => {
+            try c_unit_scan_node(input, tree, state, left, unit_fns, unit_frames, unit_types, unit_statics, flags);
+            return c_unit_scan_node(input, tree, state, right, unit_fns, unit_frames, unit_types, unit_statics, flags);
+        },
+        CheckedOperation.If(cond, yes, no) => {
+            try c_unit_scan_node(input, tree, state, cond, unit_fns, unit_frames, unit_types, unit_statics, flags);
+            try c_unit_scan_node(input, tree, state, yes, unit_fns, unit_frames, unit_types, unit_statics, flags);
+            match no {
+                Option.Some(v) => return c_unit_scan_node(input, tree, state, v, unit_fns, unit_frames, unit_types, unit_statics, flags),
+                Option.None => return Result.Ok(),
+            }
+        },
+        _ => return c_unit_scan_operation(input, tree, state, node.operation, unit_fns, unit_frames, unit_types, unit_statics, flags),
+    }
+}
+
+fn c_unit_scan_operation(
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    operation: CheckedOperation,
+    unit_fns: &mut Buffer,
+    unit_frames: &mut Buffer,
+    unit_types: &mut Buffer,
+    unit_statics: &mut Buffer,
+    flags: &mut UnitScanFlags,
+) -> Result<void, Problem> {
+    match operation {
         CheckedOperation.Block(items, _) => {
             try c_unit_scan_seq(input, tree, state, items, unit_fns, unit_frames, unit_types, unit_statics, flags);
         },
@@ -2720,14 +2763,6 @@ fn c_unit_scan_node(
         CheckedOperation.Return(value, _, _, _) => match value {
             Option.Some(v) => try c_unit_scan_node(input, tree, state, v, unit_fns, unit_frames, unit_types, unit_statics, flags),
             Option.None => {},
-        },
-        CheckedOperation.If(cond, yes, no) => {
-            try c_unit_scan_node(input, tree, state, cond, unit_fns, unit_frames, unit_types, unit_statics, flags);
-            try c_unit_scan_node(input, tree, state, yes, unit_fns, unit_frames, unit_types, unit_statics, flags);
-            match no {
-                Option.Some(v) => try c_unit_scan_node(input, tree, state, v, unit_fns, unit_frames, unit_types, unit_statics, flags),
-                Option.None => {},
-            }
         },
         CheckedOperation.Match(subj, arms, _) => {
             try c_unit_scan_node(input, tree, state, subj, unit_fns, unit_frames, unit_types, unit_statics, flags);
@@ -2864,10 +2899,6 @@ fn c_unit_scan_node(
         },
         CheckedOperation.Repeat(v, _, _) => try c_unit_scan_node(input, tree, state, v, unit_fns, unit_frames, unit_types, unit_statics, flags),
         CheckedOperation.Unary(_, v) => try c_unit_scan_node(input, tree, state, v, unit_fns, unit_frames, unit_types, unit_statics, flags),
-        CheckedOperation.Binary(_, l, r) => {
-            try c_unit_scan_node(input, tree, state, l, unit_fns, unit_frames, unit_types, unit_statics, flags);
-            try c_unit_scan_node(input, tree, state, r, unit_fns, unit_frames, unit_types, unit_statics, flags);
-        },
         CheckedOperation.VariantEqual(l, r) => {
             try c_unit_scan_node(input, tree, state, l, unit_fns, unit_frames, unit_types, unit_statics, flags);
             try c_unit_scan_node(input, tree, state, r, unit_fns, unit_frames, unit_types, unit_statics, flags);

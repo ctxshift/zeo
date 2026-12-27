@@ -251,6 +251,21 @@ fn c_binary(
         Option.Some(temporary) => temporary,
         Option.None => return Result.Ok(CExpression.Diverges),
     };
+    return c_binary_value(w, input, tree, state, node, op, lhs, rhs, left, right);
+}
+
+fn c_binary_value(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    node: CheckedNode,
+    op: CheckedOperator,
+    lhs: usize,
+    rhs: usize,
+    left: usize,
+    right: usize,
+) -> Result<CExpression, Problem> {
     const ty = (try c_node(input, tree, state, lhs)).ty;
     if c_opcode(op) == 6 {
         match (*state).shape(ty) {

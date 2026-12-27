@@ -26,6 +26,37 @@ fn c_statement(
             try w.put("}\n");
             return Result.Ok(continues);
         },
+        CheckedOperation.If(condition, yes, no) => {
+            const value = match try c_operand(w, input, tree, state, condition) {
+                Option.Some(temporary) => temporary,
+                Option.None => return Result.Ok(false),
+            };
+            try w.ids("if (zv@) {\n", value, 0, 0, 0);
+            const yes_continues = try c_statement(w, input, tree, state, yes, destination);
+            const no_continues = match no {
+                Option.Some(other) => {
+                    try w.put("} else {\n");
+                    try c_statement(w, input, tree, state, other, destination)
+                },
+                Option.None => true,
+            };
+            try w.put("}\n");
+            return Result.Ok(yes_continues || no_continues);
+        },
+        _ => return c_statement_operation(w, input, tree, state, index, destination, node),
+    }
+}
+
+fn c_statement_operation(
+    w: &mut CWriter,
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    index: usize,
+    destination: Option<usize>,
+    node: CheckedNode,
+) -> Result<bool, Problem> {
+    match node.operation {
         CheckedOperation.Declare(binding, init) => {
             const local = w.binding(binding);
             const value: Option<usize> = match init {
@@ -82,23 +113,6 @@ fn c_statement(
                 }
             }
             return Result.Ok(false);
-        },
-        CheckedOperation.If(condition, yes, no) => {
-            const value = match try c_operand(w, input, tree, state, condition) {
-                Option.Some(temporary) => temporary,
-                Option.None => return Result.Ok(false),
-            };
-            try w.ids("if (zv@) {\n", value, 0, 0, 0);
-            const yes_continues = try c_statement(w, input, tree, state, yes, destination);
-            const no_continues = match no {
-                Option.Some(other) => {
-                    try w.put("} else {\n");
-                    try c_statement(w, input, tree, state, other, destination)
-                },
-                Option.None => true,
-            };
-            try w.put("}\n");
-            return Result.Ok(yes_continues || no_continues);
         },
         CheckedOperation.Match(subject, arms, dispatch) => return if dispatch {
             c_dispatch_match(w, input, tree, state, subject, arms, destination)
