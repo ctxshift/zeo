@@ -85,6 +85,30 @@ static int generated_shadow(wchar_t **args) {
     return 0;
 }
 
+static void generated_retry(const wchar_t *file, const uint8_t *path, uintptr_t length) {
+    wchar_t directory[4096];
+    uint8_t root[4096], actual[64], expected[64];
+    assert(!wcscpy_s(directory, _countof(directory), file));
+    wchar_t *separator = wcsrchr(directory, L'\\');
+    assert(separator);
+    *separator = L'\0';
+    const uintptr_t root_length = spelling(directory, root, sizeof(root));
+    write_snapshot(file, "#include HEADER_MACRO\n");
+    const uintptr_t guard = zdev_msvc_input_guard_open();
+    assert(guard && zdev_msvc_enable_generated_observations(guard));
+    assert(zdev_msvc_watch_directory(guard, root, root_length));
+    assert(!zdev_msvc_observe_generated_input(guard, path, length));
+    assert(!zdev_msvc_generated_digest(guard, path, length, actual));
+    write_snapshot(file, "#define ANSWER 44\n");
+    assert(zdev_msvc_observe_generated_input(guard, path, length) == 1);
+    assert(zdev_msvc_observe_generated_input(guard, path, length) == 2);
+    assert(zdev_msvc_generated_digest(guard, path, length, actual));
+    assert(zdev_proof_file_hash(path, length, expected, 0) == 1);
+    assert(!memcmp(actual, expected, sizeof(actual)));
+    zdev_msvc_input_guard_close(guard);
+    puts("Rejected generated input released its handle for rescanning");
+}
+
 int wmain(int argc, wchar_t **argv) {
     if (argc == 10) return generated_shadow(argv + 1);
     assert(argc == 3);
@@ -106,5 +130,6 @@ int wmain(int argc, wchar_t **argv) {
     zdev_msvc_input_guard_close(guard);
     write_snapshot(argv[1], "#define ANSWER 43\n");
     puts("Snapshot edits rejected before and after guard acquisition");
+    generated_retry(argv[1], physical, physical_size);
     return 0;
 }

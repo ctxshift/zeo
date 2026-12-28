@@ -235,6 +235,7 @@ void zdev_sha256_bytes(uint8_t *input, uintptr_t length, uint8_t output[64]);
 
 typedef struct MsvcInputHandle {
     struct MsvcInputHandle *next;
+    struct MsvcInputHandle *bucket_next;
     HANDLE handle;
     int checked_case;
     int directory;
@@ -258,6 +259,7 @@ typedef struct MsvcDirectoryWatch {
 
 typedef struct {
     MsvcInputHandle *handles;
+    MsvcInputHandle **generated_buckets;
     MsvcDirectoryWatch *watches;
     unsigned watch_count;
     GeneratedTokenSet *generated;
@@ -267,6 +269,7 @@ static int pin_msvc_input_path(MsvcInputGuard *guard, wchar_t *path, int directo
                                int reported, unsigned junction_depth);
 
 enum {
+    GENERATED_HANDLE_BUCKETS = 2048,
     GENERATED_NOTIFICATION_BYTES = 64 * 1024,
     GENERATED_INPUT_NEW = 1,
     GENERATED_INPUT_PINNED = 2
@@ -420,6 +423,25 @@ static int msvc_input_case_insensitive(HANDLE directory) {
            !(info.Flags & FILE_CS_FLAG_CASE_SENSITIVE_DIR);
 }
 
+static MsvcInputHandle **msvc_generated_input_bucket(const MsvcInputGuard *guard, const wchar_t *path) {
+    uint32_t hash = 2166136261u;
+    for (const wchar_t *part = path; *part; ++part) hash = (hash ^ (uint32_t)*part) * 16777619u;
+    return &guard->generated_buckets[hash % GENERATED_HANDLE_BUCKETS];
+}
+
+static MsvcInputHandle *find_msvc_input(const MsvcInputGuard *guard, const wchar_t *path) {
+    if (guard->generated_buckets) {
+        for (MsvcInputHandle *entry = *msvc_generated_input_bucket(guard, path); entry; entry = entry->bucket_next) {
+            if (!wcscmp(entry->path, path)) return entry;
+        }
+    } else {
+        for (MsvcInputHandle *entry = guard->handles; entry; entry = entry->next) {
+            if (!wcscmp(entry->path, path)) return entry;
+        }
+    }
+    return NULL;
+}
+
 // The junction and the directories on its target path must both stay
 // pinned. A resolved filename alone would lose the junction's identity.
 static int pin_msvc_junction(MsvcInputGuard *guard, HANDLE junction, int reported, unsigned depth) {
@@ -453,11 +475,8 @@ static int pin_msvc_junction(MsvcInputGuard *guard, HANDLE junction, int reporte
 
 static int pin_msvc_input(MsvcInputGuard *guard, const wchar_t *path, int directory,
                           int reported, unsigned junction_depth) {
-    for (MsvcInputHandle *entry = guard->handles; entry; entry = entry->next) {
-        if (wcscmp(entry->path, path)) continue;
-        if (directory && reported && !entry->checked_case) break;
-        return 1;
-    }
+    const MsvcInputHandle *pinned = find_msvc_input(guard, path);
+    if (pinned && (!directory || !reported || pinned->checked_case)) return 1;
     MsvcInputHandle *entry = malloc(sizeof(*entry) + (wcslen(path) + 1) * sizeof(wchar_t));
     if (!entry) return 0;
     // Pin the directory entry against removal while allowing the driver to
@@ -487,6 +506,11 @@ static int pin_msvc_input(MsvcInputGuard *guard, const wchar_t *path, int direct
     if (!directory && !GetFileInformationByHandleEx(entry->handle, FileBasicInfo, &entry->basic, sizeof(entry->basic)))
         goto failed;
     wcscpy(entry->path, path);
+    if (guard->generated_buckets) {
+        MsvcInputHandle **bucket = msvc_generated_input_bucket(guard, path);
+        entry->bucket_next = *bucket;
+        *bucket = entry;
+    }
     entry->next = guard->handles;
     guard->handles = entry;
     return 1;
@@ -799,9 +823,15 @@ uint32_t zdev_msvc_check_observations(uintptr_t token, const uint8_t *stage, uin
 uint32_t zdev_msvc_enable_generated_observations(uintptr_t token) {
 #ifdef _WIN32
     MsvcInputGuard *guard = (MsvcInputGuard *)token;
-    if (!guard || guard->generated || guard->watches) return 0;
+    if (!guard || guard->generated || guard->watches || guard->handles) return 0;
     guard->generated = calloc(1, sizeof(*guard->generated));
-    return guard->generated != NULL;
+    guard->generated_buckets = calloc(GENERATED_HANDLE_BUCKETS, sizeof(*guard->generated_buckets));
+    if (guard->generated && guard->generated_buckets) return 1;
+    free(guard->generated_buckets);
+    free(guard->generated);
+    guard->generated_buckets = NULL;
+    guard->generated = NULL;
+    return 0;
 #else
     (void)token;
     return 0;
@@ -903,6 +933,7 @@ static void generated_release_unadmitted(MsvcInputGuard *guard, const MsvcInputH
     while (guard->handles != previous) {
         MsvcInputHandle *entry = guard->handles;
         guard->handles = entry->next;
+        *msvc_generated_input_bucket(guard, entry->path) = entry->bucket_next;
         CloseHandle(entry->handle);
         free(entry);
     }
@@ -915,17 +946,15 @@ uint32_t zdev_msvc_observe_generated_input(uintptr_t token, const uint8_t *path,
     wchar_t name[PATH_CAPACITY];
     if (!guard || !guard->generated || guard->generated->invalid ||
         !msvc_link_absolute_path(path, length) || !windows_path(path, length, name)) return 0;
-    for (MsvcInputHandle *file = guard->handles; file; file = file->next) {
-        if (!file->directory && file->generated_scanned && !wcscmp(file->path, name)) return GENERATED_INPUT_PINNED;
-    }
+    const MsvcInputHandle *pinned = find_msvc_input(guard, name);
+    if (pinned && !pinned->directory && pinned->generated_scanned) return GENERATED_INPUT_PINNED;
     if (!generated_path_watched(guard, name)) return 0;
     const MsvcInputHandle *previous = guard->handles;
     if (!pin_msvc_input_path(guard, name, 0, 1, 0)) {
         generated_release_unadmitted(guard, previous);
         return 0;
     }
-    MsvcInputHandle *input = guard->handles;
-    while (input && wcscmp(input->path, name)) input = input->next;
+    MsvcInputHandle *input = find_msvc_input(guard, name);
     GeneratedTokenSet tokens = *guard->generated;
     if (!input || input->directory || !generated_direct_path(input->handle, name) ||
         !generated_scan_file(input, &tokens)) {
@@ -933,13 +962,12 @@ uint32_t zdev_msvc_observe_generated_input(uintptr_t token, const uint8_t *path,
         return 0;
     }
     *wcsrchr(name, L'\\') = L'\0';
-    for (MsvcInputHandle *parent = guard->handles; parent; parent = parent->next) {
-        if (parent->directory && !wcscmp(parent->path, name)) {
-            parent->generated_scanned = 1;
-            input->generated_scanned = 1;
-            *guard->generated = tokens;
-            return GENERATED_INPUT_NEW;
-        }
+    MsvcInputHandle *parent = find_msvc_input(guard, name);
+    if (parent && parent->directory) {
+        parent->generated_scanned = 1;
+        input->generated_scanned = 1;
+        *guard->generated = tokens;
+        return GENERATED_INPUT_NEW;
     }
     generated_release_unadmitted(guard, previous);
     return 0;
@@ -978,13 +1006,10 @@ uint32_t zdev_msvc_generated_digest(uintptr_t token, const uint8_t *path, uintpt
     const MsvcInputGuard *guard = (MsvcInputGuard *)token;
     wchar_t name[PATH_CAPACITY];
     if (!guard || !guard->generated || !windows_path(path, length, name)) return 0;
-    for (const MsvcInputHandle *input = guard->handles; input; input = input->next) {
-        if (!input->directory && input->generated_scanned && !wcscmp(input->path, name)) {
-            memcpy(output, input->generated_digest, 64);
-            return 1;
-        }
-    }
-    return 0;
+    const MsvcInputHandle *input = find_msvc_input(guard, name);
+    if (!input || input->directory || !input->generated_scanned) return 0;
+    memcpy(output, input->generated_digest, 64);
+    return 1;
 #else
     (void)token; (void)path; (void)length; (void)output;
     return 0;
@@ -1107,6 +1132,7 @@ void zdev_msvc_input_guard_close(uintptr_t token) {
         free(entry);
     }
     free(guard->generated);
+    free(guard->generated_buckets);
     free(guard);
 #else
     (void)token;

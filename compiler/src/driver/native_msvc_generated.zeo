@@ -20,9 +20,16 @@ struct MsvcGeneratedSpan {
     digest: [u8; 64],
 }
 
+struct MsvcGeneratedObject {
+    index: usize,
+    key: [u8; 64],
+    digest: [u8; 64],
+}
+
 struct MsvcGeneratedProof {
     includes: strings.StringBuilder,
     saved: vectors.Vec<Option<[u8; 64]>>,
+    objects_to_stage: vectors.Vec<MsvcGeneratedObject>,
     loaded: bool,
     used: usize,
     witnessed: usize,
@@ -32,12 +39,15 @@ fn native_new_generated_proof(heap: &HeapAllocator) -> Result<MsvcGeneratedProof
     var includes = try strings.heap(heap, 0).map_err(native_alloc);
     errdefer strings.release(move includes);
     const saved = try vectors.heap::<Option<[u8; 64]>>(heap, 0).map_err(native_alloc);
-    return Result.Ok(MsvcGeneratedProof { includes: move includes, saved: move saved, loaded: false, used: 0, witnessed: 0 });
+    errdefer vectors.release::<Option<[u8; 64]>>(move saved);
+    const objects_to_stage = try vectors.heap::<MsvcGeneratedObject>(heap, 0).map_err(native_alloc);
+    return Result.Ok(MsvcGeneratedProof { includes: move includes, saved: move saved, objects_to_stage: move objects_to_stage, loaded: false, used: 0, witnessed: 0 });
 }
 
 fn native_release_generated_proof(proof: MsvcGeneratedProof) -> void {
     strings.release(move proof.includes);
     vectors.release::<Option<[u8; 64]>>(move proof.saved);
+    vectors.release::<MsvcGeneratedObject>(move proof.objects_to_stage);
 }
 
 fn native_generated_proof_key(heap: &HeapAllocator, build: NativeBuild, units: &NativeUnitList) -> Result<[u8; 64], NativeError> {
@@ -68,13 +78,15 @@ fn native_generated_proof_path<'a>(build: NativeBuild, key: &[u8; 64], scratch: 
 }
 
 fn native_generated_proof_line<'a>(record: Text<'a>, cursor: &mut usize) -> Result<Text<'a>, NativeError> {
-    const rest = native_part(record, *cursor, native_length(record));
-    const offset = match core.mem.find_byte(core.text.bytes(rest), b'\n') {
+    const bytes = core.text.bytes(record);
+    const start = *cursor;
+    const rest = core.mem.subslice(bytes, start, core.mem.len(bytes) - start);
+    const offset = match core.mem.find_byte(rest, b'\n') {
         Option.Some(value) => value,
         Option.None => return Result.Err(NativeError.ChangedInputs),
     };
     *cursor += offset + 1;
-    return Result.Ok(native_part(rest, 0, offset));
+    return core.text.validate(core.mem.subslice(bytes, start, offset)).map_err(native_text);
 }
 
 fn native_generated_proof_digest(field: Text) -> Result<[u8; 64], NativeError> {

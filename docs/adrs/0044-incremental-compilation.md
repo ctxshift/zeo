@@ -191,11 +191,19 @@ have no eligible header entries. File identities in the topology also cover
 changes in which paths refer to one physical header.
 
 An unchanged batch can skip both preprocessing passes after verifying each
-cached object and its sidecar against the staged bytes. A private edit with
-the same search topology preprocesses the batch containing the edited C and
-can reuse other batches without preprocessing. Changed header content or
-search topology invalidates the shared record. Unsupported inputs, uncertain
-searches, absent objects, and invalid records return to live preprocessing.
+cached object's bytes against its sidecar. The verified object digests select
+the link. A reusable image needs no object copies. When linking is required,
+the driver stages the reused objects and verifies each staged copy against the
+digest selected earlier, even if the cache entry and sidecar have since changed.
+The driver drains the stage watch between groups of copies to bound queued events.
+The generated input guard indexes held handles by exact path spelling. The
+index shares their lifetime and discards entries when admission fails. The
+driver checks the held handles and directory watches again at publication.
+A private edit with the same search topology preprocesses the batch containing
+the edited C and can reuse the other batches without preprocessing. Changes to
+header content or search topology invalidate the shared record. Unsupported
+inputs, uncertain searches, absent objects, and invalid records return to live
+preprocessing.
 The driver holds the observed inputs through publication. It checks for races
 after preparing a cached image for replacement and after validating an image
 that can remain in place. An include-root watch that contains the private

@@ -396,3 +396,68 @@ build took 1.139 seconds with none. The private edit revalidated one batch
 of 48 units and reused the other 57 records. It compiled one object,
 reused 104 and relinked, returning 43 like the no-cache control. The edit
 required three preprocessing calls compared with six in the baseline.
+
+## Validating generated objects before staging
+
+The Windows x64 comparison used the same host, Balanced power plan, cache
+limits and checked iteration settings as the preceding pair. Both compilers
+supported generated dependency reuse. The baseline compiler digest began
+`0de7095d6f7f`, the candidate `71d69c66f270` and the matched source input
+digest `fd80f25a60b3`. Separate setup runs populated the dependency records
+and compiler-specific frontend caches before the timed builds.
+
+| Unchanged compiler build | Stage on lookup | Stage only for a link |
+| --- | ---: | ---: |
+| Build wall, seconds | 34.961 | 27.690 |
+| Cache validation wall, seconds | 18.517 | 12.651 |
+| Cache validation driver CPU, seconds | 6.938 | 4.703 |
+| Object integrity, seconds | 7.557 | 0.348 |
+| Preprocessing wall, seconds | 8.810 | 8.836 |
+
+Both timed builds reused the checked manifest, all 1,744 generated objects,
+17 native objects and the link. Generated preprocessing calls and transcript
+bytes were zero. Each build checked 66,789,605 generated object bytes and
+226,720 sidecar bytes. Both still ran 34 native preprocessing calls.
+Validation wall fell 31.7% and build wall fell 20.8% in this single pair.
+Object integrity overlaps validation. The phase savings cannot be added.
+
+The reader scans for line breaks before validating individual fields.
+On a 3,527-line sample, validating every remaining suffix had passed
+422,588,119 bytes through text validation for a 234,449-byte payload.
+A separate warm probe over 1,735 generated inputs reduced path pinning
+from 0.48–0.49 seconds to 0.08–0.09 seconds with an exact-path index.
+These probes isolate work and do not assign the entire wall-time change
+to one optimization.
+
+### Relink and edit controls
+
+Forcing a relink by copying each warmed cache without its link entries took
+84.721 seconds for the baseline and 85.206 for the candidate. Both reused
+all 1,761 objects, ran no generated preprocessing, linked once and produced
+a working compiler. The copied caches make this a separate workload. The
+candidate hashes staged copies against the selected digests before linking.
+Integrity time includes this second pass. File and byte counters count the
+original cache entries only, so they understate total reads on relinks.
+
+The 105-unit telemetry control used the same header fixture as the earlier
+application cycle. These runs occurred at different times on the same host.
+
+| Scenario | Earlier check | Candidate check | Earlier build | Candidate build |
+| --- | ---: | ---: | ---: | ---: |
+| Cold | 0.181 | 0.163 | 42.465 | 57.491 |
+| Unchanged | 0.159 | 0.203 | 2.795 | 0.777 |
+| Private edit | 0.157 | 0.161 | 7.452 | 8.593 |
+
+Times are seconds. The cold C compile phase alone varied from 31.44 to
+45.09 seconds. A separate same-session cold pair took 39.51 and 38.54
+seconds. After priming, four successive changes to the first station's
+private calibration offset alternated compiler order on each edit. Each
+compiler had its own cache. All eight builds reused 104 objects and 57
+dependency records, compiled one object and linked once. Exit codes were
+43 through 46. The first edit also matched the no-cache application result.
+
+Mean edit wall time rose from 7.53 to 7.97 seconds. Cleanup accounted for
+0.39 seconds of the 0.44-second difference, varying from 0.05 to 1.62
+seconds across the eight builds. Mean cache validation was 0.98 versus
+1.00 seconds. The observed speedup applies to unchanged builds. Edits
+that require linking still pay the staging cost.

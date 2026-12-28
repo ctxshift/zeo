@@ -2494,6 +2494,10 @@ fn native_link(
     defer buffers.release(move verbose_raw);
     if link_reused {
         trace.count(trace.Event.LinkHit);
+    } else if vectors.len::<MsvcGeneratedObject>(&link_state.generated_proof.objects_to_stage) != 0 {
+        const stage_start = time.now().ticks_ns;
+        try native_stage_generated_objects(heap, build, &link_state.generated_proof.objects_to_stage, &generated_guard, &mut bytes);
+        (*timings).object_integrity_ns += time.now().ticks_ns - stage_start;
     }
     var guard = if staged && cache_system_link && !uses_incremental_slot && !link_reused {
         native_msvc_link_guard(&mut environment)
@@ -3091,8 +3095,7 @@ fn native_units(
         };
         if use_batch && pass == NativePass.Compile && (*link_state).generated_proof.loaded &&
             try native_restore_generated_batch(heap, build, units, first, end, link, link_state) {
-            // Live batches drain directory notifications during preprocessing.
-            // Restored objects also generate events and can overflow a full build's watch.
+            // Drain notifications between batches, including writes from preceding live compiles.
             match observe_generated {
                 Option.Some(guard) => try MsvcInputGuard.check_observations(guard, build.stage),
                 Option.None => return Result.Err(NativeError.ChangedInputs),
@@ -3665,15 +3668,13 @@ fn native_restore_generated_batch(
     var bytes = try core.mem.allocate_heap(heap, 32 * 1024, 0).map_err(native_alloc);
     defer core.mem.release(move bytes);
     const bucket = NativeObjectBucket.GeneratedC.directory();
-    // Stage and verify every object before adding any of this batch to the link.
+    // Verify every object before adding any of this batch to the link.
     // A missing or corrupt object leaves the ordinary preprocessing path available.
     for i in first..end {
         const preprocessed = entries[i - first].preprocessed;
         const key = try native_generated_object_key(&mut scratch, build.cache.identity, "", unit_list_label(units, i), &preprocessed);
-        const object = try native_index(&mut name, "", i, ".obj");
-        const staged = try native_join::<comptime 3>(&mut scratch, [build.stage, "/", object]);
         const started = time.now().ticks_ns;
-        const digest = match native_read_object_record(heap, build.cache.directory, bucket, try native_digest_text(&key), staged, &mut bytes) {
+        const digest = match native_read_object_record(heap, build.cache.directory, bucket, try native_digest_text(&key), Option.None(), &mut bytes) {
             Result.Ok(hit) => match hit {
                 Option.Some(value) => value,
                 Option.None => return Result.Ok(false),
@@ -3682,8 +3683,15 @@ fn native_restore_generated_batch(
         };
         entries[i - first] = NativeSavedGeneratedObject { preprocessed, key, digest, integrity_ns: time.now().ticks_ns - started };
     }
+    try vectors.reserve::<MsvcGeneratedObject>(&mut(*state).generated_proof.objects_to_stage, end - first).map_err(native_alloc);
     for i in first..end {
         const entry = entries[i - first];
+        match vectors.push::<MsvcGeneratedObject>(&mut(*state).generated_proof.objects_to_stage, MsvcGeneratedObject {
+            index: i, key: entry.key, digest: entry.digest,
+        }) {
+            Result.Ok => {},
+            Result.Err(_) => return Result.Err(NativeError.Storage),
+        }
         const object = try native_index(&mut name, "", i, ".obj");
         try link.arg(object).map_err(native_process_error);
         try native_record_generated_hit(state, i, &entry.preprocessed);
@@ -3697,6 +3705,38 @@ fn native_restore_generated_batch(
     (*state).generated_proof.witnessed += end - first;
     trace.msvc_generated_proof_hit(end - first);
     return Result.Ok(true);
+}
+
+fn native_stage_generated_objects(
+    heap: &HeapAllocator,
+    build: NativeBuild,
+    objects: &vectors.Vec<MsvcGeneratedObject>,
+    guard: &MsvcInputGuard,
+    bytes: &mut Buffer,
+) -> Result<void, NativeError> {
+    const validation = trace.enter("cache_validate");
+    defer trace.leave(validation);
+    var source = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move source);
+    var name = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move name);
+    var destination = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move destination);
+    for i in 0..vectors.len::<MsvcGeneratedObject>(objects) {
+        const entry = *vectors.get::<MsvcGeneratedObject>(objects, i);
+        const path = try native_join::<comptime 4>(&mut source, [build.cache.directory, NativeObjectBucket.GeneratedC.directory(), try native_digest_text(&entry.key), ".obj"]);
+        const object = try native_index(&mut name, "", entry.index, ".obj");
+        const staged = try native_join::<comptime 3>(&mut destination, [build.stage, "/", object]);
+        try native_copy_file(heap, path, staged);
+        if !native_matches_digest(staged, &entry.digest, bytes) {
+            return Result.Err(NativeError.ChangedInputs);
+        }
+        // A large relink can generate more writes than the stage watch can queue.
+        if (i + 1) % MSVC_PREPROCESS_BATCH == 0 {
+            try MsvcInputGuard.check_observations(guard, build.stage);
+        }
+    }
+    return Result.Ok();
 }
 
 fn native_object(
@@ -3737,7 +3777,7 @@ fn native_object(
     const bucket = object_bucket.directory();
     if build.request.cache && !build.reuse_disabled {
         const int_start = time.now().ticks_ns;
-        match native_read_object_record(heap, build.cache.directory, bucket, key, absolute, &mut *bytes) {
+        match native_read_object_record(heap, build.cache.directory, bucket, key, Option.Some(absolute), &mut *bytes) {
             Result.Ok(hit) => match hit {
                 Option.Some(obj_sum) => {
                     const integrity_ns = time.now().ticks_ns - int_start;

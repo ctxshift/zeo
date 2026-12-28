@@ -5,7 +5,7 @@ import { appendFileSync, copyFileSync, cpSync, existsSync, readFileSync, readdir
 import { basename, dirname, join, resolve } from "node:path";
 import { fixtureRoot, repositoryRoot } from "../../src/shared/paths.ts";
 import { capture, readTrace, traceEnvironment, validBuild } from "../../src/build/build_trace.ts";
-import { cli, digest, files, integer, newDirectory, runCli, UsageError } from "../../src/shared/harness.ts";
+import { cli, digest, files, integer, newDirectory, runCli, sha256, UsageError } from "../../src/shared/harness.ts";
 
 // These are the managed buckets scanned by the self-hosted cache pruner.
 const managedBuckets = ["parsed", "checked", "checked-units", "semantic-state", "semantic-units",
@@ -158,6 +158,7 @@ async function inputGuardControl(root: string, msvc: string, timeout: number, en
     const stdout = readFileSync(run.stdout, "utf8");
     assert.ok(validBuild(run), stdout + readFileSync(run.stderr, "utf8"));
     assert.match(stdout, /Snapshot edits rejected before and after guard acquisition/);
+    assert.match(stdout, /Rejected generated input released its handle for rescanning/);
 
     for (const kind of ["direct", "dangling", "quoted-dangling"]) {
         const fixture = join(root, kind);
@@ -1051,6 +1052,72 @@ root-module = ""
     assert.equal(relativeSaved.msvc_generated_proof_hits, additionalGeneratedUnits + 2);
     assert.deepEqual(linked(relativeSaved), [1, 0]);
     assert.equal(digest(relativeOptions.image), priorRelativeImage);
+
+    // A valid checksum must still leave the proof parser responsible for missing fields.
+    const proofPath = relativeRecords[0];
+    const [proofKey, proofSearch] = readFileSync(proofPath, "utf8").split("\n");
+    const truncatedProof = `${proofKey}\n${proofSearch}\n`;
+    writeFileSync(proofPath, truncatedProof + sha256(truncatedProof) + "\n");
+    const rejectedProof = await build("generated-relative-truncated-proof", 42, relativeOptions);
+    assert.equal(rejectedProof.msvc_generated_proof_hits, 0);
+    assert.ok(preprocessed(rejectedProof) > 0);
+    assert.equal(rejectedProof.object_misses, 0);
+    assert.deepEqual(linked(rejectedProof), [1, 0]);
+    const repairedProof = await build("generated-relative-repaired-proof", 42, relativeOptions);
+    assert.equal(repairedProof.msvc_generated_proof_hits, additionalGeneratedUnits + 2);
+    assert.equal(preprocessed(repairedProof), 0);
+    assert.equal(digest(relativeOptions.image), priorRelativeImage);
+
+    const deferredCache = join(generatedRoot, "deferred-cache");
+    cpSync(relativeOptions.cacheDir, deferredCache, { recursive: true });
+    const deferredOptions = { ...relativeOptions, cacheDir: deferredCache, image: join(generatedRoot, "deferred.exe") };
+    const deferredLink = await build("generated-deferred-relink", 42, deferredOptions);
+    assert.equal(deferredLink.msvc_generated_proof_hits, additionalGeneratedUnits + 2);
+    assert.equal(deferredLink.object_misses, 0);
+    assert.equal(preprocessed(deferredLink), 0);
+    assert.deepEqual(linked(deferredLink), [0, 1]);
+    const deferredImage = digest(deferredOptions.image);
+    const deferredFiles = managedCacheFiles(deferredCache);
+    const generatedObjects = deferredFiles.filter(path => dirname(path) === join(deferredCache, "objects") && path.endsWith(".obj"));
+    assert.equal(generatedObjects.length, additionalGeneratedUnits + 2);
+    const [object, replacementObject] = generatedObjects;
+    const sidecar = object.replace(/\.obj$/, ".sha256");
+    const [key] = readFileSync(sidecar, "utf8").split("\n");
+    const replacementSidecar = join(generatedRoot, "replacement.sha256");
+    writeFileSync(replacementSidecar, `${key}\n${digest(replacementObject)}\n`);
+    const linkRecord = deferredFiles.find(path => dirname(path) === join(deferredCache, "links") && path.endsWith(".meta"));
+    assert.ok(linkRecord);
+    const savedLink = readFileSync(linkRecord);
+    const savedObject = readFileSync(object);
+    const savedSidecar = readFileSync(sidecar);
+    assert.notEqual(sha256(savedObject), digest(replacementObject));
+    writeFileSync(linkRecord, "invalid link record\n");
+    const replaceObject = spawn(isolated.helper, ["--replace-object-on-open", linkRecord, object, replacementObject,
+        sidecar, replacementSidecar], { windowsHide: true, stdio: ["ignore", "pipe", "inherit"] });
+    const replacementExit = once(replaceObject, "exit");
+    try {
+        const [ready] = await Promise.race([once(replaceObject.stdout, "data"), replacementExit.then(([exit]) => {
+            throw new Error(`Object replacement fixture exited before readiness (${exit})`);
+        })]);
+        assert.equal(String(ready).trim(), "watching image");
+        const stagedRace = await build("reject-replaced-object-and-sidecar-before-link", 42, {
+            ...deferredOptions, failure: changedInputs,
+        });
+        assert.deepEqual(await replacementExit, [0, null]);
+        assert.equal(stagedRace.msvc_generated_proof_hits, additionalGeneratedUnits + 2);
+        assert.equal(preprocessed(stagedRace), 0);
+        assert.equal(digest(deferredOptions.image), deferredImage);
+    } finally {
+        if (replaceObject.exitCode === null && replaceObject.signalCode === null) replaceObject.kill();
+        writeFileSync(linkRecord, savedLink);
+        writeFileSync(object, savedObject);
+        writeFileSync(sidecar, savedSidecar);
+    }
+    writeFileSync(object, "corrupt cached generated object\n");
+    const recoveredObject = await build("generated-deferred-corrupt-object", 42, deferredOptions);
+    assert.ok(preprocessed(recoveredObject) > 0);
+    assert.equal(recoveredObject.object_misses, 1);
+    assert.equal(recoveredObject.object_hits, additionalGeneratedUnits + 1);
 
     for (const layout of ["default", "explicit", "reverse"] as const) {
         const reverseCache = join(generatedRoot, "reverse-cache");

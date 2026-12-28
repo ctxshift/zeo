@@ -803,7 +803,7 @@ fn native_read_object_record(
     cache_dir: Text,
     bucket: Text,
     key: Text,
-    object: Text,
+    staging: Option<Text>,
     bytes: &mut Buffer,
 ) -> Result<Option<[u8; 64]>, NativeError> {
     const trace_scope = trace.enter("cache_lookup");
@@ -845,9 +845,14 @@ fn native_read_object_record(
         if !equals(stored_key, key) || native_length(expected_hash) != 64 {
             return Result.Ok(Option.None());
         }
-        // Validate the exact staging copy that the linker will consume.
-        try native_copy_file(heap, obj_path, object);
-        const actual = match native_digest(object, bytes) {
+        const input = match staging {
+            Option.Some(object) => {
+                try native_copy_file(heap, obj_path, object);
+                object
+            },
+            Option.None => obj_path,
+        };
+        const actual = match native_digest(input, bytes) {
             Result.Ok(sum) => sum,
             Result.Err(_) => return Result.Ok(Option.None()),
         };

@@ -16,8 +16,9 @@ static int write_header(const wchar_t *path, int value) {
     return fclose(file) == 0 && written > 0;
 }
 
-static int edit_on_image_open(const wchar_t *image, const wchar_t *header) {
-    HANDLE file = CreateFileW(image, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+static int edit_on_open(const wchar_t *trigger, const wchar_t *target, const wchar_t *replacement,
+                        const wchar_t *sidecar, const wchar_t *replacement_sidecar) {
+    HANDLE file = CreateFileW(trigger, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                               NULL, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
     if (file == INVALID_HANDLE_VALUE) return 125;
     OVERLAPPED lock = {0};
@@ -29,8 +30,9 @@ static int edit_on_image_open(const wchar_t *image, const wchar_t *header) {
         puts("watching image");
         fflush(stdout);
         if (WaitForSingleObject(lock.hEvent, 20000) == WAIT_OBJECT_0 &&
-            GetOverlappedResult(file, &lock, &count, FALSE) && write_header(header, 21)) {
-            status = 0;
+            GetOverlappedResult(file, &lock, &count, FALSE)) {
+            if (replacement ? CopyFileW(replacement, target, FALSE) && CopyFileW(replacement_sidecar, sidecar, FALSE)
+                            : write_header(target, 21)) status = 0;
         } else {
             CancelIoEx(file, &lock);
             GetOverlappedResult(file, &lock, &count, TRUE);
@@ -105,7 +107,9 @@ static int run_real(const wchar_t *path) {
 }
 
 int wmain(int argc, wchar_t **argv) {
-    if (argc == 4 && wcscmp(argv[1], L"--edit-on-image-open") == 0) return edit_on_image_open(argv[2], argv[3]);
+    if (argc == 4 && wcscmp(argv[1], L"--edit-on-image-open") == 0) return edit_on_open(argv[2], argv[3], NULL, NULL, NULL);
+    if (argc == 7 && wcscmp(argv[1], L"--replace-object-on-open") == 0)
+        return edit_on_open(argv[2], argv[3], argv[4], argv[5], argv[6]);
     if (argc == 3 && wcscmp(argv[1], L"--lock") == 0) {
         HANDLE file = CreateFileW(argv[2], GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
         if (file == INVALID_HANDLE_VALUE) return 125;
