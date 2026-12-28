@@ -44,7 +44,7 @@ static uint8_t *start_worker(const char *exe, const char *name) {
     uint8_t packed[4096];
     int size = snprintf((char *)packed, sizeof(packed), "%s%c.%c%s.log%cchild", exe, 0, 0, name, 0);
     if (size < 0 || (size_t)size >= sizeof(packed)) return NULL;
-    return zdev_compile_spawn(packed, (uintptr_t)size + 1, 4);
+    return zdev_compile_spawn(packed, (uintptr_t)size + 1, 4, NULL, 0);
 }
 
 static void delay(void) {
@@ -61,7 +61,7 @@ static uint8_t *start_with_argument(const char *exe, const char *argument) {
     uint8_t packed[4096];
     int size = snprintf((char *)packed, sizeof(packed), "%s%c.%c%s.log%c%s", exe, 0, 0, argument, 0, argument);
     if (size < 0 || (size_t)size >= sizeof(packed)) return NULL;
-    return zdev_compile_spawn(packed, (uintptr_t)size + 1, 4);
+    return zdev_compile_spawn(packed, (uintptr_t)size + 1, 4, NULL, 0);
 }
 
 static int touch(const char *name) {
@@ -117,7 +117,7 @@ static int sample_nested(const char *exe, int inner) {
     zdev_sample_compile_workers(&running, &resident);
     printf("live=%llu resident=%llu\n", (unsigned long long)running, (unsigned long long)resident);
     int sampled = touch(inner ? "inner-sampled" : "memory-sampled");
-    int status = zdev_compile_reap(job, !(ready && sampled), NULL, NULL);
+    int status = zdev_compile_reap(job, !(ready && sampled), NULL, NULL, NULL);
     return status != 0 || !ready || !sampled || running != 1 || resident < 55 * megabyte || resident > 110 * megabyte;
 }
 
@@ -170,7 +170,7 @@ int main(int argc, char **argv) {
     mode = 0;
     zdev_sample_compile_workers(&running, &resident);
     if (running != 2 || resident == 0 || resident == UINT64_MAX) ok = 0;
-    zdev_compile_reap((uint8_t *)first, 1, NULL, NULL);
-    zdev_compile_reap((uint8_t *)second, 1, NULL, NULL);
+    zdev_compile_reap((uint8_t *)first, 1, NULL, NULL, NULL);
+    zdev_compile_reap((uint8_t *)second, 1, NULL, NULL, NULL);
     return ok ? 0 : 1;
 }

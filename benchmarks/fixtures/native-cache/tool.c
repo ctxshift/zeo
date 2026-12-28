@@ -4,6 +4,10 @@
 #include <wchar.h>
 #include <windows.h>
 
+#ifdef ZEO_NATIVE_CACHE_COUNT_I
+int zdev_test_count_preprocessed_files(int argc, wchar_t **argv, const wchar_t *log);
+#endif
+
 static int write_header(const wchar_t *path, int value) {
     FILE *file = NULL;
     if (_wfopen_s(&file, path, L"wb") != 0) return 0;
@@ -11,11 +15,22 @@ static int write_header(const wchar_t *path, int value) {
     return fclose(file) == 0 && written > 0;
 }
 
-static int mark_backend(const wchar_t *path) {
+static int append_marker(const wchar_t *path, int marker) {
     FILE *file = NULL;
     if (_wfopen_s(&file, path, L"ab") != 0) return 0;
-    int written = fputc('B', file);
-    return fclose(file) == 0 && written == 'B';
+    int written = fputc(marker, file);
+    return fclose(file) == 0 && written == marker;
+}
+
+static int set_header_time(const wchar_t *path, const FILETIME *time, FILETIME *previous) {
+    HANDLE file = CreateFileW(path, FILE_WRITE_ATTRIBUTES | FILE_READ_ATTRIBUTES,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                              NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE) return 0;
+    const BOOL ok = (!previous || GetFileTime(file, NULL, NULL, previous)) &&
+                    SetFileTime(file, NULL, NULL, time);
+    CloseHandle(file);
+    return ok != 0;
 }
 
 static int replace_left(const wchar_t *path, wchar_t *backup, size_t capacity) {
@@ -80,19 +95,35 @@ int wmain(int argc, wchar_t **argv) {
     const int linking = _wcsicmp(program, L"link.exe") == 0;
     const wchar_t *real = _wgetenv(linking ? L"ZEO_TEST_REAL_LINK" : L"ZEO_TEST_REAL_CL");
     if (!real) return 125;
+#ifdef ZEO_NATIVE_CACHE_COUNT_I
+    const wchar_t *log = _wgetenv(L"ZEO_TEST_PREPROCESS_BYTES");
+    if (log) {
+        const int status = run_real(real);
+        if (status == 0 && !linking && !zdev_test_count_preprocessed_files(argc, argv, log)) return 125;
+        return status;
+    }
+#endif
     const wchar_t *mode = _wgetenv(L"ZEO_TEST_MUTATION");
     if (!mode) return run_real(real);
     const wchar_t *header = _wgetenv(L"ZEO_TEST_HEADER");
-    int preprocess = 0, compile = 0, left_source = 0, cpp_source = 0, live_replay = 0;
+    int preprocess = 0, compile = 0, left_source = 0, right_source = 0, cpp_source = 0, live_replay = 0, frozen = 0;
     const wchar_t *compile_input = NULL;
+    const wchar_t *preprocess_output = NULL;
     for (int i = 1; i < argc; ++i) {
-        if (wcscmp(argv[i], L"/P") == 0) preprocess = 1;
+        if (wcscmp(argv[i], L"/P") == 0 || wcscmp(argv[i], L"/EP") == 0) preprocess = 1;
         if (wcscmp(argv[i], L"/c") == 0) compile = 1;
         if (wcscmp(argv[i], L"/Fiverify.i") == 0) live_replay = 1;
+        if (wcsncmp(argv[i], L"/Fi", 3) == 0) {
+            preprocess_output = argv[i][3] ? argv[i] + 3 : (i + 1 < argc ? argv[i + 1] : L"");
+        }
+        if (i + 1 < argc && wcscmp(argv[i], L"/sourceDependencies") == 0 &&
+            wcsstr(argv[i + 1], L".verify-deps.json")) live_replay = 1;
+        if (wcscmp(argv[i], L"/X") == 0) frozen = 1;
         if (wcsncmp(argv[i], L"/Tp", 3) == 0 && wcsstr(argv[i], L"value.cpp")) cpp_source = 1;
         if (wcsncmp(argv[i], L"/Tc", 3) == 0) {
             compile_input = argv[i] + 3;
             if (wcsstr(compile_input, L"left_probe.c")) left_source = 1;
+            if (wcsstr(compile_input, L"value.c")) right_source = 1;
         }
     }
     const int restore = preprocess && left_source && wcscmp(mode, L"header-aba") == 0;
@@ -100,23 +131,101 @@ int wmain(int argc, wchar_t **argv) {
         if (!header || !write_header(header, 21)) return 125;
     }
     if (linking && wcscmp(mode, L"link-remove") == 0 && (!header || !DeleteFileW(header))) return 125;
-    int replaced = 0;
-    wchar_t backup[512];
+    if (preprocess && frozen && left_source && wcscmp(mode, L"frozen-copy-edit") == 0) {
+        wchar_t sibling[4096];
+        if (wcscpy_s(sibling, sizeof(sibling) / sizeof(*sibling), compile_input)) return 125;
+        wchar_t *name = wcsrchr(sibling, L'/');
+        wchar_t *backslash = wcsrchr(sibling, L'\\');
+        if (backslash && (!name || backslash > name)) name = backslash;
+        if (!name || wcscpy_s(name + 1, sizeof(sibling) / sizeof(*sibling) - (size_t)(name + 1 - sibling), L"nested_value.h")) return 125;
+        if (!write_header(sibling, 21)) {
+            fputs("frozen header mutation denied\n", stderr);
+            return 125;
+        }
+    }
     if (compile && wcscmp(mode, L"backend-edit") == 0) {
         const wchar_t *backend = _wgetenv(L"ZEO_TEST_BACKEND");
-        if (!backend || !mark_backend(backend)) return 125;
-        if (compile_input) replaced = replace_left(compile_input, backup, sizeof(backup) / sizeof(*backup));
-        if (replaced < 0) return 125;
+        if (!backend || !append_marker(backend, 'B')) return 125;
+    }
+    if (compile && compile_input && wcscmp(mode, L"transcript-edit") == 0) {
+        wchar_t backup[512];
+        if (replace_left(compile_input, backup, sizeof(backup) / sizeof(*backup)) < 0) {
+            fputs("staged transcript mutation denied\n", stderr);
+            return 125;
+        }
+    }
+    const int split = preprocess && right_source && wcscmp(mode, L"shared-header-aba") == 0;
+    const int late = preprocess && right_source && live_replay && wcscmp(mode, L"late-header-edit") == 0;
+    if ((split || late) && (!header || !write_header(header, 21))) {
+        fputs("shared header mutation denied\n", stderr);
+        return 125;
+    }
+    const int source_aba = preprocess && right_source && wcscmp(mode, L"source-aba") == 0;
+    if (source_aba || (preprocess && right_source && !live_replay && wcscmp(mode, L"source-slot-edit") == 0)) {
+        FILE *source = NULL;
+        if (_wfopen_s(&source, compile_input, L"wb") != 0) {
+            fputs("fallback source mutation denied\n", stderr);
+            return 125;
+        }
+        int written = fputs("int right(void) { return 99; }\n", source);
+        if (fclose(source) != 0 || written < 0) return 125;
+    }
+    const int presence_aba = preprocess && right_source && wcscmp(mode, L"presence-aba") == 0;
+    const wchar_t *flag_backup = _wgetenv(L"ZEO_TEST_FLAG_BACKUP");
+    if (presence_aba && (!header || !flag_backup || !MoveFileW(flag_backup, header))) return 125;
+    const int timestamp_aba = preprocess && right_source && wcscmp(mode, L"timestamp-aba") == 0;
+    FILETIME previous;
+    if (timestamp_aba) {
+        SYSTEMTIME local_date = {.wYear = 2024, .wMonth = 1, .wDay = 2, .wHour = 12};
+        SYSTEMTIME date;
+        FILETIME changed;
+        if (!header || !TzSpecificLocalTimeToSystemTime(NULL, &local_date, &date) ||
+            !SystemTimeToFileTime(&date, &changed) || !set_header_time(header, &changed, &previous)) return 125;
     }
     const int code = run_real(real);
-    if (replaced && !MoveFileExW(backup, compile_input, MOVEFILE_REPLACE_EXISTING)) return 125;
-    if (restore && !write_header(header, 20)) return 125;
-    if (code == 0 && preprocess && live_replay) {
-        if (left_source && wcscmp(mode, L"post-replay-header-edit") == 0 && (!header || !write_header(header, 21))) return 125;
-        if (cpp_source && wcscmp(mode, L"post-replay-frontend-edit") == 0) {
-            const wchar_t *frontend = _wgetenv(L"ZEO_TEST_CPP_FRONTEND");
-            if (!frontend || !mark_backend(frontend)) return 125;
+    if (presence_aba && !MoveFileW(header, flag_backup)) return 125;
+    if (timestamp_aba && !set_header_time(header, &previous, NULL)) return 125;
+    const int literal_edit = frozen && left_source && wcscmp(mode, L"early-transcript-edit") == 0;
+    const int observed_edit = right_source && wcscmp(mode, L"observed-transcript-edit") == 0;
+    if (code == 0 && preprocess && (literal_edit || observed_edit)) {
+        wchar_t path[4096];
+        if (!preprocess_output) {
+            DWORD length = GetFinalPathNameByHandleW(GetStdHandle(STD_OUTPUT_HANDLE), path,
+                                                     sizeof(path) / sizeof(*path), FILE_NAME_NORMALIZED);
+            if (!length || length >= sizeof(path) / sizeof(*path)) return 125;
+            preprocess_output = path;
         }
+        const wchar_t *extension = wcsrchr(preprocess_output, L'.');
+        if (!extension || _wcsicmp(extension, L".i") != 0) return 125;
+        HANDLE edit = CreateFileW(preprocess_output, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                  NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (edit != INVALID_HANDLE_VALUE) {
+            CloseHandle(edit);
+            return 125;
+        }
+        const int marker = literal_edit ? 'B' : (live_replay ? 'R' : 'I');
+        if (GetLastError() != ERROR_SHARING_VIOLATION || !header || !append_marker(header, marker)) return 125;
+    }
+    if (split && !write_header(header, 20)) return 125;
+    if (source_aba) {
+        FILE *source = NULL;
+        if (_wfopen_s(&source, compile_input, L"wb") != 0) return 125;
+        int written = fputs("#define HEADER \"search_value.h\"\n#include HEADER\nint right(void) { return RIGHT; }\n", source);
+        if (fclose(source) != 0 || written < 0) return 125;
+    }
+    if (code == 0 && preprocess && wcscmp(mode, L"generated-header-edit") == 0) {
+        FILE *target = NULL;
+        if (!header || _wfopen_s(&target, header, L"ab") != 0) return 125;
+        int written = fputs("typedef int added_type;\n", target);
+        if (fclose(target) != 0 || written < 0) return 125;
+    }
+    if (restore && !write_header(header, 20)) return 125;
+    if (code == 0 && preprocess && frozen && left_source && wcscmp(mode, L"post-capture-header-edit") == 0) {
+        if (!header || !write_header(header, 21)) return 125;
+    }
+    if (code == 0 && preprocess && live_replay && cpp_source && wcscmp(mode, L"post-replay-frontend-edit") == 0) {
+        const wchar_t *frontend = _wgetenv(L"ZEO_TEST_CPP_FRONTEND");
+        if (!frontend || !append_marker(frontend, 'B')) return 125;
     }
     return code;
 }

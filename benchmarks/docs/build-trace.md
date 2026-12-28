@@ -1,5 +1,35 @@
 # Native build timing and tracing
 
+## MSVC native cache edit cycle
+
+From a fresh checkout on Windows x64, provide two self-hosted compilers and
+install the pinned Node runtime with `mise install`. The task configures the
+installed MSVC build tools and generates its fixture in a new output directory.
+
+```powershell
+mise run bench:native-cache-cycle -- --baseline BASELINE.exe --candidate CANDIDATE.exe --output artifacts/cache-cycle --samples 3 --notes "NTFS, Balanced, idle host"
+```
+
+The fixture has two generated C units, a native C unit with a quoted sibling
+header, and a native C unit using a system header. Both compilers build with
+the iteration profile, runtime checks, strict floating-point mode, and the
+system linker. Each sequence starts with an empty Zeo cache, rebuilds warm,
+edits the native C function body, then edits a public Zeo function body.
+Each edit must rebuild one object and relink. The runner checks the warm
+image hash and compares the edit results with executables from separate
+no-cache builds.
+
+The runner alternates direct MSVC comparison order and measures compiler-process
+wall time with tracing enabled. A separate forwarding driver counts emitted
+preprocessed files and their bytes. The direct timing samples omit that driver.
+The report retains compiler and native tool digests, exact arguments, sample
+times, and executable results in `receipt.json`. `summary.json` records the
+medians, ranges, process counts and transcript byte counts. The first generated
+batch's byte count measures its emitted files. Avoided reads of those files
+on a warm object hit are inferred from the driver's retained-digest path.
+The [Windows x64 observation](../evidence/observations/windows-msvc-native-cache-cycle.md)
+records a paired run.
+
 ## Self-hosted native build trace
 
 Run from the repository root with a self-hosted `zeo-dev` built from the

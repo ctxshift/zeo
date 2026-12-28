@@ -56,6 +56,24 @@ The C header case needs libclang and the configured native toolchain.
 For comptime file inputs, the runner measures checking inside the build
 trace because the manifest check command accepts no file input options.
 
+The Windows x64 native cache suite exercises the MSVC preprocessing boundary.
+It checks that a closed quoted include chain needs one preprocessing pass on a
+miss and zero on a hit. Removed and shadowed headers, volatile macros, and
+input changes during preprocessing or linking exercise closure revalidation
+and the replay path. The suite checks a private copy changed before pinning
+and attempts writes to pinned copies and staged transcripts during MSVC's
+work. It attempts writes to stdout files after MSVC finishes literal
+preprocessing, initial dependency collection, and final replay. It
+exercises shared headers across literal and replayed units, transient
+existence probes in sources and shared headers, nested probes, absent
+include roots that appear between builds, and transient timestamp changes.
+It covers junction-backed sources and outputs, runs generated executables,
+and checks cache records and prior output after rejected publication.
+
+```sh
+mise run test:native-cache -- --compiler PATH --output artifacts/native-cache
+```
+
 To isolate eviction cost, compare warm builds with the same cache contents
 under a limit that fits them and a limit that evicts a known number of old
 entries. Record entry and byte counts alongside evictions. Check that both

@@ -1,8 +1,10 @@
 use build_trace as trace;
 use core;
 use core.buffer as buffers;
+use core.json;
 use core.string_builder as strings;
 use resolver;
+use std;
 use std.file;
 use std.process;
 
@@ -12,17 +14,311 @@ const MSVC_LITERAL_FILE_LIMIT: u64 = 128 * 1024;
 const MSVC_LITERAL_HEADER_LIMIT: usize = 64;
 const MSVC_LITERAL_NAMES_LIMIT: usize = 8192;
 const MSVC_DIGEST_LENGTH: usize = 64;
+const MSVC_DEPENDENCY_REPORT_LIMIT: u64 = 1024 * 1024;
+const MSVC_DEPENDENCY_REPORT_PARSE_LIMIT: usize = 1024 * 1024;
+const MSVC_DEPENDENCY_REPORT_MAX_DEPTH: usize = 16;
+const MSVC_DEPENDENCY_REPORT_MAX_NODES: usize = 32768;
 // The supported cl driver can reject names at MAX_PATH even when Zeo can
 // open them. Count UTF-8 bytes as a conservative bound on UTF-16 units.
 const MSVC_LEGACY_PATH_LIMIT: usize = 260;
-
-enum MsvcProofUse { Capture, Reuse, Confirmed }
 
 struct MsvcSourceProof {
     asset_index: usize,
     key: [u8; 64],
     preprocessed: [u8; 64],
-    use_kind: MsvcProofUse,
+    captured: bool,
+}
+
+fn native_msvc_pin_dependency_report(
+    heap: &HeapAllocator,
+    guard: &MsvcInputGuard,
+    path: Text,
+    expected: &[u8; 64],
+) -> Result<void, NativeError> {
+    try MsvcInputGuard.hold(guard, path, MsvcInputSpelling.Requested);
+    if native_file_size(path) > MSVC_DEPENDENCY_REPORT_LIMIT {
+        return Result.Err(NativeError.ChangedInputs);
+    }
+    var raw = try buffers.heap(heap, 0).map_err(native_alloc);
+    defer buffers.release(move raw);
+    try native_read_text_file(heap, path, &mut raw);
+    const bytes = buffers.view(&raw);
+    const digest = resolver.native_bytes_digest(bytes);
+    if !native_msvc_same_digest(&digest, expected) {
+        return Result.Err(NativeError.ChangedInputs);
+    }
+    const text = try core.text.validate(bytes).map_err(native_text);
+    const storage = try json.heap(heap, 0, 0).map_err(native_alloc);
+    const document = match json.parse(text, move storage, json.Limits {
+        max_input_bytes: MSVC_DEPENDENCY_REPORT_PARSE_LIMIT,
+        max_depth: MSVC_DEPENDENCY_REPORT_MAX_DEPTH,
+        max_nodes: MSVC_DEPENDENCY_REPORT_MAX_NODES,
+        max_text_bytes: MSVC_DEPENDENCY_REPORT_PARSE_LIMIT,
+    }) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return Result.Err(NativeError.ChangedInputs),
+    };
+    defer json.release(move document);
+    const root = try native_msvc_dependency_node(json.root(&document));
+    const version = try native_msvc_dependency_text(&document, try native_msvc_dependency_field(&document, root, "Version"));
+    if !equals(version, "1.0") && !equals(version, "1.1") && !equals(version, "1.2") {
+        return Result.Err(NativeError.ChangedInputs);
+    }
+    const data = try native_msvc_dependency_field(&document, root, "Data");
+    const source = try native_msvc_dependency_field(&document, data, "Source");
+    try native_msvc_observe_dependency(guard, try native_msvc_dependency_text(&document, source));
+    const fields = ["ImportedModules", "ImportedHeaderUnits"];
+    for i in 0..2 {
+        match try native_msvc_optional_dependency_field(&document, data, fields[i]) {
+            Option.Some(node) => {
+                match json.kind(&document, node) {
+                    json.Kind.Array => {
+                    },
+                    _ => return Result.Err(NativeError.ChangedInputs),
+                }
+                match json.first(&document, node) {
+                    Option.Some(_) => return Result.Err(NativeError.ChangedInputs),
+                    Option.None => {
+                    },
+                }
+            },
+            Option.None => {
+            },
+        }
+    }
+    const includes = try native_msvc_dependency_field(&document, data, "Includes");
+    match json.kind(&document, includes) {
+        json.Kind.Array => {
+        },
+        _ => return Result.Err(NativeError.ChangedInputs),
+    }
+    var next = json.first(&document, includes);
+    while true {
+        const node = match next {
+            Option.Some(value) => value,
+            Option.None => break,
+        };
+        try native_msvc_observe_dependency(guard, try native_msvc_dependency_text(&document, node));
+        next = json.next(&document, node);
+    }
+    return Result.Ok();
+}
+
+fn native_msvc_observe_dependency(guard: &MsvcInputGuard, path: Text) -> Result<void, NativeError> {
+    try MsvcInputGuard.watch_directory(guard, native_parent_dir(path));
+    return MsvcInputGuard.hold(guard, path, MsvcInputSpelling.Reported);
+}
+
+fn native_msvc_dependency_node(node: Option<usize>) -> Result<usize, NativeError> {
+    return match node {
+        Option.Some(value) => Result.Ok(value),
+        Option.None => Result.Err(NativeError.ChangedInputs),
+    };
+}
+
+fn native_msvc_dependency_field(
+    document: &json.Value,
+    node: usize,
+    field: Text,
+) -> Result<usize, NativeError> {
+    return native_msvc_dependency_node(try native_msvc_optional_dependency_field(document, node, field));
+}
+
+fn native_msvc_optional_dependency_field(
+    document: &json.Value,
+    node: usize,
+    field: Text,
+) -> Result<Option<usize>, NativeError> {
+    match json.kind(document, node) {
+        json.Kind.Object => {
+        },
+        _ => return Result.Err(NativeError.ChangedInputs),
+    }
+    var next = json.first(document, node);
+    while true {
+        const child = match next {
+            Option.Some(value) => value,
+            Option.None => break,
+        };
+        match json.key(document, child) {
+            Result.Ok(maybe_key) => match maybe_key {
+                Option.Some(key) if equals(key, field) => return Result.Ok(Option.Some(child)),
+                Option.Some(_) => {
+                },
+                Option.None => {
+                },
+            },
+            Result.Err(_) => return Result.Err(NativeError.ChangedInputs),
+        }
+        next = json.next(document, child);
+    }
+    return Result.Ok(Option.None());
+}
+
+fn native_msvc_dependency_text<'a>(
+    document: &'a json.Value,
+    node: usize,
+) -> Result<Text<'a>, NativeError> {
+    match json.kind(document, node) {
+        json.Kind.String => {
+        },
+        _ => return Result.Err(NativeError.ChangedInputs),
+    }
+    const text = match json.spelling(document, node) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return Result.Err(NativeError.ChangedInputs),
+    };
+    return match text {
+        Option.Some(value) => Result.Ok(value),
+        Option.None => Result.Err(NativeError.ChangedInputs),
+    };
+}
+
+struct MsvcLiteralClosure {
+    key: [u8; 64],
+    source: [u8; 64],
+}
+
+enum MsvcClosureMode<'a> { Read, Freeze(Text<'a>, &'a MsvcInputGuard), Pin(&'a MsvcInputGuard) }
+
+extern C fn zdev_msvc_input_guard_open() -> usize;
+extern C fn zdev_msvc_input_guard_hold(
+    guard: usize,
+    path: RawPointer,
+    length: usize,
+    reported: u32,
+) -> u32;
+extern C fn zdev_msvc_input_guard_close(guard: usize) -> void;
+extern C fn zdev_msvc_watch_directory(guard: usize, path: RawPointer, length: usize) -> u32;
+extern C fn zdev_msvc_check_observations(guard: usize, stage: RawPointer, length: usize) -> u32;
+extern C fn zdev_msvc_verify_snapshot(
+    guard: usize,
+    path: RawPointer,
+    length: usize,
+    expected: RawPointer,
+) -> u32;
+extern C fn zdev_compile_hold_input(job: RawPointer, guard: usize) -> void;
+
+enum MsvcInputSpelling { Requested, Reported }
+
+local resource struct MsvcInputGuard {
+    handle: usize,
+}
+
+impl MsvcInputGuard {
+    fn watch_directory(
+        guard: &Self,
+        path: Text,
+    ) -> Result<void,
+    NativeError> {
+        const bytes = core.text.bytes(path);
+        const watching: u32;
+        // SAFETY: The adapter retains only the opened directory notification.
+        unsafe {
+            watching = zdev_msvc_watch_directory((*guard).handle, core.mem.raw_slice(bytes), core.mem.len(bytes));
+        }
+        if watching == 0 {
+            return Result.Err(NativeError.ChangedInputs);
+        }
+        return Result.Ok();
+    }
+
+    fn check_observations(
+        guard: &Self,
+        stage: Text,
+    ) -> Result<void,
+    NativeError> {
+        const bytes = core.text.bytes(stage);
+        const stable: u32;
+        // SAFETY: The guard remains live while the adapter checks its handles.
+        unsafe {
+            stable = zdev_msvc_check_observations((*guard).handle, core.mem.raw_slice(bytes), core.mem.len(bytes));
+        }
+        if stable == 0 {
+            return Result.Err(NativeError.ChangedInputs);
+        }
+        return Result.Ok();
+    }
+
+    fn validate_snapshot(
+        guard: &Self,
+        path: Text,
+        expected: &[u8; 64],
+    ) -> Result<void,
+    NativeError> {
+        const path_bytes = core.text.bytes(path);
+        const digest = core.mem.slice_from_array(expected);
+        const matches: u32;
+        // SAFETY: The adapter reads the live path and fixed-size digest within
+        // the call and retains only filesystem handles in the borrowed guard.
+        unsafe {
+            matches = zdev_msvc_verify_snapshot((*guard).handle, core.mem.raw_slice(path_bytes), core.mem.len(path_bytes), core.mem.raw_slice(digest));
+        }
+        return if matches != 0 {
+            Result.Ok()
+        } else {
+            Result.Err(NativeError.ChangedInputs)
+        };
+    }
+    fn open() -> Result<Self,
+    NativeError> {
+        const handle: usize;
+        // SAFETY: The adapter returns an owned guard or zero on failure.
+        unsafe {
+            handle = zdev_msvc_input_guard_open();
+        }
+        if handle == 0 {
+            return Result.Err(NativeError.Storage);
+        }
+        return Result.Ok(MsvcInputGuard { handle });
+    }
+
+    fn close(guard: Self) -> void {
+        // SAFETY: The guard owns this handle until it is released here.
+        unsafe {
+            zdev_msvc_input_guard_close(guard.handle);
+            std.ownership.assume_released(move guard);
+        }
+    }
+
+    fn close_optional(guard: Option<Self>) -> void {
+        match move guard {
+            Option.Some(value) => MsvcInputGuard.close(move value),
+            Option.None => {
+            },
+        }
+    }
+
+    fn hold(
+        guard: &Self,
+        path: Text,
+        spelling: MsvcInputSpelling,
+    ) -> Result<void,
+    NativeError> {
+        const bytes = core.text.bytes(path);
+        const held: u32;
+        // SAFETY: The adapter copies the path and retains any opened handles in this live guard.
+        unsafe {
+            held = zdev_msvc_input_guard_hold((*guard).handle, core.mem.raw_slice(bytes), core.mem.len(bytes), match spelling {
+                MsvcInputSpelling.Requested => 0,
+                MsvcInputSpelling.Reported => 1,
+            });
+        }
+        return if held != 0 {
+            Result.Ok()
+        } else {
+            Result.Err(NativeError.ChangedInputs)
+        };
+    }
+
+    fn transfer_to_job(guard: Self, job: RawPointer) -> void {
+        // SAFETY: The caller has just spawned the owned Windows job. Its reap
+        // operation releases the transferred guard after retiring the process tree.
+        unsafe {
+            zdev_compile_hold_input(job, guard.handle);
+            std.ownership.assume_released(move guard);
+        }
+    }
 }
 
 fn native_msvc_closure_context(heap: &HeapAllocator, bin: Text) -> Option<[u8; 64]> {
@@ -108,13 +404,13 @@ fn native_msvc_verify_context(
     return Result.Ok();
 }
 
-fn native_msvc_source_key(
+fn native_msvc_source_closure(
     heap: &HeapAllocator,
     build: NativeBuild,
     assets: &resolver.NativeInputs,
     index: usize,
-    snapshot: Option<Text>,
-) -> Option<[u8; 64]> {
+    mode: MsvcClosureMode,
+) -> Option<MsvcLiteralClosure> {
     const context = match build.msvc_closure_context { Option.Some(value) => value, Option.None => return Option.None() };
     const source = assets.path(index);
     if !core.bytes.ends_with(core.text.bytes(source), b".c") {
@@ -128,7 +424,7 @@ fn native_msvc_source_key(
     }
     const scope = trace.enter("cache_validate");
     defer trace.leave(scope);
-    return match native_msvc_literal_closure(heap, build, source, assets.c_standard(index), &context, snapshot) {
+    return match native_msvc_literal_closure(heap, build, source, assets.c_standard(index), &context, mode) {
         Result.Ok(value) => value,
         Result.Err(_) => Option.None(),
     };
@@ -140,8 +436,8 @@ fn native_msvc_literal_closure(
     source: Text,
     standard: resolver.NativeCStandard,
     context: &[u8; 64],
-    snapshot: Option<Text>,
-) -> Result<Option<[u8; 64]>, NativeError> {
+    mode: MsvcClosureMode,
+) -> Result<Option<MsvcLiteralClosure>, NativeError> {
     var pending = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move pending);
     var payload = try strings.heap(heap, 0).map_err(native_alloc);
@@ -157,16 +453,20 @@ fn native_msvc_literal_closure(
     if core.mem.len(path_bytes) < 4 || path_bytes[1] != b':' ||(path_bytes[2] != b'/' && path_bytes[2] != b'\\') || native_length(parent) == 0 || native_text_contains(source, "\n") || native_text_contains(source, "\r") {
         return Result.Ok(Option.None());
     }
-    try strings.append(&mut payload, "msvc-local-quoted-v2\n").map_err(native_alloc);
+    try strings.append(&mut payload, "msvc-local-quoted-v5\n").map_err(native_alloc);
     try strings.append(&mut payload, try native_digest_text(context)).map_err(native_alloc);
     try strings.append(&mut payload, build.cache.identity).map_err(native_alloc);
     try strings.append(&mut payload, standard.msvc_flag()).map_err(native_alloc);
     try strings.append(&mut payload, "\n").map_err(native_alloc);
     try strings.append(&mut payload, source).map_err(native_alloc);
     try strings.append(&mut payload, "\n").map_err(native_alloc);
-    if !native_msvc_frozen_path_fits(build.stage, native_basename(source)) || !try native_msvc_scan_literal_file(heap, source, &mut canonical, &mut raw, &mut pending, &mut payload, snapshot) {
+    if !native_msvc_frozen_path_fits(build.stage, native_basename(source)) {
         return Result.Ok(Option.None());
     }
+    const source_digest = match try native_msvc_scan_literal_file(heap, source, &mut canonical, &mut raw, &mut pending, &mut payload, mode) {
+        Option.Some(value) => value,
+        Option.None => return Result.Ok(Option.None()),
+    };
     for i in 0..MSVC_LITERAL_HEADER_LIMIT {
         const header = match native_line(try strings.view(&pending).map_err(native_text), i) {
             Option.Some(value) => value,
@@ -174,7 +474,7 @@ fn native_msvc_literal_closure(
         };
         if native_length(header) == 0 {
             const digest = resolver.native_text_digest(try strings.view(&payload).map_err(native_text));
-            return Result.Ok(Option.Some(digest));
+            return Result.Ok(Option.Some(MsvcLiteralClosure { key: digest, source: source_digest }));
         }
         if !native_msvc_frozen_path_fits(build.stage, header) {
             return Result.Ok(Option.None());
@@ -184,8 +484,10 @@ fn native_msvc_literal_closure(
         try strings.append(&mut payload, "\n").map_err(native_alloc);
         // A present sibling is MSVC's first candidate at every include site.
         // A missing, ambiguous or unsupported sibling needs real search replay.
-        if !try native_msvc_scan_literal_file(heap, absolute, &mut canonical, &mut raw, &mut pending, &mut payload, snapshot) {
-            return Result.Ok(Option.None());
+        match try native_msvc_scan_literal_file(heap, absolute, &mut canonical, &mut raw, &mut pending, &mut payload, mode) {
+            Option.Some(_) => {
+            },
+            Option.None => return Result.Ok(Option.None()),
         }
     }
     return Result.Ok(Option.None());
@@ -203,17 +505,26 @@ fn native_msvc_scan_literal_file(
     raw: &mut buffers.ByteBuffer,
     pending: &mut strings.StringBuilder,
     payload: &mut strings.StringBuilder,
-    snapshot: Option<Text>,
-) -> Result<bool, NativeError> {
+    mode: MsvcClosureMode,
+) -> Result<Option<[u8; 64]>, NativeError> {
     if proof_path_kind(path) != ProofPathKind.File || native_file_size(path) > MSVC_LITERAL_FILE_LIMIT || !native_msvc_direct_path(path, canonical) {
-        return Result.Ok(false);
+        return Result.Ok(Option.None());
+    }
+    match mode {
+        MsvcClosureMode.Pin(guard) => {
+            try MsvcInputGuard.hold(guard, path, MsvcInputSpelling.Requested);
+        },
+        MsvcClosureMode.Read => {
+        },
+        MsvcClosureMode.Freeze(_, _) => {
+        },
     }
     buffers.clear(raw);
     try native_read_text_file(heap, path, raw);
     const data = buffers.view(&*raw);
     const text = try core.text.validate(data).map_err(native_text);
     if !native_msvc_literal_bytes(data) || native_text_contains(text, "/*") || native_text_contains(text, "??") || native_text_contains(text, "%:") || native_text_contains(text, "##") || native_text_contains(text, "__") || native_text_contains(text, "_Pragma") {
-        return Result.Ok(false);
+        return Result.Ok(Option.None());
     }
     var start: usize = 0;
     const count = core.mem.len(data);
@@ -223,19 +534,21 @@ fn native_msvc_scan_literal_file(
         }
         const line = native_trim_ascii(native_part(text, start, i));
         if !try native_msvc_literal_directive(line, pending) {
-            return Result.Ok(false);
+            return Result.Ok(Option.None());
         }
         start = i + 1;
     }
     const sha = resolver.native_bytes_digest(data);
-    match snapshot {
-        Option.Some(directory) => try native_msvc_freeze_file(heap, directory, native_basename(path), data),
-        Option.None => {
+    match mode {
+        MsvcClosureMode.Freeze(directory, guard) => try native_msvc_freeze_file(heap, directory, native_basename(path), data, &sha, guard),
+        MsvcClosureMode.Read => {
+        },
+        MsvcClosureMode.Pin(_) => {
         },
     }
     try strings.append(&mut *payload, try native_digest_text(&sha)).map_err(native_alloc);
     try strings.append(payload, "\n").map_err(native_alloc);
-    return Result.Ok(true);
+    return Result.Ok(Option.Some(sha));
 }
 
 fn native_msvc_freeze_file(
@@ -243,6 +556,8 @@ fn native_msvc_freeze_file(
     directory: Text,
     name: Text,
     data: Slice,
+    expected: &[u8; 64],
+    guard: &MsvcInputGuard,
 ) -> Result<void, NativeError> {
     var path_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move path_buf);
@@ -250,13 +565,15 @@ fn native_msvc_freeze_file(
     if proof_path_kind(path) != ProofPathKind.Missing {
         return Result.Err(NativeError.ChangedInputs);
     }
-    var output = try file.open(path, file.Mode.Write).map_err(native_file_error);
-    errdefer {
-        _ = file.close(move output);
+    {
+        var output = try file.open(path, file.Mode.Write).map_err(native_file_error);
+        defer {
+            _ = file.close(move output);
+        }
+        try file.write_all(&mut output, data).map_err(native_file_error);
+        try file.flush(&mut output).map_err(native_file_error);
     }
-    try file.write_all(&mut output, data).map_err(native_file_error);
-    try file.flush(&mut output).map_err(native_file_error);
-    _ = file.close(move output);
+    try MsvcInputGuard.validate_snapshot(guard, path, expected);
     return Result.Ok();
 }
 

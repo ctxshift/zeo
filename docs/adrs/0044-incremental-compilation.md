@@ -118,6 +118,49 @@ The limit affects execution only. An ordinary private edit recompiles just
 the object whose observed C bytes changed, then selects or rebuilds its
 dependent link.
 
+On supported x64 MSVC toolchains, a native C unit with a bounded closure of
+literal quoted sibling includes can preprocess once on a cache miss. The
+driver hashes the source and headers from the buffers it copies to a private
+directory and requires that closure to match the one observed before object
+selection. It pins and reads back each private copy before preprocessing,
+then holds the copies while MSVC runs with external include search disabled.
+MSVC writes the transcript to an exclusive stdout file opened by the driver,
+with diagnostics on stderr. The driver hashes the still-open file object
+after the producer exits. Before starting the compile job, it pins the
+staged path and verifies its bytes against that producer digest. The
+read-sharing guard stays with the job until its process tree retires.
+
+Before final replay, the driver pins the files and ancestor directories in
+each literal closure and checks the pinned bytes against the selected proof.
+Native source units outside the literal proof collect the paths selected by
+MSVC with a dependency report during preprocessing. Both passes use the
+exclusive stdout file, and final replay compares the producer digests and
+dependency reports after the driver pins those paths. Dependency reports
+omit existence-only queries, and read-sharing guards allow some metadata
+updates. During final replay the driver observes namespace changes in the
+configured include trees and the trees rooted at parents of reported inputs.
+It watches the first absent component of a missing include root from the
+nearest existing ancestor and rejects changes to that component. Updates to
+the private staging subtree are allowed while its directory entry stays
+in place. Last-write and attribute changes to pinned inputs also invalidate
+replay. The watched trees cover relative existence probes, including nested
+paths and probes from shared headers. Existence queries outside the watched
+trees require a separate observation mechanism. The driver
+checks raw source digests against the object slots and revalidates toolchain
+identity before publication.
+
+Local directory junctions retain both their lexical path and their pinned
+target paths. This preserves MSVC's quoted include search and allows staged
+outputs through a junction. Dependency reports use lowercased paths, so
+admission requires case-insensitive directory lookup for those spellings.
+Unsupported reports or paths fail closed. A private source or header change
+invalidates affected closure proofs, and a changed object invalidates its
+dependent link. A missing sibling, additional defines, a volatile builtin or
+a dependency outside the literal closure requires live replay.
+Generated C still replays its broader include search. For batched object hits,
+the driver keeps the digest from the first pass and compares it to replay,
+which avoids staging and rereading the first transcript for a cached object.
+
 On POSIX, a cacheable miss compiles a private preprocessed snapshot. The
 driver replays preprocessing against the live inputs, compares the
 preprocessed bytes and the depfile, and revalidates the captured dependency

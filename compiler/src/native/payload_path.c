@@ -18,6 +18,7 @@
 #include <io.h>
 #include <wchar.h>
 #include <windows.h>
+#include <winioctl.h>
 #include <psapi.h>
 #else
 #include <errno.h>
@@ -176,9 +177,9 @@ uint32_t zdev_payload_is_regular_entry(uint8_t *path, uintptr_t length) {
 }
 
 #ifdef _WIN32
-static HANDLE open_published_entry(const wchar_t *path, int directory) {
+static HANDLE open_published_entry_shared(const wchar_t *path, int directory, DWORD sharing) {
     const DWORD flags = FILE_FLAG_OPEN_REPARSE_POINT | (directory ? FILE_FLAG_BACKUP_SEMANTICS : 0);
-    HANDLE handle = CreateFileW(path, directory ? FILE_TRAVERSE : GENERIC_READ, FILE_SHARE_READ,
+    HANDLE handle = CreateFileW(path, directory ? FILE_TRAVERSE : GENERIC_READ, sharing,
                                 NULL, OPEN_EXISTING, flags, NULL);
     if (handle == INVALID_HANDLE_VALUE) return handle;
     BY_HANDLE_FILE_INFORMATION info;
@@ -189,6 +190,10 @@ static HANDLE open_published_entry(const wchar_t *path, int directory) {
         return INVALID_HANDLE_VALUE;
     }
     return handle;
+}
+
+static HANDLE open_published_entry(const wchar_t *path, int directory) {
+    return open_published_entry_shared(path, directory, FILE_SHARE_READ);
 }
 
 static HANDLE open_published_path(const uint8_t *path, uintptr_t length) {
@@ -222,6 +227,248 @@ static HANDLE open_published_path(const uint8_t *path, uintptr_t length) {
     }
     while (count) CloseHandle(ancestors[--count]);
     return file;
+}
+
+typedef struct MsvcInputHandle {
+    struct MsvcInputHandle *next;
+    HANDLE handle;
+    int checked_case;
+    int directory;
+    FILE_BASIC_INFO basic;
+    wchar_t path[];
+} MsvcInputHandle;
+
+typedef struct MsvcDirectoryWatch {
+    struct MsvcDirectoryWatch *next;
+    HANDLE directory;
+    OVERLAPPED read;
+    DWORD changes[2048];
+    wchar_t *missing;
+    wchar_t path[];
+} MsvcDirectoryWatch;
+
+typedef struct {
+    MsvcInputHandle *handles;
+    MsvcDirectoryWatch *watches;
+    unsigned watch_count;
+} MsvcInputGuard;
+
+static int pin_msvc_input_path(MsvcInputGuard *guard, wchar_t *path, int directory,
+                               int reported, unsigned junction_depth);
+
+static int read_msvc_directory_changes(MsvcDirectoryWatch *watch) {
+    if (!ResetEvent(watch->read.hEvent)) return 0;
+    return ReadDirectoryChangesW(watch->directory, watch->changes, sizeof(watch->changes), !watch->missing,
+        FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_ATTRIBUTES |
+        FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_CREATION | FILE_NOTIFY_CHANGE_SECURITY,
+        NULL, &watch->read, NULL);
+}
+
+static int msvc_name_equal(const wchar_t *name, DWORD length, const wchar_t *other) {
+    return CompareStringOrdinal(name, length, other, -1, TRUE) == CSTR_EQUAL;
+}
+
+static int msvc_pinned_metadata_event(const MsvcInputGuard *guard, const wchar_t *directory,
+                                      DWORD directory_length, const wchar_t *name, DWORD length) {
+    DWORD basename = length;
+    while (basename && name[basename - 1] != L'\\') --basename;
+    for (const MsvcInputHandle *entry = guard->handles; entry; entry = entry->next) {
+        if (entry->directory) continue;
+        const wchar_t *filename = wcsrchr(entry->path, L'\\');
+        if (!filename || !msvc_name_equal(name + basename, length - basename, filename + 1)) continue;
+        wchar_t resolved[PATH_CAPACITY];
+        const DWORD size = GetFinalPathNameByHandleW(entry->handle, resolved, PATH_CAPACITY, FILE_NAME_NORMALIZED);
+        if (!size || size >= PATH_CAPACITY) return 1;
+        if (size == directory_length + 1 + length && resolved[directory_length] == L'\\' &&
+            CompareStringOrdinal(resolved, directory_length, directory, directory_length, TRUE) == CSTR_EQUAL &&
+            msvc_name_equal(name, length, resolved + directory_length + 1)) return 1;
+    }
+    return 0;
+}
+
+static int msvc_observable_event(const MsvcDirectoryWatch *watch, const MsvcInputGuard *guard,
+                                 const wchar_t *directory, DWORD directory_length, const wchar_t *stage,
+                                 const FILE_NOTIFY_INFORMATION *event) {
+    const DWORD length = event->FileNameLength / sizeof(wchar_t);
+    const wchar_t *name = event->FileName;
+    if (watch->missing) return msvc_name_equal(name, length, watch->missing);
+    if (stage) {
+        const size_t stage_length = wcslen(stage);
+        if (length >= stage_length &&
+            CompareStringOrdinal(name, (int)stage_length, stage, (int)stage_length, TRUE) == CSTR_EQUAL) {
+            if (length == stage_length) return event->Action != FILE_ACTION_MODIFIED;
+            if (name[stage_length] == L'\\') return 0;
+        }
+    }
+    return event->Action != FILE_ACTION_MODIFIED ||
+           msvc_pinned_metadata_event(guard, directory, directory_length, name, length);
+}
+
+static int msvc_changes_admitted(MsvcDirectoryWatch *watch, const MsvcInputGuard *guard,
+                                 DWORD count, const wchar_t *stage) {
+    wchar_t directory[PATH_CAPACITY];
+    DWORD length = GetFinalPathNameByHandleW(watch->directory, directory, PATH_CAPACITY, FILE_NAME_NORMALIZED);
+    if (!length || length >= PATH_CAPACITY) return 0;
+    if (directory[length - 1] == L'\\') --length;
+    const wchar_t *stage_entry = NULL;
+    if (wcslen(stage) > length && stage[length] == L'\\' &&
+        CompareStringOrdinal(stage, length, directory, length, TRUE) == CSTR_EQUAL)
+        stage_entry = stage + length + 1;
+    const uint8_t *records = (const uint8_t *)watch->changes;
+    const DWORD prefix = FIELD_OFFSET(FILE_NOTIFY_INFORMATION, FileName);
+    for (DWORD offset = 0; count - offset >= prefix;) {
+        const FILE_NOTIFY_INFORMATION *event = (const FILE_NOTIFY_INFORMATION *)(records + offset);
+        const DWORD remaining = count - offset;
+        if (!event->FileNameLength || event->FileNameLength % sizeof(wchar_t) ||
+            event->FileNameLength > remaining - prefix ||
+            msvc_observable_event(watch, guard, directory, length, stage_entry, event)) return 0;
+        if (!event->NextEntryOffset) return 1;
+        if (event->NextEntryOffset % sizeof(DWORD) || event->NextEntryOffset < prefix + event->FileNameLength ||
+            event->NextEntryOffset >= remaining) return 0;
+        offset += event->NextEntryOffset;
+    }
+    return 0;
+}
+
+static int msvc_directory_unchanged(MsvcDirectoryWatch *watch, const MsvcInputGuard *guard, const wchar_t *stage) {
+    enum { MAX_NOTIFICATION_BATCHES = 16 };
+    for (unsigned pass = 0; pass < MAX_NOTIFICATION_BATCHES; ++pass) {
+        DWORD count;
+        if (!GetOverlappedResult(watch->directory, &watch->read, &count, FALSE))
+            return GetLastError() == ERROR_IO_INCOMPLETE;
+        // Reject overflow. The existing directory handle collects changes
+        // between asynchronous reads as well as while a read is pending.
+        if (!count || !msvc_changes_admitted(watch, guard, count, stage) ||
+            !read_msvc_directory_changes(watch)) return 0;
+    }
+    return 0;
+}
+
+static int find_msvc_watch_directory(const wchar_t *name, wchar_t *directory, size_t *missing) {
+    wcscpy(directory, name);
+    *missing = 0;
+    for (;;) {
+        const DWORD attributes = GetFileAttributesW(directory);
+        if (attributes != INVALID_FILE_ATTRIBUTES) return (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        const DWORD error = GetLastError();
+        if ((error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND) || wcslen(directory) <= 7) return 0;
+        wchar_t *last = wcsrchr(directory, L'\\');
+        *missing = (size_t)(last + 1 - directory);
+        directory[*missing == 7 ? 7 : *missing - 1] = L'\0';
+    }
+}
+
+static void close_msvc_directory_watch(MsvcDirectoryWatch *watch) {
+    if (watch->read.hEvent) {
+        DWORD count;
+        CancelIoEx(watch->directory, &watch->read);
+        GetOverlappedResult(watch->directory, &watch->read, &count, TRUE);
+        CloseHandle(watch->read.hEvent);
+    }
+    CloseHandle(watch->directory);
+    free(watch);
+}
+
+static int msvc_input_case_insensitive(HANDLE directory) {
+    FILE_CASE_SENSITIVE_INFO info;
+    return GetFileInformationByHandleEx(directory, FileCaseSensitiveInfo, &info, sizeof(info)) &&
+           !(info.Flags & FILE_CS_FLAG_CASE_SENSITIVE_DIR);
+}
+
+// The junction and the directories on its target path must both stay
+// pinned. A resolved filename alone would lose the junction's identity.
+static int pin_msvc_junction(MsvcInputGuard *guard, HANDLE junction, int reported, unsigned depth) {
+    if (depth == 0) return 0;
+    union {
+        wchar_t aligned[MAXIMUM_REPARSE_DATA_BUFFER_SIZE / sizeof(wchar_t)];
+        uint8_t bytes[MAXIMUM_REPARSE_DATA_BUFFER_SIZE];
+    } data;
+    DWORD size;
+    if (!DeviceIoControl(junction, FSCTL_GET_REPARSE_POINT, NULL, 0,
+                         data.bytes, sizeof(data.bytes), &size, NULL) || size < 16) return 0;
+    DWORD tag;
+    WORD offset, length;
+    memcpy(&tag, data.bytes, sizeof(tag));
+    memcpy(&offset, data.bytes + 8, sizeof(offset));
+    memcpy(&length, data.bytes + 10, sizeof(length));
+    if (tag != IO_REPARSE_TAG_MOUNT_POINT || offset % sizeof(wchar_t) || length % sizeof(wchar_t) ||
+        offset > size - 16 || length > size - 16 - offset) return 0;
+    const wchar_t *target = data.aligned + (16 + offset) / sizeof(wchar_t);
+    const size_t count = length / sizeof(wchar_t);
+    if (count < 7 || count >= PATH_CAPACITY || wmemcmp(target, L"\\??\\", 4) ||
+        target[5] != L':' || target[6] != L'\\' || wmemchr(target, L'\0', count)) return 0;
+    wchar_t name[PATH_CAPACITY];
+    wmemcpy(name, target, count);
+    name[1] = L'\\';
+    name[count] = L'\0';
+    size_t end = count;
+    while (end > 7 && name[end - 1] == L'\\') name[--end] = L'\0';
+    return pin_msvc_input_path(guard, name, 1, reported, depth - 1);
+}
+
+static int pin_msvc_input(MsvcInputGuard *guard, const wchar_t *path, int directory,
+                          int reported, unsigned junction_depth) {
+    for (MsvcInputHandle *entry = guard->handles; entry; entry = entry->next) {
+        if (wcscmp(entry->path, path)) continue;
+        if (directory && reported && !entry->checked_case) break;
+        return 1;
+    }
+    MsvcInputHandle *entry = malloc(sizeof(*entry) + (wcslen(path) + 1) * sizeof(wchar_t));
+    if (!entry) return 0;
+    // Pin the directory entry against removal while allowing the driver to
+    // move other translation units into the staging directory.
+    const DWORD sharing = directory ? FILE_SHARE_READ | FILE_SHARE_WRITE : FILE_SHARE_READ;
+    const DWORD flags = FILE_FLAG_OPEN_REPARSE_POINT | (directory ? FILE_FLAG_BACKUP_SEMANTICS : 0);
+    const DWORD access = directory ? FILE_TRAVERSE | FILE_READ_ATTRIBUTES : GENERIC_READ;
+    entry->handle = CreateFileW(path, access, sharing, NULL, OPEN_EXISTING, flags, NULL);
+    BY_HANDLE_FILE_INFORMATION info;
+    if (entry->handle == INVALID_HANDLE_VALUE || !GetFileInformationByHandle(entry->handle, &info) ||
+        GetFileType(entry->handle) != FILE_TYPE_DISK || (info.dwFileAttributes & FILE_ATTRIBUTE_DEVICE) ||
+        !!(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != directory) goto failed;
+    if (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
+        if (!directory) goto failed;
+        HANDLE junction = CreateFileW(path, access, FILE_SHARE_READ, NULL, OPEN_EXISTING, flags, NULL);
+        if (junction == INVALID_HANDLE_VALUE) goto failed;
+        CloseHandle(entry->handle);
+        entry->handle = junction;
+        if (!pin_msvc_junction(guard, junction, reported, junction_depth)) goto failed;
+    } else if (directory && reported && !msvc_input_case_insensitive(entry->handle)) {
+        goto failed;
+    }
+    entry->checked_case = reported;
+    entry->directory = directory;
+    if (!directory && !GetFileInformationByHandleEx(entry->handle, FileBasicInfo, &entry->basic, sizeof(entry->basic)))
+        goto failed;
+    wcscpy(entry->path, path);
+    entry->next = guard->handles;
+    guard->handles = entry;
+    return 1;
+failed:
+    if (entry->handle != INVALID_HANDLE_VALUE) CloseHandle(entry->handle);
+    free(entry);
+    return 0;
+}
+
+static int pin_msvc_input_path(MsvcInputGuard *guard, wchar_t *path, int directory,
+                               int reported, unsigned junction_depth) {
+    if (reported) {
+        const wchar_t first = path[7];
+        path[7] = L'\0';
+        int held = pin_msvc_input(guard, path, 1, reported, junction_depth);
+        path[7] = first;
+        if (!held) return 0;
+    }
+    for (wchar_t *part = path + 7; *part;) {
+        wchar_t *end = wcschr(part, L'\\');
+        if (!end) return pin_msvc_input(guard, path, directory, reported, junction_depth);
+        if (end == part) return 0;
+        *end = L'\0';
+        int held = pin_msvc_input(guard, path, 1, reported, junction_depth);
+        *end = L'\\';
+        if (!held) return 0;
+        part = end + 1;
+    }
+    return directory && !path[7];
 }
 
 // MSVC defaults and the Win32 imports of the hosted runtime. A search result
@@ -382,6 +629,132 @@ static int open_published_path(const uint8_t *path, uintptr_t length) {
     }
 }
 #endif
+
+uintptr_t zdev_msvc_input_guard_open(void) {
+#ifdef _WIN32
+    return (uintptr_t)calloc(1, sizeof(MsvcInputGuard));
+#else
+    return 0;
+#endif
+}
+
+uint32_t zdev_msvc_input_guard_hold(uintptr_t token, const uint8_t *path, uintptr_t length, uint32_t reported) {
+#ifdef _WIN32
+    MsvcInputGuard *guard = (MsvcInputGuard *)token;
+    wchar_t name[PATH_CAPACITY];
+    if (!guard || !msvc_link_absolute_path(path, length) || !windows_path(path, length, name)) return 0;
+    return pin_msvc_input_path(guard, name, 0, reported != 0, 8);
+#else
+    (void)token; (void)path; (void)length; (void)reported;
+    return 0;
+#endif
+}
+
+uint32_t zdev_msvc_watch_directory(uintptr_t token, const uint8_t *path, uintptr_t length) {
+#ifdef _WIN32
+    enum { watch_limit = 512 };
+    MsvcInputGuard *guard = (MsvcInputGuard *)token;
+    wchar_t name[PATH_CAPACITY], directory[PATH_CAPACITY];
+    if (!guard || !msvc_link_absolute_path(path, length) || !windows_path(path, length, name)) return 0;
+    size_t end = wcslen(name);
+    while (end > 7 && name[end - 1] == L'\\') name[--end] = L'\0';
+    for (MsvcDirectoryWatch *watch = guard->watches; watch; watch = watch->next) {
+        if (!wcscmp(watch->path, name)) return 1;
+    }
+    size_t missing;
+    if (guard->watch_count == watch_limit || !find_msvc_watch_directory(name, directory, &missing) ||
+        !pin_msvc_input_path(guard, directory, 1, 1, 8)) return 0;
+    const size_t missing_length = missing ? wcscspn(name + missing, L"\\") : 0;
+    MsvcDirectoryWatch *watch = calloc(1, sizeof(*watch) + (end + missing_length + 2) * sizeof(wchar_t));
+    if (!watch) return 0;
+    if (missing) {
+        watch->missing = watch->path + end + 1;
+        wmemcpy(watch->missing, name + missing, missing_length);
+    }
+    watch->directory = CreateFileW(directory, FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                   NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, NULL);
+    if (watch->directory == INVALID_HANDLE_VALUE) {
+        free(watch);
+        return 0;
+    }
+    watch->read.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!watch->read.hEvent || !read_msvc_directory_changes(watch)) {
+        if (watch->read.hEvent) CloseHandle(watch->read.hEvent);
+        CloseHandle(watch->directory);
+        free(watch);
+        return 0;
+    }
+    wcscpy(watch->path, name);
+    if (missing) {
+        // Close the gap between finding an absent component and arming the
+        // ancestor's observer. Only that first component can open the path.
+        name[missing + missing_length] = L'\0';
+        const DWORD attributes = GetFileAttributesW(name);
+        const DWORD error = GetLastError();
+        if (attributes != INVALID_FILE_ATTRIBUTES || (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND)) {
+            close_msvc_directory_watch(watch);
+            return 0;
+        }
+    }
+    watch->next = guard->watches;
+    guard->watches = watch;
+    ++guard->watch_count;
+    return 1;
+#else
+    (void)token; (void)path; (void)length;
+    return 0;
+#endif
+}
+
+uint32_t zdev_msvc_check_observations(uintptr_t token, const uint8_t *stage, uintptr_t length) {
+#ifdef _WIN32
+    const MsvcInputGuard *guard = (MsvcInputGuard *)token;
+    wchar_t name[PATH_CAPACITY], canonical[PATH_CAPACITY];
+    if (!guard || !windows_path(stage, length, name)) return 0;
+    HANDLE marker = CreateFileW(name, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (marker == INVALID_HANDLE_VALUE) return 0;
+    const DWORD resolved = GetFinalPathNameByHandleW(marker, canonical, PATH_CAPACITY, FILE_NAME_NORMALIZED);
+    CloseHandle(marker);
+    if (!resolved || resolved >= PATH_CAPACITY) return 0;
+    for (const MsvcInputHandle *entry = guard->handles; entry; entry = entry->next) {
+        if (entry->directory) continue;
+        FILE_BASIC_INFO current;
+        if (!GetFileInformationByHandleEx(entry->handle, FileBasicInfo, &current, sizeof(current)) ||
+            current.ChangeTime.QuadPart != entry->basic.ChangeTime.QuadPart ||
+            current.LastWriteTime.QuadPart != entry->basic.LastWriteTime.QuadPart ||
+            current.FileAttributes != entry->basic.FileAttributes) return 0;
+    }
+    for (MsvcDirectoryWatch *watch = guard->watches; watch; watch = watch->next) {
+        if (!msvc_directory_unchanged(watch, guard, canonical)) return 0;
+    }
+    return 1;
+#else
+    (void)token; (void)stage; (void)length;
+    return 0;
+#endif
+}
+
+void zdev_msvc_input_guard_close(uintptr_t token) {
+#ifdef _WIN32
+    MsvcInputGuard *guard = (MsvcInputGuard *)token;
+    if (!guard) return;
+    while (guard->watches) {
+        MsvcDirectoryWatch *watch = guard->watches;
+        guard->watches = watch->next;
+        close_msvc_directory_watch(watch);
+    }
+    while (guard->handles) {
+        MsvcInputHandle *entry = guard->handles;
+        guard->handles = entry->next;
+        CloseHandle(entry->handle);
+        free(entry);
+    }
+    free(guard);
+#else
+    (void)token;
+#endif
+}
 
 uintptr_t zdev_msvc_link_guard_open(const uint8_t *roots, uintptr_t length) {
 #ifdef _WIN32
@@ -577,7 +950,7 @@ uint32_t zdev_source_identity(uint8_t *path, uintptr_t length, uint8_t *output) 
 }
 
 #ifndef _WIN32
-static int format_path(uint8_t *path, uintptr_t length, char output[PATH_CAPACITY]) {
+static int format_path(const uint8_t *path, uintptr_t length, char output[PATH_CAPACITY]) {
     if (!length || length >= PATH_CAPACITY || memchr(path, 0, length)) return 0;
     memcpy(output, path, length);
     output[length] = '\0';
@@ -1338,7 +1711,8 @@ int32_t zdev_proof_run(uint8_t *packed, uintptr_t size, uint32_t timeout_ms, uin
 
 typedef struct {
 #ifdef _WIN32
-    HANDLE process, group;
+    HANDLE process, group, preprocessed;
+    uintptr_t input_guard;
 #else
     pid_t process;
     int owns_group;
@@ -1346,6 +1720,15 @@ typedef struct {
 #endif
     unsigned slot;
 } NativeCompileJob;
+
+void zdev_compile_hold_input(uint8_t *job, uintptr_t guard) {
+#ifdef _WIN32
+    ((NativeCompileJob *)job)->input_guard = guard;
+#else
+    (void)job;
+    (void)guard;
+#endif
+}
 
 enum { compile_slots = 32 };
 static NativeCompileJob *compile_jobs[compile_slots];
@@ -1385,24 +1768,25 @@ static wchar_t *compile_environment(void) {
 }
 
 static BOOL start_compile_process(const wchar_t *application, wchar_t *command, const wchar_t *cwd,
-                                  HANDLE in, HANDLE out, PROCESS_INFORMATION *child) {
-    if (in == INVALID_HANDLE_VALUE || out == INVALID_HANDLE_VALUE) return FALSE;
+                                  HANDLE in, HANDLE out, HANDLE err, PROCESS_INFORMATION *child) {
+    if (in == INVALID_HANDLE_VALUE || out == INVALID_HANDLE_VALUE || err == INVALID_HANDLE_VALUE) return FALSE;
     SIZE_T size = 0;
     InitializeProcThreadAttributeList(NULL, 1, 0, &size);
     LPPROC_THREAD_ATTRIBUTE_LIST attributes = malloc(size);
     if (!attributes) return FALSE;
     BOOL started = FALSE;
     if (InitializeProcThreadAttributeList(attributes, 1, 0, &size)) {
-        HANDLE inherited[] = {in, out};
+        HANDLE inherited[] = {in, out, err};
+        SIZE_T inherited_size = out == err ? 2 * sizeof(HANDLE) : sizeof(inherited);
         wchar_t *environment = compile_environment();
         if (environment && UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-                                                      inherited, sizeof(inherited), NULL, NULL)) {
+                                                      inherited, inherited_size, NULL, NULL)) {
             STARTUPINFOEXW startup = {0};
             startup.StartupInfo.cb = sizeof(startup);
             startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
             startup.StartupInfo.hStdInput = in;
             startup.StartupInfo.hStdOutput = out;
-            startup.StartupInfo.hStdError = out;
+            startup.StartupInfo.hStdError = err;
             startup.lpAttributeList = attributes;
             started = CreateProcessW(application, command, NULL, NULL, TRUE,
                 CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
@@ -1544,7 +1928,8 @@ uint32_t zdev_compile_interrupted(void) {
 // The caller owns a private transcript file and reads it after the job is reaped.
 // Keeping both streams in a single file avoids pipe backpressure and preserves
 // their ordering even when a later job finishes first.
-uint8_t *zdev_compile_spawn(uint8_t *packed, uintptr_t size, uintptr_t count) {
+uint8_t *zdev_compile_spawn(uint8_t *packed, uintptr_t size, uintptr_t count,
+                            const uint8_t *capture_path, uintptr_t capture_length) {
     if (count < 3 || count > SIZE_MAX / sizeof(char *) - 1) return NULL;
     unsigned slot = 0;
     while (slot < compile_slots && compile_jobs[slot]) ++slot;
@@ -1554,12 +1939,13 @@ uint8_t *zdev_compile_spawn(uint8_t *packed, uintptr_t size, uintptr_t count) {
     NativeCompileJob *job = calloc(1, sizeof(*job));
     if (!job || !proof_args((char *)packed, size, args, count + 1)) goto failed;
 #ifdef _WIN32
-    wchar_t cwd[PATH_CAPACITY], transcript[PATH_CAPACITY], exe[PATH_CAPACITY];
+    wchar_t cwd[PATH_CAPACITY], transcript[PATH_CAPACITY], exe[PATH_CAPACITY], capture[PATH_CAPACITY];
     wchar_t command[32768];
     size_t used = 0;
     if (!windows_process_path((uint8_t *)args[1], strlen(args[1]), cwd) ||
         !windows_path((uint8_t *)args[2], strlen(args[2]), transcript) ||
-        !proof_quote(command, &used, args[0])) goto failed;
+        !proof_quote(command, &used, args[0]) ||
+        (capture_length && !windows_path(capture_path, capture_length, capture))) goto failed;
     for (size_t i = 3; args[i]; ++i)
         if (!proof_quote(command, &used, args[i])) goto failed;
     const wchar_t *application = NULL;
@@ -1580,11 +1966,16 @@ uint8_t *zdev_compile_spawn(uint8_t *packed, uintptr_t size, uintptr_t count) {
                              CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
     HANDLE in = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
                             &inherit, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    HANDLE preprocessed = capture_length
+        ? CreateFileW(capture, GENERIC_READ | GENERIC_WRITE, 0, &inherit, CREATE_NEW,
+                      FILE_ATTRIBUTE_NORMAL, NULL)
+        : out;
     PROCESS_INFORMATION child = {0};
-    BOOL started = start_compile_process(application, command, cwd, in, out, &child);
+    BOOL started = start_compile_process(application, command, cwd, in, preprocessed, out, &child);
     if (out != INVALID_HANDLE_VALUE) CloseHandle(out);
     if (in != INVALID_HANDLE_VALUE) CloseHandle(in);
     if (!started) {
+        if (capture_length && preprocessed != INVALID_HANDLE_VALUE) CloseHandle(preprocessed);
         CloseHandle(job->group);
         goto failed;
     }
@@ -1593,12 +1984,16 @@ uint8_t *zdev_compile_spawn(uint8_t *packed, uintptr_t size, uintptr_t count) {
         WaitForSingleObject(child.hProcess, INFINITE);
         CloseHandle(child.hProcess);
         CloseHandle(child.hThread);
+        if (capture_length) CloseHandle(preprocessed);
         CloseHandle(job->group);
         goto failed;
     }
     CloseHandle(child.hThread);
     job->process = child.hProcess;
+    job->preprocessed = capture_length ? preprocessed : NULL;
 #else
+    (void)capture_path;
+    if (capture_length) goto failed;
     const char *cwd = args[1];
     const CompileParent parent = compile_parent_scope();
     const int nested = parent.life >= 0;
@@ -1886,7 +2281,24 @@ uint32_t zdev_compile_poll(uint8_t *handle) {
 #endif
 }
 
-int32_t zdev_compile_reap(uint8_t *handle, uint32_t cancel, uint8_t *cpu_bytes, uint8_t *resident_bytes) {
+#ifdef _WIN32
+static int hash_preprocess_stdout(HANDLE file, uint8_t output[64]);
+
+static int wait_preprocess_writers(HANDLE group) {
+    const ULONGLONG deadline = GetTickCount64() + 250;
+    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION accounting;
+    do {
+        if (!QueryInformationJobObject(group, JobObjectBasicAccountingInformation,
+                                       &accounting, sizeof(accounting), NULL)) return 0;
+        if (!accounting.ActiveProcesses) return 1;
+        Sleep(1);
+    } while (GetTickCount64() < deadline);
+    return 0;
+}
+#endif
+
+int32_t zdev_compile_reap(uint8_t *handle, uint32_t cancel, uint8_t *cpu_bytes, uint8_t *resident_bytes,
+                         uint8_t *preprocessed_digest) {
     NativeCompileJob *job = (NativeCompileJob *)handle;
     uint64_t cpu = UINT64_MAX;
     uint64_t resident = UINT64_MAX;
@@ -1906,9 +2318,18 @@ int32_t zdev_compile_reap(uint8_t *handle, uint32_t cancel, uint8_t *cpu_bytes, 
         PROCESS_MEMORY_COUNTERS memory;
         if (K32GetProcessMemoryInfo(job->process, &memory, sizeof(memory))) resident = memory.PeakWorkingSetSize;
     }
+    if (job->preprocessed) {
+        // Use the same exclusive file object that stdout wrote. The path is
+        // rechecked against this digest under the later compile input guard.
+        if (code == 0 && !cancel &&
+            (!wait_preprocess_writers(job->group) ||
+             !preprocessed_digest || !hash_preprocess_stdout(job->preprocessed, preprocessed_digest))) code = -1;
+        CloseHandle(job->preprocessed);
+    }
     CloseHandle(job->group);
     CloseHandle(job->process);
 #else
+    (void)preprocessed_digest;
     if (!job->owns_group && (cancel || compile_interrupted)) compile_close(&job->control);
     siginfo_t observed_exit = {0};
     const int options = WEXITED | WNOWAIT | (cancel && job->owns_group ? WNOHANG : 0);
@@ -1960,6 +2381,9 @@ int32_t zdev_compile_reap(uint8_t *handle, uint32_t cancel, uint8_t *cpu_bytes, 
     release_compile_signals(job->slot);
 #endif
     compile_jobs[job->slot] = NULL;
+#ifdef _WIN32
+    zdev_msvc_input_guard_close(job->input_guard);
+#endif
     free(job);
     if (cpu_bytes) memcpy(cpu_bytes, &cpu, sizeof(cpu));
     if (resident_bytes) memcpy(resident_bytes, &resident, sizeof(resident));
@@ -2034,7 +2458,7 @@ static uint32_t linux_hash_regular_file(const char *name, int flags, const struc
 
 // Status 2 allows the native driver to use its portable reader: no file has
 // been opened yet. Once opened or attempted, an error is terminal.
-uint32_t zdev_proof_file_hash(uint8_t *path, uintptr_t length, uint8_t *output, uint32_t native_path) {
+uint32_t zdev_proof_file_hash(const uint8_t *path, uintptr_t length, uint8_t *output, uint32_t native_path) {
 #if defined(_WIN32) || defined(__APPLE__)
     unsigned char data[65536], digest[32];
     size_t count;
@@ -2103,6 +2527,18 @@ uint32_t zdev_proof_file_hash(uint8_t *path, uintptr_t length, uint8_t *output, 
 #else
     (void)path; (void)length; (void)output; (void)native_path;
     return 2;
+#endif
+}
+
+uint32_t zdev_msvc_verify_snapshot(uintptr_t guard, const uint8_t *path, uintptr_t length, const uint8_t *expected) {
+#ifdef _WIN32
+    uint8_t observed[64];
+    return zdev_msvc_input_guard_hold(guard, path, length, 0) &&
+           zdev_proof_file_hash(path, length, observed, 0) == 1 &&
+           !memcmp(observed, expected, sizeof(observed));
+#else
+    (void)guard; (void)path; (void)length; (void)expected;
+    return 0;
 #endif
 }
 
@@ -2379,6 +2815,26 @@ void zdev_sha256_bytes(uint8_t *input, uintptr_t length, uint8_t output[64]) {
 }
 
 #ifdef _WIN32
+static int hash_preprocess_stdout(HANDLE file, uint8_t output[64]) {
+    LARGE_INTEGER start = {0};
+    if (!SetFilePointerEx(file, start, NULL, FILE_BEGIN)) return 0;
+    LeanSha256Ctx hash;
+    lean_sha256_init(&hash);
+    for (;;) {
+        unsigned char bytes[65536];
+        DWORD count;
+        if (!ReadFile(file, bytes, sizeof(bytes), &count, NULL)) return 0;
+        if (!count) break;
+        lean_sha256_update(&hash, bytes, count);
+    }
+    unsigned char digest[32];
+    char hex[65];
+    lean_sha256_final(&hash, digest);
+    lean_hex_digest(digest, hex);
+    memcpy(output, hex, 64);
+    return 1;
+}
+
 static int windows_hash_image_file(const wchar_t *path, unsigned char digest[32]) {
     typedef LONG (NTAPI *SameMappedFiles)(void *, void *);
     HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");

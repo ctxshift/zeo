@@ -61,8 +61,8 @@ static int inherited(int no_wait) {
     uint8_t *b = start("/bin/sh", "two", "-c", "(sleep .5; touch late2) & exit 8");
     if (!a || !b) return 3;
     if (disposition(no_wait)) return 4;
-    if (zdev_compile_reap(a, 0, NULL, NULL) != 9 || disposition(no_wait)) return 5;
-    if (zdev_compile_reap(b, 0, NULL, NULL) != 8 || !disposition(no_wait)) return 6;
+    if (zdev_compile_reap(a, 0, NULL, NULL, NULL) != 9 || disposition(no_wait)) return 5;
+    if (zdev_compile_reap(b, 0, NULL, NULL, NULL) != 8 || !disposition(no_wait)) return 6;
     sleep(1);
     return access("late1", F_OK) == 0 || access("late2", F_OK) == 0;
 }
@@ -78,7 +78,7 @@ static int fault(int injected, int nested) {
     wait_error = 0;
     const int started = wait_for("fault-ready");
     wait_error = nested ? 0 : injected;
-    const int status = zdev_compile_reap(job, 0, NULL, NULL);
+    const int status = zdev_compile_reap(job, 0, NULL, NULL, NULL);
     return !started || status != (injected == EINTR ? 9 : -1) || wait_error != 0;
 }
 
@@ -96,10 +96,10 @@ int main(int argc, char **argv) {
     if (argc > 1) return inherited(strcmp(argv[1], "nocldwait") == 0);
     if (getenv("ZEO_FIXTURE_WAIT_FAULT")) {
         uint8_t *job = start(argv[0], "outer", "nested-fault", "inner");
-        const int status = job ? zdev_compile_reap(job, 0, NULL, NULL) : -1;
+        const int status = job ? zdev_compile_reap(job, 0, NULL, NULL, NULL) : -1;
         sleep(1);
         return status != 0 || access("fault-late", F_OK) == 0 || access("fault-signalled-released", F_OK) == 0;
     }
     uint8_t *job = start(argv[0], "outer", getenv("ZEO_FIXTURE_NOCLDWAIT") ? "nocldwait" : "ignore", "inner");
-    return job ? zdev_compile_reap(job, 0, NULL, NULL) : 9;
+    return job ? zdev_compile_reap(job, 0, NULL, NULL, NULL) : 9;
 }

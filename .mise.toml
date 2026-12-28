@@ -195,6 +195,10 @@ run = "mise run toolchain -- node benchmarks/tests/compiler/build_trace_test.ts"
 description = "Check MSVC closure reuse and native output recovery with a self-hosted compiler"
 run = "mise run toolchain -- node benchmarks/tests/compiler/native_cache_test.ts"
 
+[tasks."bench:native-cache-cycle"]
+description = "Compare two self-hosted compilers through an MSVC native cache edit cycle"
+run = "mise run toolchain -- node benchmarks/src/build/native_cache_cycle.ts"
+
 [tasks."test:incremental-build"]
 description = "Check self-hosted edit invalidation and generated artifacts with a supplied compiler"
 run = "mise run toolchain -- node benchmarks/tests/compiler/incremental_build_test.ts"

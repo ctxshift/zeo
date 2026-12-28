@@ -140,6 +140,26 @@ async function linkGuardControl(root: string, msvc: string, timeout: number, env
     console.error(stdout.trim());
 }
 
+async function inputGuardControl(root: string, msvc: string, timeout: number, env: NodeJS.ProcessEnv) {
+    const physical = join(root, "physical");
+    newDirectory(physical);
+    const alias = join(root, "alias");
+    symlinkSync(physical, alias, "junction");
+    const image = join(root, "guard.exe");
+    const compileLogs = join(root, "compile");
+    newDirectory(compileLogs);
+    const compile = await capture([msvc, "/nologo", "/std:c17", "/O2", "/Gy", "/Fe" + image,
+        join(repositoryRoot, "compiler", "src", "native", "payload_path.c"), join(fixtureRoot, "native-cache", "input_guard.c"),
+        "/link", "/OPT:REF", "bcrypt.lib"], compileLogs, timeout, env, root);
+    assert.ok(validBuild(compile), readFileSync(compile.stdout, "utf8") + readFileSync(compile.stderr, "utf8"));
+    const logs = join(root, "probe");
+    newDirectory(logs);
+    const run = await capture([image, join(physical, "private.h"), join(alias, "private.h")], logs, timeout, env, root);
+    const stdout = readFileSync(run.stdout, "utf8");
+    assert.ok(validBuild(run), stdout + readFileSync(run.stderr, "utf8"));
+    assert.match(stdout, /Snapshot edits rejected before and after guard acquisition/);
+}
+
 function stackReserve(image: string) {
     const pe = readFileSync(image);
     const header = pe.readUInt32LE(0x3c);
@@ -441,6 +461,7 @@ async function main(): Promise<number> {
     const transcript = config.values["link-transcript"];
     await linkGuardControl(join(root, "link-guard"), msvc, timeout, env, transcript ? resolve(transcript) : undefined);
     if (config.flags.has("link-guard-only")) return 0;
+    await inputGuardControl(join(root, "input-guard"), msvc, timeout, env);
     await stagedLibraries(join(root, "staged-libraries"), compiler, msvc, timeout, env);
     if (config.flags.has("staged-libraries-only")) return 0;
     for (const dir of ["src/app", "native/left", "native/right", "native/include", "extra-include", "extra-lib"]) {
@@ -467,10 +488,11 @@ fn main() -> i32 { unsafe { return left() + right(); } }
     const nested = join(root, "native/left/nested_value.h");
     const shadow = join(root, "native/right/search_value.h");
     const leftSource = join(root, "native/left/left_probe.c");
+    const rightSource = join(root, "native/right/value.c");
     writeFileSync(leftSource, '#include "local_value.h"\nint left(void) { return LEFT; }\n');
     writeFileSync(local, '#include "nested_value.h"\n#define LEFT NESTED\n');
     writeFileSync(nested, "#define NESTED 20\n");
-    writeFileSync(join(root, "native/right/value.c"),
+    writeFileSync(rightSource,
         '#define HEADER "search_value.h"\n#include HEADER\nint right(void) { return RIGHT; }\n');
     writeFileSync(join(root, "native/include/search_value.h"), "#define RIGHT 22\n");
 
@@ -478,12 +500,13 @@ fn main() -> i32 { unsafe { return left() + right(); } }
     const executable = join(root, "program.exe");
     const build = async (label: string, expected: number, options: {
         flags?: string[]; env?: NodeJS.ProcessEnv; noCache?: boolean; cacheDir?: string; failure?: RegExp; image?: string;
+        manifestPath?: string;
     } = {}) => {
         console.error("Native cache regression " + label);
         const directory = join(root, label);
         newDirectory(directory);
         const image = options.image ?? (options.noCache ? join(directory, "clean.exe") : executable);
-        const result = await capture([compiler, "build", manifest, "--target", "fixture",
+        const result = await capture([compiler, "build", options.manifestPath ?? manifest, "--target", "fixture",
             "--profile", "iteration", "--linker", "system",
             "--runtime-root", runtime,
             ...(options.noCache ? ["--no-cache"] : ["--cache-dir", options.cacheDir ?? cache]),
@@ -511,7 +534,7 @@ fn main() -> i32 { unsafe { return left() + right(); } }
     const proofDirectory = join(cache, "object-closures");
 
     const cold = await build("cold", 42);
-    assert.equal(preprocessed(cold), 6);
+    assert.equal(preprocessed(cold), 5);
     assert.deepEqual(linked(cold), [0, 1]);
     const proofs = readdirSync(proofDirectory).filter(name => name.startsWith("msvc-") && name.endsWith(".proof"));
     assert.equal(proofs.length, 1, "Only the closed quoted include chain should yield a proof");
@@ -528,7 +551,7 @@ fn main() -> i32 { unsafe { return left() + right(); } }
 
     writeFileSync(proof, Buffer.alloc(statSync(proof).size, 0x30));
     const damagedProof = await build("damaged-proof", 42);
-    assert.equal(preprocessed(damagedProof), 6);
+    assert.equal(preprocessed(damagedProof), 5);
     assert.equal(damagedProof.object_misses, 0);
     assert.notEqual(readFileSync(proof, "utf8"), "0".repeat(statSync(proof).size));
     writeFileSync(executable, "incorrect output\n");
@@ -541,16 +564,37 @@ fn main() -> i32 { unsafe { return left() + right(); } }
 
     const toolEnv = { ...env, INCLUDE: env.INCLUDE + ";" + join(root, "extra-include") };
     const changedEnvironment = await build("changed-toolchain-environment", 42, { env: toolEnv });
-    assert.equal(preprocessed(changedEnvironment), 6);
+    assert.equal(preprocessed(changedEnvironment), 5);
     assert.ok(changedEnvironment.object_misses > 0);
     assert.equal(preprocessed(await build("warm-toolchain-environment", 42, { env: toolEnv })), 4);
     assert.equal(preprocessed(await build("explicit-compiler-replays", 42, { env: { ...env, CC: msvc } })), 6);
 
+    const missingInclude = join(root, "future", "include");
+    const missingIncludeEnv = { ...env, INCLUDE: env.INCLUDE + ";" + missingInclude };
+    const missingIncludeCache = join(root, "missing-include-cache");
+    const savedIncludeSource = readFileSync(rightSource);
+    writeFileSync(rightSource, `#if __has_include(<future_include_flag.h>)
+int right(void) { return 24; }
+#else
+int right(void) { return 22; }
+#endif
+`);
+    await build("absent-include-root-cold", 42, { env: missingIncludeEnv, cacheDir: missingIncludeCache });
+    assert.equal((await build("absent-include-root-replay", 42, { env: missingIncludeEnv, cacheDir: missingIncludeCache })).object_misses, 3);
+    await build("absent-include-root-clean", 42, { env: missingIncludeEnv, noCache: true });
+    newDirectory(missingInclude);
+    writeFileSync(join(missingInclude, "future_include_flag.h"), "\n");
+    assert.equal((await build("new-include-root-cold", 44, { env: missingIncludeEnv, cacheDir: missingIncludeCache })).object_misses, 3);
+    assert.equal((await build("new-include-root-warm", 44, { env: missingIncludeEnv, cacheDir: missingIncludeCache })).object_hits, 3);
+    await build("new-include-root-clean", 44, { env: missingIncludeEnv, noCache: true });
+    writeFileSync(rightSource, savedIncludeSource);
+
     writeFileSync(nested, "#define NESTED 21\n");
     const header = await build("edited-transitive-header", 43);
-    assert.equal(preprocessed(header), 6);
+    assert.equal(preprocessed(header), 5);
     assert.equal(header.object_misses, 1);
     assert.equal(preprocessed(await build("warm-edited-header", 43)), 4);
+    await build("clean-edited-transitive-header", 43, { noCache: true });
     const nativeObjects = join(cache, "native-objects");
     const currentMeta = readdirSync(nativeObjects).filter(name => name.endsWith(".meta"));
     const currentProofs = readdirSync(proofDirectory).filter(name => name.startsWith("msvc-") && name.endsWith(".proof"));
@@ -561,7 +605,7 @@ fn main() -> i32 { unsafe { return left() + right(); } }
         }
     }
     const repairedObject = await build("damaged-object", 43);
-    assert.equal(preprocessed(repairedObject), 6);
+    assert.equal(preprocessed(repairedObject), 5);
     assert.equal(repairedObject.object_misses, 1);
     writeFileSync(shadow, "#define RIGHT 23\n");
     const shadowed = await build("new-quoted-shadow", 44);
@@ -571,7 +615,7 @@ fn main() -> i32 { unsafe { return left() + right(); } }
 
     const flags = ["--runtime-checks", "off"];
     const changedFlags = await build("changed-flags", 44, { flags });
-    assert.equal(preprocessed(changedFlags), 6);
+    assert.equal(preprocessed(changedFlags), 5);
     assert.ok(changedFlags.object_misses > 0);
     assert.deepEqual(linked(changedFlags), [0, 1]);
     assert.equal(preprocessed(await build("warm-new-flags", 44, { flags })), 4);
@@ -582,12 +626,15 @@ fn main() -> i32 { unsafe { return left() + right(); } }
     assert.equal(preprocessed(await build("removed-local-sibling", 47)), 6);
     await build("clean-external-sibling", 47, { noCache: true });
     writeFileSync(nested, "#define NESTED 21\n");
-    assert.equal(preprocessed(await build("local-sibling-reappears", 44)), 6);
+    assert.equal(preprocessed(await build("local-sibling-reappears", 44)), 5);
     assert.equal(preprocessed(await build("warm-returned-sibling", 44)), 4);
     await build("clean-returned-sibling", 44, { noCache: true });
 
     writeFileSync(leftSource, '#include "local_value.h"\nint left(void) { return LEFT + 1; }\n');
-    assert.equal((await build("proof-eligible-source-edit", 45)).object_misses, 1);
+    const sourceEdit = await build("proof-eligible-source-edit", 45);
+    assert.equal(sourceEdit.object_misses, 1);
+    assert.equal(preprocessed(sourceEdit), 5);
+    assert.deepEqual(linked(sourceEdit), [0, 1]);
     assert.equal(preprocessed(await build("warm-source-edit", 45)), 4);
     await build("clean-source-edit", 45, { noCache: true });
     const originalManifest = readFileSync(manifest, "utf8");
@@ -667,28 +714,250 @@ fn main() -> i32 { unsafe { return left() + right(); } }
     const isolatedEnv = { ...isolated.env, ZEO_TEST_HEADER: nested };
     const isolatedCache = join(root, "isolated-cache");
     const changedInputs = /native C inputs changed during the build/;
-    const beforeRace = digest(executable);
     writeFileSync(nested, "#define NESTED 20\n");
-    await build("header-aba-during-preprocessing", 43, {
-        env: { ...isolatedEnv, ZEO_TEST_MUTATION: "header-aba" }, cacheDir: isolatedCache, failure: changedInputs,
+    utimesSync(nested, 1_700_000_000, 1_700_000_000);
+    const nestedMtime = statSync(nested).mtimeMs;
+    const aba = await build("header-aba-during-frozen-preprocessing", 43, {
+        env: { ...isolatedEnv, ZEO_TEST_MUTATION: "header-aba" }, cacheDir: isolatedCache,
     });
-    assert.equal(digest(executable), beforeRace);
-    for (const dir of ["objects", "native-objects", "object-closures"]) {
-        assert.deepEqual(readdirSync(join(isolatedCache, dir)), [], "Rejected build populated " + dir);
-    }
-    await build("isolated-control", 43, { env: isolatedEnv, cacheDir: isolatedCache });
-    const postReplayCache = join(root, "post-replay-cache");
-    const beforePostReplay = digest(executable);
-    await build("header-edit-after-live-replay", 43, {
-        env: { ...isolatedEnv, ZEO_TEST_MUTATION: "post-replay-header-edit" },
-        cacheDir: postReplayCache, failure: changedInputs,
+    assert.equal(preprocessed(aba), 5);
+    assert.match(readFileSync(nested, "utf8"), /20/);
+    assert.notEqual(statSync(nested).mtimeMs, nestedMtime);
+    const isolatedWarm = await build("warm-after-header-aba", 43, { env: isolatedEnv, cacheDir: isolatedCache });
+    assert.equal(isolatedWarm.object_misses, 0);
+    assert.equal(preprocessed(isolatedWarm), 4);
+    await build("clean-header-aba-control", 43, { env: isolatedEnv, noCache: true });
+    const postCaptureCache = join(root, "post-capture-cache");
+    const beforePostCapture = digest(executable);
+    await build("header-edit-after-frozen-preprocessing", 43, {
+        env: { ...isolatedEnv, ZEO_TEST_MUTATION: "post-capture-header-edit" },
+        cacheDir: postCaptureCache, failure: changedInputs,
     });
-    assert.equal(digest(executable), beforePostReplay);
+    assert.equal(digest(executable), beforePostCapture);
     assert.match(readFileSync(nested, "utf8"), /21/);
-    assert.equal(files(join(postReplayCache, "object-closures")).length, 0);
-    assert.equal(files(join(postReplayCache, "native-objects")).length, 0);
+    for (const bucket of ["objects", "native-objects", "object-closures", "links"]) {
+        assert.equal(files(join(postCaptureCache, bucket)).length, 0, bucket);
+    }
+    await build("clean-post-capture-edit-control", 44, { env: isolatedEnv, noCache: true });
     writeFileSync(nested, "#define NESTED 20\n");
-    await build("clean-post-replay-control", 43, { env: isolatedEnv, noCache: true });
+
+    const frozenCopyCache = join(root, "frozen-copy-cache");
+    const priorFrozenCopyImage = digest(executable);
+    await build("reject-frozen-copy-edit", 43, {
+        env: { ...isolatedEnv, ZEO_TEST_MUTATION: "frozen-copy-edit" },
+        cacheDir: frozenCopyCache, failure: /frozen header mutation denied/,
+    });
+    assert.equal(digest(executable), priorFrozenCopyImage);
+    assert.match(readFileSync(nested, "utf8"), /20/);
+    assert.equal(managedCacheFiles(frozenCopyCache).filter(path => /\.(?:obj|proof|img)$/.test(path)).length, 0);
+    await build("compile-after-frozen-copy-rejection", 43, { env: isolatedEnv, cacheDir: frozenCopyCache });
+    assert.equal((await build("warm-after-frozen-copy-rejection", 43, { env: isolatedEnv, cacheDir: frozenCopyCache })).object_misses, 0);
+    await build("clean-frozen-copy-control", 43, { env: isolatedEnv, noCache: true });
+
+    const transcriptCache = join(root, "transcript-cache");
+    const priorTranscriptImage = digest(executable);
+    await build("reject-staged-transcript-edit", 43, {
+        env: { ...isolatedEnv, ZEO_TEST_MUTATION: "transcript-edit" },
+        cacheDir: transcriptCache, failure: /staged transcript mutation denied/,
+    });
+    assert.equal(digest(executable), priorTranscriptImage);
+    assert.equal(managedCacheFiles(transcriptCache).filter(path => /\.(?:obj|proof|img)$/.test(path)).length, 0);
+    assert.equal((await build("compile-after-transcript-rejection", 43, { env: isolatedEnv, cacheDir: transcriptCache })).object_misses, 3);
+    assert.equal((await build("warm-after-transcript-rejection", 43, { env: isolatedEnv, cacheDir: transcriptCache })).object_misses, 0);
+    await build("clean-transcript-control", 43, { env: isolatedEnv, noCache: true });
+    const earlyTranscriptCache = join(root, "early-transcript-cache");
+    const earlyTranscriptMarker = join(root, "early-transcript-write-denied");
+    await build("producer-transcript-protected", 43, {
+        env: { ...isolatedEnv, ZEO_TEST_MUTATION: "early-transcript-edit", ZEO_TEST_HEADER: earlyTranscriptMarker },
+        cacheDir: earlyTranscriptCache,
+    });
+    assert.equal(readFileSync(earlyTranscriptMarker, "utf8"), "B");
+    assert.equal((await build("producer-transcript-warm", 43, { env: isolatedEnv, cacheDir: earlyTranscriptCache })).object_misses, 0);
+    await build("producer-transcript-clean", 43, { env: isolatedEnv, noCache: true });
+
+    const observedTranscriptCache = join(root, "observed-transcript-cache");
+    const observedTranscriptMarker = join(root, "observed-transcript-write-denied");
+    await build("observed-producer-transcripts-protected", 43, {
+        env: { ...isolatedEnv, ZEO_TEST_MUTATION: "observed-transcript-edit", ZEO_TEST_HEADER: observedTranscriptMarker },
+        cacheDir: observedTranscriptCache,
+    });
+    assert.equal(readFileSync(observedTranscriptMarker, "utf8"), "IR");
+    assert.equal((await build("observed-producer-transcripts-warm", 43, { env: isolatedEnv, cacheDir: observedTranscriptCache })).object_misses, 0);
+    await build("observed-producer-transcripts-clean", 43, { env: isolatedEnv, noCache: true });
+
+    const savedRight = readFileSync(rightSource);
+    writeFileSync(rightSource, '#include "../left/nested_value.h"\nint right(void) { return NESTED; }\n');
+    const sharedCache = join(root, "shared-header-cache");
+    await build("shared-header-cold", 40, { env: isolatedEnv, cacheDir: sharedCache });
+    const priorSharedImage = digest(executable);
+    for (const mutation of ["shared-header-aba", "late-header-edit"]) {
+        const raceCache = join(root, mutation + "-cache");
+        await build(mutation, 40, {
+            env: { ...isolatedEnv, ZEO_TEST_MUTATION: mutation },
+            cacheDir: raceCache, failure: /shared header mutation denied/,
+        });
+        assert.equal(digest(executable), priorSharedImage);
+        assert.match(readFileSync(nested, "utf8"), /20/);
+        assert.equal(managedCacheFiles(raceCache).filter(path => /\.(?:obj|proof|img)$/.test(path)).length, 0);
+    }
+    assert.equal((await build("shared-header-warm", 40, { env: isolatedEnv, cacheDir: sharedCache })).object_misses, 0);
+    await build("clean-shared-header-control", 40, { env: isolatedEnv, noCache: true });
+    writeFileSync(nested, "#define NESTED 21\n");
+    await build("edited-shared-header", 42, { env: isolatedEnv, cacheDir: sharedCache });
+    await build("clean-edited-shared-header", 42, { env: isolatedEnv, noCache: true });
+    writeFileSync(nested, "#define NESTED 20\n");
+    const savedLiteralLeft = readFileSync(leftSource);
+    writeFileSync(leftSource, '#define HEADER "local_value.h"\n#include HEADER\nint left(void) { return LEFT; }\n');
+    const fallbackCache = join(root, "shared-fallback-cache");
+    await build("shared-fallback-cold", 40, { env: isolatedEnv, cacheDir: fallbackCache });
+    const priorFallbackImage = digest(executable);
+    const splitFallbackCache = join(root, "split-fallback-cache");
+    await build("reject-shared-fallback-aba", 40, {
+        env: { ...isolatedEnv, ZEO_TEST_MUTATION: "shared-header-aba" },
+        cacheDir: splitFallbackCache, failure: /shared header mutation denied/,
+    });
+    assert.equal(digest(executable), priorFallbackImage);
+    assert.match(readFileSync(nested, "utf8"), /20/);
+    assert.equal(managedCacheFiles(splitFallbackCache).filter(path => /\.(?:obj|proof|img)$/.test(path)).length, 0);
+    assert.equal((await build("shared-fallback-warm", 40, { env: isolatedEnv, cacheDir: fallbackCache })).object_misses, 0);
+    await build("clean-shared-fallback-control", 40, { env: isolatedEnv, noCache: true });
+    writeFileSync(nested, "#define NESTED 21\n");
+    assert.equal((await build("edited-shared-fallback", 42, { env: isolatedEnv, cacheDir: fallbackCache })).object_misses, 2);
+    await build("clean-edited-shared-fallback", 42, { env: isolatedEnv, noCache: true });
+    for (const placement of ["direct", "shared", "nested"]) {
+        const relative = placement === "nested" ? "sub/deeper/optional_probe.h" : "optional_probe.h";
+        const optionalHeader = join(root, "native/include", relative);
+        const absentHeader = optionalHeader + ".off";
+        if (placement === "nested") newDirectory(dirname(optionalHeader));
+        const probe = `#if __has_include(<${relative}>)\n#define NESTED 21\n#else\n#define NESTED 20\n#endif\n`;
+        const source = placement === "direct" ? probe : '#include "optional_shared.h"\n';
+        const shared = join(root, "native/include/optional_shared.h");
+        writeFileSync(shared, probe);
+        writeFileSync(leftSource, source + "int left(void) { return NESTED; }\n");
+        writeFileSync(rightSource, source + "int right(void) { return NESTED; }\n");
+        writeFileSync(absentHeader, "\n");
+        await build(placement + "-presence-clean-absent", 40, { env: isolatedEnv, noCache: true });
+        renameSync(absentHeader, optionalHeader);
+        await build(placement + "-presence-clean-present", 42, { env: isolatedEnv, noCache: true });
+        renameSync(optionalHeader, absentHeader);
+        const stable = join(root, placement + "-presence-stable-cache");
+        await build(placement + "-presence-cold", 40, { env: isolatedEnv, cacheDir: stable });
+        assert.equal((await build(placement + "-presence-warm", 40, { env: isolatedEnv, cacheDir: stable })).object_misses, 0);
+        const imageBeforeRace = digest(executable);
+        const race = join(root, placement + "-presence-race-cache");
+        await build(placement + "-presence-aba-rejected", 40, {
+            env: { ...isolatedEnv, ZEO_TEST_HEADER: optionalHeader, ZEO_TEST_FLAG_BACKUP: absentHeader, ZEO_TEST_MUTATION: "presence-aba" },
+            cacheDir: race, failure: changedInputs,
+        });
+        assert.equal(digest(executable), imageBeforeRace);
+        assert.equal(existsSync(optionalHeader), false);
+        unlinkSync(shared);
+        unlinkSync(absentHeader);
+        if (placement === "nested") renameSync(dirname(dirname(optionalHeader)), join(root, "completed-nested-probe"));
+        assert.equal(managedCacheFiles(race).filter(path => /\.(?:obj|proof|img)$/.test(path)).length, 0);
+    }
+    writeFileSync(nested, "static const char stamp[] = __TIMESTAMP__;\n#define NESTED (stamp[0] == 'M' ? 20 : 21)\n");
+    writeFileSync(leftSource, '#include "nested_value.h"\nint left(void) { return NESTED; }\n');
+    writeFileSync(rightSource, '#include "../left/nested_value.h"\nint right(void) { return NESTED; }\n');
+    const mondaySeconds = new Date(2024, 0, 1, 12).getTime() / 1000;
+    const tuesdaySeconds = mondaySeconds + 86400;
+    utimesSync(nested, tuesdaySeconds, tuesdaySeconds);
+    await build("shared-timestamp-clean-tuesday", 42, { env: isolatedEnv, noCache: true });
+    utimesSync(nested, mondaySeconds, mondaySeconds);
+    await build("shared-timestamp-clean-monday", 40, { env: isolatedEnv, noCache: true });
+    const stableTimestamp = join(root, "stable-timestamp-cache");
+    await build("shared-timestamp-cold", 40, { env: isolatedEnv, cacheDir: stableTimestamp });
+    assert.equal((await build("shared-timestamp-warm", 40, { env: isolatedEnv, cacheDir: stableTimestamp })).object_misses, 0);
+    const priorTimestamp = digest(executable);
+    const raceTimestamp = join(root, "race-timestamp-cache");
+    await build("shared-timestamp-aba-rejected", 40, {
+        env: { ...isolatedEnv, ZEO_TEST_MUTATION: "timestamp-aba" }, cacheDir: raceTimestamp, failure: changedInputs,
+    });
+    assert.equal(digest(executable), priorTimestamp);
+    assert.equal(statSync(nested).mtimeMs, mondaySeconds * 1000);
+    assert.equal(managedCacheFiles(raceTimestamp).filter(path => /\.(?:obj|proof|img)$/.test(path)).length, 0);
+    writeFileSync(nested, "#define NESTED 20\n");
+    writeFileSync(leftSource, savedLiteralLeft);
+    writeFileSync(rightSource, savedRight);
+    const sourceSlotCache = join(root, "source-slot-cache");
+    const priorSourceSlotImage = digest(executable);
+    await build("reject-source-slot-edit", 43, {
+        env: { ...isolatedEnv, ZEO_TEST_MUTATION: "source-slot-edit" },
+        cacheDir: sourceSlotCache, failure: /fallback source mutation denied/,
+    });
+    assert.equal(digest(executable), priorSourceSlotImage);
+    assert.deepEqual(readFileSync(rightSource), savedRight);
+    assert.equal(managedCacheFiles(sourceSlotCache).filter(path => /\.(?:obj|proof|img)$/.test(path)).length, 0);
+    await build("clean-source-slot-control", 43, { env: isolatedEnv, noCache: true });
+
+    const rightDirectory = dirname(rightSource);
+    const rightTarget = join(root, "native", "right-target");
+    renameSync(rightDirectory, rightTarget);
+    symlinkSync(rightTarget, rightDirectory, "junction");
+    const junctionCache = join(root, "junction-source-cache");
+    await build("junction-source-control", 43, { env: isolatedEnv, cacheDir: junctionCache });
+    const priorJunctionImage = digest(executable);
+    const junctionRaceCache = join(root, "junction-source-aba");
+    await build("reject-junction-source-aba", 43, {
+        env: { ...isolatedEnv, ZEO_TEST_MUTATION: "source-aba" },
+        cacheDir: junctionRaceCache, failure: /fallback source mutation denied/,
+    });
+    assert.equal(digest(executable), priorJunctionImage);
+    assert.deepEqual(readFileSync(rightSource), savedRight);
+    assert.equal(managedCacheFiles(junctionRaceCache).filter(path => /\.(?:obj|proof|img)$/.test(path)).length, 0);
+    assert.equal((await build("junction-source-warm", 43, { env: isolatedEnv, cacheDir: junctionCache })).object_misses, 0);
+    await build("clean-junction-source-control", 43, { env: isolatedEnv, noCache: true });
+    renameSync(rightDirectory, join(root, "native", "right-junction"));
+    renameSync(rightTarget, rightDirectory);
+
+    const generatedRoot = join(root, "generated-batch");
+    const generatedSrc = join(generatedRoot, "src");
+    const generatedInclude = join(generatedRoot, "include");
+    newDirectory(generatedSrc);
+    newDirectory(generatedInclude);
+    const generatedManifest = join(generatedRoot, "package.toml");
+    writeFileSync(generatedManifest, `manifest-version = 1
+[package]
+name = "generated-batch"
+version = "0.1.0"
+source-root = "src"
+[targets.fixture]
+kind = "executable"
+root-module = ""
+`);
+    writeFileSync(join(generatedSrc, "main.zeo"), "fn main() -> i32 { return answer(); }\n");
+    writeFileSync(join(generatedSrc, "helper.zeo"), "pub fn answer() -> i32 { return 42; }\n");
+    const systemHeader = env.INCLUDE!.split(";").map(dir => join(dir, "stdint.h")).find(existsSync);
+    assert.ok(systemHeader);
+    const generatedHeader = join(generatedInclude, "stdint.h");
+    const originalHeader = '#include "' + systemHeader.replaceAll("\\", "/") + '"\n';
+    writeFileSync(generatedHeader, originalHeader);
+    const generatedOptions = {
+        manifestPath: generatedManifest,
+        image: join(generatedRoot, "app.exe"),
+        cacheDir: join(generatedRoot, "cache"),
+        env: { ...isolatedEnv, INCLUDE: generatedInclude + ";" + env.INCLUDE, ZEO_TEST_HEADER: generatedHeader, ZEO_NATIVE_JOBS: "4" },
+    };
+    const generatedCold = await build("generated-batch-cold", 42, generatedOptions);
+    assert.equal(preprocessed(generatedCold), 2);
+    assert.equal(generatedCold.object_misses, 2);
+    const priorGeneratedImage = digest(generatedOptions.image);
+    await build("reject-generated-batch-header-edit", 42, {
+        ...generatedOptions, env: { ...generatedOptions.env, ZEO_TEST_MUTATION: "generated-header-edit" },
+        failure: changedInputs,
+    });
+    assert.equal(digest(generatedOptions.image), priorGeneratedImage);
+    assert.match(readFileSync(generatedHeader, "utf8"), /added_type/);
+    writeFileSync(generatedHeader, originalHeader);
+    const generatedWarm = await build("generated-batch-warm", 42, generatedOptions);
+    assert.equal(generatedWarm.object_hits, 2);
+    assert.deepEqual(linked(generatedWarm), [1, 0]);
+    await build("clean-generated-batch-control", 42, { ...generatedOptions, image: join(generatedRoot, "clean.exe"), noCache: true });
+    const junctionOutputTarget = join(generatedRoot, "physical-output");
+    const junctionOutput = join(generatedRoot, "junction-output");
+    newDirectory(junctionOutputTarget);
+    symlinkSync(junctionOutputTarget, junctionOutput, "junction");
+    await build("generated-batch-junction-output", 42, { ...generatedOptions, image: join(junctionOutput, "app.exe"), noCache: true });
 
     const beforeFinalEdit = digest(executable);
     const incremental = ["--incremental-link"];
@@ -780,6 +1049,24 @@ fn main() -> i32 { unsafe { return left() + right(); } }
     assert.equal(preprocessed(await build("warm-long-nested-header-replays", 43, { cacheDir: longHeaderCache })), 6);
     assert.equal(files(join(longHeaderCache, "object-closures")).length, 0);
     await build("clean-long-nested-header-control", 43, { noCache: true });
+    writeFileSync(local, '#include "nested_value.h"\n#define LEFT NESTED\n');
+
+    const volatileCache = join(root, "volatile-cache");
+    writeFileSync(leftSource, '#include "local_value.h"\nint left(void) { return LEFT + (stamp[0] == \'M\' ? 1 : 2); }\n');
+    writeFileSync(local, '#include "nested_value.h"\n#define LEFT NESTED\nstatic const char stamp[] = __TIMESTAMP__;\n');
+    const monday = new Date(2024, 0, 1, 12);
+    const tuesday = new Date(2024, 0, 2, 12);
+    utimesSync(local, monday, monday);
+    assert.equal(preprocessed(await build("volatile-macro-cold", 44, { cacheDir: volatileCache })), 6);
+    assert.equal(preprocessed(await build("volatile-macro-warm", 44, { cacheDir: volatileCache })), 6);
+    assert.equal(files(join(volatileCache, "object-closures")).length, 0);
+    await build("clean-volatile-macro-control", 44, { noCache: true });
+    utimesSync(local, tuesday, tuesday);
+    const timestampEdit = await build("volatile-macro-new-timestamp", 45, { cacheDir: volatileCache });
+    assert.equal(preprocessed(timestampEdit), 6);
+    assert.equal(timestampEdit.object_misses, 1);
+    await build("clean-volatile-macro-new-timestamp-control", 45, { noCache: true });
+    writeFileSync(leftSource, savedLeft);
     writeFileSync(local, '#include "nested_value.h"\n#define LEFT NESTED\n');
 
     const slotCache = join(root, "slot-cache");

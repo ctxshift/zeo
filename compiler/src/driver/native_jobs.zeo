@@ -113,12 +113,19 @@ fn native_compile_args_release(args: NativeCompileArgs) -> void {
     strings.release(move args.packed);
 }
 
-extern C fn zdev_compile_spawn(packed: RawPointer, length: usize, count: usize) -> RawPointer;
+extern C fn zdev_compile_spawn(
+    packed: RawPointer,
+    length: usize,
+    count: usize,
+    capture_path: RawPointer,
+    capture_length: usize,
+) -> RawPointer;
 extern C fn zdev_compile_reap(
     job: RawPointer,
     cancel: u32,
     cpu: RawPointer,
     resident: RawPointer,
+    preprocessed_digest: RawPointer,
 ) -> i32;
 extern C fn zdev_compile_interrupted() -> u32;
 extern C fn zdev_compile_poll(job: RawPointer) -> u32;
@@ -147,6 +154,10 @@ impl NativeCompileJob {
     }
 
     fn reap(job: Self, end: trace.CompileEnd) -> i32 {
+        return NativeCompileJob.reap_with_digest(move job, end, Option.None());
+    }
+
+    fn reap_with_digest(job: Self, end: trace.CompileEnd, digest: Option<&mut [u8; 64]>) -> i32 {
         const kind = job.kind;
         const scope = if kind == NativeToolKind.Compile {
             trace.enter("compile_c")
@@ -167,7 +178,10 @@ impl NativeCompileJob {
             code = zdev_compile_reap(job.handle, match end {
                 trace.CompileEnd.Collected => 0,
                 trace.CompileEnd.Cancelled => 1,
-            }, core.mem.raw_ref_mut(&mut cpu), core.mem.raw_ref_mut(&mut resident));
+            }, core.mem.raw_ref_mut(&mut cpu), core.mem.raw_ref_mut(&mut resident), match move digest {
+                Option.Some(value) => core.mem.raw_ref_mut(&mut *value),
+                Option.None => core.mem.raw_null(),
+            });
             interrupted = zdev_compile_interrupted() != 0;
             std.ownership.assume_released(move job);
         }
@@ -189,21 +203,32 @@ fn native_compile_start(
     args: &NativeCompileArgs,
     label: Text,
 ) -> Result<NativeCompileJob, NativeError> {
-    return native_tool_start(args, label, NativeToolKind.Compile);
+    return native_tool_start(args, label, NativeToolKind.Compile, Option.None(), "");
 }
 
 fn native_tool_start(
     args: &NativeCompileArgs,
     label: Text,
     kind: NativeToolKind,
+    input_guard: Option<MsvcInputGuard>,
+    capture_path: Text,
 ) -> Result<NativeCompileJob, NativeError> {
-    const data = core.text.bytes(try strings.view(&(*args).packed).map_err(native_text));
+    const packed = match strings.view(&(*args).packed) {
+        Result.Ok(text) => text,
+        Result.Err(problem) => {
+            MsvcInputGuard.close_optional(move input_guard);
+            return Result.Err(native_text(problem));
+        },
+    };
+    const data = core.text.bytes(packed);
     const handle: RawPointer;
     // SAFETY: The live packed strings are used during spawn and copied to the child.
     unsafe {
-        handle = zdev_compile_spawn(core.mem.raw_slice(data), core.mem.len(data),(*args).count);
+        const capture = core.text.bytes(capture_path);
+        handle = zdev_compile_spawn(core.mem.raw_slice(data), core.mem.len(data),(*args).count, core.mem.raw_slice(capture), core.mem.len(capture));
     }
     if core.mem.raw_is_null(handle) {
+        MsvcInputGuard.close_optional(move input_guard);
         // SAFETY: The adapter reads its main-thread interrupt flag without retaining data.
         unsafe {
             if zdev_compile_interrupted() != 0 {
@@ -211,6 +236,11 @@ fn native_tool_start(
             }
         }
         return Result.Err(NativeError.Process);
+    }
+    match move input_guard {
+        Option.Some(guard) => MsvcInputGuard.transfer_to_job(move guard, handle),
+        Option.None => {
+        },
     }
     const id = if kind == NativeToolKind.Compile {
         trace.count(trace.Event.ObjectMiss);
@@ -227,11 +257,22 @@ fn native_preprocess_job(
     transcript: Text,
     diagnostics: &mut buffers.ByteBuffer,
 ) -> Result<i32, NativeError> {
+    return native_preprocess_job_capture(heap, args, transcript, diagnostics, "", Option.None());
+}
+
+fn native_preprocess_job_capture(
+    heap: &HeapAllocator,
+    args: &NativeCompileArgs,
+    transcript: Text,
+    diagnostics: &mut buffers.ByteBuffer,
+    capture_path: Text,
+    digest: Option<&mut [u8; 64]>,
+) -> Result<i32, NativeError> {
     defer {
         _ = file.remove_file(transcript);
     }
-    const job = try native_tool_start(args, "", NativeToolKind.Preprocess);
-    const code = NativeCompileJob.reap(move job, trace.CompileEnd.Collected);
+    const job = try native_tool_start(args, "", NativeToolKind.Preprocess, Option.None(), capture_path);
+    const code = NativeCompileJob.reap_with_digest(move job, trace.CompileEnd.Collected, move digest);
     try native_read_text_file(heap, transcript, diagnostics);
     return Result.Ok(code);
 }
