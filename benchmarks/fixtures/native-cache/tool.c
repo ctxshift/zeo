@@ -109,10 +109,13 @@ int wmain(int argc, wchar_t **argv) {
     int preprocess = 0, compile = 0, left_source = 0, right_source = 0, cpp_source = 0, live_replay = 0, frozen = 0;
     const wchar_t *compile_input = NULL;
     const wchar_t *preprocess_output = NULL;
+    const wchar_t *generated_marker = NULL;
     for (int i = 1; i < argc; ++i) {
         if (wcscmp(argv[i], L"/P") == 0 || wcscmp(argv[i], L"/EP") == 0) preprocess = 1;
         if (wcscmp(argv[i], L"/c") == 0) compile = 1;
         if (wcscmp(argv[i], L"/Fiverify.i") == 0) live_replay = 1;
+        if (wcsncmp(argv[i], L"/FI", 3) == 0)
+            generated_marker = argv[i] + 3;
         if (wcsncmp(argv[i], L"/Fi", 3) == 0) {
             preprocess_output = argv[i][3] ? argv[i] + 3 : (i + 1 < argc ? argv[i + 1] : L"");
         }
@@ -182,7 +185,23 @@ int wmain(int argc, wchar_t **argv) {
         if (!header || !TzSpecificLocalTimeToSystemTime(NULL, &local_date, &date) ||
             !SystemTimeToFileTime(&date, &changed) || !set_header_time(header, &changed, &previous)) return 125;
     }
+    if (preprocess && generated_marker && wcscmp(mode, L"early-generated-marker") == 0 &&
+        fwprintf(stderr, L"Note: including file: %ls\n", generated_marker) < 0) return 125;
     const int code = run_real(real);
+    if (code == 0 && preprocess && generated_marker) {
+        if (wcscmp(mode, L"duplicate-generated-marker") == 0 &&
+            fwprintf(stderr, L"Note: including file: %ls\n", generated_marker) < 0) return 125;
+        if (wcscmp(mode, L"later-generated-shadow") == 0) {
+            const wchar_t *tick = _wgetenv(L"ZEO_TEST_GENERATED_TICK");
+            const wchar_t *replacement = _wgetenv(L"ZEO_TEST_GENERATED_REPLACEMENT");
+            if (!tick || !replacement || !header) return 125;
+            if (GetFileAttributesW(tick) == INVALID_FILE_ATTRIBUTES) {
+                if (!append_marker(tick, '1')) return 125;
+            } else if (!CopyFileW(replacement, header, TRUE)) {
+                return 125;
+            }
+        }
+    }
     if (presence_aba && !MoveFileW(header, flag_backup)) return 125;
     if (timestamp_aba && !set_header_time(header, &previous, NULL)) return 125;
     const int literal_edit = frozen && left_source && wcscmp(mode, L"early-transcript-edit") == 0;

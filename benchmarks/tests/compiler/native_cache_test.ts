@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { appendFileSync, copyFileSync, existsSync, readFileSync, readdirSync, renameSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, cpSync, existsSync, readFileSync, readdirSync, renameSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fixtureRoot, repositoryRoot } from "../../src/shared/paths.ts";
 import { capture, readTrace, traceEnvironment, validBuild } from "../../src/build/build_trace.ts";
@@ -158,6 +158,55 @@ async function inputGuardControl(root: string, msvc: string, timeout: number, en
     const stdout = readFileSync(run.stdout, "utf8");
     assert.ok(validBuild(run), stdout + readFileSync(run.stderr, "utf8"));
     assert.match(stdout, /Snapshot edits rejected before and after guard acquisition/);
+
+    for (const kind of ["direct", "dangling", "quoted-dangling"]) {
+        const fixture = join(root, kind);
+        const [stage, earlier, later, outside] = ["stage", "earlier", "later", "outside"].map(name => join(fixture, name));
+        for (const directory of [stage, earlier, later, outside]) newDirectory(directory);
+        const sourceA = join(stage, "zeo_a.c");
+        const sourceB = join(stage, "zeo_b.c");
+        const quoted = kind === "quoted-dangling";
+        const wrapperDir = quoted ? join(later, "nested") : later;
+        if (quoted) newDirectory(wrapperDir);
+        const wrapper = join(wrapperDir, "wrapper.h");
+        const selected = join(later, "selected.h");
+        const shadow = join(quoted ? wrapperDir : earlier, "selected.h");
+        const target = kind === "direct" ? shadow : join(outside, "target.h");
+        writeFileSync(sourceA, `#include <${quoted ? "nested/" : ""}wrapper.h>\nint a = VALUE;\n`);
+        writeFileSync(sourceB, "#include <selected.h>\nint b = VALUE;\n");
+        writeFileSync(wrapper, '#include "selected.h"\n');
+        writeFileSync(selected, "#define VALUE 1\n");
+        if (kind !== "direct") {
+            try {
+                symlinkSync(target, shadow, "file");
+            } catch (error) {
+                if (!(error instanceof Error) || !("code" in error) || (error.code !== "EPERM" && error.code !== "EACCES")) throw error;
+                throw new Error(
+                    `The native input guard fixture could not create a file symlink (${error.code}). ` +
+                    "Enable Windows Developer Mode or run with the Create symbolic links privilege. " +
+                    "Rerun with a fresh, writable --output directory on a volume that supports file symlinks.",
+                    { cause: error },
+                );
+            }
+        }
+        const preprocess = (path: string) => {
+            const result = spawnSync(msvc, ["/nologo", "/EP", "/I" + earlier, "/I" + later, "/Tc" + path],
+                { cwd: stage, env, encoding: "utf8", timeout: timeout * 1000, windowsHide: true });
+            assert.equal(result.status, 0, result.stderr);
+            return result.stdout;
+        };
+        const initialA = preprocess(sourceA);
+        assert.match(initialA, /int a = 1/);
+        assert.match(preprocess(sourceB), /int b = 1/);
+        const guardLogs = join(fixture, "guard");
+        newDirectory(guardLogs);
+        const observed = await capture([image, kind, stage, earlier, later, target, sourceA, wrapper, selected, sourceB],
+            guardLogs, timeout, env, fixture);
+        if (quoted) assert.match(preprocess(sourceA), /int a = 2/);
+        else assert.equal(preprocess(sourceA), initialA);
+        assert.match(preprocess(sourceB), quoted ? /int b = 1/ : /int b = 2/);
+        assert.ok(validBuild(observed), readFileSync(observed.stderr, "utf8"));
+    }
 }
 
 function stackReserve(image: string) {
@@ -430,9 +479,10 @@ export C fn answer() -> i32 {
 
 async function main(): Promise<number> {
     const config = cli("tests/compiler/native_cache_test.ts --compiler PATH --output DIR [--timeout SECONDS] " +
-        "[--staged-libraries-only | --link-guard-only [--link-transcript PATH]]", {
+        "[--staged-libraries-only | --input-guard-only | --link-guard-only [--link-transcript PATH]]", {
         compiler: { type: "string" }, output: { type: "string" }, timeout: { type: "string", default: "60" },
         "staged-libraries-only": { type: "boolean" },
+        "input-guard-only": { type: "boolean" },
         "link-guard-only": { type: "boolean" },
         "link-transcript": { type: "string" },
     });
@@ -458,6 +508,10 @@ async function main(): Promise<number> {
     assert.ok(env.LIB, "Run with the configured MSVC LIB environment");
 
     newDirectory(root);
+    if (config.flags.has("input-guard-only")) {
+        await inputGuardControl(join(root, "input-guard"), msvc, timeout, env);
+        return 0;
+    }
     const transcript = config.values["link-transcript"];
     await linkGuardControl(join(root, "link-guard"), msvc, timeout, env, transcript ? resolve(transcript) : undefined);
     if (config.flags.has("link-guard-only")) return 0;
@@ -500,7 +554,7 @@ fn main() -> i32 { unsafe { return left() + right(); } }
     const executable = join(root, "program.exe");
     const build = async (label: string, expected: number, options: {
         flags?: string[]; env?: NodeJS.ProcessEnv; noCache?: boolean; cacheDir?: string; failure?: RegExp; image?: string;
-        manifestPath?: string;
+        manifestPath?: string; runtimeRoot?: string;
     } = {}) => {
         console.error("Native cache regression " + label);
         const directory = join(root, label);
@@ -508,7 +562,7 @@ fn main() -> i32 { unsafe { return left() + right(); } }
         const image = options.image ?? (options.noCache ? join(directory, "clean.exe") : executable);
         const result = await capture([compiler, "build", options.manifestPath ?? manifest, "--target", "fixture",
             "--profile", "iteration", "--linker", "system",
-            "--runtime-root", runtime,
+            "--runtime-root", options.runtimeRoot ?? runtime,
             ...(options.noCache ? ["--no-cache"] : ["--cache-dir", options.cacheDir ?? cache]),
             "--timings", ...(options.flags ?? []), "-o", image], directory, timeout, options.env ?? env, root);
         const trace = await readTrace(result.stderr);
@@ -925,7 +979,14 @@ source-root = "src"
 kind = "executable"
 root-module = ""
 `);
-    writeFileSync(join(generatedSrc, "main.zeo"), "fn main() -> i32 { return answer(); }\n");
+    const additionalGeneratedUnits = 48;
+    const generatedCalls = ["answer()"];
+    for (let index = 0; index < additionalGeneratedUnits; ++index) {
+        const name = `padding_${index}`;
+        writeFileSync(join(generatedSrc, `${name}.zeo`), `pub fn ${name}() -> i32 { return 0; }\n`);
+        generatedCalls.push(`${name}()`);
+    }
+    writeFileSync(join(generatedSrc, "main.zeo"), `fn main() -> i32 { return ${generatedCalls.join(" + ")}; }\n`);
     writeFileSync(join(generatedSrc, "helper.zeo"), "pub fn answer() -> i32 { return 42; }\n");
     const systemHeader = env.INCLUDE!.split(";").map(dir => join(dir, "stdint.h")).find(existsSync);
     assert.ok(systemHeader);
@@ -939,8 +1000,8 @@ root-module = ""
         env: { ...isolatedEnv, INCLUDE: generatedInclude + ";" + env.INCLUDE, ZEO_TEST_HEADER: generatedHeader, ZEO_NATIVE_JOBS: "4" },
     };
     const generatedCold = await build("generated-batch-cold", 42, generatedOptions);
-    assert.equal(preprocessed(generatedCold), 2);
-    assert.equal(generatedCold.object_misses, 2);
+    assert.equal(preprocessed(generatedCold), 4);
+    assert.equal(generatedCold.object_misses, additionalGeneratedUnits + 2);
     const priorGeneratedImage = digest(generatedOptions.image);
     await build("reject-generated-batch-header-edit", 42, {
         ...generatedOptions, env: { ...generatedOptions.env, ZEO_TEST_MUTATION: "generated-header-edit" },
@@ -950,7 +1011,7 @@ root-module = ""
     assert.match(readFileSync(generatedHeader, "utf8"), /added_type/);
     writeFileSync(generatedHeader, originalHeader);
     const generatedWarm = await build("generated-batch-warm", 42, generatedOptions);
-    assert.equal(generatedWarm.object_hits, 2);
+    assert.equal(generatedWarm.object_hits, additionalGeneratedUnits + 2);
     assert.deepEqual(linked(generatedWarm), [1, 0]);
     await build("clean-generated-batch-control", 42, { ...generatedOptions, image: join(generatedRoot, "clean.exe"), noCache: true });
     const junctionOutputTarget = join(generatedRoot, "physical-output");
@@ -958,6 +1019,50 @@ root-module = ""
     newDirectory(junctionOutputTarget);
     symlinkSync(junctionOutputTarget, junctionOutput, "junction");
     await build("generated-batch-junction-output", 42, { ...generatedOptions, image: join(junctionOutput, "app.exe"), noCache: true });
+
+    const relativeRuntime = join(generatedRoot, "runtime");
+    for (const directory of ["compiler/src/native", "src/codegen/runtime"]) {
+        cpSync(join(repositoryRoot, directory), join(relativeRuntime, directory), { recursive: true });
+    }
+    const runtimeNative = join(relativeRuntime, "compiler/src/native");
+    appendFileSync(join(runtimeNative, "bootstrap_runtime.h"), "\n#include \"batch_value.h\"\n");
+    const relativeHeader = join(relativeRuntime, "src/codegen/runtime/batch_value.h");
+    const relativeShadow = join(runtimeNative, "batch_value.h");
+    const replacement = join(generatedRoot, "replacement.h");
+    const generatedValue = (value: number) => `#pragma once\nstatic inline int32_t generated_value(void) { return ${value}; }\n`;
+    writeFileSync(relativeHeader, generatedValue(0));
+    writeFileSync(replacement, generatedValue(1));
+    writeFileSync(join(generatedSrc, "main.zeo"),
+        `extern C fn generated_value() -> i32;\nfn main() -> i32 { unsafe { return ${generatedCalls.join(" + ")} + generated_value(); } }\n`);
+    const relativeOptions = {
+        manifestPath: generatedManifest, runtimeRoot: relativeRuntime, image: join(generatedRoot, "relative.exe"),
+        cacheDir: join(generatedRoot, "relative-cache"), env: isolatedEnv,
+    };
+    assert.equal(preprocessed(await build("generated-relative-cold", 42, relativeOptions)), 4);
+    const relativeWarm = await build("generated-relative-warm", 42, relativeOptions);
+    assert.equal(preprocessed(relativeWarm), 3);
+    assert.equal(relativeWarm.object_hits, additionalGeneratedUnits + 2);
+    assert.deepEqual(linked(relativeWarm), [1, 0]);
+    const priorRelativeImage = digest(relativeOptions.image);
+    for (const mode of ["duplicate-generated-marker", "early-generated-marker"]) {
+        const malformed = await build(mode + "-replayed", 42, {
+            ...relativeOptions, env: { ...isolatedEnv, ZEO_TEST_MUTATION: mode },
+        });
+        assert.equal(preprocessed(malformed), 5);
+        assert.equal(digest(relativeOptions.image), priorRelativeImage);
+    }
+    const tick = join(generatedRoot, "capture-tick");
+    await build("reject-later-generated-shadow", 42, {
+        ...relativeOptions, env: { ...isolatedEnv, ZEO_TEST_MUTATION: "later-generated-shadow",
+            ZEO_TEST_GENERATED_TICK: tick, ZEO_TEST_GENERATED_REPLACEMENT: replacement, ZEO_TEST_HEADER: relativeShadow },
+        failure: changedInputs,
+    });
+    assert.equal(digest(relativeOptions.image), priorRelativeImage);
+    assert.equal(readFileSync(relativeShadow, "utf8"), generatedValue(1));
+    await build("recover-later-generated-shadow", 43, relativeOptions);
+    await build("clean-later-generated-shadow", 43, {
+        ...relativeOptions, noCache: true, image: join(generatedRoot, "clean-relative.exe"),
+    });
 
     const beforeFinalEdit = digest(executable);
     const incremental = ["--incremental-link"];

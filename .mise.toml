@@ -199,6 +199,18 @@ run = "mise run toolchain -- node benchmarks/tests/compiler/native_cache_test.ts
 description = "Compare two self-hosted compilers through an MSVC native cache edit cycle"
 run = "mise run toolchain -- node benchmarks/src/build/native_cache_cycle.ts"
 
+[tasks."bench:generated-cache-cycle"]
+description = "Measure an MSVC edit cycle across several batches of generated C"
+run = "mise run toolchain -- node benchmarks/src/build/generated_cache_cycle.ts"
+
+[tasks."bench:msvc-preprocess-replay"]
+description = "Replay retained generated C independently of the Zeo driver"
+run = "mise run toolchain -- node benchmarks/src/build/msvc_preprocess_replay.ts"
+
+[tasks."bench:msvc-warm-self-build"]
+description = "Compare matched warm MSVC compiler self-builds"
+run = "mise run toolchain -- node benchmarks/src/build/msvc_warm_self_build.ts"
+
 [tasks."test:incremental-build"]
 description = "Check self-hosted edit invalidation and generated artifacts with a supplied compiler"
 run = "mise run toolchain -- node benchmarks/tests/compiler/incremental_build_test.ts"

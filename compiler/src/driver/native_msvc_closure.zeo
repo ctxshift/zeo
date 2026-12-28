@@ -14,6 +14,8 @@ const MSVC_LITERAL_FILE_LIMIT: u64 = 128 * 1024;
 const MSVC_LITERAL_HEADER_LIMIT: usize = 64;
 const MSVC_LITERAL_NAMES_LIMIT: usize = 8192;
 const MSVC_DIGEST_LENGTH: usize = 64;
+const MSVC_GENERATED_INPUT_NEW: u32 = 1;
+const MSVC_GENERATED_INPUT_PINNED: u32 = 2;
 const MSVC_DEPENDENCY_REPORT_LIMIT: u64 = 1024 * 1024;
 const MSVC_DEPENDENCY_REPORT_PARSE_LIMIT: usize = 1024 * 1024;
 const MSVC_DEPENDENCY_REPORT_MAX_DEPTH: usize = 16;
@@ -191,6 +193,9 @@ extern C fn zdev_msvc_input_guard_hold(
 extern C fn zdev_msvc_input_guard_close(guard: usize) -> void;
 extern C fn zdev_msvc_watch_directory(guard: usize, path: RawPointer, length: usize) -> u32;
 extern C fn zdev_msvc_check_observations(guard: usize, stage: RawPointer, length: usize) -> u32;
+extern C fn zdev_msvc_enable_generated_observations(guard: usize) -> u32;
+extern C fn zdev_msvc_observe_generated_input(guard: usize, path: RawPointer, length: usize) -> u32;
+extern C fn zdev_msvc_generated_inputs_observable(guard: usize) -> u32;
 extern C fn zdev_msvc_verify_snapshot(
     guard: usize,
     path: RawPointer,
@@ -206,6 +211,36 @@ local resource struct MsvcInputGuard {
 }
 
 impl MsvcInputGuard {
+    fn enable_generated(guard: &Self) -> bool {
+        const accepted: bool;
+        // SAFETY: The borrowed guard owns the generated observation state.
+        unsafe {
+            accepted = zdev_msvc_enable_generated_observations((*guard).handle) != 0;
+        }
+        return accepted;
+    }
+
+    fn observe_generated(guard: &Self, path: Text) -> Result<bool, NativeError> {
+        const bytes = core.text.bytes(path);
+        const observed: u32;
+        // SAFETY: The adapter borrows the path and retains checked file handles.
+        unsafe {
+            observed = zdev_msvc_observe_generated_input((*guard).handle, core.mem.raw_slice(bytes), core.mem.len(bytes));
+        }
+        if observed == MSVC_GENERATED_INPUT_NEW { return Result.Ok(false); }
+        if observed == MSVC_GENERATED_INPUT_PINNED { return Result.Ok(true); }
+        return Result.Err(NativeError.ChangedInputs);
+    }
+
+    fn generated_observable(guard: &Self) -> bool {
+        const accepted: bool;
+        // SAFETY: The adapter reads the live guard during this call.
+        unsafe {
+            accepted = zdev_msvc_generated_inputs_observable((*guard).handle) != 0;
+        }
+        return accepted;
+    }
+
     fn watch_directory(
         guard: &Self,
         path: Text,

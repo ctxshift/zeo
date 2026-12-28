@@ -1,5 +1,81 @@
 # Native build timing and tracing
 
+## MSVC generated C edit cycle
+
+Run from the repository root on Windows x64 with a self-hosted compiler and
+the MSVC build tools installed.
+
+```powershell
+mise run bench:generated-cache-cycle -- --compiler ZEO.exe --output artifacts/generated-cache-cycle
+```
+
+The fixture uses 105 generated C units and spans three preprocessing batches.
+It builds with checked iteration, strict floating point and the system linker.
+The runner records standalone check and build times for a fresh build, an
+unchanged build and a private Zeo function body edit. The unchanged build must
+reuse all objects and the exact linked image. The edit must compile one unit
+and link, and its exit code must match a separate no-cache build.
+
+The receipt records compiler and output digests, tool invocations and phase
+times. Instance setup, the standalone checks and the executable oracles are
+outside build wall time. Keep the same unit count and matched host conditions
+when comparing receipts. The fixture isolates generated units, while the
+[self-build edit cycle](compiler-builds.md#trace-the-clean-unchanged-and-private-edit-cycle)
+measures the full compiler workload.
+
+Use `--headers` to exercise changed and shadowed runtime headers against
+separate clean builds and to check that a missing header preserves the prior
+executable and matches the clean build diagnostic. Use `--max-warm-preprocess
+COUNT` when the comparison also requires a bound on the number of warm MSVC
+invocations. Use `--telemetry` to build a partitioned sensor calibration and
+reporting application. Pass `--other-compiler PATH` to compare a changed
+compiler and a changed floating-point mode with their clean controls.
+
+### Paired unchanged self-builds
+
+Use the same compiler source checkout and locked package store for both
+compilers. The runner uses checked iteration, strict floating point and MSVC
+with a 2 GiB cache limit and 65,536 entries per compiler. Keep the temporary
+directory, toolchain cache, and destination stable during the sequence.
+
+```powershell
+mise run bench:msvc-warm-self-build -- --baseline BASE.exe --candidate NEW.exe --baseline-cache BASE_CACHE --candidate-cache NEW_CACHE --package-cache PACKAGES --temp TEMP_DIR --toolchain-cache TOOLCHAINS --image MEASURED.exe --output artifacts/paired-warm
+```
+
+Supply separate caches and an image path distinct from both compiler
+executables. An existing baseline cache can amortize the initial compiler
+build. If the candidate cache is absent, the runner seeds it with the
+baseline cache after the baseline control. It populates the candidate's
+compiler-specific frontend cache in a setup run. The report includes two
+warm samples per compiler, with no cache evictions, C compiles or relinks.
+Each sample requires a checked frontend hit and preserves the image
+previously built by that compiler. The runner rejects overlapping wall-time
+ranges. It preserves the exact setup and sample commands, tool and image
+digests, cache counters, and logs.
+
+The [Windows qualification observation](../evidence/observations/windows-msvc-generated-preprocessing.md#matched-self-build-after-the-guard-repair)
+records the measured self-builds and application edit controls.
+
+To isolate MSVC time on retained compiler-generated sources, supply the
+matching native cache, generated-unit index and runtime source revision.
+
+```powershell
+mise run bench:msvc-preprocess-replay -- --cache CACHE --index INDEX --output artifacts/preprocess-replay
+```
+
+The runner verifies each indexed C blob and supplies the standard MSVC
+include environment with checked iteration's native flags. It launches two
+generated-only sweeps of up to 48 units per invocation and checks that each
+transcript is byte-identical between sweeps. Tool process wall time includes
+startup and preprocessor output writes. It excludes source staging, output
+digests and the Zeo driver's dependency validation. Supply `--runtime-root`
+for an archived runtime. Use this for attribution alongside a full build
+trace, where package include switches and native source invocations can add
+work. Pass `--native-list FILE` to measure additional C inputs individually in
+each sweep. The list contains one path per line relative to the repository root
+or an absolute path. Select inputs that use the recorded iteration flags and
+include roots.
+
 ## MSVC native cache edit cycle
 
 From a fresh checkout on Windows x64, provide two self-hosted compilers and
@@ -25,8 +101,9 @@ preprocessed files and their bytes. The direct timing samples omit that driver.
 The report retains compiler and native tool digests, exact arguments, sample
 times, and executable results in `receipt.json`. `summary.json` records the
 medians, ranges, process counts and transcript byte counts. The first generated
-batch's byte count measures its emitted files. Avoided reads of those files
-on a warm object hit are inferred from the driver's retained-digest path.
+batch's byte count measures its emitted files or its captured output stream.
+Streamed bytes include the translation-unit delimiters. Avoided reads of
+individual files on a warm object hit are inferred from the retained-digest path.
 The [Windows x64 observation](../evidence/observations/windows-msvc-native-cache-cycle.md)
 records a paired run.
 
@@ -321,6 +398,12 @@ The fixture executes cold, warm and clean builds. It exercises a proven
 transitive quoted include chain, macro-include replay, a new header shadow,
 proof corruption, toolchain environment and compiler selection changes,
 build flags, and recovery from missing or modified output.
+
+The native input guard control creates file symlinks on the output volume.
+Use a volume that supports file symlinks and enable Windows Developer Mode
+or run with the Create symbolic links privilege. Pass `--input-guard-only`
+to exercise direct shadow creation and dangling links in search roots and
+quoted-include parent directories on their own.
 
 Add `--staged-libraries-only` to exercise explicit and package-provided MSVC
 libraries in small programs. The test requires an unchanged image and link

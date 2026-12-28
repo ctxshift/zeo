@@ -1,0 +1,249 @@
+use build_trace as trace;
+use core;
+use core.buffer as buffers;
+use core.string_builder as strings;
+use resolver;
+use std.file;
+
+const MSVC_GENERATED_TRANSCRIPT_LIMIT: u64 = 128 * 1024 * 1024;
+const MSVC_GENERATED_INCLUDE_LOG_LIMIT: u64 = 8 * 1024 * 1024;
+
+derive(Eq) enum MsvcIncludeLogUnit { Progress, Marker, Includes }
+
+struct MsvcGeneratedSpan {
+    start: usize,
+    length: usize,
+    digest: [u8; 64],
+}
+
+fn native_open_generated_guard(
+    heap: &HeapAllocator,
+    build: NativeBuild,
+) -> Result<MsvcInputGuard, NativeError> {
+    const guard = try MsvcInputGuard.open();
+    errdefer MsvcInputGuard.close(move guard);
+    if !MsvcInputGuard.enable_generated(&guard) {
+        return Result.Err(NativeError.Storage);
+    }
+    try MsvcInputGuard.watch_directory(&guard, build.stage);
+    try native_msvc_watch_search_roots(heap, build, build.inputs, &guard);
+    return Result.Ok(move guard);
+}
+
+fn native_observe_generated_batch(
+    heap: &HeapAllocator,
+    build: NativeBuild,
+    units: &NativeUnitList,
+    first: usize,
+    end: usize,
+    directory: Text,
+    guard: &MsvcInputGuard,
+    transcript: &mut buffers.ByteBuffer,
+    spans: &mut [MsvcGeneratedSpan; MSVC_PREPROCESS_BATCH],
+) -> Result<bool, NativeError> {
+    {
+        const scope = trace.enter("cache_validate");
+        defer trace.leave(scope);
+        var path = try strings.heap(heap, 0).map_err(native_alloc);
+        defer strings.release(move path);
+        for index in first..end {
+            const input = try native_join::<comptime 3>(&mut path, [build.stage, "/", unit_list_filename(units, index)]);
+            _ = try MsvcInputGuard.observe_generated(guard, input);
+        }
+        try MsvcInputGuard.check_observations(guard, build.stage);
+    }
+    var name = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move name);
+    const folder = native_basename(directory);
+    const nonce = native_part(folder, native_length(native_stage_prefix()), native_length(folder));
+    const marker = try native_join::<comptime 2>(&mut name, ["zeo_pp_boundary_", nonce]);
+    var scratch = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move scratch);
+    const header = try native_join::<comptime 2>(&mut scratch, [directory, "/marker.h"]);
+    if native_length(header) >= MSVC_LEGACY_PATH_LIMIT {
+        return Result.Err(NativeError.Temporary);
+    }
+    var marker_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move marker_buf);
+    const marker_text = try native_join::<comptime 2>(&mut marker_buf, [marker, "\r\n"]);
+    const marker_bytes = core.text.bytes(marker_text);
+    const marker_digest = resolver.native_bytes_digest(marker_bytes);
+    {
+        var marker_file = try file.open(header, file.Mode.Write).map_err(native_file_error);
+        defer {
+            _ = file.close(move marker_file);
+        }
+        try file.write_all(&mut marker_file, marker_bytes).map_err(native_file_error);
+        try file.flush(&mut marker_file).map_err(native_file_error);
+    }
+    const capture_guard = try MsvcInputGuard.open();
+    defer MsvcInputGuard.close(move capture_guard);
+    try MsvcInputGuard.validate_snapshot(&capture_guard, header, &marker_digest);
+    var log_name = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move log_name);
+    const diagnostic_path = try native_join::<comptime 2>(&mut log_name, [directory, "/includes.log"]);
+    var output_name = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move output_name);
+    const output_path = try native_join::<comptime 2>(&mut output_name, [directory, "/batch.i"]);
+    var args = try native_compile_args(heap);
+    defer native_compile_args_release(move args);
+    try native_compile_setup(&mut args, build.compiler, build.stage, diagnostic_path);
+    try native_command_flags_ext::<NativeCompileArgs>(&mut args, build, false, resolver.NativeCppStandard.Cpp17, resolver.NativeCStandard.C17);
+    try args.add("/EP");
+    try args.add("/showIncludes");
+    var argument = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move argument);
+    try args.add(try native_join::<comptime 2>(&mut argument, ["/FI", header]));
+    try native_msvc_preprocess_roots::<NativeCompileArgs>(build, &mut args, &mut argument, false, Option.None());
+    for index in first..end {
+        try args.add(try native_join::<comptime 2>(&mut argument, ["/Tc", unit_list_filename(units, index)]));
+    }
+    var output_digest: [u8; 64] = [0; 64];
+    var diagnostic_digest: [u8; 64] = [0; 64];
+    {
+        const scope = trace.enter("preprocess");
+        defer trace.leave(scope);
+        const job = try native_tool_start_captured(&args, "", NativeToolKind.Preprocess, Option.None(), output_path, NativeDiagnosticsCapture.Authenticate);
+        const status = NativeCompileJob.reap_captured(move job, trace.CompileEnd.Collected, Option.Some(&mut output_digest), Option.Some(&mut diagnostic_digest));
+        if status != 0 {
+            return Result.Err(NativeError.ChangedInputs);
+        }
+    }
+    const scope = trace.enter("cache_validate");
+    defer trace.leave(scope);
+    if native_file_size(output_path) > MSVC_GENERATED_TRANSCRIPT_LIMIT || native_file_size(diagnostic_path) > MSVC_GENERATED_INCLUDE_LOG_LIMIT {
+        return Result.Err(NativeError.ChangedInputs);
+    }
+    try MsvcInputGuard.validate_snapshot(&capture_guard, output_path, &output_digest);
+    try MsvcInputGuard.validate_snapshot(&capture_guard, diagnostic_path, &diagnostic_digest);
+    var diagnostic = try buffers.heap(heap, 0).map_err(native_alloc);
+    defer buffers.release(move diagnostic);
+    try native_read_text_file(heap, diagnostic_path, &mut diagnostic);
+    const log = try core.text.validate(buffers.view(&diagnostic)).map_err(native_text);
+    const previously_pinned = try native_msvc_observe_include_log(log, header, units, first, end, guard);
+    try native_read_text_file(heap, output_path, transcript);
+    const separator = try native_join::<comptime 3>(&mut argument, ["\r\n", marker, "\r\n"]);
+    try native_msvc_generated_spans(buffers.view(&*transcript), core.text.bytes(separator), spans, end - first);
+    var key_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move key_buf);
+    for index in first..end {
+        const digest = (*spans)[index - first].digest;
+        const key = try native_generated_object_key(&mut key_buf, build.cache.identity, "", unit_list_label(units, index), &digest);
+        const object = try native_join::<comptime 4>(&mut argument, [build.cache.directory, "/objects/", try native_digest_text(&key), ".obj"]);
+        if !native_exists(object) {
+            return Result.Err(NativeError.ChangedInputs);
+        }
+    }
+    if !MsvcInputGuard.generated_observable(guard) {
+        return Result.Err(NativeError.ChangedInputs);
+    }
+    try MsvcInputGuard.check_observations(guard, build.stage);
+    return Result.Ok(previously_pinned);
+}
+
+fn native_msvc_observe_include_log(
+    log: Text,
+    marker: Text,
+    units: &NativeUnitList,
+    first: usize,
+    end: usize,
+    guard: &MsvcInputGuard,
+) -> Result<bool, NativeError> {
+    const prefix = "Note: including file:";
+    const bytes = core.text.bytes(log);
+    var source = first;
+    var start: usize = 0;
+    var unit = MsvcIncludeLogUnit.Progress;
+    var previously_pinned = true;
+    for i in 0..core.mem.len(bytes) {
+        if bytes[i] != b'\n' {
+            continue;
+        }
+        const line = native_part(log, start, i + 1);
+        start = i + 1;
+        if core.bytes.starts_with(core.text.bytes(line), core.text.bytes(prefix)) {
+            const path = native_trim_ascii(native_part(line, native_length(prefix), native_length(line)));
+            if native_msvc_same_path(marker, path) {
+                if unit != MsvcIncludeLogUnit.Marker {
+                    return Result.Err(NativeError.ChangedInputs);
+                }
+                unit = MsvcIncludeLogUnit.Includes;
+            } else {
+                if unit != MsvcIncludeLogUnit.Includes {
+                    return Result.Err(NativeError.ChangedInputs);
+                }
+                const pinned = try MsvcInputGuard.observe_generated(guard, path);
+                previously_pinned = previously_pinned && pinned;
+            }
+        } else if unit != MsvcIncludeLogUnit.Marker && source < end && native_progress_length(core.text.bytes(line), core.text.bytes(unit_list_filename(units, source))) == native_length(line) {
+            source += 1;
+            unit = MsvcIncludeLogUnit.Marker;
+        } else {
+            return Result.Err(NativeError.ChangedInputs);
+        }
+    }
+    return if source == end && unit == MsvcIncludeLogUnit.Includes && start == core.mem.len(bytes) {
+        Result.Ok(previously_pinned)
+    } else {
+        Result.Err(NativeError.ChangedInputs)
+    };
+}
+
+fn native_msvc_same_path(left: Text, right: Text) -> bool {
+    const a = core.text.bytes(left);
+    const b = core.text.bytes(right);
+    if core.mem.len(a) != core.mem.len(b) {
+        return false;
+    }
+    for i in 0..core.mem.len(a) {
+        const x = if a[i] == b'\\' {
+            b'/'
+        } else {
+            native_ascii_lower(a[i])
+        };
+        const y = if b[i] == b'\\' {
+            b'/'
+        } else {
+            native_ascii_lower(b[i])
+        };
+        if x != y {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn native_msvc_generated_spans(
+    bytes: Slice,
+    separator: Slice,
+    spans: &mut [MsvcGeneratedSpan; MSVC_PREPROCESS_BATCH],
+    count: usize,
+) -> Result<void, NativeError> {
+    if !core.bytes.starts_with(bytes, separator) {
+        return Result.Err(NativeError.ChangedInputs);
+    }
+    const size = core.mem.len(bytes);
+    const marker = core.mem.len(separator);
+    var start = marker;
+    for i in 0..count {
+        const rest = core.mem.subslice(bytes, start, size - start);
+        const length = match core.bytes.find(rest, separator) {
+            Option.Some(offset) => {
+                if i + 1 == count || offset == 0 {
+                    return Result.Err(NativeError.ChangedInputs);
+                }
+                offset
+            },
+            Option.None => {
+                if i + 1 != count || size == start {
+                    return Result.Err(NativeError.ChangedInputs);
+                }
+                size - start
+            },
+        };
+        const digest = resolver.native_bytes_digest(core.mem.subslice(bytes, start, length));
+        (*spans)[i] = MsvcGeneratedSpan { start, length, digest };
+        start += length + marker;
+    }
+    return Result.Ok();
+}

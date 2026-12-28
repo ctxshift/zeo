@@ -157,9 +157,27 @@ Unsupported reports or paths fail closed. A private source or header change
 invalidates affected closure proofs, and a changed object invalidates its
 dependent link. A missing sibling, additional defines, a volatile builtin or
 a dependency outside the literal closure requires live replay.
-Generated C still replays its broader include search. For batched object hits,
-the driver keeps the digest from the first pass and compares it to replay,
-which avoids staging and rereading the first transcript for a cached object.
+Generated C normally replays its broader include search. For batched object
+hits, the driver keeps the digest from the first pass and compares it to
+replay. On a warm x64 MSVC build that restored the checked manifest, it can
+skip replay for batches made up of verified object hits. MSVC writes the
+batched transcript and include log to separate exclusive files owned by the
+driver. A private forced include delimits each translation unit. Admission
+requires the framed bytes to match existing object keys and one corresponding
+include-log boundary per unit in compilation order.
+
+The driver watches the ordered include roots and generated staging namespace
+before invoking MSVC. It pins each generated source before preprocessing and
+keeps the observed header files pinned across batches. A batch that discovers
+a new input still replays. Skipping replay requires literal relative searches,
+direct paths, and source tokens that cannot expose volatile builtins or
+unobserved lookup operations. The driver inspects each literal candidate and
+its directory prefixes under each search location. A reparse entry requires
+replay even while its target is missing. A directory watch covers each
+inspected name for the rest of the build. The driver checks the guarded search paths and
+dependencies again before publication. A batch uses live replay when the
+driver cannot establish those conditions. An ordinary private Zeo edit
+recompiles the object whose emitted C changes and rebuilds its dependent link.
 
 On POSIX, a cacheable miss compiles a private preprocessed snapshot. The
 driver replays preprocessing against the live inputs, compares the

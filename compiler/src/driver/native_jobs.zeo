@@ -119,6 +119,7 @@ extern C fn zdev_compile_spawn(
     count: usize,
     capture_path: RawPointer,
     capture_length: usize,
+    capture_diagnostics: u32,
 ) -> RawPointer;
 extern C fn zdev_compile_reap(
     job: RawPointer,
@@ -126,11 +127,13 @@ extern C fn zdev_compile_reap(
     cpu: RawPointer,
     resident: RawPointer,
     preprocessed_digest: RawPointer,
+    diagnostics_digest: RawPointer,
 ) -> i32;
 extern C fn zdev_compile_interrupted() -> u32;
 extern C fn zdev_compile_poll(job: RawPointer) -> u32;
 
 derive(Eq) enum NativeToolKind { Compile, Preprocess }
+enum NativeDiagnosticsCapture { Transcript, Authenticate }
 
 local resource struct NativeCompileJob {
     handle: RawPointer,
@@ -158,6 +161,15 @@ impl NativeCompileJob {
     }
 
     fn reap_with_digest(job: Self, end: trace.CompileEnd, digest: Option<&mut [u8; 64]>) -> i32 {
+        return NativeCompileJob.reap_captured(move job, end, move digest, Option.None());
+    }
+
+    fn reap_captured(
+        job: Self,
+        end: trace.CompileEnd,
+        digest: Option<&mut [u8; 64]>,
+        diagnostics: Option<&mut [u8; 64]>,
+    ) -> i32 {
         const kind = job.kind;
         const scope = if kind == NativeToolKind.Compile {
             trace.enter("compile_c")
@@ -179,6 +191,9 @@ impl NativeCompileJob {
                 trace.CompileEnd.Collected => 0,
                 trace.CompileEnd.Cancelled => 1,
             }, core.mem.raw_ref_mut(&mut cpu), core.mem.raw_ref_mut(&mut resident), match move digest {
+                Option.Some(value) => core.mem.raw_ref_mut(&mut *value),
+                Option.None => core.mem.raw_null(),
+            }, match move diagnostics {
                 Option.Some(value) => core.mem.raw_ref_mut(&mut *value),
                 Option.None => core.mem.raw_null(),
             });
@@ -213,6 +228,17 @@ fn native_tool_start(
     input_guard: Option<MsvcInputGuard>,
     capture_path: Text,
 ) -> Result<NativeCompileJob, NativeError> {
+    return native_tool_start_captured(args, label, kind, move input_guard, capture_path, NativeDiagnosticsCapture.Transcript);
+}
+
+fn native_tool_start_captured(
+    args: &NativeCompileArgs,
+    label: Text,
+    kind: NativeToolKind,
+    input_guard: Option<MsvcInputGuard>,
+    capture_path: Text,
+    diagnostics: NativeDiagnosticsCapture,
+) -> Result<NativeCompileJob, NativeError> {
     const packed = match strings.view(&(*args).packed) {
         Result.Ok(text) => text,
         Result.Err(problem) => {
@@ -225,7 +251,10 @@ fn native_tool_start(
     // SAFETY: The live packed strings are used during spawn and copied to the child.
     unsafe {
         const capture = core.text.bytes(capture_path);
-        handle = zdev_compile_spawn(core.mem.raw_slice(data), core.mem.len(data),(*args).count, core.mem.raw_slice(capture), core.mem.len(capture));
+        handle = zdev_compile_spawn(core.mem.raw_slice(data), core.mem.len(data),(*args).count, core.mem.raw_slice(capture), core.mem.len(capture), match diagnostics {
+            NativeDiagnosticsCapture.Transcript => 0,
+            NativeDiagnosticsCapture.Authenticate => 1,
+        });
     }
     if core.mem.raw_is_null(handle) {
         MsvcInputGuard.close_optional(move input_guard);
