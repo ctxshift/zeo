@@ -13,6 +13,7 @@ for setup, comparison rules and report handling. Each suite guide lists required
 | [Compiler self-build](docs/compiler-builds.md#compiler-self-build) | `mise run bench:self-build -- …` | Supplied self-hosted seed and its rebuilt executables |
 | [Rust compiler build](docs/compiler-builds.md#rust-compiler-build) | `mise run bench:rust-compiler -- …` | Cargo and rustc, with the rebuilt Rust reference as an oracle |
 | [Native build tracing](docs/build-trace.md) | `mise run bench:build-trace -- …` | Supplied self-hosted Zeo |
+| [Ordinary program edit latency](docs/incremental-latency.md) | `mise run bench:incremental-latency -- …` | Supplied self-hosted Zeo |
 | [MSVC native cache edit cycle](docs/build-trace.md#msvc-native-cache-edit-cycle) | `mise run bench:native-cache-cycle -- …` | Two supplied self-hosted Zeo compilers |
 | [MSVC generated C edit cycle](docs/build-trace.md#msvc-generated-c-edit-cycle) | `mise run bench:generated-cache-cycle -- …` | Supplied self-hosted Zeo |
 | [Paired warm Windows self-build](docs/build-trace.md#paired-unchanged-self-builds) | `mise run bench:msvc-warm-self-build -- …` | Two supplied self-hosted Zeo compilers |

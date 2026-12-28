@@ -247,6 +247,10 @@ run = "node benchmarks/tests/compiler/incremental_check_test.ts"
 description = "Measure fresh-process semantic cache edits with repeated clean controls"
 run = "node benchmarks/tests/compiler/incremental_check_test.ts --samples 3"
 
+[tasks."bench:incremental-latency"]
+description = "Measure fresh-process checks and linked edit cycles on ordinary programs"
+run = "mise run toolchain -- node benchmarks/src/build/incremental_latency.ts"
+
 [tasks."test:resolver-check"]
 description = "Verify manifest check resolver tracing and reuse across edits"
 run = "node benchmarks/tests/compiler/resolver_check_test.ts"

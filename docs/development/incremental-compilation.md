@@ -23,6 +23,11 @@ selection and comparable measurements. Compare iteration and shipping runtime
 under the same safety settings. Report missing coverage and keep results with
 the benchmark output.
 
+Use the [ordinary program latency suite](../../benchmarks/docs/incremental-latency.md)
+to measure the five cache states with a one-file program and a multi-module app.
+Its separate timing and trace cycles show process startup, validation costs,
+and the work invalidated by each edit.
+
 Keep separate observations for a compiler restart, a private body edit,
 changes to exported signatures or layouts, specialization dependencies,
 comptime inputs, and caller-observed async frame facts. A changed lifetime
