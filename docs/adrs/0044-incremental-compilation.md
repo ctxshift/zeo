@@ -254,8 +254,12 @@ candidate. An uncovered selection can produce an executable without a
 reusable link record. Warm validation checks the physical identity of the
 first candidate in the same ordered search and verifies its fingerprint.
 It rejects reparse paths and requires the cached PDB metadata and artifact to
-match the requested debug mode. Staged shared links require separate
-integrity evidence for their import libraries before they can use this protocol.
+match the requested debug mode. For cacheable shared links, the record also
+binds the import library's digest. Verify each private copy of a cached image,
+import library or PDB against its selected digest before replacing outputs.
+An unchanged executable can remain in place when it already has the selected
+digest. Shared links with user-supplied staged libraries require separate
+evidence for those inputs before they can use this protocol.
 The driver releases the guards after attempting cache publication. This
 allows the final output rename when a guarded ancestor is the output
 directory. If a guard blocks publication inside the cache itself, the

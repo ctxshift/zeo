@@ -69,10 +69,16 @@ existence probes in sources and shared headers, nested probes, absent
 include roots that appear between builds, and transient timestamp changes.
 It covers junction-backed sources and outputs, runs generated executables,
 and checks cache records and prior output after rejected publication.
+The link publication cases exercise cached DLLs and import libraries,
+`zeo run` with cached debug data, and cached executable restoration.
+They replace cache files after validation and verify that a rejected build
+preserves the previous executable or DLL and its published companions.
 
 ```sh
 mise run test:native-cache -- --compiler PATH --output artifacts/native-cache
 ```
+
+Pass `--link-publication-only` to run the cached link publication cases alone.
 
 To isolate eviction cost, compare warm builds with the same cache contents
 under a limit that fits them and a limit that evicts a known number of old

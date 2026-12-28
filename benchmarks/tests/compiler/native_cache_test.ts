@@ -478,11 +478,170 @@ export C fn answer() -> i32 {
     }
 }
 
+async function cachedLinkPublication(root: string, compiler: string, msvc: string, timeout: number, env: NodeJS.ProcessEnv) {
+    newDirectory(root);
+    const { helper } = await isolatedTools(root, msvc, timeout, env);
+    for (const mode of ["shared", "run", "delayed"] as const) {
+        const fixture = join(root, mode);
+        newDirectory(join(fixture, "src"));
+        const shared = mode === "shared";
+        const command = mode === "run" ? "run" : "build";
+        const manifest = join(fixture, "package.toml");
+        const source = join(fixture, "src", "main.zeo");
+        const output = join(fixture, shared ? "program.dll" : "program.exe");
+        const library = join(fixture, "program.lib");
+        const cache = join(fixture, "cache");
+        const consumer = join(fixture, "consumer.exe");
+        writeFileSync(manifest, [
+            "manifest-version = 1", "[package]", 'name = "link-publication"', 'version = "0.1.0"',
+            'source-root = "src"', "[targets.fixture]",
+            'kind = "' + (shared ? "shared-library" : "executable") + '"', 'root-module = ""', "",
+        ].join("\n"));
+        const writeSource = (value: number) => writeFileSync(source,
+            'fn value() -> i32 { return ' + value + '; }\n' +
+            (shared ? 'export C fn answer()' : 'fn main()') + ' -> i32 { return value(); }\n');
+        const build = async (name: string, destination = output, clean = false) => {
+            console.error("Cached link publication " + mode + " " + name);
+            const logs = join(fixture, name);
+            newDirectory(logs);
+            const args = [compiler, command, manifest, "--target", "fixture", "--runtime-root", repositoryRoot,
+                "--profile", "iteration", "--runtime-checks", "on", "--float-mode", "strict", "--linker", "system",
+                ...(clean ? ["--no-cache"] : ["--cache-dir", cache]), "-o", destination, "--timings"];
+            const result = await capture(args, logs, timeout, env, fixture);
+            assert(!result.timedOut && !result.interrupted && !result.launchError, result.stderr);
+            const trace = await readTrace(result.stderr);
+            const stderr = readFileSync(result.stderr, "utf8");
+            writeFileSync(join(logs, "receipt.json"), JSON.stringify({ args, result, trace }, null, 2));
+            return { result, trace, stderr };
+        };
+        const checkBuild = async (name: string, value: number, counts: number[], destination = output, clean = false) => {
+            const { result, trace, stderr } = await build(name, destination, clean);
+            assert.equal(result.exit, command === "run" ? value : 0, stderr);
+            if (command === "run") {
+                // Run reports the program exit status and emits timings without a build trace.
+                const line = stderr.split(/\r?\n/).find(line => line.startsWith('{"kind":"zeo.timings.v1"'));
+                assert(line, stderr);
+                const work = JSON.parse(line).counts;
+                assert.deepEqual([work.objects_reused ?? 0, work.objects_compiled ?? 0,
+                    work.reused_links ?? 0, work.links], counts, stderr);
+                return;
+            }
+            assert(trace, stderr);
+            assert.deepEqual([trace.object_hits, trace.object_misses, trace.link_hits, trace.link_misses], counts, stderr);
+        };
+        const run = async (name: string, expected: number, program = shared ? consumer : output) => {
+            const logs = join(fixture, name);
+            newDirectory(logs);
+            const result = await capture([program], logs, timeout, env, fixture);
+            assert(!result.timedOut && !result.interrupted && !result.launchError, result.stderr);
+            assert.equal(result.exit, expected, result.stderr);
+        };
+        const entryFor = (image: string) => {
+            const meta = files(join(cache, "links")).find(path => path.endsWith(".meta") &&
+                readFileSync(path, "utf8").split(/\r?\n/)[1] === digest(image));
+            assert(meta, "Expected a link record for " + image);
+            return meta.slice(0, -".meta".length);
+        };
+        writeSource(42);
+        await checkBuild("cold", 42, [0, 1, 0, 1]);
+        const selected = entryFor(output);
+        const image = selected + ".img";
+        const importFile = selected + ".implib";
+        const cachePdb = selected + ".pdb";
+        const selectedImage = digest(output);
+        if (shared) {
+            const consumerSource = join(fixture, "consumer.c");
+            writeFileSync(consumerSource, "__declspec(dllimport) int answer(void);\nint main(void) { return answer(); }\n");
+            const logs = join(fixture, "compile-consumer");
+            newDirectory(logs);
+            const linked = await capture([msvc, "/nologo", "/Fe" + consumer, consumerSource, library], logs, timeout, env, fixture);
+            assert.ok(validBuild(linked), readFileSync(linked.stderr, "utf8"));
+        }
+        if (mode === "delayed") utimesSync(output, 1_700_000_000, 1_700_000_000);
+        const coldMtime = statSync(output).mtimeMs;
+        await checkBuild("warm", 42, [1, 0, 1, 0]);
+        assert.equal(digest(output), selectedImage);
+        if (mode === "delayed") assert.equal(statSync(output).mtimeMs, coldMtime);
+        if (shared) assert.equal(digest(library), digest(importFile));
+        await run("run-warm", 42);
+
+        writeSource(43);
+        await checkBuild("private-edit", 43, [0, 1, 0, 1]);
+        await run("run-private-edit", 43);
+        const clean = join(fixture, "clean");
+        newDirectory(clean);
+        const cleanImage = join(clean, basename(output));
+        await checkBuild("clean-edit", 43, [0, 1, 0, 1], cleanImage, true);
+        if (shared) copyFileSync(consumer, join(clean, basename(consumer)));
+        await run("run-clean-edit", 43, shared ? join(clean, basename(consumer)) : cleanImage);
+        const previousPdb = entryFor(output) + ".pdb";
+        const published = shared ? [output, library] : [output];
+        for (const path of published) utimesSync(path, 1_700_000_000, 1_700_000_000);
+        const prior = [...published, previousPdb].map(path => ({ path, digest: digest(path), mtime: statSync(path).mtimeMs }));
+        writeSource(42);
+
+        // Each trigger is opened after the selected artifact has passed validation.
+        const [trigger, target] = shared ? [importFile, image] : mode === "run" ? [image, cachePdb] : [output, image];
+        const original = readFileSync(target);
+        const replacement = join(fixture, "replacement");
+        writeFileSync(replacement, Buffer.concat([original, Buffer.from("replacement\n")]));
+        const replacementDigest = digest(replacement);
+        const editor = spawn(helper, ["--replace-link-file-on-open", trigger, target, replacement], {
+            windowsHide: true, stdio: ["ignore", "pipe", "inherit"],
+        });
+        const exited = once(editor, "exit");
+        try {
+            const [ready] = await Promise.race([once(editor.stdout, "data"), exited.then(([exit]) => {
+                throw new Error("Link replacement fixture exited before readiness (" + exit + ")");
+            })]);
+            assert.equal(String(ready).trim(), "watching image");
+            const rejected = await build("concurrent-replacement");
+            assert.deepEqual(await exited, [0, null]);
+            const stagedSource = digest(target);
+            const outputs = prior.map(before => ({
+                before, after: { path: before.path, digest: digest(before.path), mtime: statSync(before.path).mtimeMs },
+            }));
+            writeFileSync(join(fixture, "concurrent-replacement", "swap.json"), JSON.stringify({
+                trigger, target, replacementDigest, stagedSource, outputs,
+            }, null, 2));
+            assert.equal(stagedSource, replacementDigest);
+            assert.equal(rejected.result.exit, 1, rejected.result.stderr);
+            assert.match(rejected.stderr, /native C inputs changed during the build/);
+            if (command !== "run") assert.equal(rejected.trace?.success, false);
+            for (const { before, after } of outputs) assert.deepEqual(after, before, before.path);
+            await run("run-preserved-output", 43);
+        } finally {
+            if (editor.exitCode === null && editor.signalCode === null) {
+                editor.kill();
+                await exited;
+            }
+            writeFileSync(target, original);
+        }
+        await checkBuild("restored", 42, [1, 0, 1, 0]);
+        assert.equal(digest(output), selectedImage);
+        await run("run-restored", 42);
+        if (shared) {
+            const meta = selected + ".meta";
+            const fields = readFileSync(meta, "utf8").split(/\r?\n/);
+            assert.equal(fields[6], digest(importFile));
+            writeFileSync(meta, fields.slice(0, 6).join("\n") + "\n");
+            await checkBuild("legacy-shared-record", 42, [1, 0, 0, 1]);
+            assert.equal(readFileSync(meta, "utf8").split(/\r?\n/)[6], digest(importFile));
+            writeFileSync(importFile, "invalid import library\n");
+            await checkBuild("corrupt-import-library", 42, [1, 0, 0, 1]);
+            assert.equal(digest(library), digest(importFile));
+            assert.notEqual(digest(library), sha256(Buffer.from("invalid import library\n")));
+            await run("run-relinked", 42);
+        }
+    }
+}
+
 async function main(): Promise<number> {
     const config = cli("tests/compiler/native_cache_test.ts --compiler PATH --output DIR [--timeout SECONDS] " +
-        "[--staged-libraries-only | --input-guard-only | --link-guard-only [--link-transcript PATH]]", {
+        "[--link-publication-only | --staged-libraries-only | --input-guard-only | --link-guard-only [--link-transcript PATH]]", {
         compiler: { type: "string" }, output: { type: "string" }, timeout: { type: "string", default: "60" },
         "staged-libraries-only": { type: "boolean" },
+        "link-publication-only": { type: "boolean" },
         "input-guard-only": { type: "boolean" },
         "link-guard-only": { type: "boolean" },
         "link-transcript": { type: "string" },
@@ -509,6 +668,10 @@ async function main(): Promise<number> {
     assert.ok(env.LIB, "Run with the configured MSVC LIB environment");
 
     newDirectory(root);
+    if (config.flags.has("link-publication-only")) {
+        await cachedLinkPublication(join(root, "link-publication"), compiler, msvc, timeout, env);
+        return 0;
+    }
     if (config.flags.has("input-guard-only")) {
         await inputGuardControl(join(root, "input-guard"), msvc, timeout, env);
         return 0;
@@ -519,6 +682,7 @@ async function main(): Promise<number> {
     await inputGuardControl(join(root, "input-guard"), msvc, timeout, env);
     await stagedLibraries(join(root, "staged-libraries"), compiler, msvc, timeout, env);
     if (config.flags.has("staged-libraries-only")) return 0;
+    await cachedLinkPublication(join(root, "link-publication"), compiler, msvc, timeout, env);
     for (const dir of ["src/app", "native/left", "native/right", "native/include", "extra-include", "extra-lib"]) {
         newDirectory(join(root, dir));
     }

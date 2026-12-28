@@ -31,8 +31,13 @@ static int edit_on_open(const wchar_t *trigger, const wchar_t *target, const wch
         fflush(stdout);
         if (WaitForSingleObject(lock.hEvent, 20000) == WAIT_OBJECT_0 &&
             GetOverlappedResult(file, &lock, &count, FALSE)) {
-            if (replacement ? CopyFileW(replacement, target, FALSE) && CopyFileW(replacement_sidecar, sidecar, FALSE)
-                            : write_header(target, 21)) status = 0;
+            if (!replacement) {
+                if (write_header(target, 21)) status = 0;
+            } else if (!sidecar) {
+                if (MoveFileExW(replacement, target, MOVEFILE_REPLACE_EXISTING)) status = 0;
+            } else if (CopyFileW(replacement, target, FALSE) && CopyFileW(replacement_sidecar, sidecar, FALSE)) {
+                status = 0;
+            }
         } else {
             CancelIoEx(file, &lock);
             GetOverlappedResult(file, &lock, &count, TRUE);
@@ -108,6 +113,8 @@ static int run_real(const wchar_t *path) {
 
 int wmain(int argc, wchar_t **argv) {
     if (argc == 4 && wcscmp(argv[1], L"--edit-on-image-open") == 0) return edit_on_open(argv[2], argv[3], NULL, NULL, NULL);
+    if (argc == 5 && wcscmp(argv[1], L"--replace-link-file-on-open") == 0)
+        return edit_on_open(argv[2], argv[3], argv[4], NULL, NULL);
     if (argc == 7 && wcscmp(argv[1], L"--replace-object-on-open") == 0)
         return edit_on_open(argv[2], argv[3], argv[4], argv[5], argv[6]);
     if (argc == 3 && wcscmp(argv[1], L"--lock") == 0) {
