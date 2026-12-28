@@ -39,19 +39,31 @@ with a 2 GiB cache limit and 65,536 entries per compiler. Keep the temporary
 directory, toolchain cache, and destination stable during the sequence.
 
 ```powershell
-mise run bench:msvc-warm-self-build -- --baseline BASE.exe --candidate NEW.exe --baseline-cache BASE_CACHE --candidate-cache NEW_CACHE --package-cache PACKAGES --temp TEMP_DIR --toolchain-cache TOOLCHAINS --image MEASURED.exe --output artifacts/paired-warm
+mise run bench:msvc-warm-self-build -- --baseline BASE.exe --candidate NEW.exe --baseline-cache BASE_CACHE --candidate-cache NEW_CACHE --package-cache PACKAGES --temp TEMP_DIR --toolchain-cache TOOLCHAINS --image MEASURED.exe --output artifacts/paired-warm --notes "Describe observed background load"
 ```
 
 Supply separate caches and an image path distinct from both compiler
 executables. An existing baseline cache can amortize the initial compiler
 build. If the candidate cache is absent, the runner seeds it with the
 baseline cache after the baseline control. It populates the candidate's
-compiler-specific frontend cache in a setup run. The report includes two
-warm samples per compiler, with no cache evictions, C compiles or relinks.
+compiler-specific frontend cache in a setup run. The report defaults to two
+warm samples per compiler. Use `--samples 1` for a bounded self-build control
+after measuring the focused fixture. Each warm sample has no cache evictions,
+C compiles or relinks.
 Each sample requires a checked frontend hit and preserves the image
 previously built by that compiler. The runner rejects overlapping wall-time
 ranges. It preserves the exact setup and sample commands, tool and image
 digests, cache counters, and logs.
+
+The receipt records the Git revision and the SHA-256 of
+`source-inputs.json`, an ordered map of paths to raw content digests for
+the compiler manifest and lockfile, compiler sources, and bundled native
+runtime sources. The inventory reads working files directly and includes
+untracked files in those source directories. The runner rechecks the
+revision and input digest after each build. It also verifies the Windows
+power scheme before marking the receipt verified. Record observed
+background load with `--notes`. An omitted
+note leaves those conditions unknown.
 
 The [Windows qualification observation](../evidence/observations/windows-msvc-generated-preprocessing.md#matched-self-build-after-the-guard-repair)
 records the measured self-builds and application edit controls.
@@ -75,6 +87,34 @@ work. Pass `--native-list FILE` to measure additional C inputs individually in
 each sweep. The list contains one path per line relative to the repository root
 or an absolute path. Select inputs that use the recorded iteration flags and
 include roots.
+
+### Isolated MSVC cache operations
+
+Use any directory containing one complete 48-unit batch of retained
+`.i` files. For a fresh replay, use the matching runtime revision and
+generated-unit index as described above, then select a directory such as
+`initial-generated-0` in that replay's output.
+
+```powershell
+mise run bench:msvc-cache-operations -- --compiler ZEO.exe --package-cache PACKAGES --transcripts BATCH_DIR --output artifacts/cache-operations --notes "Describe observed background load"
+```
+
+The probe sorts the input filenames and prefixes each unit with
+`\r\nzeo_pp_boundary_probe\r\n`. It extracts the portable Zeo digest
+from the checkout, compiles a checked iteration fixture, and calls the
+checkout's native digest and producer reader. Node SHA-256 supplies
+independent digests for the exact unframed units and the complete framed
+file. The timed probe verifies all 48 digests and the producer digest in
+each of four serial samples. The receipt records input digests and sizes,
+operation times, and the Windows power scheme.
+
+The I/O samples time opens including close, reads, the producer's combined
+read and hash, a file copy, a rename to an empty destination, replacement
+of an existing file, and deletion. The producer read count is calculated
+from its 64 KiB chunks plus EOF. These isolated operations use disposable
+files and a loaded payload under `target/`. The measurements are distinct
+from operations counted by a traced build and do not estimate the total
+time of any build phase.
 
 ## MSVC native cache edit cycle
 

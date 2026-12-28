@@ -8,7 +8,7 @@ import type { TestContext } from "node:test";
 import { freeze, verify } from "../../../src/build/corpus.ts";
 import type { Frozen } from "../../../src/build/corpus.ts";
 import { digest, readJson } from "../../../src/shared/harness.ts";
-import { benchmarkInputs, legacyBenchmarkInputs } from "../../../src/shared/input_identity.ts";
+import { benchmarkInputs, legacyBenchmarkInputs, selfBuildSourceInputs } from "../../../src/shared/input_identity.ts";
 import { benchmarkRoot, evidenceRoot } from "../../../src/shared/paths.ts";
 import { inputContext } from "../../../../scripts/benchmarks/run_benchmark.ts";
 
@@ -91,6 +91,29 @@ test("benchmark logs, documentation, history and results do not change the inven
         "benchmarks/evidence/fixtures/results.json", "scripts/benchmarks/logs/run.ts",
     ]) write(checkout, path);
     assert.deepEqual(benchmarkInputs(checkout), baseline);
+});
+
+test("self-build identity follows working compiler and runtime bytes, including untracked inputs", t => {
+    const checkout = scratch(t);
+    const manifest = "compiler/package.toml", lock = "compiler/package.lock";
+    const source = "compiler/src/main.zeo", runtime = "src/codegen/runtime/header.h";
+    for (const path of [manifest, lock, source, runtime]) write(checkout, path);
+    const baseline = selfBuildSourceInputs(checkout);
+    assert.deepEqual(Object.keys(baseline), [lock, manifest, source, runtime]);
+
+    const added = "compiler/src/nested/untracked.zeo";
+    const addedFile = write(checkout, added);
+    assert.equal(selfBuildSourceInputs(checkout)[added], digest(addedFile));
+    rmSync(addedFile);
+    assert.deepEqual(selfBuildSourceInputs(checkout), baseline);
+
+    write(checkout, source, "working-tree edit");
+    write(checkout, runtime, "working-tree native edit");
+    write(checkout, "target/ignored.c");
+    const changed = selfBuildSourceInputs(checkout);
+    assert.deepEqual(Object.keys(changed), Object.keys(baseline));
+    assert.notEqual(changed[source], baseline[source]);
+    assert.notEqual(changed[runtime], baseline[runtime]);
 });
 
 test("new corpus and build history use the same versioned implementation inventory", t => {

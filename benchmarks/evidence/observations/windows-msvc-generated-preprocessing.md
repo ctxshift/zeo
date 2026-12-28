@@ -210,3 +210,133 @@ link and cleanup wall time from each sample gives medians of 9.207 seconds
 for the baseline and 9.146 seconds for the final compiler. These
 samples do not establish a private-edit speedup or isolate a cause for the
 median difference.
+
+## Hashing authenticated generated spans
+
+The post-replay baseline was the final compiler identified above. A probe
+reframed 48 retained compiler transcripts into 54,418,351 bytes, then ran
+the checked iteration span search and digest on those bytes. Four serial
+samples used the same in-memory payload. The file operations used the same
+payload in a disposable NTFS directory. The open probe included close, the
+producer probe included sequential reads, and the copy probe used
+`CopyFileW`. These probes isolate operations. Their times do not add up to
+a traced build phase.
+
+The [runnable operation probe](../../docs/build-trace.md#isolated-msvc-cache-operations)
+reproduced the first batch from the retained live-output replay of 1,708
+generated units. It sorted the 48 filenames and produced a framed file
+with the historical SHA-256
+`0222e79b6dd4affd4ac6dc899f2e337831e633771b2825f5f7acc0251fd2bb34`.
+The producer read count in the table follows its 64 KiB chunk size and
+EOF read.
+
+| Probe | Operations per sample | Payload bytes per sample | Range (s) |
+| --- | ---: | ---: | ---: |
+| Open and close | 100 | 0 | 0.00256–0.00284 |
+| Read from an open file | 1 | 54,418,351 | 0.00864–0.01590 |
+| Read and hash the producer file | 832 reads including EOF | 54,418,351 | 0.17650–0.18470 |
+| Search for span boundaries | 48 | 54,418,351 | 0.06163–0.06580 |
+| Hash framed spans in checked Zeo | 48 | 54,417,151 | 1.16741–1.20709 |
+| Hash the same spans with the production CNG adapter | 48 | 54,417,151 | 0.02780–0.03105 |
+| Copy a file | 1 | 54,418,351 | 0.01382–0.01671 |
+| Rename into an empty destination | 1 | 0 | 0.00062–0.00083 |
+| Replace a preexisting output file | 1 | 0 | 0.00384–0.00436 |
+| Delete the final file | 1 | 54,418,351 | 0.00384–0.00423 |
+
+Span hashing was the largest avoidable cost in the probe. The driver now
+uses its existing byte digest adapter for each authenticated span. On
+Windows it uses CNG for byte slices from 32 KiB through the API's 32-bit
+length limit. The software implementation handles smaller slices and
+provider failures. The timed adapter matched an independent SHA-256 oracle
+for each of the 48 spans. The change preserves the SHA-256 cache key, producer
+and include-log authentication, per-object staged-copy validation, and the
+ordering of atomic publication. It adds no invalidation for an ordinary
+private Zeo edit. A changed emitted unit still invalidates its object and
+dependent link.
+
+The Windows x64 telemetry control used 105 generated objects, checked
+iteration, strict floating point, the system linker, and separate caches.
+Each compiler ran one serial cycle on the same NTFS host. The timing rows
+below show baseline → candidate. Phase times are exclusive driver wall
+times. Compile waits can overlap child work, so summed child CPU time
+measures different work from the critical path.
+
+| State | Check (s) | Build (s) | Preprocess (s) | Validate (s) | C compile wait (s) | Link (s) | Cache publish (s) | Output publish (s) | Cleanup (s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Cold | 0.188 → 0.200 | 41.561 → 39.388 | 7.289 → 6.288 | 0.564 → 0.594 | 29.669 → 27.888 | 0.469 → 0.271 | 0.954 → 1.029 | 0.009 → 0.010 | 0.070 → 0.073 |
+| Warm | 0.159 → 0.166 | 7.231 → 6.440 | 4.927 → 4.584 | 2.002 → 1.552 | 0 → 0 | 0 → 0 | 0 → 0 | 0 → 0 | 0.047 → 0.043 |
+| Private edit | 0.157 → 0.166 | 10.930 → 10.025 | 5.922 → 6.090 | 0.937 → 1.126 | 0.095 → 0.096 | 1.458 → 0.247 | 0.551 → 0.568 | 0.010 → 0.009 | 1.060 → 0.872 |
+
+Both compilers recorded six, four, and six preprocessor invocations and
+peaks of four, zero, and one in-flight compile jobs for cold, warm, and
+private edit respectively. Each warm build verified and staged 105 object
+files totaling about 2.69 MB and read 13,650 bytes of object sidecars. Both
+reused their exact previously linked image. The private edit verified 104
+cached objects totaling about 2.66 MB, read 13,520 bytes of sidecars,
+compiled one object and relinked. The edited and independently rebuilt
+executables returned 43. Cold and edited builds each published one
+791,552-byte image. Warm builds had no image publication.
+
+An independent MSVC replay measured 30,134,482 raw transcript bytes per
+three-batch sweep for each snapshot, before and after the edit. Each
+snapshot's two sweeps agreed byte for byte. Those measurements exclude
+framing and include logs. They characterize the payload size separately
+from driver validation, staging copies and cleanup.
+
+Warm validation fell by 0.450 seconds. The cold samples spent most of the
+critical path waiting for MSVC compiles. The private edit's wall difference
+was smaller than its link-time difference, and the edit missed the checked
+manifest needed for guarded batch capture. The single cold and private-edit
+samples do not establish speedups for those states.
+
+### Matched warm compiler self-build
+
+One matched pair built the same compiler source using the 2 GiB and
+65,536-entry cache limits. The two compilers used the same MSVC tools,
+locked package store, temporary directory, destination, and build flags.
+The candidate compiler SHA-256 was
+`970b99684aa7639eb5f60724d5b9665e636982808cf01efe1126abe96bfa05d6`.
+The historical receipt recorded HEAD
+`7717956cacb9354100ec3a94251d551115686a61`. Both builds used that
+revision plus the compiler changes in
+`fcbecfce673edf3ddab8ae3d6364b2524d0a5260`. To reproduce those source
+inputs, use the compiler and runtime tree at the latter commit. The binary
+Git diff between these revisions, restricted to `compiler` and
+`src/codegen/runtime` and emitted as LF, has SHA-256
+`cf2ff1349ba9a7c599429654a033eab161d5d5ff92b634038eb614074d0e03f5`.
+It matched the retained compiler patch after newline normalization.
+The historical receipts did not record the power scheme or background
+load at each sample. Those conditions are unknown.
+
+The bootstrap populated a private native cache. The temporary paths and
+launcher environment in the MSVC context differ from the retained cache's
+context, so its copied objects missed during that setup.
+The candidate's 419.79-second setup populated its compiler-specific
+frontend and link records by reusing all 1,743 native objects. Setup is
+outside the table.
+
+| Compiler | Build wall (s) | Preprocess wall (s) | Preprocess child CPU (s) | Validation wall (s) | Validation driver CPU (s) | Cleanup wall (s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Baseline | 185.053 | 94.768 | 86.328 | 82.343 | 51.516 | 0.585 |
+| Candidate | 137.260 | 94.704 | 85.281 | 35.288 | 20.266 | 0.712 |
+
+Both timed builds reused their checked manifest, all 1,743 objects, and
+the link. They ran 71 preprocessors with no C compiles, cache evictions or
+output replacements. Each retained its prior image and verified
+66,355,802 bytes of generated object content and 224,380 bytes of object
+sidecars. Build wall fell by 47.794 seconds (25.8%) in this pair. Validation
+used 31.250 fewer seconds of driver CPU with comparable preprocessing
+wall. The current baseline's validation exceeded the 60.69–63.87 seconds
+in the earlier comparison. The matched pair measures this cache and
+workspace, and one pair does not characterize run-to-run variance.
+
+The focused receipts, operation probes and paired self-build receipt
+are retained with their raw trace logs. The Windows timings cover one
+host. WSL2 verified the portable byte digest against an independent
+SHA-256 implementation. Full Linux and macOS compiler timings were
+outside this comparison.
+
+The shared-cache recovery control simulated interrupted publication by
+moving the object sidecar away after a complete build. It verified that
+the remaining object missed and the next build restored a valid entry.
+That control does not exercise a process kill during publication.

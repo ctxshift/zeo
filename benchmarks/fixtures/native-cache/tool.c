@@ -191,6 +191,10 @@ int wmain(int argc, wchar_t **argv) {
     if (code == 0 && preprocess && generated_marker) {
         if (wcscmp(mode, L"duplicate-generated-marker") == 0 &&
             fwprintf(stderr, L"Note: including file: %ls\n", generated_marker) < 0) return 125;
+        if (wcscmp(mode, L"change-generated-span") == 0) {
+            DWORD written;
+            if (!WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), " ", 1, &written, NULL) || written != 1) return 125;
+        }
         if (wcscmp(mode, L"later-generated-shadow") == 0) {
             const wchar_t *tick = _wgetenv(L"ZEO_TEST_GENERATED_TICK");
             const wchar_t *replacement = _wgetenv(L"ZEO_TEST_GENERATED_REPLACEMENT");

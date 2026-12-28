@@ -6,6 +6,7 @@
 #include <bcrypt.h>
 
 static uint32_t opens;
+static uint32_t provider_attempts;
 static uint32_t consumed;
 static const wchar_t *replacement_image;
 
@@ -45,6 +46,7 @@ static int probe_close(FILE *file) {
 
 static NTSTATUS WINAPI probe_provider(BCRYPT_ALG_HANDLE *provider, LPCWSTR algorithm,
     LPCWSTR implementation, ULONG flags) {
+    ++provider_attempts;
     if (fault_is("unavailable")) return (NTSTATUS)-1;
     return BCryptOpenAlgorithmProvider(provider, algorithm, implementation, flags);
 }
@@ -72,6 +74,7 @@ uint32_t zdev_payload_file_hash(uint8_t *path, uintptr_t length, uint8_t *output
 #undef BCryptOpenAlgorithmProvider
 
 uint32_t zdev_digest_probe_opens(void) { return opens; }
+uint32_t zdev_digest_probe_provider_attempts(void) { return provider_attempts; }
 uint32_t zdev_digest_probe_consumed(void) { return consumed; }
 
 int32_t zdev_digest_probe_running_image(const uint8_t *path, uintptr_t length) {

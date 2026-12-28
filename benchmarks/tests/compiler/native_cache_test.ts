@@ -1044,7 +1044,7 @@ root-module = ""
     assert.equal(relativeWarm.object_hits, additionalGeneratedUnits + 2);
     assert.deepEqual(linked(relativeWarm), [1, 0]);
     const priorRelativeImage = digest(relativeOptions.image);
-    for (const mode of ["duplicate-generated-marker", "early-generated-marker"]) {
+    for (const mode of ["duplicate-generated-marker", "early-generated-marker", "change-generated-span"]) {
         const malformed = await build(mode + "-replayed", 42, {
             ...relativeOptions, env: { ...isolatedEnv, ZEO_TEST_MUTATION: mode },
         });

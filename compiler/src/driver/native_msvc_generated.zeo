@@ -241,7 +241,7 @@ fn native_msvc_generated_spans(
                 size - start
             },
         };
-        const digest = resolver.native_bytes_digest(core.mem.subslice(bytes, start, length));
+        const digest = resolver.resolver_bytes_digest(core.mem.subslice(bytes, start, length));
         (*spans)[i] = MsvcGeneratedSpan { start, length, digest };
         start += length + marker;
     }

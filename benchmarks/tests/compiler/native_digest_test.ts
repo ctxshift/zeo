@@ -25,6 +25,7 @@ function prepareProbe(repo: string, root: string) {
     copyFileSync(join(compiler, "package.lock"), join(root, "package.lock"));
     copyFileSync(join(compiler, "src/native/payload_path.c"), join(root, "src/native/payload_path.c"));
     copyFileSync(join(compiler, "src/native/native_compile_scope.h"), join(root, "src/native/native_compile_scope.h"));
+    copyFileSync(join(compiler, "src/native/msvc_generated_inputs.h"), join(root, "src/native/msvc_generated_inputs.h"));
     const fixture = linux ? "digest_linux_probe.c" : "digest_probe.c";
     copyFileSync(join(repo, "benchmarks/fixtures/native-cache", fixture), join(root, "src/native/digest_probe.c"));
 
@@ -35,6 +36,7 @@ function prepareProbe(repo: string, root: string) {
         .replace("use core.string_builder as strings;", "use std.file;");
     writeFileSync(join(root, "src/resolver/main.zeo"), portable
         + extract(payload, "pub fn native_file_digest(", "pub fn native_text_digest(")
+        + extract(payload, "extern C fn zdev_sha256_bytes(", "fn collect_payload(")
         + extract(payload, "\nfn file_digest(")
         + "\npub enum Error { Read }\nfn read_error(_: file.FileError) -> Error { return Error.Read; }\n");
 
@@ -49,9 +51,40 @@ enum NativeError { Read }
 fn resolver_message(_: resolver.Error) -> NativeError { return NativeError.Read; }
 extern C fn zdev_digest_probe_opens() -> u32;
 extern C fn zdev_digest_probe_consumed() -> u32;
+${linux ? "" : "extern C fn zdev_digest_probe_provider_attempts() -> u32;"}
 extern C fn zdev_digest_probe_pipe() -> i32;
 extern C fn zdev_digest_probe_running_image(path: RawPointer, length: usize) -> i32;
 ` + adapter + `
+fn buffer_control(heap: &HeapAllocator) -> i32 {
+    var input = match core.mem.allocate_heap(heap, 131089, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return 4,
+    };
+    defer core.mem.release(move input);
+    {
+        const bytes = core.mem.slice_mut(&mut input);
+        for i in 0..core.mem.len(bytes) {
+            bytes[i] = core.num.truncate(u8, i * 73 + i / 3);
+        }
+    }
+    const lengths: [usize; 5] = [0, 32767, 32768, 32769, 131089];
+    for i in 0..5 {
+        const span = core.mem.subslice(core.mem.slice(&input), 0, lengths[i]);
+${linux ? "" : `        const before: u32;
+        unsafe { before = zdev_digest_probe_provider_attempts(); }`}
+        const digest = resolver.resolver_bytes_digest(span);
+${linux ? "" : `        const attempts: u32;
+        unsafe { attempts = zdev_digest_probe_provider_attempts() - before; }
+        const expected: u32 = if lengths[i] < 32768 { 0 } else { 1 };
+        if attempts != expected { return 7; }`}
+        match core.text.validate(core.mem.slice_from_array(&digest)) {
+            Result.Ok(text) => { _ = console.println(text); }
+            Result.Err(_) => return 6,
+        }
+    }
+    return 0;
+}
+
 fn main() -> i32 {
     var heap = core.mem.heap();
     defer core.mem.end(move heap);
@@ -74,6 +107,9 @@ fn main() -> i32 {
     };
     if core.bytes.equal(core.text.bytes(path), b"--pipe-control") {
         unsafe { return zdev_digest_probe_pipe(); }
+    }
+    if core.bytes.equal(core.text.bytes(path), b"--buffer-control") {
+        return buffer_control(&heap);
     }
     if core.bytes.equal(core.text.bytes(path), b"--image-control") {
         const replacement = match process.argument(2, &mut bytes) {
@@ -167,6 +203,17 @@ async function main(): Promise<number> {
         assert.deepEqual(readFileSync(result.stdout, "utf8").trimEnd().split(/\r?\n/),
             [check.expected, check.opens, check.consumed ? "fault after consumption" : "no fault injected"], check.label);
         console.log("Native digest " + check.label + " passed");
+    }
+    for (const fault of linux ? ["host"] : ["host", "unavailable"]) {
+        const evidence = join(output, "buffer-" + fault);
+        newDirectory(evidence);
+        const env = { ...process.env, ZEO_DIGEST_TEST_FAULT: fault };
+        const result = await capture([executable, "--buffer-control"], evidence, timeout, env);
+        assert.ok(validBuild(result), result.stderr);
+        const expected = [0, 32767, 32768, 32769, data.length]
+            .map(length => createHash("sha256").update(data.subarray(0, length)).digest("hex"));
+        assert.deepEqual(readFileSync(result.stdout, "utf8").trimEnd().split(/\r?\n/), expected);
+        console.log("Native buffer digest " + fault + " passed");
     }
     const pipe = join(output, "pipe");
     newDirectory(pipe);

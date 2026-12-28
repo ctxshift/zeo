@@ -1,0 +1,129 @@
+extern C fn probe_tick() -> u64;
+extern C fn probe_report(name: RawPointer, start: u64, bytes: usize, operations: usize) -> void;
+extern C fn zdev_sha256_bytes(input: RawPointer, length: usize, output: RawPointer) -> void;
+extern C fn probe_file_operations(buffer: RawPointer, size: usize, expected: RawPointer) -> i32;
+
+const SPAN_COUNT: usize = 48;
+const SHA_WIDTH: usize = 64;
+
+struct Span {
+    offset: usize,
+    length: usize,
+}
+
+fn tick() -> u64 {
+    // SAFETY: The clock adapter takes no pointers and returns a counter value.
+    unsafe {
+        return probe_tick();
+    }
+}
+
+fn report(name: Slice, start: u64, bytes: usize) -> void {
+    // SAFETY: Each metric name is a NUL-terminated literal and stays live in the call.
+    unsafe {
+        probe_report(core.mem.raw_slice(name), start, bytes, SPAN_COUNT);
+    }
+}
+
+fn read_exact(path: Text, output: &mut Buffer) -> Result<void, file.FileError> {
+    var input = try file.open(path, file.Mode.Read);
+    defer {
+        _ = file.close(move input);
+    }
+    return file.read_exact(&mut input, output);
+}
+
+fn same_digests(found: &[[u8; SHA_WIDTH]; SPAN_COUNT], expected: Slice) -> bool {
+    for i in 0..SPAN_COUNT {
+        if !core.bytes.equal(core.mem.slice_from_array(&(*found)[i]), core.mem.subslice(expected, i * SHA_WIDTH, SHA_WIDTH)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn measure(data: Slice, expected: Slice) -> bool {
+    const size = core.mem.len(data);
+    const marker = b"\r\nzeo_pp_boundary_probe\r\n";
+    const marker_size = core.mem.len(marker);
+    if !core.bytes.starts_with(data, marker) {
+        return false;
+    }
+    var spans: [Span; SPAN_COUNT] = [Span { offset: 0, length: 0 }; SPAN_COUNT];
+    var offset = marker_size;
+    const framing = tick();
+    for i in 0..SPAN_COUNT {
+        const rest = core.mem.subslice(data, offset, size - offset);
+        const length = match core.bytes.find(rest, marker) {
+            Option.Some(found) => {
+                if i + 1 == SPAN_COUNT || found == 0 {
+                    return false;
+                }
+                found
+            },
+            Option.None => {
+                if i + 1 != SPAN_COUNT || offset == size {
+                    return false;
+                }
+                size - offset
+            },
+        };
+        spans[i] = Span { offset, length };
+        offset += length + marker_size;
+    }
+    report(b"framing\0", framing, size);
+    const payload = size - SPAN_COUNT * marker_size;
+    var hashes: [[u8; SHA_WIDTH]; SPAN_COUNT] = [[0; SHA_WIDTH]; SPAN_COUNT];
+    const software = tick();
+    for i in 0..SPAN_COUNT {
+        var digest = Digest.new();
+        digest.update(core.mem.subslice(data, spans[i].offset, spans[i].length));
+        hashes[i] = digest.finish();
+    }
+    report(b"zeo_span_sha\0", software, payload);
+    if !same_digests(&hashes, expected) {
+        return false;
+    }
+    var native_hashes: [[u8; SHA_WIDTH]; SPAN_COUNT] = [[0; SHA_WIDTH]; SPAN_COUNT];
+    const native = tick();
+    for i in 0..SPAN_COUNT {
+        const span = core.mem.subslice(data, spans[i].offset, spans[i].length);
+        // SAFETY: The adapter reads the span and writes exactly one fixed-width digest.
+        unsafe {
+            zdev_sha256_bytes(core.mem.raw_slice(span), spans[i].length, core.mem.raw_ref_mut(&mut native_hashes[i]));
+        }
+    }
+    report(b"native_span_sha\0", native, payload);
+    return same_digests(&native_hashes, expected);
+}
+
+fn main() -> i32 {
+    var heap = core.mem.heap();
+    defer core.mem.end(move heap);
+    var batch = core.mem.allocate_heap_or_panic(&heap, PROBE_BYTES, 0);
+    defer core.mem.release(move batch);
+    var expected = core.mem.allocate_heap_or_panic(&heap,(SPAN_COUNT + 1) * SHA_WIDTH, 0);
+    defer core.mem.release(move expected);
+    match read_exact("batch.i", &mut batch) { Result.Err(_) => return 10, Result.Ok => {
+    }
+    } match read_exact("oracle.txt", &mut expected) { Result.Err(_) => return 11, Result.Ok => {
+    }
+    } const hashes = core.mem.slice(&expected);
+    const spans = core.mem.subslice(hashes, 0, SPAN_COUNT * SHA_WIDTH);
+    const batch_hash = core.mem.subslice(hashes, SPAN_COUNT * SHA_WIDTH, SHA_WIDTH);
+    for i in 0..4 {
+        if !measure(core.mem.slice(&batch), spans) {
+            return 12;
+        }
+        const bytes = core.mem.slice_mut(&mut batch);
+        const status: i32;
+        // SAFETY: The write buffer and expected 64-byte digest have disjoint live storage.
+        unsafe {
+            status = probe_file_operations(core.mem.raw_slice_mut(&bytes), core.mem.len(bytes), core.mem.raw_slice(batch_hash));
+        }
+        if status != 0 {
+            return 20 + status;
+        }
+    }
+    return 0;
+}

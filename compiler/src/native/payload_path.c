@@ -2999,13 +2999,36 @@ static void lean_sha256_final(LeanSha256Ctx *ctx, unsigned char out[32]) {
     }
 }
 
+#ifdef _WIN32
+static int windows_hash_bytes(uint8_t *input, ULONG length, unsigned char digest[32]) {
+    BCRYPT_ALG_HANDLE provider = NULL;
+    BCRYPT_HASH_HANDLE hash = NULL;
+    const int ok =
+        BCryptOpenAlgorithmProvider(&provider, BCRYPT_SHA256_ALGORITHM, NULL, 0) >= 0 &&
+        BCryptCreateHash(provider, &hash, NULL, 0, NULL, 0, 0) >= 0 &&
+        BCryptHashData(hash, input, length, 0) >= 0 &&
+        BCryptFinishHash(hash, digest, 32, 0) >= 0;
+    if (hash) BCryptDestroyHash(hash);
+    if (provider) BCryptCloseAlgorithmProvider(provider, 0);
+    return ok;
+}
+#endif
+
 void zdev_sha256_bytes(uint8_t *input, uintptr_t length, uint8_t output[64]) {
-    LeanSha256Ctx hash;
     unsigned char digest[32];
     char hex[65];
-    lean_sha256_init(&hash);
-    lean_sha256_update(&hash, input, length);
-    lean_sha256_final(&hash, digest);
+#ifdef _WIN32
+    // Keep provider setup out of the small resolver digests.
+    enum { cng_min_bytes = 32 * 1024 };
+    if (length < cng_min_bytes || length > UINT32_MAX ||
+        !windows_hash_bytes(input, (ULONG)length, digest))
+#endif
+    {
+        LeanSha256Ctx hash;
+        lean_sha256_init(&hash);
+        lean_sha256_update(&hash, input, length);
+        lean_sha256_final(&hash, digest);
+    }
     lean_hex_digest(digest, hex);
     memcpy(output, hex, 64);
 }

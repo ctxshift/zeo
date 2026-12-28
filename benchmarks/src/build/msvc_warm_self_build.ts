@@ -4,19 +4,23 @@ import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSyn
 import { cpus, release } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { capture, readTrace, traceEnvironment, validBuild } from "./build_trace.ts";
-import { cli, digest, newDirectory, runCli } from "../shared/harness.ts";
+import { cli, digest, integer, newDirectory, runCli, sha256 } from "../shared/harness.ts";
+import { selfBuildSourceInputs } from "../shared/input_identity.ts";
 import { repositoryRoot } from "../shared/paths.ts";
 
 await runCli(import.meta.main, async () => {
-    const args = cli("msvc_warm_self_build.ts --baseline PATH --candidate PATH --baseline-cache DIR --candidate-cache DIR --package-cache DIR --temp DIR --toolchain-cache DIR --image PATH --output NEW_DIR", {
+    const args = cli("msvc_warm_self_build.ts --baseline PATH --candidate PATH --baseline-cache DIR --candidate-cache DIR --package-cache DIR --temp DIR --toolchain-cache DIR --image PATH --output NEW_DIR [--samples COUNT] [--notes TEXT]", {
         baseline: { type: "string" }, candidate: { type: "string" },
         "baseline-cache": { type: "string" }, "candidate-cache": { type: "string" },
         "package-cache": { type: "string" }, temp: { type: "string" },
         "toolchain-cache": { type: "string" }, image: { type: "string" }, output: { type: "string" },
+        samples: { type: "string", default: "2" }, notes: { type: "string" },
     });
     if (!args) return 0;
     assert.equal(process.platform, "win32");
     assert.equal(process.arch, "x64");
+    const samples = integer(args.required("samples"));
+    assert.ok(samples > 0, "samples must be positive");
     const path = (option: string) => resolve(args.required(option));
     const baseline = path("baseline");
     const candidate = path("candidate");
@@ -43,14 +47,25 @@ await runCli(import.meta.main, async () => {
     const cl = execFileSync("where.exe", ["cl.exe"], { encoding: "utf8", env, windowsHide: true }).trim().split(/\r?\n/)[0];
     const toolchain = () => [digest(cl), digest(join(dirname(cl), "link.exe"))];
     const revision = () => execFileSync("git", ["rev-parse", "HEAD"], { cwd: repositoryRoot, encoding: "utf8" }).trim();
+    const powerScheme = () => execFileSync("powercfg.exe", ["/GetActiveScheme"], { encoding: "utf8", windowsHide: true }).trim();
+    const sourceInputs = JSON.stringify(selfBuildSourceInputs());
+    writeFileSync(join(output, "source-inputs.json"), sourceInputs);
     const rows = [];
     const receipt = join(output, "receipt.json");
-    const report = { baseline: digest(baseline), candidate: digest(candidate), source: revision(), tools: toolchain(),
+    const report = { baseline: digest(baseline), candidate: digest(candidate), source: revision(),
+        sourceInputSha256: sha256(sourceInputs), sourceVerified: false, tools: toolchain(),
         release: release(), cpu: cpus()[0].model, logicalCpus: cpus().length,
+        powerScheme: powerScheme(), notes: args.values.notes ?? null,
         cacheMaxBytes: env.ZEO_CACHE_MAX_BYTES, cacheMaxEntries: env.ZEO_CACHE_MAX_ENTRIES,
-        cwd: repositoryRoot, temp, toolchainCache, options, rows };
+        cwd: repositoryRoot, temp, toolchainCache, options, samples, rows };
     assert.notEqual(report.baseline, report.candidate);
     const save = () => writeFileSync(receipt, JSON.stringify(report, null, 2) + "\n");
+    const checkSource = () => {
+        assert.equal(revision(), report.source, "Git revision changed during the run");
+        assert.equal(sha256(JSON.stringify(selfBuildSourceInputs())), report.sourceInputSha256,
+            "compiler or runtime source inputs changed during the run");
+    };
+    save();
 
     const run = async (name: string, compiler: string, cache: string, known: string, setup = false) => {
         if (!setup) copyFileSync(known, target);
@@ -61,6 +76,7 @@ await runCli(import.meta.main, async () => {
         const result = await capture(argv, directory, 1500, env, repositoryRoot);
         const stderr = readFileSync(result.stderr, "utf8");
         assert.ok(validBuild(result), stderr.slice(-4000));
+        checkSource();
         const trace = await readTrace(result.stderr);
         assert.ok(trace);
         const timingsLine = stderr.split(/\r?\n/).find(line => line.startsWith('{"kind":"zeo.timings.v1"'));
@@ -88,24 +104,29 @@ await runCli(import.meta.main, async () => {
         rows[0].setup = false;
         save();
     } else {
-        await run("baseline-a", baseline, baselineCache, baseImage);
+        await run("baseline-1", baseline, baselineCache, baseImage);
     }
     if (!existsSync(candidateCache)) cpSync(baselineCache, candidateCache, { recursive: true });
     await run("candidate-prime", candidate, candidateCache, candidateImage, true);
-    await run("candidate-a", candidate, candidateCache, candidateImage);
-    await run("baseline-b", baseline, baselineCache, baseImage);
-    await run("candidate-b", candidate, candidateCache, candidateImage);
-    assert.equal(revision(), report.source);
+    await run("candidate-1", candidate, candidateCache, candidateImage);
+    for (let sample = 2; sample <= samples; ++sample) {
+        await run(`baseline-${sample}`, baseline, baselineCache, baseImage);
+        await run(`candidate-${sample}`, candidate, candidateCache, candidateImage);
+    }
+    checkSource();
+    assert.equal(powerScheme(), report.powerScheme, "active Windows power scheme changed during the run");
     assert.deepEqual(toolchain(), report.tools);
     assert.equal(digest(baseline), report.baseline);
     assert.equal(digest(candidate), report.candidate);
     const base = rows.filter(row => !row.setup && row.name.startsWith("baseline-"));
     const optimized = rows.filter(row => !row.setup && row.name.startsWith("candidate-"));
-    assert.equal(base.length, 2);
-    assert.equal(optimized.length, 2);
+    assert.equal(base.length, samples);
+    assert.equal(optimized.length, samples);
     assert.ok([...base, ...optimized].every(row => row.trace.object_hits === base[0].trace.object_hits),
         "qualified samples reused different native workloads");
     assert.ok(Math.max(...optimized.map(row => row.seconds)) < Math.min(...base.map(row => row.seconds)),
         "qualified warm sample ranges overlap");
+    report.sourceVerified = true;
+    save();
     return 0;
 });

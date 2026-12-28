@@ -43,6 +43,14 @@ export function fixtureInputs(fixture: string): Record<string, string> {
     return hashes(fixture, files(fixture, exclude));
 }
 
+export function selfBuildSourceInputs(base = repositoryRoot): Record<string, string> {
+    const paths = ["compiler/package.toml", "compiler/package.lock"].map(path => join(base, path));
+    for (const directory of ["compiler/src", "src/codegen/runtime"]) {
+        paths.push(...files(join(base, directory)));
+    }
+    return hashes(base, paths);
+}
+
 export function legacyBenchmarkInputs(): Record<string, string> {
     // Unversioned manifests used benchmark-relative names from the flat layout.
     const paths = globSync([
