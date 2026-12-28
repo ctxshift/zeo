@@ -15,6 +15,8 @@ uint32_t zdev_msvc_watch_directory(uintptr_t, const uint8_t *, uintptr_t);
 uint32_t zdev_msvc_observe_generated_input(uintptr_t, const uint8_t *, uintptr_t);
 uint32_t zdev_msvc_generated_inputs_observable(uintptr_t);
 uint32_t zdev_msvc_check_observations(uintptr_t, const uint8_t *, uintptr_t);
+uint32_t zdev_msvc_generated_digest(uintptr_t, const uint8_t *, uintptr_t, uint8_t *);
+uint32_t zdev_msvc_generated_search_digest(uintptr_t, const uint8_t *, uintptr_t, uint8_t *);
 
 static void write_snapshot(const wchar_t *path, const char *text) {
     FILE *file = NULL;
@@ -29,26 +31,48 @@ static int spelling(const wchar_t *path, uint8_t *name, int capacity) {
     return units - 1;
 }
 
-static int generated_shadow(wchar_t **args) {
-    const int direct = !wcscmp(args[0], L"direct");
+static uintptr_t generated_guard(wchar_t **args, int reversed) {
     const uintptr_t guard = zdev_msvc_input_guard_open();
-    uint8_t path[4096], stage[4096];
-    const uintptr_t stage_length = spelling(args[1], stage, sizeof(stage));
+    uint8_t path[4096], digest[64], expected[64];
     assert(guard && zdev_msvc_enable_generated_observations(guard));
     for (int i = 1; i <= 3; ++i) {
         const uintptr_t length = spelling(args[i], path, sizeof(path));
         assert(zdev_msvc_watch_directory(guard, path, length));
     }
-    for (int i = 5; i <= 8; ++i) {
-        const uintptr_t length = spelling(args[i], path, sizeof(path));
+    for (int i = 0; i < 4; ++i) {
+        const uintptr_t length = spelling(args[reversed ? 8 - i : 5 + i], path, sizeof(path));
         assert(zdev_msvc_observe_generated_input(guard, path, length));
+        assert(zdev_msvc_generated_digest(guard, path, length, digest));
+        assert(zdev_proof_file_hash(path, length, expected, 0) == 1);
+        assert(!memcmp(digest, expected, sizeof(digest)));
     }
+    return guard;
+}
+
+static int generated_shadow(wchar_t **args) {
+    const int direct = !wcscmp(args[0], L"direct");
+    uint8_t stage[4096], before[64], after[64];
+    const uintptr_t stage_length = spelling(args[1], stage, sizeof(stage));
+    const uintptr_t guard = generated_guard(args, 0);
     const int admitted = zdev_msvc_generated_inputs_observable(guard);
+    if (direct) {
+        assert(zdev_msvc_generated_search_digest(guard, stage, stage_length, before));
+        const uintptr_t control = generated_guard(args, 1);
+        assert(zdev_msvc_generated_search_digest(control, stage, stage_length, after));
+        assert(!memcmp(before, after, sizeof(before)));
+        zdev_msvc_input_guard_close(control);
+    } else {
+        assert(!zdev_msvc_generated_search_digest(guard, stage, stage_length, before));
+    }
     write_snapshot(args[4], "#define VALUE 2\n");
     const int stable = zdev_msvc_check_observations(guard, stage, stage_length);
     zdev_msvc_input_guard_close(guard);
     if (direct) {
         assert(admitted && !stable);
+        const uintptr_t shadowed = generated_guard(args, 0);
+        assert(zdev_msvc_generated_search_digest(shadowed, stage, stage_length, after));
+        assert(memcmp(before, after, sizeof(before)));
+        zdev_msvc_input_guard_close(shadowed);
         puts("Direct shadow creation invalidated the observation");
     } else {
         if (admitted && stable) {

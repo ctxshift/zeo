@@ -231,6 +231,8 @@ static HANDLE open_published_path(const uint8_t *path, uintptr_t length) {
 
 #include "msvc_generated_inputs.h"
 
+void zdev_sha256_bytes(uint8_t *input, uintptr_t length, uint8_t output[64]);
+
 typedef struct MsvcInputHandle {
     struct MsvcInputHandle *next;
     HANDLE handle;
@@ -239,6 +241,7 @@ typedef struct MsvcInputHandle {
     int generated_scanned;
     size_t generated_checked_candidates;
     FILE_BASIC_INFO basic;
+    uint8_t generated_digest[64];
     wchar_t path[];
 } MsvcInputHandle;
 
@@ -303,25 +306,32 @@ static int msvc_pinned_metadata_event(const MsvcInputGuard *guard, const wchar_t
 static int msvc_observable_event(const MsvcDirectoryWatch *watch, const MsvcInputGuard *guard,
                                  const wchar_t *directory, DWORD directory_length, const wchar_t *stage,
                                  const FILE_NOTIFY_INFORMATION *event) {
-    const DWORD length = event->FileNameLength / sizeof(wchar_t);
+    DWORD length = event->FileNameLength / sizeof(wchar_t);
     const wchar_t *name = event->FileName;
     if (watch->missing) return msvc_name_equal(name, length, watch->missing);
     if (guard->generated) {
-        if (stage && !*stage) {
-            // Generated literal searches exclude hidden names and cannot use
-            // driver outputs such as .i, .obj and .log as headers or parents.
-            if (name[0] == L'.') return 0;
-            size_t first = 0, dot = 0;
-            for (; first < length && name[first] != L'\\'; ++first) {
-                if (name[first] == L'.') dot = first;
-            }
-            if (!dot) return 1;
-            const wchar_t *suffix = name + dot;
-            const DWORD size = (DWORD)(first - dot);
-            return msvc_name_equal(suffix, size, L".h") || msvc_name_equal(suffix, size, L".c") ||
-                msvc_name_equal(suffix, size, L".inl") || msvc_name_equal(suffix, size, L".inc");
+        if (!stage) return 1;
+        if (*stage) {
+            const size_t stage_length = wcslen(stage);
+            if (length < stage_length || CompareStringOrdinal(name, (int)stage_length, stage, -1, TRUE) != CSTR_EQUAL)
+                return 1;
+            if (length == stage_length) return event->Action != FILE_ACTION_MODIFIED;
+            if (name[stage_length] != L'\\') return 1;
+            name += stage_length + 1;
+            length -= (DWORD)stage_length + 1;
         }
-        return 1;
+        // Apply the same rule to a stage-relative name from either the direct
+        // watch or an ancestor search root. Driver outputs cannot be headers.
+        if (length && name[0] == L'.') return 0;
+        size_t first = 0, dot = 0;
+        for (; first < length && name[first] != L'\\'; ++first) {
+            if (name[first] == L'.') dot = first;
+        }
+        if (!dot) return 1;
+        const wchar_t *suffix = name + dot;
+        const DWORD size = (DWORD)(first - dot);
+        return msvc_name_equal(suffix, size, L".h") || msvc_name_equal(suffix, size, L".c") ||
+            msvc_name_equal(suffix, size, L".inl") || msvc_name_equal(suffix, size, L".inc");
     }
     if (stage) {
         const size_t stage_length = wcslen(stage);
@@ -763,7 +773,10 @@ uint32_t zdev_msvc_check_observations(uintptr_t token, const uint8_t *stage, uin
     CloseHandle(marker);
     if (!resolved || resolved >= PATH_CAPACITY) return 0;
     for (const MsvcInputHandle *entry = guard->handles; entry; entry = entry->next) {
-        if (entry->directory) continue;
+        if (entry->directory) {
+            if (guard->generated && entry->checked_case && !msvc_input_case_insensitive(entry->handle)) return 0;
+            continue;
+        }
         FILE_BASIC_INFO current;
         if (!GetFileInformationByHandleEx(entry->handle, FileBasicInfo, &current, sizeof(current)) ||
             current.ChangeTime.QuadPart != entry->basic.ChangeTime.QuadPart ||
@@ -795,6 +808,43 @@ uint32_t zdev_msvc_enable_generated_observations(uintptr_t token) {
 #endif
 }
 
+uint32_t zdev_msvc_cache_outside_watches(uintptr_t token, const uint8_t *path, uintptr_t length) {
+#ifdef _WIN32
+    const MsvcInputGuard *guard = (const MsvcInputGuard *)token;
+    wchar_t cache[PATH_CAPACITY], root[PATH_CAPACITY];
+    if (!guard || !guard->generated || !windows_path(path, length, cache)) return 0;
+    HANDLE handle = CreateFileW(cache, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (handle == INVALID_HANDLE_VALUE) return 0;
+    const DWORD flags = FILE_NAME_NORMALIZED | VOLUME_NAME_GUID;
+    DWORD size = GetFinalPathNameByHandleW(handle, cache, PATH_CAPACITY, flags);
+    CloseHandle(handle);
+    if (!size || size >= PATH_CAPACITY) return 0;
+    if (cache[size - 1] == L'\\') --size;
+    // Cache writes are indistinguishable from changes to watched include trees.
+    for (const MsvcDirectoryWatch *watch = guard->watches; watch; watch = watch->next) {
+        DWORD n = GetFinalPathNameByHandleW(watch->directory, root, PATH_CAPACITY, flags);
+        if (!n || n >= PATH_CAPACITY) return 0;
+        if (root[n - 1] == L'\\') --n;
+        if (watch->missing) {
+            const size_t missing = wcslen(watch->missing);
+            if (n + 1 + missing >= PATH_CAPACITY) return 0;
+            root[n++] = L'\\';
+            wmemcpy(root + n, watch->missing, missing);
+            n += (DWORD)missing;
+        }
+        const DWORD common = size < n ? size : n;
+        if (size != n && (size < n ? root[common] : cache[common]) != L'\\') continue;
+        const int order = CompareStringOrdinal(cache, common, root, common, TRUE);
+        if (!order || order == CSTR_EQUAL) return 0;
+    }
+    return 1;
+#else
+    (void)token; (void)path; (void)length;
+    return 0;
+#endif
+}
+
 #ifdef _WIN32
 static int generated_direct_path(HANDLE handle, const wchar_t *spelling) {
     wchar_t canonical[PATH_CAPACITY];
@@ -820,8 +870,11 @@ static int generated_scan_file(MsvcInputHandle *input, GeneratedTokenSet *tokens
     unsigned char *bytes = malloc(size ? size : 1);
     if (!bytes) return 0;
     DWORD got;
-    const int accepted = ReadFile(input->handle, bytes, size, &got, NULL) && got == size &&
-        generated_scan_inputs(bytes, size, tokens);
+    int accepted = ReadFile(input->handle, bytes, size, &got, NULL) && got == size;
+    if (accepted) {
+        zdev_sha256_bytes(bytes, size, input->generated_digest);
+        accepted = generated_scan_inputs(bytes, size, tokens);
+    }
     free(bytes);
     return accepted;
 }
@@ -916,6 +969,124 @@ uint32_t zdev_msvc_generated_inputs_observable(uintptr_t token) {
     return 1;
 #else
     (void)token;
+    return 0;
+#endif
+}
+
+uint32_t zdev_msvc_generated_digest(uintptr_t token, const uint8_t *path, uintptr_t length, uint8_t output[64]) {
+#ifdef _WIN32
+    const MsvcInputGuard *guard = (MsvcInputGuard *)token;
+    wchar_t name[PATH_CAPACITY];
+    if (!guard || !guard->generated || !windows_path(path, length, name)) return 0;
+    for (const MsvcInputHandle *input = guard->handles; input; input = input->next) {
+        if (!input->directory && input->generated_scanned && !wcscmp(input->path, name)) {
+            memcpy(output, input->generated_digest, 64);
+            return 1;
+        }
+    }
+    return 0;
+#else
+    (void)token; (void)path; (void)length; (void)output;
+    return 0;
+#endif
+}
+
+#ifdef _WIN32
+typedef struct {
+    DWORD attributes;
+    FILE_ID_INFO identity;
+    uint8_t spelling[64];
+} GeneratedCandidate;
+
+static int generated_candidate(const wchar_t *path, GeneratedCandidate *candidate) {
+    WIN32_FIND_DATAW found;
+    HANDLE entry = FindFirstFileW(path, &found);
+    if (entry == INVALID_HANDLE_VALUE) {
+        const DWORD error = GetLastError();
+        return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
+    }
+    FindClose(entry);
+    const int directory = (found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    if (found.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE)) return 0;
+    HANDLE handle = CreateFileW(path, directory ? FILE_TRAVERSE | FILE_READ_ATTRIBUTES : GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT | (directory ? FILE_FLAG_BACKUP_SEMANTICS : 0), NULL);
+    if (handle == INVALID_HANDLE_VALUE) return 0;
+    FILE_BASIC_INFO info;
+    wchar_t canonical[PATH_CAPACITY];
+    const DWORD length = GetFinalPathNameByHandleW(handle, canonical, PATH_CAPACITY, FILE_NAME_NORMALIZED);
+    const int ok = length && length < PATH_CAPACITY &&
+        GetFileInformationByHandleEx(handle, FileBasicInfo, &info, sizeof(info)) &&
+        info.FileAttributes == found.dwFileAttributes && GetFileType(handle) == FILE_TYPE_DISK &&
+        GetFileInformationByHandleEx(handle, FileIdInfo, &candidate->identity, sizeof(candidate->identity)) &&
+        (!directory || msvc_input_case_insensitive(handle));
+    CloseHandle(handle);
+    if (!ok) return 0;
+    candidate->attributes = info.FileAttributes;
+    zdev_sha256_bytes((uint8_t *)canonical, length * sizeof(*canonical), candidate->spelling);
+    return 1;
+}
+
+static int generated_compare_candidate(const void *left, const void *right) {
+    return strcmp(left, right);
+}
+
+static int generated_compare_digest(const void *left, const void *right) {
+    return memcmp(left, right, 64);
+}
+
+static int generated_search_root(const GeneratedTokenSet *tokens, const wchar_t *root,
+                                 int missing, const wchar_t *stage, uint8_t output[64]) {
+    const int staged = CompareStringOrdinal(root, -1, stage, -1, TRUE) == CSTR_EQUAL;
+    uint8_t fields[GENERATED_CANDIDATE_LIMIT + 2][64];
+    wchar_t path[PATH_CAPACITY];
+    // The private C directory has a fresh name each time. Its relevant search
+    // entries must all be absent. Other roots keep their full spelling.
+    const wchar_t *name = staged ? L"" : root;
+    zdev_sha256_bytes((uint8_t *)name, wcslen(name) * sizeof(*name), fields[0]);
+    const uint8_t kind = (uint8_t)missing;
+    zdev_sha256_bytes((uint8_t *)&kind, sizeof(kind), fields[1]);
+    for (size_t i = 0; i < tokens->candidate_count; ++i) {
+        GeneratedCandidate candidate;
+        memset(&candidate, 0, sizeof(candidate));
+        if (!missing && (swprintf(path, PATH_CAPACITY, L"%ls\\%hs", root, tokens->candidates[i]) < 0 ||
+            !generated_candidate(path, &candidate) || (staged && candidate.attributes))) return 0;
+        zdev_sha256_bytes((uint8_t *)&candidate, sizeof(candidate), fields[i + 2]);
+    }
+    zdev_sha256_bytes(&fields[0][0], (tokens->candidate_count + 2) * 64, output);
+    return 1;
+}
+#endif
+
+uint32_t zdev_msvc_generated_search_digest(uintptr_t token, const uint8_t *stage, uintptr_t length, uint8_t output[64]) {
+#ifdef _WIN32
+    enum { ROOT_LIMIT = 1024 };
+    const MsvcInputGuard *guard = (MsvcInputGuard *)token;
+    wchar_t name[PATH_CAPACITY];
+    if (!guard || !guard->generated || guard->generated->invalid || !windows_path(stage, length, name)) return 0;
+    GeneratedTokenSet tokens = *guard->generated;
+    // Directory prefixes must be inspected before any descendant. A missing
+    // or substituted directory cannot hide a reparse entry from the proof.
+    qsort(tokens.candidates, tokens.candidate_count, sizeof(tokens.candidates[0]), generated_compare_candidate);
+    uint8_t roots[ROOT_LIMIT][64];
+    size_t count = 1;
+    zdev_sha256_bytes((uint8_t *)tokens.candidates,
+        tokens.candidate_count * sizeof(tokens.candidates[0]), roots[0]);
+    for (const MsvcDirectoryWatch *watch = guard->watches; watch; watch = watch->next) {
+        if (count == ROOT_LIMIT || !generated_search_root(&tokens, watch->path, watch->missing != NULL, name, roots[count])) return 0;
+        ++count;
+    }
+    for (const MsvcInputHandle *input = guard->handles; input; input = input->next) {
+        if (input->directory && input->generated_scanned) {
+            if (count == ROOT_LIMIT || !generated_search_root(&tokens, input->path, 0, name, roots[count])) return 0;
+            ++count;
+        }
+    }
+    qsort(roots + 1, count - 1, sizeof(roots[0]), generated_compare_digest);
+    zdev_sha256_bytes(&roots[0][0], count * sizeof(roots[0]), output);
+    return 1;
+#else
+    (void)token; (void)stage; (void)length; (void)output;
     return 0;
 #endif
 }

@@ -30,6 +30,14 @@ COUNT` when the comparison also requires a bound on the number of warm MSVC
 invocations. Use `--telemetry` to build a partitioned sensor calibration and
 reporting application. Pass `--other-compiler PATH` to compare a changed
 compiler and a changed floating-point mode with their clean controls.
+With a compiler that persists generated dependency records, use `--proof-reuse`
+to record a separate priming build. The unchanged build must then skip every
+MSVC preprocessing invocation. The private edit must reuse the records for
+the other batches, and the corrupt-record control must return to live
+preprocessing and repopulate the record. With `--headers`, the control also
+publishes an executable beneath a watched include root while reusing the
+same dependency record. The header and shadow controls prime the dependency
+records before the next mutation.
 
 ### Paired unchanged self-builds
 
@@ -41,6 +49,10 @@ directory, toolchain cache, and destination stable during the sequence.
 ```powershell
 mise run bench:msvc-warm-self-build -- --baseline BASE.exe --candidate NEW.exe --baseline-cache BASE_CACHE --candidate-cache NEW_CACHE --package-cache PACKAGES --temp TEMP_DIR --toolchain-cache TOOLCHAINS --image MEASURED.exe --output artifacts/paired-warm --notes "Describe observed background load"
 ```
+
+Use `--proof-reuse` to require every generated unit in each timed candidate
+build to reuse its dependency record, with zero generated preprocessing
+calls and transcript bytes. Native C sources can still need live validation.
 
 Supply separate caches and an image path distinct from both compiler
 executables. An existing baseline cache can amortize the initial compiler
@@ -54,6 +66,14 @@ Each sample requires a checked frontend hit and preserves the image
 previously built by that compiler. The runner rejects overlapping wall-time
 ranges. It preserves the exact setup and sample commands, tool and image
 digests, cache counters, and logs.
+
+Compilers with generated dependency records report completed generated batch
+preprocesses, generated transcript bytes (including any framing), and the
+number of generated objects restored without preprocessing. The aggregate
+preprocess phase also includes native sources and any single-unit fallbacks.
+The candidate setup build can populate the generated record while reusing
+objects and preparing its compiler-specific checked manifest. Confirm reuse in the timed build from
+the generated proof hits and the absence of generated batch preprocesses.
 
 The receipt records the Git revision and the SHA-256 of
 `source-inputs.json`, an ordered map of paths to raw content digests for

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { appendFileSync, cpSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { capture, readTrace, traceEnvironment, validBuild } from "./build_trace.ts";
 import { cli, digest, integer, newDirectory, runCli } from "../shared/harness.ts";
@@ -38,10 +38,10 @@ function missingHeaderDiagnostics(stderr: string) {
 }
 
 await runCli(import.meta.main, async () => {
-    const args = cli("generated_cache_cycle.ts --compiler PATH --output NEW_DIRECTORY [--units COUNT] [--headers] [--max-warm-preprocess COUNT] [--telemetry] [--other-compiler PATH]", {
+    const args = cli("generated_cache_cycle.ts --compiler PATH --output NEW_DIRECTORY [--units COUNT] [--headers] [--max-warm-preprocess COUNT] [--telemetry] [--other-compiler PATH] [--proof-reuse]", {
         compiler: { type: "string" }, output: { type: "string" }, units: { type: "string", default: "105" },
         headers: { type: "boolean" }, "max-warm-preprocess": { type: "string" },
-        telemetry: { type: "boolean" }, "other-compiler": { type: "string" },
+        telemetry: { type: "boolean" }, "other-compiler": { type: "string" }, "proof-reuse": { type: "boolean" },
     });
     if (!args) return 0;
     assert.equal(process.platform, "win32");
@@ -51,6 +51,7 @@ await runCli(import.meta.main, async () => {
     assert.ok(units > 96);
     const headers = args.flags.has("headers");
     const telemetry = args.flags.has("telemetry");
+    const proofReuse = args.flags.has("proof-reuse");
     const otherCompiler = args.values["other-compiler"] && resolve(args.values["other-compiler"]);
     if (otherCompiler) assert.notEqual(digest(otherCompiler), digest(compiler));
     const maxWarmPreprocess = args.values["max-warm-preprocess"] && integer(args.values["max-warm-preprocess"]);
@@ -112,13 +113,19 @@ ${aggregation}
         "--linker", "system", "--runtime-root", runtime, "--timings", "--explain", "-o", exe];
     const rows = [];
     const receipt = join(output, "receipt.json");
-    const save = () => writeFileSync(receipt, JSON.stringify({ compiler: digest(compiler), units, telemetry, rows }, null, 2) + "\n");
+    const save = () => writeFileSync(receipt, JSON.stringify({ compiler: digest(compiler), units, telemetry, proofReuse, rows }, null, 2) + "\n");
     let cleanImage: string | undefined;
     let missingDiagnostics: string[] | undefined;
     const cold = [0, units, 0, 1] as const;
     const warm = [units, 0, 1, 0] as const;
+    const closureDir = join(output, "cache", "object-closures");
+    const dependencyRecords = () => readdirSync(closureDir).filter(name => /^msvc-generated-[0-9a-f]{64}\.proof$/.test(name));
     const scenarios = [
-        ["clean", 42, cold], ["warm", 42, warm],
+        ["clean", 42, cold],
+        ...(proofReuse ? [["prime-dependencies", 42, warm]] as const : []),
+        ["warm", 42, warm],
+        ...(proofReuse && headers ? [["overlapping-output", 42, undefined]] as const : []),
+        ...(proofReuse ? [["corrupt-record", 42, warm], ["recovered-record", 42, warm]] as const : []),
         ["private-edit", 43, [units - 1, 1, 0, 1]], ["clean-oracle", 43, cold],
         ...(otherCompiler ? [
             ["changed-flags", 43, cold], ["changed-flags-warm", 43, warm], ["changed-flags-oracle", 43, cold],
@@ -126,11 +133,19 @@ ${aggregation}
         ] as const : []),
         ...(headers ? [
             ["header-edit", 45, cold], ["header-oracle", 45, cold],
-            ["shadow-header", 46, cold], ["shadow-oracle", 46, cold], ["missing-header", 1, null],
+            ...(proofReuse ? [["header-prime", 45, warm]] as const : []),
+            ["shadow-header", 46, cold], ["shadow-oracle", 46, cold],
+            ...(proofReuse ? [["shadow-prime", 46, warm]] as const : []),
+            ["missing-header", 1, null],
             ["missing-header-oracle", 1, null],
         ] as const : []),
     ] as const;
     for (const [scenario, expected, counts] of scenarios) {
+        if (scenario === "corrupt-record") {
+            const records = dependencyRecords();
+            assert.equal(records.length, 1);
+            appendFileSync(join(closureDir, records[0]), "corrupt\n");
+        }
         if (scenario === "private-edit") writeUnit(1, 43);
         if (scenario === "header-edit") writeHeader(primaryHeader, 2);
         if (scenario === "shadow-header") writeHeader(shadowHeader, 3);
@@ -146,7 +161,9 @@ ${aggregation}
         const check = await capture([runner, "check", ...checkArgs], checkLogs, 120, env, output);
         assert.ok(validBuild(check), readFileSync(check.stderr, "utf8").slice(-2000));
         const cache = scenario.endsWith("-oracle") ? ["--no-cache"] : ["--cache-dir", join(output, "cache")];
-        const buildOptions = scenario.startsWith("changed-flags") ? options.map(option => option === "strict" ? "fast" : option) : options;
+        const image = scenario === "overlapping-output" ? join(runtime, "compiler/src/native", "cycle.exe") : exe;
+        const buildOptions = scenario.startsWith("changed-flags") ? options.map(option => option === "strict" ? "fast" : option) :
+            options.map(option => option === exe ? image : option);
         const argv = [runner, "build", ...buildOptions, ...cache];
         const previous = counts === null ? digest(exe) : undefined;
         const build = await capture(argv, logs, 180, env, output);
@@ -173,19 +190,46 @@ ${aggregation}
             assert.equal(trace.frontend_cache_hits, 0);
             assert.equal(trace.frontend_cache_misses, 1);
         }
-        const sha = digest(exe);
+        const sha = digest(image);
         if (scenario === "clean") cleanImage = sha;
         if (scenario === "warm") {
             assert.equal(sha, cleanImage);
             if (typeof maxWarmPreprocess === "number") assert.ok(trace.phases.preprocess.child_samples <= maxWarmPreprocess);
         }
+        if (proofReuse) {
+            if (scenario === "prime-dependencies") {
+                assert.equal(dependencyRecords().length, 1);
+                assert.ok(trace.phases.preprocess.child_samples > 0, "dependency priming must run MSVC");
+            }
+            if (scenario === "warm" || scenario === "recovered-record") {
+                assert.equal(sha, cleanImage);
+                assert.equal(trace.phases.preprocess.child_samples, 0);
+                assert.equal(trace.msvc_generated_proof_hits, units);
+            }
+            if (scenario === "overlapping-output") {
+                assert.equal(trace.msvc_generated_proof_hits, units);
+                assert.equal(trace.object_hits, units);
+                assert.equal(trace.phases.preprocess.child_samples, 0);
+            }
+            if (scenario === "corrupt-record" || scenario === "header-edit" || scenario === "shadow-header" ||
+                scenario === "changed-flags") {
+                assert.equal(trace.msvc_generated_proof_hits ?? 0, 0);
+                assert.ok(trace.phases.preprocess.child_samples > 0);
+            }
+            if (scenario === "private-edit") {
+                assert.equal(trace.msvc_generated_proof_hits, units - 48);
+                assert.ok(trace.phases.preprocess.child_samples > 0);
+            }
+        }
         const runLogs = join(logs, "run");
         mkdirSync(runLogs);
-        const execution = await capture([exe], runLogs, 10, env, output);
+        const execution = await capture([image], runLogs, 10, env, output);
         assert.equal(execution.timedOut, false);
         assert.equal(execution.exit, expected);
         const row = { scenario, argv, check_seconds: check.wall_seconds, build_seconds: build.wall_seconds,
-            preprocess: trace.phases.preprocess, validation: trace.phases.cache_validate, counts: observedCounts, sha, exit: execution.exit };
+            preprocess: trace.phases.preprocess, validation: trace.phases.cache_validate, counts: observedCounts, sha, exit: execution.exit,
+            generatedPreprocesses: trace.msvc_generated_preprocesses, generatedTranscriptBytes: trace.msvc_generated_transcript_bytes,
+            generatedProofHits: trace.msvc_generated_proof_hits };
         rows.push(row);
         console.log(`${scenario} ${build.wall_seconds.toFixed(3)} s build, ${check.wall_seconds.toFixed(3)} s check, ` +
             `${row.preprocess.child_samples} preprocessors, ${observedCounts[0]} object hits, ${observedCounts[2]} link hits`);

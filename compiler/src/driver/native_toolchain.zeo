@@ -484,6 +484,7 @@ struct NativeLinkState {
     generated_hit_next: usize,
     generated_observed_batches: vectors.Vec<usize>,
     generated_observation_failed: bool,
+    generated_proof: MsvcGeneratedProof,
     native_slot_index: usize,
     reused: usize,
     compiled: usize,
@@ -539,6 +540,8 @@ fn native_new_link_state(heap: &HeapAllocator) -> Result<NativeLinkState, Native
     errdefer vectors.release::<NativePendingObject>(move pending_objects);
     const compiles = try vectors.heap::<NativeWinWork>(heap, 0).map_err(native_alloc);
     errdefer vectors.release::<NativeWinWork>(move compiles);
+    const generated_proof = try native_new_generated_proof(heap);
+    errdefer native_release_generated_proof(move generated_proof);
     const compile_queue = try native_compile_queue(heap);
     return Result.Ok(NativeLinkState {
         manifest: move manifest_buf,
@@ -557,6 +560,7 @@ fn native_new_link_state(heap: &HeapAllocator) -> Result<NativeLinkState, Native
         generated_hit_next: 0,
         generated_observed_batches: move generated_observed_batches,
         generated_observation_failed: false,
+        generated_proof: move generated_proof,
         native_slot_index: 0,
         reused: 0,
         compiled: 0,
@@ -2311,20 +2315,27 @@ fn native_link(
     defer vectors.release::<MsvcReplaySource>(move link_state.replay_sources);
     defer vectors.release::<NativeGeneratedHit>(move link_state.generated_hits);
     defer vectors.release::<usize>(move link_state.generated_observed_batches);
+    defer native_release_generated_proof(move link_state.generated_proof);
     defer vectors.release::<NativePendingObject>(move link_state.pending_objects);
     defer vectors.release::<NativeWinWork>(move link_state.compiles);
     defer native_compile_cancel_queue(move link_state.compile_queue);
-    // A single batch has no earlier batch to pin its discovered headers.
-    const generated_guard = if build.batch_generated_c && build.had_prior && check_reused && !uses_incremental_slot && unit_list_count(units) > MSVC_PREPROCESS_BATCH {
-        match build.msvc_closure_context {
-            Option.Some(_) => match native_open_generated_guard(heap, build) {
-                Result.Ok(value) => move value,
-                Result.Err(_) => MsvcInputGuard { handle: 0 },
-            },
-            Option.None => MsvcInputGuard { handle: 0 },
+    const guard_batches = build.batch_generated_c && build.had_prior && !uses_incremental_slot &&
+        unit_list_count(units) > MSVC_PREPROCESS_BATCH && match build.msvc_closure_context {
+            Option.Some(_) => true,
+            Option.None => false,
+        };
+    const generated_key = if guard_batches {
+        match native_generated_proof_key(heap, build, units) {
+            Result.Ok(value) => Option.Some(value),
+            Result.Err(_) => Option.None(),
         }
     } else {
-        MsvcInputGuard { handle: 0 }
+        Option.None()
+    };
+    const generated_guard = match generated_key {
+        Option.Some(key) => native_prepare_generated_guard(heap, build, units, &key, &mut link_state.generated_proof),
+        Option.None if guard_batches && check_reused => native_try_open_generated_guard(heap, build),
+        Option.None => MsvcInputGuard { handle: 0 },
     };
     defer MsvcInputGuard.close(move generated_guard);
     const observe_generated = if generated_guard.handle != 0 {
@@ -2640,6 +2651,7 @@ fn native_link(
     (*timings).has_link = true;
     (*timings).link_reused = link_reused;
     (*timings).has_link_counts = true;
+    const publication_guard: Option<&MsvcInputGuard>;
     {
     // All replayed units must observe the pinned bytes used by literal units,
     // regardless of which unit first included a shared header.
@@ -2649,6 +2661,7 @@ fn native_link(
         const skip_generated = match observe_generated {
             Option.Some(value) if vectors.len::<usize>(&link_state.generated_observed_batches) != 0 => match MsvcInputGuard.check_observations(value, stage) {
                 Result.Ok => Option.Some(value),
+                Result.Err(error) if link_state.generated_proof.used != 0 => return Result.Err(error),
                 Result.Err(_) => Option.None(),
             },
             _ => Option.None(),
@@ -2691,7 +2704,15 @@ fn native_link(
             Option.Some(value) => try MsvcInputGuard.check_observations(value, stage),
             Option.None => {},
         }
+        publication_guard = skip_generated;
         try native_install_objects(heap, build, &link_state, &mut bytes);
+        match observe_generated {
+            Option.Some(value) => match generated_key {
+                Option.Some(key) => { _ = native_write_generated_proof(heap, build, units, &key, value, &link_state); },
+                Option.None => {},
+            },
+            _ => {},
+        }
         if proof_count != 0 {
             for i in 0..proof_count {
                 const item = *vectors.get::<MsvcSourceProof>(&link_state.source_proofs, i);
@@ -2757,7 +2778,7 @@ fn native_link(
             active_implib
         };
         const library = NativeImportPublication { staged: pub_lib, destination: import_path };
-        try native_publish_image(heap, stage, pub_img, output, Option.Some(library), active_pdb, captured);
+        try native_publish_image(heap, stage, pub_img, output, Option.Some(library), active_pdb, captured, publication_guard);
         (*timings).final_image_publish_ns = time.now().ticks_ns - pub_start;
         (*timings).has_final_image_publish = true;
         (*timings).final_image_publications = 1;
@@ -2787,7 +2808,7 @@ fn native_link(
                 }
             }
             const pub_bytes = native_file_size(publication);
-            try native_publish_image(heap, stage, publication, output, Option.None(), active_pdb, captured);
+            try native_publish_image(heap, stage, publication, output, Option.None(), active_pdb, captured, publication_guard);
             (*timings).final_image_publish_ns = time.now().ticks_ns - pub_start;
             (*timings).has_final_image_publish = true;
             (*timings).final_image_publications = 1;
@@ -2795,6 +2816,7 @@ fn native_link(
             (*timings).final_image_bytes = pub_bytes;
         } else {
             try manifest_revalidate_inputs(heap, captured);
+            try native_validate_generated_publication(publication_guard, stage);
         }
     }
     if request.cache {
@@ -2861,12 +2883,13 @@ fn native_publish_image(
     library: Option<NativeImportPublication>,
     slot_pdb: Option<NativeSlotPdb>,
     captured: Text,
+    generated: Option<&MsvcInputGuard>,
 ) -> Result<void, NativeError> {
     const pdb = match slot_pdb {
         Option.Some(value) => value,
         Option.None => {
             try manifest_revalidate_inputs(heap, captured);
-            return native_replace_image(heap, stage, image, output, library);
+            return native_replace_image(heap, stage, image, output, library, generated);
         },
     };
     var pdb_tmp_buf = try strings.heap(heap, 0).map_err(native_alloc);
@@ -2889,7 +2912,7 @@ fn native_publish_image(
     };
     // Leave the active PDB untouched until the image has replaced the old one.
     try manifest_revalidate_inputs(heap, captured);
-    try native_replace_image(heap, stage, image, output, library);
+    try native_replace_image(heap, stage, image, output, library, generated);
     match file.rename(pdb_tmp, pdb.destination) {
         Result.Ok => return Result.Ok(),
         Result.Err(problem) => {
@@ -2916,10 +2939,14 @@ fn native_replace_image(
     image: Text,
     output: Text,
     library: Option<NativeImportPublication>,
+    generated: Option<&MsvcInputGuard>,
 ) -> Result<void, NativeError> {
     return match library {
-        Option.Some(value) => native_publish_dll(heap, stage, image, output, value.staged, value.destination),
-        Option.None => file.rename(image, output).map_err(native_file_error),
+        Option.Some(value) => native_publish_dll(heap, stage, image, output, value.staged, value.destination, generated),
+        Option.None => {
+            try native_validate_generated_publication(generated, stage);
+            file.rename(image, output).map_err(native_file_error)
+        },
     };
 }
 
@@ -2957,6 +2984,7 @@ fn native_publish_dll(
     output: Text,
     library: Text,
     import_path: Text,
+    generated: Option<&MsvcInputGuard>,
 ) -> Result<void, NativeError> {
     // A loaded DLL can deny replacement after its import library was published.
     var scratch = try strings.heap(heap, 0).map_err(native_alloc);
@@ -2966,6 +2994,7 @@ fn native_publish_dll(
     if restore {
         try native_copy_file(heap, import_path, previous);
     }
+    try native_validate_generated_publication(generated, stage);
     try file.rename(library, import_path).map_err(native_file_error);
     match file.rename(image, output) {
         Result.Ok => return Result.Ok(),
@@ -3046,7 +3075,10 @@ fn native_units(
     var first: usize = 0;
     while first < unit_count {
         const remaining = unit_count - first;
-        const count = if remaining < MSVC_PREPROCESS_BATCH {
+        const count = if build.batch_generated_c && remaining == MSVC_PREPROCESS_BATCH + 1 {
+            // Leave two inputs for the final batch so it can produce a proof.
+            MSVC_PREPROCESS_BATCH - 1
+        } else if remaining < MSVC_PREPROCESS_BATCH {
             remaining
         } else {
             MSVC_PREPROCESS_BATCH
@@ -3057,6 +3089,17 @@ fn native_units(
             Option.Some(_) if pass == NativePass.Verify => native_msvc_generated_batch_observed(&*link_state, first),
             _ => false,
         };
+        if use_batch && pass == NativePass.Compile && (*link_state).generated_proof.loaded &&
+            try native_restore_generated_batch(heap, build, units, first, end, link, link_state) {
+            // Live batches drain directory notifications during preprocessing.
+            // Restored objects also generate events and can overflow a full build's watch.
+            match observe_generated {
+                Option.Some(guard) => try MsvcInputGuard.check_observations(guard, build.stage),
+                Option.None => return Result.Err(NativeError.ChangedInputs),
+            }
+            first = end;
+            continue;
+        }
         if skip {
             for i in first..end {
                 match native_generated_hit_digest(i, link_state) {
@@ -3177,7 +3220,7 @@ fn native_generated_batch(
     defer buffers.release(move transcript);
     var spans: [MsvcGeneratedSpan; MSVC_PREPROCESS_BATCH] = [MsvcGeneratedSpan { start: 0, length: 0, digest: [0; 64] }; MSVC_PREPROCESS_BATCH];
     const capture = match observe_generated {
-        Option.Some(guard) if pass == NativePass.Compile && !(*state).generated_observation_failed => match native_observe_generated_batch(heap, build, units, first, end, stage, guard, &mut transcript, &mut spans) {
+        Option.Some(guard) if pass == NativePass.Compile && !(*state).generated_observation_failed => match native_observe_generated_batch(heap, build, units, first, end, stage, guard, &mut transcript, &mut spans, &mut(*state).generated_proof.includes) {
             Result.Ok(pinned) => Option.Some(pinned),
             Result.Err(_) => {
                 (*state).generated_observation_failed = true;
@@ -3230,16 +3273,21 @@ fn native_generated_batch(
         }
     }
     match capture {
-        Option.Some(pinned) if pinned && (*state).compiled == compiled_before => {
-            try vectors.reserve::<usize>(&mut(*state).generated_observed_batches, 1).map_err(native_alloc);
-            match vectors.push::<usize>(&mut(*state).generated_observed_batches, first) {
-                Result.Ok => {},
-                Result.Err(_) => return Result.Err(NativeError.Storage),
-            }
+        Option.Some(pinned) if (*state).compiled == compiled_before => {
+            (*state).generated_proof.witnessed += end - first;
+            if pinned { try native_record_guarded_batch(state, first); }
         },
         _ => {},
     }
     return Result.Ok(true);
+}
+
+fn native_record_guarded_batch(state: &mut NativeLinkState, first: usize) -> Result<void, NativeError> {
+    try vectors.reserve::<usize>(&mut(*state).generated_observed_batches, 1).map_err(native_alloc);
+    return match vectors.push::<usize>(&mut(*state).generated_observed_batches, first) {
+        Result.Ok => Result.Ok(),
+        Result.Err(_) => Result.Err(NativeError.Storage),
+    };
 }
 
 fn native_preprocess_batch(
@@ -3283,6 +3331,7 @@ fn native_preprocess_batch(
         },
         Result.Err(_) => return Result.Ok(false),
     }
+    var transcript_bytes: u64 = 0;
     for i in first..end {
         const source = unit_list_filename(units, i);
         const stem = native_part(source, 0, native_length(source) - 2);
@@ -3290,7 +3339,9 @@ fn native_preprocess_batch(
         if !native_exists(observed) {
             return Result.Ok(false);
         }
+        if trace.active() { transcript_bytes += native_file_size(observed); }
     }
+    trace.msvc_generated_preprocess(transcript_bytes);
     const data = buffers.view(&diagnostics);
     var start: usize = 0;
     for i in 0..core.mem.len(data) {
@@ -3539,6 +3590,115 @@ fn native_generated_object_key(
     return Result.Ok(resolver.native_text_digest(inputs));
 }
 
+struct NativeGeneratedReuse<'a> {
+    object: Text<'a>,
+    label: Text<'a>,
+    bucket: Text<'a>,
+    key: Text<'a>,
+    integrity_ns: u64,
+    object_digest: [u8; 64],
+}
+
+fn native_accept_generated_object(
+    heap: &HeapAllocator,
+    build: NativeBuild,
+    reused: NativeGeneratedReuse,
+    state: &mut NativeLinkState,
+) -> Result<void, NativeError> {
+    try native_windows_flush(heap, build, state);
+    (*state).object_integrity_ns += reused.integrity_ns;
+    (*state).has_object_integrity = true;
+    (*state).integrity_checks += 1;
+    (*state).integrity_content_files += 1;
+    (*state).integrity_sidecar_files += 1;
+    (*state).reused_object_digests += 1;
+    var scratch = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move scratch);
+    const obj_path = try native_join::<comptime 4>(&mut scratch, [build.cache.directory, reused.bucket, reused.key, ".obj"]);
+    (*state).integrity_content_bytes += native_file_size(obj_path);
+    const sha_path = try native_join::<comptime 4>(&mut scratch, [build.cache.directory, reused.bucket, reused.key, ".sha256"]);
+    (*state).integrity_sidecar_bytes += native_file_size(sha_path);
+    const obs_start = time.now().ticks_ns;
+    const obs_path = try native_join::<comptime 4>(&mut scratch, [build.cache.directory, "/observed/", reused.key, ".obs"]);
+    (*state).observation_bytes += native_file_size(obs_path);
+    (*state).observation_loads += 1;
+    (*state).observation_files += 1;
+    (*state).observation_load_ns += time.now().ticks_ns - obs_start;
+    (*state).has_observation_load = true;
+    (*state).has_native_dependency_validation = true;
+    (*state).static_dependency_validations += 1;
+    native_cache_report(build.format, build.cache, true, reused.label);
+    trace.count(trace.Event.ObjectHit);
+    (*state).reused += 1;
+    return native_windows_record(reused.object, NativeWinSlot.Generated(resolver.native_text_digest(reused.label)), &reused.object_digest, state);
+}
+
+struct NativeSavedGeneratedObject {
+    preprocessed: [u8; 64],
+    key: [u8; 64],
+    digest: [u8; 64],
+    integrity_ns: u64,
+}
+
+fn native_restore_generated_batch(
+    heap: &HeapAllocator,
+    build: NativeBuild,
+    units: &NativeUnitList,
+    first: usize,
+    end: usize,
+    link: &mut process.Command,
+    state: &mut NativeLinkState,
+) -> Result<bool, NativeError> {
+    var entries: [NativeSavedGeneratedObject; MSVC_PREPROCESS_BATCH] = [NativeSavedGeneratedObject {
+        preprocessed: [0; 64], key: [0; 64], digest: [0; 64], integrity_ns: 0,
+    }; MSVC_PREPROCESS_BATCH];
+    for i in first..end {
+        entries[i - first].preprocessed = match *vectors.get::<Option<[u8; 64]>>(&(*state).generated_proof.saved, i) {
+            Option.Some(value) => value,
+            Option.None => return Result.Ok(false),
+        };
+    }
+    var scratch = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move scratch);
+    var name = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move name);
+    var bytes = try core.mem.allocate_heap(heap, 32 * 1024, 0).map_err(native_alloc);
+    defer core.mem.release(move bytes);
+    const bucket = NativeObjectBucket.GeneratedC.directory();
+    // Stage and verify every object before adding any of this batch to the link.
+    // A missing or corrupt object leaves the ordinary preprocessing path available.
+    for i in first..end {
+        const preprocessed = entries[i - first].preprocessed;
+        const key = try native_generated_object_key(&mut scratch, build.cache.identity, "", unit_list_label(units, i), &preprocessed);
+        const object = try native_index(&mut name, "", i, ".obj");
+        const staged = try native_join::<comptime 3>(&mut scratch, [build.stage, "/", object]);
+        const started = time.now().ticks_ns;
+        const digest = match native_read_object_record(heap, build.cache.directory, bucket, try native_digest_text(&key), staged, &mut bytes) {
+            Result.Ok(hit) => match hit {
+                Option.Some(value) => value,
+                Option.None => return Result.Ok(false),
+            },
+            Result.Err(_) => return Result.Ok(false),
+        };
+        entries[i - first] = NativeSavedGeneratedObject { preprocessed, key, digest, integrity_ns: time.now().ticks_ns - started };
+    }
+    for i in first..end {
+        const entry = entries[i - first];
+        const object = try native_index(&mut name, "", i, ".obj");
+        try link.arg(object).map_err(native_process_error);
+        try native_record_generated_hit(state, i, &entry.preprocessed);
+        try native_accept_generated_object(heap, build, NativeGeneratedReuse {
+            object, label: unit_list_label(units, i), bucket, key: try native_digest_text(&entry.key),
+            integrity_ns: entry.integrity_ns, object_digest: entry.digest,
+        }, state);
+    }
+    try native_record_guarded_batch(state, first);
+    (*state).generated_proof.used += end - first;
+    (*state).generated_proof.witnessed += end - first;
+    trace.msvc_generated_proof_hit(end - first);
+    return Result.Ok(true);
+}
+
 fn native_object(
     heap: &HeapAllocator,
     build: NativeBuild,
@@ -3581,28 +3741,6 @@ fn native_object(
             Result.Ok(hit) => match hit {
                 Option.Some(obj_sum) => {
                     const integrity_ns = time.now().ticks_ns - int_start;
-                    try native_windows_flush(heap, build, link_state);
-                    (*link_state).object_integrity_ns += integrity_ns;
-                    (*link_state).has_object_integrity = true;
-                    (*link_state).integrity_checks += 1;
-                    (*link_state).integrity_content_files += 1;
-                    (*link_state).integrity_sidecar_files += 1;
-                    (*link_state).reused_object_digests += 1;
-                    const obj_path_s = try native_join::<comptime 4>(&mut scratch, [build.cache.directory, bucket, key, ".obj"]);
-                    (*link_state).integrity_content_bytes += native_file_size(obj_path_s);
-                    const sha_path_s = try native_join::<comptime 4>(&mut scratch, [build.cache.directory, bucket, key, ".sha256"]);
-                    (*link_state).integrity_sidecar_bytes += native_file_size(sha_path_s);
-                    const obs_start = time.now().ticks_ns;
-                    const obs_path_s = try native_join::<comptime 4>(&mut scratch, [build.cache.directory, "/observed/", key, ".obs"]);
-                    const obs_size = native_file_size(obs_path_s);
-                    (*link_state).observation_loads += 1;
-                    (*link_state).observation_files += 1;
-                    (*link_state).observation_bytes += obs_size;
-                    (*link_state).observation_load_ns += time.now().ticks_ns - obs_start;
-                    (*link_state).has_observation_load = true;
-                    (*link_state).native_dependency_validation_ns += 0;
-                    (*link_state).has_native_dependency_validation = true;
-                    (*link_state).static_dependency_validations += 1;
                     match batch_snapshot {
                         Option.Some(_) => try native_record_generated_hit(link_state, index, digest),
                         Option.None => match stream_snapshot {
@@ -3610,10 +3748,9 @@ fn native_object(
                             Option.None => {},
                         },
                     }
-                    native_cache_report(build.format, build.cache, true, label);
-                    trace.count(trace.Event.ObjectHit);
-                    (*link_state).reused += 1;
-                    return native_windows_record(object, NativeWinSlot.Generated(resolver.native_text_digest(label)), &obj_sum, link_state);
+                    return native_accept_generated_object(heap, build, NativeGeneratedReuse {
+                        object, label, bucket, key, integrity_ns, object_digest: obj_sum,
+                    }, link_state);
                 },
                 Option.None => {
                 },

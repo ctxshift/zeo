@@ -9,7 +9,8 @@ import { selfBuildSourceInputs } from "../shared/input_identity.ts";
 import { repositoryRoot } from "../shared/paths.ts";
 
 await runCli(import.meta.main, async () => {
-    const args = cli("msvc_warm_self_build.ts --baseline PATH --candidate PATH --baseline-cache DIR --candidate-cache DIR --package-cache DIR --temp DIR --toolchain-cache DIR --image PATH --output NEW_DIR [--samples COUNT] [--notes TEXT]", {
+    const args = cli("msvc_warm_self_build.ts --baseline PATH --candidate PATH --baseline-cache DIR --candidate-cache DIR --package-cache DIR --temp DIR --toolchain-cache DIR --image PATH --output NEW_DIR [--samples COUNT] [--notes TEXT] [--proof-reuse]", {
+        "proof-reuse": { type: "boolean" },
         baseline: { type: "string" }, candidate: { type: "string" },
         "baseline-cache": { type: "string" }, "candidate-cache": { type: "string" },
         "package-cache": { type: "string" }, temp: { type: "string" },
@@ -75,7 +76,7 @@ await runCli(import.meta.main, async () => {
         const argv = [compiler, "build", ...options, "--cache-dir", cache];
         const result = await capture(argv, directory, 1500, env, repositoryRoot);
         const stderr = readFileSync(result.stderr, "utf8");
-        assert.ok(validBuild(result), stderr.slice(-4000));
+        assert.ok(validBuild(result), stderr.split(/\r?\n/).filter(line => !line.startsWith("{")).slice(-8).join("\n").slice(-4000));
         checkSource();
         const trace = await readTrace(result.stderr);
         assert.ok(trace);
@@ -122,6 +123,14 @@ await runCli(import.meta.main, async () => {
     const optimized = rows.filter(row => !row.setup && row.name.startsWith("candidate-"));
     assert.equal(base.length, samples);
     assert.equal(optimized.length, samples);
+    if (args.flags.has("proof-reuse")) {
+        for (const { counts, trace } of optimized) {
+            assert.ok(counts.c_units > 0);
+            assert.equal(trace.msvc_generated_proof_hits, counts.c_units);
+            assert.equal(trace.msvc_generated_preprocesses, 0);
+            assert.equal(trace.msvc_generated_transcript_bytes, 0);
+        }
+    }
     assert.ok([...base, ...optimized].every(row => row.trace.object_hits === base[0].trace.object_hits),
         "qualified samples reused different native workloads");
     assert.ok(Math.max(...optimized.map(row => row.seconds)) < Math.min(...base.map(row => row.seconds)),

@@ -27,6 +27,9 @@ type Trace = {
     object_misses: number;
     link_hits: number;
     link_misses: number;
+    msvc_generated_preprocesses?: number;
+    msvc_generated_transcript_bytes?: number;
+    msvc_generated_proof_hits?: number;
     executable_bytes: number | null;
     sampled_peak_scratch_bytes: number | null;
     scratch_samples: number | null;

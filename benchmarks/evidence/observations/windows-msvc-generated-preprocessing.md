@@ -340,3 +340,59 @@ The shared-cache recovery control simulated interrupted publication by
 moving the object sidecar away after a complete build. It verified that
 the remaining object missed and the next build restored a valid entry.
 That control does not exercise a process kill during publication.
+
+## Reusing verified generated dependencies
+
+One [paired unchanged self-build](../../docs/build-trace.md#paired-unchanged-self-builds)
+with `--samples 1 --proof-reuse` measured the same 238 compiler source files
+on Windows x64 build 26300, an i7-11700K with 16 logical CPUs, Balanced power
+and NTFS. Desktop services remained active. No other build or benchmark ran
+during the pair. Both runs used iteration mode, runtime checks, strict
+floating point, the system linker and separate caches capped at 2 GiB and
+65,536 entries each. Source, compiler and tool digests and the power plan
+were checked across the run.
+
+| Warm measurement | Live preprocessing | Verified reuse |
+| --- | ---: | ---: |
+| Build wall, seconds | 142.160 | 38.330 |
+| MSVC preprocessing calls | 72 | 34 |
+| Preprocessing wall, seconds | 95.196 | 8.526 |
+| Cache validation wall, seconds | 36.314 | 21.295 |
+| Cache validation driver CPU, seconds | 21.594 | 7.328 |
+
+Both builds reused the checked manifest, 1,735 generated objects, 17 native
+objects and the link. Each verified 66,659,421 generated object bytes and
+225,550 sidecar bytes, preserved its own executable and evicted no entries.
+Verified reuse saved 103.83 seconds (73%) in this pair. One pair cannot
+establish run-to-run variance or predict a clean build.
+
+The candidate's separate setup took 369.258 seconds. Switching compiler
+invalidated the frontend and link while retaining all objects. Setup
+recorded 38 generated preprocessing calls and 1,664,317,778 transcript bytes.
+The warm candidate reused all 1,735 generated units with zero generated
+calls and bytes. Its remaining 34 calls covered native sources. The baseline
+reported aggregate preprocessing only.
+
+The baseline and candidate SHA-256 prefixes were `970b99684aa7` and
+`0de7095d6f7f`. The source input digest began `af6dbd9d8058` and the
+MSVC compiler and linker digests began `87b094e4fb3c` and `6089fbb8ca5d`.
+
+### Application control
+
+The 105-unit telemetry application used `--telemetry --headers` in both
+cycles and `--proof-reuse` on the candidate. Standalone check times are
+separate from build wall time. Each cell is one observation in seconds.
+
+| Scenario | Baseline check | Candidate check | Baseline build | Candidate build |
+| --- | ---: | ---: | ---: | ---: |
+| Cold | 0.163 | 0.181 | 43.479 | 42.465 |
+| Unchanged | 0.170 | 0.159 | 6.702 | 2.795 |
+| Private edit | 0.160 | 0.157 | 9.982 | 7.452 |
+
+The candidate first primed its dependency record in 6.560 seconds with
+four preprocessing calls. The unchanged build skipped all four and reused
+the exact image. Corrupting the record restored four live calls. The next
+build took 1.139 seconds with none. The private edit revalidated one batch
+of 48 units and reused the other 57 records. It compiled one object,
+reused 104 and relinked, returning 43 like the no-cache control. The edit
+required three preprocessing calls compared with six in the baseline.

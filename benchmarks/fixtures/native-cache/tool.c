@@ -3,6 +3,7 @@
 #include <string.h>
 #include <wchar.h>
 #include <windows.h>
+#include <winioctl.h>
 
 #ifdef ZEO_NATIVE_CACHE_COUNT_I
 int zdev_test_count_preprocessed_files(int argc, wchar_t **argv, const wchar_t *log);
@@ -13,6 +14,31 @@ static int write_header(const wchar_t *path, int value) {
     if (_wfopen_s(&file, path, L"wb") != 0) return 0;
     int written = fprintf(file, "#define NESTED %d\n", value);
     return fclose(file) == 0 && written > 0;
+}
+
+static int edit_on_image_open(const wchar_t *image, const wchar_t *header) {
+    HANDLE file = CreateFileW(image, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                              NULL, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
+    if (file == INVALID_HANDLE_VALUE) return 125;
+    OVERLAPPED lock = {0};
+    lock.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+    DWORD count;
+    int status = 125;
+    if (lock.hEvent && !DeviceIoControl(file, FSCTL_REQUEST_OPLOCK_LEVEL_1, NULL, 0, NULL, 0, &count, &lock) &&
+        GetLastError() == ERROR_IO_PENDING) {
+        puts("watching image");
+        fflush(stdout);
+        if (WaitForSingleObject(lock.hEvent, 20000) == WAIT_OBJECT_0 &&
+            GetOverlappedResult(file, &lock, &count, FALSE) && write_header(header, 21)) {
+            status = 0;
+        } else {
+            CancelIoEx(file, &lock);
+            GetOverlappedResult(file, &lock, &count, TRUE);
+        }
+    }
+    CloseHandle(file);
+    if (lock.hEvent) CloseHandle(lock.hEvent);
+    return status;
 }
 
 static int append_marker(const wchar_t *path, int marker) {
@@ -79,6 +105,7 @@ static int run_real(const wchar_t *path) {
 }
 
 int wmain(int argc, wchar_t **argv) {
+    if (argc == 4 && wcscmp(argv[1], L"--edit-on-image-open") == 0) return edit_on_image_open(argv[2], argv[3]);
     if (argc == 3 && wcscmp(argv[1], L"--lock") == 0) {
         HANDLE file = CreateFileW(argv[2], GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
         if (file == INVALID_HANDLE_VALUE) return 125;

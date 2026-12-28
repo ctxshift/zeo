@@ -61,7 +61,7 @@ static struct {
     unsigned depth;
     uint64_t started, wall, cpu, progress_at, generated_files, generated_bytes;
     uint64_t unit_count, scratch_peak, scratch_samples, scratch_failed, scratch_at;
-    uint64_t retained, image, counters[6];
+    uint64_t retained, image, counters[9];
     uint64_t compile_in_flight, compile_peak;
     uint64_t running_peak, worker_resident_peak, all_workers_resident_peak, cancelled, worker_samples;
     int worker_resident_known, all_workers_resident_known;
@@ -288,7 +288,7 @@ void zdev_trace_generated(uint64_t bytes) {
 }
 
 void zdev_trace_counter(uint32_t counter, uint64_t value) {
-    if (trace.enabled && counter < 6) trace.counters[counter] += value;
+    if (trace.enabled && counter < sizeof(trace.counters) / sizeof(*trace.counters)) trace.counters[counter] += value;
 }
 
 extern void zdev_sample_compile_workers(uint64_t *running, uint64_t *resident);
@@ -525,7 +525,8 @@ void zdev_trace_finish(uint32_t success) {
     json_value("peak_native_worker_resident_bytes", trace.worker_resident_peak, trace.worker_resident_known);
     json_value("native_worker_samples", trace.worker_samples, trace.resources);
     json_value("native_compiles_cancelled", trace.cancelled, 1);
-    static const char *const counters[] = { "frontend_cache_hits", "frontend_cache_misses", "object_hits", "object_misses", "link_hits", "link_misses" };
+    static const char *const counters[] = { "frontend_cache_hits", "frontend_cache_misses", "object_hits", "object_misses", "link_hits", "link_misses",
+        "msvc_generated_preprocesses", "msvc_generated_transcript_bytes", "msvc_generated_proof_hits" };
     for (unsigned i = 0; i < sizeof(counters) / sizeof(*counters); ++i) json_value(counters[i], trace.counters[i], 1);
     fputs(",\"phases\":{", stderr);
     for (unsigned i = 0; i < phase_count; ++i) {

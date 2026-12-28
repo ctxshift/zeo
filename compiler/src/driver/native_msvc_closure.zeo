@@ -196,6 +196,8 @@ extern C fn zdev_msvc_check_observations(guard: usize, stage: RawPointer, length
 extern C fn zdev_msvc_enable_generated_observations(guard: usize) -> u32;
 extern C fn zdev_msvc_observe_generated_input(guard: usize, path: RawPointer, length: usize) -> u32;
 extern C fn zdev_msvc_generated_inputs_observable(guard: usize) -> u32;
+extern C fn zdev_msvc_generated_digest(guard: usize, path: RawPointer, length: usize, output: RawPointer) -> u32;
+extern C fn zdev_msvc_generated_search_digest(guard: usize, stage: RawPointer, length: usize, output: RawPointer) -> u32;
 extern C fn zdev_msvc_verify_snapshot(
     guard: usize,
     path: RawPointer,
@@ -239,6 +241,28 @@ impl MsvcInputGuard {
             accepted = zdev_msvc_generated_inputs_observable((*guard).handle) != 0;
         }
         return accepted;
+    }
+
+    fn generated_digest(guard: &Self, path: Text) -> Result<[u8; 64], NativeError> {
+        const bytes = core.text.bytes(path);
+        var digest: [u8; 64] = [0; 64];
+        const accepted: bool;
+        // SAFETY: The adapter copies the digest of a pinned, scanned input.
+        unsafe {
+            accepted = zdev_msvc_generated_digest((*guard).handle, core.mem.raw_slice(bytes), core.mem.len(bytes), core.mem.raw_ref_mut(&mut digest)) != 0;
+        }
+        return if accepted { Result.Ok(digest) } else { Result.Err(NativeError.ChangedInputs) };
+    }
+
+    fn generated_search_digest(guard: &Self, stage: Text) -> Result<[u8; 64], NativeError> {
+        const bytes = core.text.bytes(stage);
+        var digest: [u8; 64] = [0; 64];
+        const accepted: bool;
+        // SAFETY: The adapter reads the watched search roots within this call.
+        unsafe {
+            accepted = zdev_msvc_generated_search_digest((*guard).handle, core.mem.raw_slice(bytes), core.mem.len(bytes), core.mem.raw_ref_mut(&mut digest)) != 0;
+        }
+        return if accepted { Result.Ok(digest) } else { Result.Err(NativeError.ChangedInputs) };
     }
 
     fn watch_directory(

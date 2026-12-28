@@ -2,11 +2,15 @@ use build_trace as trace;
 use core;
 use core.buffer as buffers;
 use core.string_builder as strings;
+use core.vector as vectors;
 use resolver;
 use std.file;
 
 const MSVC_GENERATED_TRANSCRIPT_LIMIT: u64 = 128 * 1024 * 1024;
 const MSVC_GENERATED_INCLUDE_LOG_LIMIT: u64 = 8 * 1024 * 1024;
+const MSVC_GENERATED_PROOF_LIMIT: u64 = 1024 * 1024;
+const MSVC_GENERATED_PROOF_UNIT_LIMIT: usize = 4096;
+const MSVC_GENERATED_PROOF_HEADER_LIMIT: usize = 512;
 
 derive(Eq) enum MsvcIncludeLogUnit { Progress, Marker, Includes }
 
@@ -15,6 +19,196 @@ struct MsvcGeneratedSpan {
     length: usize,
     digest: [u8; 64],
 }
+
+struct MsvcGeneratedProof {
+    includes: strings.StringBuilder,
+    saved: vectors.Vec<Option<[u8; 64]>>,
+    loaded: bool,
+    used: usize,
+    witnessed: usize,
+}
+
+fn native_new_generated_proof(heap: &HeapAllocator) -> Result<MsvcGeneratedProof, NativeError> {
+    var includes = try strings.heap(heap, 0).map_err(native_alloc);
+    errdefer strings.release(move includes);
+    const saved = try vectors.heap::<Option<[u8; 64]>>(heap, 0).map_err(native_alloc);
+    return Result.Ok(MsvcGeneratedProof { includes: move includes, saved: move saved, loaded: false, used: 0, witnessed: 0 });
+}
+
+fn native_release_generated_proof(proof: MsvcGeneratedProof) -> void {
+    strings.release(move proof.includes);
+    vectors.release::<Option<[u8; 64]>>(move proof.saved);
+}
+
+fn native_generated_proof_key(heap: &HeapAllocator, build: NativeBuild, units: &NativeUnitList) -> Result<[u8; 64], NativeError> {
+    const count = unit_list_count(units);
+    if count > MSVC_GENERATED_PROOF_UNIT_LIMIT {
+        return Result.Err(NativeError.ChangedInputs);
+    }
+    var args = try native_compile_args(heap);
+    defer native_compile_args_release(move args);
+    var scratch = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move scratch);
+    try args.add("msvc-generated-proof-v1");
+    try args.add(build.cache.identity);
+    try args.add(build.compiler);
+    try args.add(if build.archive { "archive" } else { "image" });
+    try native_command_flags_ext::<NativeCompileArgs>(&mut args, build, false, resolver.NativeCppStandard.Cpp17, resolver.NativeCStandard.C17);
+    try native_msvc_preprocess_roots::<NativeCompileArgs>(build, &mut args, &mut scratch, false, Option.None());
+    try args.add("");
+    for i in 0..count {
+        try args.add(unit_list_filename(units, i));
+        try args.add(unit_list_label(units, i));
+    }
+    return Result.Ok(resolver.native_text_digest(try strings.view(&args.packed).map_err(native_text)));
+}
+
+fn native_generated_proof_path<'a>(build: NativeBuild, key: &[u8; 64], scratch: &'a mut strings.StringBuilder) -> Result<Text<'a>, NativeError> {
+    return native_join::<comptime 4>(scratch, [build.cache.directory, "/object-closures/msvc-generated-", try native_digest_text(key), ".proof"]);
+}
+
+fn native_generated_proof_line<'a>(record: Text<'a>, cursor: &mut usize) -> Result<Text<'a>, NativeError> {
+    const rest = native_part(record, *cursor, native_length(record));
+    const offset = match core.mem.find_byte(core.text.bytes(rest), b'\n') {
+        Option.Some(value) => value,
+        Option.None => return Result.Err(NativeError.ChangedInputs),
+    };
+    *cursor += offset + 1;
+    return Result.Ok(native_part(rest, 0, offset));
+}
+
+fn native_generated_proof_digest(field: Text) -> Result<[u8; 64], NativeError> {
+    const bytes = core.text.bytes(field);
+    if core.mem.len(bytes) != 64 { return Result.Err(NativeError.ChangedInputs); }
+    var digest: [u8; 64] = [0; 64];
+    for i in 0..64 {
+        const byte = bytes[i];
+        if !(byte >= b'0' && byte <= b'9') && !(byte >= b'a' && byte <= b'f') {
+            return Result.Err(NativeError.ChangedInputs);
+        }
+        digest[i] = byte;
+    }
+    return Result.Ok(digest);
+}
+
+fn native_load_generated_proof(
+    heap: &HeapAllocator,
+    build: NativeBuild,
+    units: &NativeUnitList,
+    key: &[u8; 64],
+    guard: &MsvcInputGuard,
+    proof: &mut MsvcGeneratedProof,
+) -> Result<bool, NativeError> {
+    const scope = trace.enter("cache_validate");
+    defer trace.leave(scope);
+    var scratch = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move scratch);
+    const path = try native_generated_proof_path(build, key, &mut scratch);
+    const size = native_file_size(path);
+    if size < 3 * 65 || size > MSVC_GENERATED_PROOF_LIMIT { return Result.Ok(false); }
+    const length = core.num.assert_exact(usize, size);
+    var bytes = try core.mem.allocate_heap(heap, length, 0).map_err(native_alloc);
+    defer core.mem.release(move bytes);
+    {
+        var input = try file.open(path, file.Mode.Read).map_err(native_file_error);
+        defer { _ = file.close(move input); }
+        try file.read_exact_slice(&mut input, core.mem.slice_mut(&mut bytes)).map_err(native_file_error);
+        var extra: [u8; 1] = [0; 1];
+        if (try file.read_some_slice(&mut input, core.mem.slice_mut_from_array(&mut extra)).map_err(native_file_error)).count != 0 {
+            return Result.Ok(false);
+        }
+    }
+    const text = try core.text.validate(core.mem.slice(&bytes)).map_err(native_text);
+    const payload = native_part(text, 0, length - 65);
+    const checksum = resolver.native_text_digest(payload);
+    if !equals(native_part(text, length - 65, length - 1), try native_digest_text(&checksum)) ||
+        !core.bytes.ends_with(core.text.bytes(text), b"\n") { return Result.Ok(false); }
+    var cursor: usize = 0;
+    if !equals(try native_generated_proof_line(payload, &mut cursor), try native_digest_text(key)) { return Result.Ok(false); }
+    const expected_search = try native_generated_proof_digest(try native_generated_proof_line(payload, &mut cursor));
+    const count = unit_list_count(units);
+    try vectors.reserve::<Option<[u8; 64]>>(&mut(*proof).saved, count).map_err(native_alloc);
+    var input_path = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move input_path);
+    for i in 0..count {
+        const source = try native_generated_proof_digest(try native_generated_proof_line(payload, &mut cursor));
+        const preprocessed = try native_generated_proof_digest(try native_generated_proof_line(payload, &mut cursor));
+        const input = try native_join::<comptime 3>(&mut input_path, [build.stage, "/", unit_list_filename(units, i)]);
+        _ = try MsvcInputGuard.observe_generated(guard, input);
+        const actual = try MsvcInputGuard.generated_digest(guard, input);
+        const saved = if native_msvc_same_digest(&source, &actual) { Option.Some(preprocessed) } else { Option.None() };
+        match vectors.push::<Option<[u8; 64]>>(&mut(*proof).saved, saved) {
+            Result.Ok => {},
+            Result.Err(_) => return Result.Err(NativeError.Storage),
+        }
+    }
+    const headers = cursor;
+    var header_count: usize = 0;
+    while cursor < native_length(payload) {
+        const entry = try native_generated_proof_line(payload, &mut cursor);
+        header_count += 1;
+        if header_count > MSVC_GENERATED_PROOF_HEADER_LIMIT || native_length(entry) < 66 || core.text.bytes(entry)[64] != b' ' {
+            return Result.Ok(false);
+        }
+        const header = native_part(entry, 65, native_length(entry));
+        const expected = try native_generated_proof_digest(native_part(entry, 0, 64));
+        if try MsvcInputGuard.observe_generated(guard, header) { return Result.Ok(false); }
+        const actual = try MsvcInputGuard.generated_digest(guard, header);
+        if !native_msvc_same_digest(&expected, &actual) { return Result.Ok(false); }
+    }
+    if !MsvcInputGuard.generated_observable(guard) { return Result.Ok(false); }
+    const search = try MsvcInputGuard.generated_search_digest(guard, build.stage);
+    if !native_msvc_same_digest(&expected_search, &search) { return Result.Ok(false); }
+    try MsvcInputGuard.check_observations(guard, build.stage);
+    try strings.append(&mut(*proof).includes, native_part(payload, headers, native_length(payload))).map_err(native_alloc);
+    (*proof).loaded = true;
+    return Result.Ok(true);
+}
+
+fn native_write_generated_proof(
+    heap: &HeapAllocator,
+    build: NativeBuild,
+    units: &NativeUnitList,
+    key: &[u8; 64],
+    guard: &MsvcInputGuard,
+    state: &NativeLinkState,
+) -> Result<void, NativeError> {
+    const count = unit_list_count(units);
+    if (*state).generated_proof.witnessed != count || (*state).generated_proof.used == count ||
+        vectors.len::<NativeGeneratedHit>(&(*state).generated_hits) != count { return Result.Ok(); }
+    const scope = trace.enter("cache_publish");
+    defer trace.leave(scope);
+    const search = try MsvcInputGuard.generated_search_digest(guard, build.stage);
+    var scratch = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move scratch);
+    var record = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move record);
+    try strings.append(&mut record, try native_digest_text(key)).map_err(native_alloc);
+    try strings.append(&mut record, "\n").map_err(native_alloc);
+    try strings.append(&mut record, try native_digest_text(&search)).map_err(native_alloc);
+    try strings.append(&mut record, "\n").map_err(native_alloc);
+    for i in 0..count {
+        const hit = *vectors.get::<NativeGeneratedHit>(&(*state).generated_hits, i);
+        if hit.index != i { return Result.Ok(); }
+        const input = try native_join::<comptime 3>(&mut scratch, [build.stage, "/", unit_list_filename(units, i)]);
+        const source = try MsvcInputGuard.generated_digest(guard, input);
+        try strings.append(&mut record, try native_digest_text(&source)).map_err(native_alloc);
+        try strings.append(&mut record, "\n").map_err(native_alloc);
+        try strings.append(&mut record, try native_digest_text(&hit.digest)).map_err(native_alloc);
+        try strings.append(&mut record, "\n").map_err(native_alloc);
+    }
+    try strings.append(&mut record, try strings.view(&(*state).generated_proof.includes).map_err(native_text)).map_err(native_alloc);
+    const payload = try strings.view(&record).map_err(native_text);
+    if core.num.assert_exact(u64, native_length(payload)) + 65 > MSVC_GENERATED_PROOF_LIMIT { return Result.Ok(); }
+    const checksum = resolver.native_text_digest(payload);
+    try strings.append(&mut record, try native_digest_text(&checksum)).map_err(native_alloc);
+    try strings.append(&mut record, "\n").map_err(native_alloc);
+    try MsvcInputGuard.check_observations(guard, build.stage);
+    const path = try native_generated_proof_path(build, key, &mut scratch);
+    return manifest_write_atomic(heap, path, native_basename(build.stage), try strings.view(&record).map_err(native_text));
+}
+
+extern C fn zdev_msvc_cache_outside_watches(guard: usize, path: RawPointer, length: usize) -> u32;
 
 fn native_open_generated_guard(
     heap: &HeapAllocator,
@@ -27,7 +221,48 @@ fn native_open_generated_guard(
     }
     try MsvcInputGuard.watch_directory(&guard, build.stage);
     try native_msvc_watch_search_roots(heap, build, build.inputs, &guard);
+    const cache = core.text.bytes(build.cache.directory);
+    // SAFETY: The guard and cache path remain live for this synchronous query.
+    unsafe {
+        if zdev_msvc_cache_outside_watches(guard.handle, core.mem.raw_slice(cache), core.mem.len(cache)) == 0 {
+            return Result.Err(NativeError.ChangedInputs);
+        }
+    }
     return Result.Ok(move guard);
+}
+
+fn native_prepare_generated_guard(
+    heap: &HeapAllocator,
+    build: NativeBuild,
+    units: &NativeUnitList,
+    key: &[u8; 64],
+    proof: &mut MsvcGeneratedProof,
+) -> MsvcInputGuard {
+    const guard = match native_open_generated_guard(heap, build) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return MsvcInputGuard { handle: 0 },
+    };
+    const loaded = match native_load_generated_proof(heap, build, units, key, &guard, proof) {
+        Result.Ok(value) => value,
+        Result.Err(_) => false,
+    };
+    if loaded { return move guard; }
+    MsvcInputGuard.close(move guard);
+    return native_try_open_generated_guard(heap, build);
+}
+
+fn native_try_open_generated_guard(heap: &HeapAllocator, build: NativeBuild) -> MsvcInputGuard {
+    return match native_open_generated_guard(heap, build) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => MsvcInputGuard { handle: 0 },
+    };
+}
+
+fn native_validate_generated_publication(guard: Option<&MsvcInputGuard>, stage: Text) -> Result<void, NativeError> {
+    return match guard {
+        Option.Some(value) => MsvcInputGuard.check_observations(value, stage),
+        Option.None => Result.Ok(),
+    };
 }
 
 fn native_observe_generated_batch(
@@ -40,6 +275,7 @@ fn native_observe_generated_batch(
     guard: &MsvcInputGuard,
     transcript: &mut buffers.ByteBuffer,
     spans: &mut [MsvcGeneratedSpan; MSVC_PREPROCESS_BATCH],
+    includes: &mut strings.StringBuilder,
 ) -> Result<bool, NativeError> {
     {
         const scope = trace.enter("cache_validate");
@@ -111,7 +347,9 @@ fn native_observe_generated_batch(
     }
     const scope = trace.enter("cache_validate");
     defer trace.leave(scope);
-    if native_file_size(output_path) > MSVC_GENERATED_TRANSCRIPT_LIMIT || native_file_size(diagnostic_path) > MSVC_GENERATED_INCLUDE_LOG_LIMIT {
+    const output_size = native_file_size(output_path);
+    trace.msvc_generated_preprocess(output_size);
+    if output_size > MSVC_GENERATED_TRANSCRIPT_LIMIT || native_file_size(diagnostic_path) > MSVC_GENERATED_INCLUDE_LOG_LIMIT {
         return Result.Err(NativeError.ChangedInputs);
     }
     try MsvcInputGuard.validate_snapshot(&capture_guard, output_path, &output_digest);
@@ -120,7 +358,7 @@ fn native_observe_generated_batch(
     defer buffers.release(move diagnostic);
     try native_read_text_file(heap, diagnostic_path, &mut diagnostic);
     const log = try core.text.validate(buffers.view(&diagnostic)).map_err(native_text);
-    const previously_pinned = try native_msvc_observe_include_log(log, header, units, first, end, guard);
+    const previously_pinned = try native_msvc_observe_include_log(log, header, units, first, end, guard, includes);
     try native_read_text_file(heap, output_path, transcript);
     const separator = try native_join::<comptime 3>(&mut argument, ["\r\n", marker, "\r\n"]);
     try native_msvc_generated_spans(buffers.view(&*transcript), core.text.bytes(separator), spans, end - first);
@@ -148,6 +386,7 @@ fn native_msvc_observe_include_log(
     first: usize,
     end: usize,
     guard: &MsvcInputGuard,
+    includes: &mut strings.StringBuilder,
 ) -> Result<bool, NativeError> {
     const prefix = "Note: including file:";
     const bytes = core.text.bytes(log);
@@ -173,6 +412,13 @@ fn native_msvc_observe_include_log(
                     return Result.Err(NativeError.ChangedInputs);
                 }
                 const pinned = try MsvcInputGuard.observe_generated(guard, path);
+                if !pinned {
+                    const digest = try MsvcInputGuard.generated_digest(guard, path);
+                    try strings.append(includes, try native_digest_text(&digest)).map_err(native_alloc);
+                    try strings.append(includes, " ").map_err(native_alloc);
+                    try strings.append(includes, path).map_err(native_alloc);
+                    try strings.append(includes, "\n").map_err(native_alloc);
+                }
                 previously_pinned = previously_pinned && pinned;
             }
         } else if unit != MsvcIncludeLogUnit.Marker && source < end && native_progress_length(core.text.bytes(line), core.text.bytes(unit_list_filename(units, source))) == native_length(line) {

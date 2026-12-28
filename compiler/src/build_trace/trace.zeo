@@ -93,6 +93,25 @@ pub fn count(event: Event) -> void {
     unsafe { zdev_trace_counter(key, 1); }
 }
 
+const MSVC_GENERATED_BATCHES: u32 = 6;
+const MSVC_GENERATED_BYTES: u32 = 7;
+const MSVC_GENERATED_PROOF_HITS: u32 = 8;
+
+pub fn msvc_generated_preprocess(bytes: u64) -> void {
+    if !active() { return; }
+    // SAFETY: These counters aggregate completed MSVC generated batches.
+    unsafe {
+        zdev_trace_counter(MSVC_GENERATED_BATCHES, 1);
+        zdev_trace_counter(MSVC_GENERATED_BYTES, bytes);
+    }
+}
+
+pub fn msvc_generated_proof_hit(units: usize) -> void {
+    if !active() { return; }
+    // SAFETY: The adapter receives a value copy of the number of verified objects.
+    unsafe { zdev_trace_counter(MSVC_GENERATED_PROOF_HITS, core.num.assert_exact(u64, units)); }
+}
+
 pub fn async_compile_begin(unit: Text) -> u32 {
     if !active() {
         return 0;

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { appendFileSync, copyFileSync, cpSync, existsSync, readFileSync, readdirSync, renameSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, cpSync, existsSync, readFileSync, readdirSync, renameSync, statSync, symlinkSync, truncateSync, unlinkSync, utimesSync, watch, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fixtureRoot, repositoryRoot } from "../../src/shared/paths.ts";
 import { capture, readTrace, traceEnvironment, validBuild } from "../../src/build/build_trace.ts";
@@ -553,7 +553,7 @@ fn main() -> i32 { unsafe { return left() + right(); } }
     const cache = join(root, "cache");
     const executable = join(root, "program.exe");
     const build = async (label: string, expected: number, options: {
-        flags?: string[]; env?: NodeJS.ProcessEnv; noCache?: boolean; cacheDir?: string; failure?: RegExp; image?: string;
+        flags?: string[]; env?: NodeJS.ProcessEnv; noCache?: boolean; cacheDir?: string | null; failure?: RegExp; image?: string;
         manifestPath?: string; runtimeRoot?: string;
     } = {}) => {
         console.error("Native cache regression " + label);
@@ -563,7 +563,7 @@ fn main() -> i32 { unsafe { return left() + right(); } }
         const result = await capture([compiler, "build", options.manifestPath ?? manifest, "--target", "fixture",
             "--profile", "iteration", "--linker", "system",
             "--runtime-root", options.runtimeRoot ?? runtime,
-            ...(options.noCache ? ["--no-cache"] : ["--cache-dir", options.cacheDir ?? cache]),
+            ...(options.noCache ? ["--no-cache"] : options.cacheDir === null ? [] : ["--cache-dir", options.cacheDir ?? cache]),
             "--timings", ...(options.flags ?? []), "-o", image], directory, timeout, options.env ?? env, root);
         const trace = await readTrace(result.stderr);
         assert.ok(trace, result.stderr);
@@ -1044,6 +1044,137 @@ root-module = ""
     assert.equal(relativeWarm.object_hits, additionalGeneratedUnits + 2);
     assert.deepEqual(linked(relativeWarm), [1, 0]);
     const priorRelativeImage = digest(relativeOptions.image);
+    const relativeRecords = managedCacheFiles(relativeOptions.cacheDir).filter(path => basename(path).startsWith("msvc-generated-"));
+    assert.equal(relativeRecords.length, 1);
+    const relativeSaved = await build("generated-relative-saved", 42, relativeOptions);
+    assert.equal(preprocessed(relativeSaved), 0);
+    assert.equal(relativeSaved.msvc_generated_proof_hits, additionalGeneratedUnits + 2);
+    assert.deepEqual(linked(relativeSaved), [1, 0]);
+    assert.equal(digest(relativeOptions.image), priorRelativeImage);
+
+    for (const layout of ["default", "explicit", "reverse"] as const) {
+        const reverseCache = join(generatedRoot, "reverse-cache");
+        const reverseInclude = join(reverseCache, "object-closures");
+        if (layout === "reverse") newDirectory(reverseInclude);
+        const nested = {
+            ...relativeOptions,
+            image: layout === "default" ? join(runtimeNative, "nested.exe") : join(generatedRoot, layout + ".exe"),
+            cacheDir: layout === "default" ? null : layout === "reverse" ? reverseCache : join(runtimeNative, "nested-cache"),
+            env: layout === "reverse" ? { ...isolatedEnv, INCLUDE: reverseInclude + ";" + env.INCLUDE } : isolatedEnv,
+        };
+        const runNested = async (step: string, expected: number) => {
+            const result = await build(`generated-nested-${layout}-${step}`, expected, nested);
+            assert.equal(result.msvc_generated_proof_hits ?? 0, 0);
+            assert.ok(preprocessed(result) > 0);
+            return result;
+        };
+        await runNested("cold", 42);
+        await runNested("prime", 42);
+        assert.equal((await runNested("warm", 42)).object_hits, additionalGeneratedUnits + 2);
+        const edited = join(generatedSrc, "padding_0.zeo");
+        const original = readFileSync(edited);
+        try {
+            writeFileSync(edited, "pub fn padding_0() -> i32 { return 1; }\n");
+            assert.equal((await runNested("edit", 43)).object_misses, 1);
+            writeFileSync(relativeShadow, generatedValue(1));
+            await runNested("shadow", 44);
+        } finally {
+            writeFileSync(edited, original);
+            if (existsSync(relativeShadow)) unlinkSync(relativeShadow);
+        }
+    }
+
+    const relativeLinks = managedCacheFiles(relativeOptions.cacheDir).filter(path => path.endsWith(".img"));
+    assert.equal(relativeLinks.length, 1);
+    const heldLink = join(generatedRoot, "before-shadow.img");
+    renameSync(relativeLinks[0], heldLink);
+    const savedRace = await build("reject-shadow-after-saved-generated-proof", 42, {
+        ...relativeOptions, env: { ...isolatedEnv, ZEO_TEST_MUTATION: "link-edit", ZEO_TEST_HEADER: relativeShadow },
+        failure: changedInputs,
+    });
+    assert.equal(preprocessed(savedRace), 0);
+    assert.equal(savedRace.msvc_generated_proof_hits, additionalGeneratedUnits + 2);
+    assert.deepEqual(linked(savedRace), [0, 1]);
+    assert.equal(digest(relativeOptions.image), priorRelativeImage);
+    assert.match(readFileSync(relativeShadow, "utf8"), /#define NESTED 21/);
+    unlinkSync(relativeShadow);
+    renameSync(heldLink, relativeLinks[0]);
+
+    // Opening the existing output breaks the oplock at the unchanged-image
+    // check. Keep the read blocked until the competing header exists.
+    const editor = spawn(isolated.helper, ["--edit-on-image-open", relativeOptions.image, relativeShadow], {
+        windowsHide: true, stdio: ["ignore", "pipe", "inherit"],
+    });
+    const editorExit = once(editor, "exit");
+    try {
+        const [ready] = await Promise.race([once(editor.stdout, "data"), editorExit.then(([exit]) => {
+            throw new Error(`Image observation exited before readiness (${exit})`);
+        })]);
+        assert.equal(String(ready).trim(), "watching image");
+        const unchangedRace = await build("reject-shadow-during-unchanged-image-check", 42, {
+            ...relativeOptions, failure: changedInputs,
+        });
+        assert.deepEqual(await editorExit, [0, null]);
+        assert.equal(unchangedRace.msvc_generated_proof_hits, additionalGeneratedUnits + 2);
+        assert.deepEqual(linked(unchangedRace), [1, 0]);
+        assert.equal(digest(relativeOptions.image), priorRelativeImage);
+        assert.match(readFileSync(relativeShadow, "utf8"), /#define NESTED 21/);
+    } finally {
+        if (editor.exitCode === null && editor.signalCode === null) editor.kill();
+        if (existsSync(relativeShadow)) unlinkSync(relativeShadow);
+    }
+
+    const cachedImage = relativeLinks[0];
+    const cachedImageMeta = cachedImage.replace(/\.img$/, ".meta");
+    const savedMeta = readFileSync(cachedImageMeta, "utf8");
+    const originalSize = statSync(cachedImage).size;
+    // Keep the staged copy in progress long enough to observe its creation.
+    const restoredSize = originalSize + 96 * 1024 * 1024;
+    truncateSync(cachedImage, restoredSize);
+    const metaFields = savedMeta.split("\n");
+    metaFields[1] = digest(cachedImage);
+    writeFileSync(cachedImageMeta, metaFields.join("\n"));
+    let copyObserved = false;
+    const imageWatcher = watch(generatedRoot, { recursive: true }, (_, name) => {
+        if (copyObserved || !name || !/^\.zeo-build-[^\\/]+[\\/]image\.exe$/i.test(name)) return;
+        const staged = statSync(join(generatedRoot, name), { throwIfNoEntry: false });
+        if (!staged || staged.size >= restoredSize) return;
+        copyObserved = true;
+        writeFileSync(relativeShadow, generatedValue(1));
+    });
+    try {
+        const copiedRace = await build("reject-shadow-during-cached-image-copy", 42, {
+            ...relativeOptions, failure: changedInputs,
+        });
+        assert.ok(copyObserved, "the shadow must be written during the delayed copy");
+        assert.equal(copiedRace.msvc_generated_proof_hits, additionalGeneratedUnits + 2);
+        assert.deepEqual(linked(copiedRace), [1, 0]);
+        assert.equal(digest(relativeOptions.image), priorRelativeImage);
+    } finally {
+        imageWatcher.close();
+        truncateSync(cachedImage, originalSize);
+        writeFileSync(cachedImageMeta, savedMeta);
+        if (existsSync(relativeShadow)) unlinkSync(relativeShadow);
+    }
+
+    const savedCompiler = readFileSync(isolated.compiler);
+    // A PE overlay changes the isolated tool's identity without changing the
+    // options or preprocessing behavior of the real MSVC it forwards to.
+    appendFileSync(isolated.compiler, Buffer.from([0]));
+    try {
+        const changedCompiler = { ...relativeOptions, image: join(generatedRoot, "changed-tool.exe") };
+        const contextMiss = await build("generated-saved-proof-changed-msvc", 42, changedCompiler);
+        assert.equal(contextMiss.msvc_generated_proof_hits, 0);
+        assert.equal(contextMiss.object_misses, additionalGeneratedUnits + 2);
+        assert.ok(preprocessed(contextMiss) > 0);
+        await build("clean-generated-changed-msvc", 42, { ...changedCompiler, noCache: true });
+    } finally {
+        writeFileSync(isolated.compiler, savedCompiler);
+    }
+
+    // These producer faults require MSVC to run. The valid saved record would
+    // bypass the producer completely.
+    unlinkSync(relativeRecords[0]);
     for (const mode of ["duplicate-generated-marker", "early-generated-marker", "change-generated-span"]) {
         const malformed = await build(mode + "-replayed", 42, {
             ...relativeOptions, env: { ...isolatedEnv, ZEO_TEST_MUTATION: mode },

@@ -179,6 +179,34 @@ dependencies again before publication. A batch uses live replay when the
 driver cannot establish those conditions. An ordinary private Zeo edit
 recompiles the object whose emitted C changes and rebuilds its dependent link.
 
+For eligible generated batches the driver also retains a bounded dependency
+record after a guarded build validates all its generated objects. The record
+binds the ordered translation units and their raw and preprocessed digests
+to the compiler context, options, include arguments, and contents of the
+headers reported by MSVC. It records the observed search topology, including
+absent candidates and directory prefixes. The driver recomputes that evidence
+under a fresh guard before invoking MSVC. Present entries must be accessible
+without reparses or case-sensitive lookup, and the private staging root must
+have no eligible header entries. File identities in the topology also cover
+changes in which paths refer to one physical header.
+
+An unchanged batch can skip both preprocessing passes after verifying each
+cached object and its sidecar against the staged bytes. A private edit with
+the same search topology preprocesses the batch containing the edited C and
+can reuse other batches without preprocessing. Changed header content or
+search topology invalidates the shared record. Unsupported inputs, uncertain
+searches, absent objects, and invalid records return to live preprocessing.
+The driver holds the observed inputs through publication. It checks for races
+after preparing a cached image for replacement and after validating an image
+that can remain in place. An include-root watch that contains the private
+staging directory applies the same stage-relative filtering as the direct
+stage watch, so driver outputs cannot invalidate a proof or hide a new
+search candidate. If the cache and a watched search root overlap in either
+direction, the driver uses live preprocessing because its own cache writes
+can trigger the same notifications as a header change. The generated record
+shares normal cache limits and atomic
+publication. A build with live validation can repopulate an evicted record.
+
 On POSIX, a cacheable miss compiles a private preprocessed snapshot. The
 driver replays preprocessing against the live inputs, compares the
 preprocessed bytes and the depfile, and revalidates the captured dependency
