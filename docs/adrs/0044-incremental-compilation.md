@@ -145,6 +145,25 @@ still evaluates `__TIMESTAMP__` for each file. These proofs protect the linked
 output even when an object is ineligible for persistent reuse. The POSIX native
 object cache format version identifies records captured by this protocol.
 
+For MSVC executables with staged libraries, the link key includes the names
+and digests of staged inputs and the effective stack option. The driver
+rechecks the originals before publication. On a cacheable system-link miss,
+the driver takes read-sharing guards before the linker runs. The guards
+cover the first matching candidates in the
+ordered library roots for a bounded set of MSVC defaults and hosted Windows
+runtime dependencies. Admission requires each implicit path in the linker
+transcript to identify a guarded file and still be the first matching
+candidate. An uncovered selection can produce an executable without a
+reusable link record. Warm validation checks the physical identity of the
+first candidate in the same ordered search and verifies its fingerprint.
+It rejects reparse paths and requires the cached PDB metadata and artifact to
+match the requested debug mode. Staged shared links require separate
+integrity evidence for their import libraries before they can use this protocol.
+The driver releases the guards after attempting cache publication. This
+allows the final output rename when a guarded ancestor is the output
+directory. If a guard blocks publication inside the cache itself, the
+driver can still publish the executable without a reusable link record.
+
 ## Consequences
 
 Include relevant compiler and format identities, target, ABI, safety and

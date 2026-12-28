@@ -292,6 +292,28 @@ transitive quoted include chain, macro-include replay, a new header shadow,
 proof corruption, toolchain environment and compiler selection changes,
 build flags, and recovery from missing or modified output.
 
+Add `--staged-libraries-only` to exercise explicit and package-provided MSVC
+libraries in small programs. The test requires an unchanged image and link
+hit with intact metadata, then changes the library without recompiling the Zeo
+object. It compares the edited executable with a clean build through their
+exit status and checks recovery from corrupted or missing link metadata.
+It also checks loose-source link reuse with each stack option, PDB metadata
+and artifact recovery, and valid shipping reuse without a PDB. A new earlier
+implicit candidate or junction forces a link miss. An uncovered implicit
+library leaves the executable usable without a link record. Staged shared
+links continue to relink. The fixture checks replacement of an existing
+executable when its output directory is a guarded ancestor, with the prior
+PDB intact. It also checks executable publication when a guard prevents
+publication of the link record.
+
+Use `--link-guard-only` for the native guard control. It measures handle
+counts and acquisition time with the configured SDK, attempts a late
+replacement while guards are live, and checks release, physical file identity,
+new shadows, junctions and uncovered entries. It checks case-distinct SDK
+paths when the host permits a case-sensitive test directory. Optionally pass
+`--link-transcript PATH` to verify
+coverage of absolute library paths in a retained MSVC transcript.
+
 On Windows and Linux, the focused digest probe builds a small package with the
 production digest adapter and the locked compiler dependencies. It checks
 fallback before a content open, read errors after a host open attempt, pipe

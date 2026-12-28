@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { appendFileSync, copyFileSync, existsSync, readFileSync, readdirSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, readFileSync, readdirSync, renameSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fixtureRoot, repositoryRoot } from "../../src/shared/paths.ts";
 import { capture, readTrace, traceEnvironment, validBuild } from "../../src/build/build_trace.ts";
@@ -78,9 +78,343 @@ async function lockOutput(helper: string, path: string, timeout: number) {
     };
 }
 
+function caseDistinctDirectories(root: string) {
+    const caseRoot = join(root, "case-sensitive");
+    newDirectory(caseRoot);
+    const caseSetup = spawnSync("fsutil", ["file", "setCaseSensitiveInfo", caseRoot, "enable"], {
+        encoding: "utf8", windowsHide: true, timeout: 5_000,
+    });
+    if (caseSetup.status !== 0) {
+        writeFileSync(join(root, "case-sensitive-setup.log"),
+            (caseSetup.stdout ?? "") + (caseSetup.stderr ?? "") + (caseSetup.error ?? ""));
+        console.error("Case-distinct SDK control unavailable on this host");
+        return;
+    }
+    const selected = join(caseRoot, "SDK");
+    const shadow = join(caseRoot, "sdk");
+    newDirectory(selected);
+    newDirectory(shadow);
+    return { selected, shadow };
+}
+
+async function linkGuardControl(root: string, msvc: string, timeout: number, env: NodeJS.ProcessEnv, transcript?: string) {
+    const left = join(root, "left");
+    const right = join(root, "right");
+    newDirectory(left);
+    newDirectory(right);
+    const alias = join(root, "alias");
+    symlinkSync(right, alias, "junction");
+    const selected = join(right, "uuid.lib");
+    const replacement = join(root, "replacement.lib");
+    const unlisted = join(right, "unlisted.lib");
+    writeFileSync(selected, "selected input");
+    writeFileSync(replacement, "replacement input");
+    writeFileSync(unlisted, "uncovered input");
+    const nextOutput = join(root, "next.exe");
+    const priorOutput = join(right, "program.exe");
+    writeFileSync(nextOutput, "replacement image");
+    writeFileSync(priorOutput, "previous image");
+    const caseDirectories = caseDistinctDirectories(root);
+    const casePaths = caseDirectories
+        ? [join(caseDirectories.selected, "uuid.lib"), join(caseDirectories.shadow, "uuid.lib")]
+        : ["", ""];
+    if (caseDirectories) for (const path of casePaths) copyFileSync(selected, path);
+    const image = join(root, "guard.exe");
+    const compileLogs = join(root, "compile");
+    newDirectory(compileLogs);
+    const compile = await capture([msvc, "/nologo", "/std:c17", "/O2", "/Gy", "/Fe" + image,
+        join(repositoryRoot, "compiler", "src", "native", "payload_path.c"), join(fixtureRoot, "native-cache", "link_guard.c"),
+        "/link", "/OPT:REF"], compileLogs, timeout, env, root);
+    assert.ok(validBuild(compile), readFileSync(compile.stdout, "utf8") + readFileSync(compile.stderr, "utf8"));
+    const logs = join(root, "probe");
+    newDirectory(logs);
+    const run = await capture([image, left + ";" + right, selected, join(left, "uuid.lib"), replacement,
+        join(alias, "uuid.lib"), unlisted, alias, ...casePaths, nextOutput, priorOutput,
+        ...(transcript ? [transcript] : [])], logs, timeout, env, root);
+    const stdout = readFileSync(run.stdout, "utf8");
+    assert.ok(validBuild(run), stdout + readFileSync(run.stderr, "utf8"));
+    assert.match(stdout, /Guarded output directory rename failed with Win32 error 32/);
+    assert.equal(readFileSync(priorOutput, "utf8"), "replacement image");
+    assert.match(stdout, /Mutation denial, file identity, shadow selection, uncovered input, junction rejection and concurrent cleanup passed/);
+    if (caseDirectories) assert.match(stdout, /Case-distinct SDK file identities passed/);
+    console.error(stdout.trim());
+}
+
+function stackReserve(image: string) {
+    const pe = readFileSync(image);
+    const header = pe.readUInt32LE(0x3c);
+    assert.equal(pe.readUInt32LE(header), 0x4550);
+    assert.equal(pe.readUInt16LE(header + 24), 0x20b);
+    return pe.readBigUInt64LE(header + 24 + 72);
+}
+
+async function stagedLibraries(root: string, compiler: string, msvc: string, timeout: number, env: NodeJS.ProcessEnv) {
+    newDirectory(root);
+    const librarian = join(dirname(msvc), "lib.exe");
+    for (const kind of ["explicit", "package"]) {
+        const fixture = join(root, kind);
+        newDirectory(join(fixture, "src"));
+        const manifest = join(fixture, "package.toml");
+        const library = join(fixture, "input.lib");
+        const object = join(fixture, "input.obj");
+        const native = join(fixture, "input.c");
+        const image = join(fixture, "program.exe");
+        const cache = join(fixture, "cache");
+        const linkDirectory = join(cache, "links");
+        const flags = kind === "explicit" ? ["--link-input", library] : [];
+        const assets = kind === "package" ? '[native-assets.windows-x64]\nlink-inputs = ["input.lib"]\n' : "";
+        writeFileSync(manifest, `manifest-version = 1
+${assets}[package]
+name = "staged-library-cache"
+version = "0.1.0"
+source-root = "src"
+[targets.fixture]
+kind = "executable"
+root-module = ""
+`);
+        writeFileSync(join(fixture, "src", "main.zeo"), `extern C fn library_value() -> i32;
+fn main() -> i32 {
+    // SAFETY: The fixture supplies a matching C function with no pointer arguments.
+    unsafe { return library_value(); }
+}
+`);
+        const createLibrary = async (value: number, output = library, symbol = "library_value") => {
+            writeFileSync(native, `int ${symbol}(void) { return ${value}; }\n`);
+            const compileLogs = join(fixture, "compile-library-" + value);
+            newDirectory(compileLogs);
+            const compile = await capture([msvc, "/nologo", "/c", "/Fo" + object, native], compileLogs, timeout, env, fixture);
+            assert.ok(validBuild(compile), readFileSync(compile.stderr, "utf8"));
+            const libraryLogs = join(fixture, "archive-library-" + value);
+            newDirectory(libraryLogs);
+            const archive = await capture([librarian, "/nologo", "/out:" + output, object], libraryLogs, timeout, env, fixture);
+            assert.ok(validBuild(archive), readFileSync(archive.stderr, "utf8"));
+        };
+        const build = async (name: string, expected: number, work: number[], options: {
+            clean?: boolean; cacheDir?: string; env?: NodeJS.ProcessEnv; output?: string;
+            loose?: "default" | "executable"; profile?: "shipping";
+        } = {}) => {
+            console.error(`Staged ${kind} library ${name}`);
+            const logs = join(fixture, name);
+            newDirectory(logs);
+            const program = options.clean ? join(fixture, "clean.exe") : options.output ?? image;
+            const input = options.loose
+                ? [join(fixture, "src", "main.zeo"), ...(options.loose === "executable" ? ["--kind", "executable"] : [])]
+                : [manifest, "--target", "fixture"];
+            const result = await capture([compiler, "build", ...input, "--runtime-root", repositoryRoot,
+                "--profile", options.profile ?? "iteration", ...(options.profile ? ["--lto", "off"] : []),
+                "--runtime-checks", "on", "--linker", "system", "--explain",
+                ...(options.clean ? ["--no-cache"] : ["--cache-dir", options.cacheDir ?? cache]), ...flags, "-o", program],
+                logs, timeout, options.env ?? env, fixture);
+            assert.ok(validBuild(result), readFileSync(result.stderr, "utf8"));
+            const trace = await readTrace(result.stderr);
+            assert.ok(trace?.success);
+            assert.deepEqual([trace.object_hits, trace.object_misses, trace.link_hits, trace.link_misses], work,
+                readFileSync(result.stderr, "utf8"));
+            const oracle = join(logs, "run");
+            newDirectory(oracle);
+            const observed = await capture([program], oracle, timeout, env, fixture);
+            assert(!observed.timedOut && !observed.interrupted && !observed.launchError);
+            assert.equal(observed.exit, expected, observed.stderr);
+        };
+        const records = (directory = linkDirectory) => files(directory).filter(path => path.endsWith(".meta"));
+        const validateRecord = (meta: string) => {
+            const libs = readFileSync(meta.replace(/\.meta$/, ".libs"), "utf8");
+            assert.match(libs, /[\\/]ws2_32\.lib\r?$/im);
+            assert.match(libs, /[\\/]delayimp\.lib\r?$/im);
+            assert.doesNotMatch(libs, /(?:explicit-|library-\d+-input\.lib)/i);
+        };
+        await createLibrary(42);
+        const initialLibrary = digest(library);
+        await build("cold", 42, [0, 1, 0, 1]);
+        const [initialRecord] = records();
+        assert(initialRecord, "Missing link metadata after the cold build");
+        validateRecord(initialRecord);
+        const initialImage = digest(image);
+        await build("warm", 42, [1, 0, 1, 0]);
+        assert.equal(digest(image), initialImage);
+        await createLibrary(43);
+        assert.notEqual(digest(library), initialLibrary);
+        await build("changed-library", 43, [1, 0, 0, 1]);
+        const record = records().find(path => path !== initialRecord);
+        assert(record, "Changed library did not create a new link record");
+        validateRecord(record);
+        await build("clean-changed-library", 43, [0, 1, 0, 1], { clean: true });
+        await build("warm-changed-library", 43, [1, 0, 1, 0]);
+        writeFileSync(record, "corrupt link metadata\n");
+        await build("corrupt-metadata", 43, [1, 0, 0, 1]);
+        validateRecord(record);
+        await build("warm-after-corrupt-metadata", 43, [1, 0, 1, 0]);
+        unlinkSync(record);
+        await build("missing-metadata", 43, [1, 0, 0, 1]);
+        assert(existsSync(record), "Missing metadata was not restored");
+        validateRecord(record);
+        await build("warm-after-missing-metadata", 43, [1, 0, 1, 0]);
+        if (kind !== "explicit") continue;
+
+        const pdb = record.replace(/\.meta$/, ".pdb");
+        const pdbMetadata = () => {
+            const fields = readFileSync(record, "utf8").trimEnd().split(/\r?\n/);
+            assert.equal(fields[3], "1");
+            assert.equal(fields[4], digest(pdb));
+            return fields;
+        };
+        const invalidFlag = pdbMetadata();
+        invalidFlag[3] = "2";
+        writeFileSync(record, invalidFlag.join("\n") + "\n");
+        await build("invalid-pdb-flag", 43, [1, 0, 0, 1]);
+        const falseAbsence = pdbMetadata();
+        falseAbsence[3] = "0";
+        falseAbsence[4] = "-";
+        writeFileSync(record, falseAbsence.join("\n") + "\n");
+        unlinkSync(pdb);
+        await build("missing-required-pdb-with-absent-flag", 43, [1, 0, 0, 1]);
+        pdbMetadata();
+        unlinkSync(pdb);
+        await build("missing-required-pdb", 43, [1, 0, 0, 1]);
+        pdbMetadata();
+        await build("warm-after-pdb-repair", 43, [1, 0, 1, 0]);
+
+        const shipping = { profile: "shipping", cacheDir: join(fixture, "shipping-cache") } as const;
+        await build("cold-without-pdb", 43, [0, 1, 0, 1], shipping);
+        const [shippingRecord] = records(join(shipping.cacheDir, "links"));
+        assert(shippingRecord, "Missing shipping link record");
+        const noPdb = readFileSync(shippingRecord, "utf8").trimEnd().split(/\r?\n/);
+        assert.deepEqual(noPdb.slice(3, 5), ["0", "-"]);
+        assert(!existsSync(shippingRecord.replace(/\.meta$/, ".pdb")));
+        noPdb[4] = pdbMetadata()[4];
+        writeFileSync(shippingRecord, noPdb.join("\n") + "\n");
+        await build("contradictory-pdb-digest", 43, [1, 0, 0, 1], shipping);
+        assert.deepEqual(readFileSync(shippingRecord, "utf8").split(/\r?\n/).slice(3, 5), ["0", "-"]);
+        await build("warm-without-pdb", 43, [1, 0, 1, 0], shipping);
+
+        const looseCache = join(fixture, "loose-cache");
+        const loose = { loose: "default", cacheDir: looseCache } as const;
+        await build("cold-loose-source", 43, [0, 1, 0, 1], loose);
+        const defaultStack = stackReserve(image);
+        await build("warm-loose-source", 43, [1, 0, 1, 0], loose);
+        const explicitExecutable = { ...loose, loose: "executable" } as const;
+        await build("loose-source-explicit-stack", 43, [1, 0, 0, 1], explicitExecutable);
+        assert.equal(stackReserve(image), 8_388_608n);
+        assert.notEqual(defaultStack, stackReserve(image));
+        assert.equal(records(join(looseCache, "links")).length, 2);
+        await build("warm-loose-source-explicit-stack", 43, [1, 0, 1, 0], explicitExecutable);
+        await build("warm-loose-source-default-stack", 43, [1, 0, 1, 0], loose);
+        assert.equal(stackReserve(image), defaultStack);
+
+        const shadowDirectory = join(fixture, "shadow-library");
+        newDirectory(shadowDirectory);
+        const ws2 = env.LIB!.split(";").map(path => join(path, "ws2_32.lib")).find(existsSync);
+        assert(ws2, "MSVC setup did not supply ws2_32.lib");
+        const caseDirectories = caseDistinctDirectories(fixture);
+        const alternate = caseDirectories?.shadow ?? join(fixture, "alternate-library");
+        if (caseDirectories) {
+            copyFileSync(ws2, join(caseDirectories.selected, "ws2_32.lib"));
+        } else {
+            newDirectory(alternate);
+        }
+        copyFileSync(ws2, join(alternate, "ws2_32.lib"));
+        const roots = [shadowDirectory, ...(caseDirectories ? [caseDirectories.selected] : []), env.LIB];
+        const searched = { ...env, LIB: roots.join(";") };
+        const searchCache = join(fixture, "search-cache");
+        const search = { env: searched, cacheDir: searchCache };
+        const priorImage = digest(image);
+        const priorRecord = records(join(looseCache, "links")).find(path =>
+            readFileSync(path, "utf8").split(/\r?\n/)[1] === priorImage);
+        assert(priorRecord, "Missing record for the executable being replaced");
+        const priorPdb = priorRecord.replace(/\.meta$/, ".pdb");
+        const priorPdbDigest = digest(priorPdb);
+        await build("cold-before-shadow", 43, [0, 1, 0, 1], search);
+        assert.notEqual(digest(image), priorImage);
+        assert.equal(digest(priorPdb), priorPdbDigest);
+        await build("warm-before-shadow", 43, [1, 0, 1, 0], search);
+        const [searchRecord] = records(join(searchCache, "links"));
+        assert(searchRecord, "Missing pre-shadow link record");
+        const searchFields = readFileSync(searchRecord, "utf8").split(/\r?\n/);
+        assert.equal(searchFields[1], digest(image));
+        assert.equal(searchFields[3], "1");
+        assert.equal(searchFields[4], digest(searchRecord.replace(/\.meta$/, ".pdb")));
+        if (caseDirectories) {
+            const implicit = readFileSync(searchRecord.replace(/\.meta$/, ".libs"), "utf8").replaceAll("\\", "/");
+            assert(implicit.includes(caseDirectories.selected.replaceAll("\\", "/") + "/ws2_32.lib"));
+        }
+        const originalMetadata = digest(searchRecord);
+        const parked = join(fixture, "empty-search-root");
+        renameSync(shadowDirectory, parked);
+        symlinkSync(alternate, shadowDirectory, "junction");
+        await build("new-implicit-junction-shadow", 43, [1, 0, 0, 1], search);
+        assert.equal(digest(searchRecord), originalMetadata);
+        renameSync(shadowDirectory, join(fixture, "parked-junction"));
+        renameSync(parked, shadowDirectory);
+        await build("warm-after-junction-removed", 43, [1, 0, 1, 0], search);
+        copyFileSync(ws2, join(shadowDirectory, "ws2_32.lib"));
+        await build("new-implicit-shadow", 43, [1, 0, 0, 1], search);
+        await build("warm-after-shadow", 43, [1, 0, 1, 0], search);
+
+        const guardedCache = join(fixture, "guarded-cache");
+        const guardedLinks = join(guardedCache, "links");
+        newDirectory(guardedLinks);
+        const guardedImage = join(fixture, "guarded.exe");
+        const guarded = {
+            env: { ...env, LIB: guardedLinks + ";" + env.LIB }, cacheDir: guardedCache, output: guardedImage,
+        };
+        assert(!existsSync(guardedImage));
+        await build("cold-guarded-link-cache", 43, [0, 1, 0, 1], guarded);
+        assert.equal(records(guardedLinks).length, 0);
+        await build("warm-guarded-link-cache", 43, [1, 0, 0, 1], guarded);
+        assert.equal(records(guardedLinks).length, 0);
+
+        const unlisted = join(shadowDirectory, "unlisted.lib");
+        await createLibrary(1, unlisted, "uncovered_value");
+        writeFileSync(join(fixture, "extra.c"), `#pragma comment(lib, "unlisted.lib")
+extern int uncovered_value(void);
+int extra(void) { return uncovered_value(); }
+`);
+        const original = readFileSync(manifest, "utf8");
+        writeFileSync(manifest, original.replace("manifest-version = 1\n", 'manifest-version = 1\ncommon-sources = ["extra.c"]\n'));
+        writeFileSync(join(fixture, "src", "main.zeo"), `extern C fn library_value() -> i32;
+extern C fn extra() -> i32;
+fn main() -> i32 {
+    // SAFETY: Both fixture-built C functions match these signatures and take no pointers.
+    unsafe { return library_value() + extra(); }
+}
+`);
+        const uncoveredCache = join(fixture, "uncovered-cache");
+        const uncovered = { env: searched, cacheDir: uncoveredCache };
+        await build("cold-uncovered-implicit-library", 44, [0, 2, 0, 1], uncovered);
+        await build("warm-uncovered-implicit-library", 44, [2, 0, 0, 1], uncovered);
+        assert.equal(files(join(uncoveredCache, "links")).filter(path => path.endsWith(".meta")).length, 0);
+
+        writeFileSync(manifest, original.replace('kind = "executable"', 'kind = "shared-library"'));
+        writeFileSync(join(fixture, "src", "main.zeo"), `extern C fn library_value() -> i32;
+export C fn answer() -> i32 {
+    // SAFETY: The fixture supplies a matching C function with no pointer arguments.
+    unsafe { return library_value(); }
+}
+`);
+        const sharedCache = join(fixture, "shared-cache");
+        for (const [name, compiles] of [["shared-cold", 1], ["shared-unchanged", 0]] as const) {
+            const logs = join(fixture, name);
+            newDirectory(logs);
+            const dll = join(fixture, "program.dll");
+            const result = await capture([compiler, "build", manifest, "--target", "fixture", "--runtime-root", repositoryRoot,
+                "--profile", "iteration", "--linker", "system", "--cache-dir", sharedCache, ...flags, "-o", dll],
+            logs, timeout, env, fixture);
+            assert.ok(validBuild(result), readFileSync(result.stderr, "utf8"));
+            const trace = await readTrace(result.stderr);
+            assert.ok(trace?.success && statSync(dll).size > 0);
+            assert.deepEqual([trace.object_misses, trace.link_hits, trace.link_misses], [compiles, 0, 1]);
+            assert.equal(files(join(sharedCache, "links")).filter(path => path.endsWith(".meta")).length, 0);
+        }
+    }
+}
+
 async function main(): Promise<number> {
-    const config = cli("tests/compiler/native_cache_test.ts --compiler PATH --output DIR [--timeout SECONDS]", {
+    const config = cli("tests/compiler/native_cache_test.ts --compiler PATH --output DIR [--timeout SECONDS] " +
+        "[--staged-libraries-only | --link-guard-only [--link-transcript PATH]]", {
         compiler: { type: "string" }, output: { type: "string" }, timeout: { type: "string", default: "60" },
+        "staged-libraries-only": { type: "boolean" },
+        "link-guard-only": { type: "boolean" },
+        "link-transcript": { type: "string" },
     });
     if (!config) return 0;
     if (process.platform !== "win32" || process.arch !== "x64") {
@@ -104,6 +438,11 @@ async function main(): Promise<number> {
     assert.ok(env.LIB, "Run with the configured MSVC LIB environment");
 
     newDirectory(root);
+    const transcript = config.values["link-transcript"];
+    await linkGuardControl(join(root, "link-guard"), msvc, timeout, env, transcript ? resolve(transcript) : undefined);
+    if (config.flags.has("link-guard-only")) return 0;
+    await stagedLibraries(join(root, "staged-libraries"), compiler, msvc, timeout, env);
+    if (config.flags.has("staged-libraries-only")) return 0;
     for (const dir of ["src/app", "native/left", "native/right", "native/include", "extra-include", "extra-lib"]) {
         newDirectory(join(root, dir));
     }

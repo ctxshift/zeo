@@ -408,9 +408,16 @@ unsupported toolchains use replay.</p>
 <p>On Windows, when a full system link cache entry is valid, an executable or static library
 already present at the requested build path can remain in place after final
 validation if its digest matches. Missing or changed outputs are restored
-from the verified cache image. Link reuse checks each observed library's
-contents and earlier candidates in the ordered search, using an integrity-checked
-record of the complete search. An incremental build verifies the slot's object
+from the verified cache image. Link reuse verifies the bytes of explicit
+and package-provided libraries against the link inputs before publication.
+MSVC reports these staged libraries by name. On reuse the compiler checks
+that the same physical implicit library is still the first match in the
+ordered search and has the same digest. With automatic MSVC selection,
+executable link records for staged libraries require pre-link read-sharing
+guards for the observed implicit libraries. The driver covers the standard
+MSVC and hosted Windows runtime libraries with a bounded search. A link with
+an uncovered implicit library still produces the executable. Staged shared
+builds relink. An incremental build verifies the slot's object
 contents before reuse and keeps the previous slot PDB until the output is
 replaced. If publication of the new PDB fails, the compiler restores the
 previous output. Cache pruning leaves published slot PDBs in place because a

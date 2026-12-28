@@ -223,6 +223,134 @@ static HANDLE open_published_path(const uint8_t *path, uintptr_t length) {
     while (count) CloseHandle(ancestors[--count]);
     return file;
 }
+
+// MSVC defaults and the Win32 imports of the hosted runtime. A search result
+// outside this set cannot be recorded as an implicit dependency of a staged link.
+static const wchar_t *const msvc_link_library_names[] = {
+    L"advapi32.lib", L"bcrypt.lib", L"dbghelp.lib", L"delayimp.lib", L"iphlpapi.lib",
+    L"kernel32.lib", L"libcmt.lib", L"libucrt.lib", L"libvcruntime.lib", L"oldnames.lib",
+    L"ole32.lib", L"psapi.lib", L"shell32.lib", L"user32.lib", L"userenv.lib",
+    L"uuid.lib", L"ws2_32.lib",
+};
+enum {
+    MSVC_LINK_ROOT_LIMIT = 12,
+    MSVC_LINK_DIRECTORY_LIMIT = 96,
+    MSVC_LINK_LIBRARY_LIMIT = sizeof(msvc_link_library_names) / sizeof(*msvc_link_library_names),
+};
+
+typedef struct {
+    HANDLE handle;
+    FILE_ID_INFO identity;
+    wchar_t *path;
+} MsvcLinkLibrary;
+
+typedef struct {
+    HANDLE directories[MSVC_LINK_DIRECTORY_LIMIT];
+    size_t directory_count;
+    MsvcLinkLibrary libraries[MSVC_LINK_LIBRARY_LIMIT];
+    size_t library_count;
+} MsvcLinkGuard;
+
+static void close_msvc_link_guard(MsvcLinkGuard *guard) {
+    if (!guard) return;
+    for (size_t i = 0; i < guard->library_count; ++i) {
+        CloseHandle(guard->libraries[i].handle);
+        free(guard->libraries[i].path);
+    }
+    while (guard->directory_count) CloseHandle(guard->directories[--guard->directory_count]);
+    free(guard);
+}
+
+static int same_msvc_link_path(const wchar_t *left, const wchar_t *right) {
+    return CompareStringOrdinal(left, -1, right, -1, TRUE) == CSTR_EQUAL;
+}
+
+static int same_msvc_link_identity(const FILE_ID_INFO *left, const FILE_ID_INFO *right) {
+    return left->VolumeSerialNumber == right->VolumeSerialNumber &&
+        !memcmp(&left->FileId, &right->FileId, sizeof(left->FileId));
+}
+
+static int msvc_link_absolute_path(const uint8_t *path, uintptr_t length) {
+    // A drive-qualified local spelling keeps network and device aliases out of
+    // the proof. The normal linker still handles paths this guard cannot admit.
+    return length >= 3 && ((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z')) &&
+        path[1] == ':' && (path[2] == '/' || path[2] == '\\');
+}
+
+static int pin_msvc_link_root(MsvcLinkGuard *guard, wchar_t root[PATH_CAPACITY]) {
+    size_t length = wcslen(root);
+    while (length > 7 && root[length - 1] == L'\\') root[--length] = L'\0';
+    for (wchar_t *part = root + 7; *part;) {
+        wchar_t *end = wcschr(part, L'\\');
+        if (end == part || guard->directory_count == MSVC_LINK_DIRECTORY_LIMIT) return 0;
+        if (end) *end = L'\0';
+        HANDLE directory = open_published_entry(root, 1);
+        if (end) *end = L'\\';
+        if (directory == INVALID_HANDLE_VALUE) return 0;
+        guard->directories[guard->directory_count++] = directory;
+        if (!end) break;
+        part = end + 1;
+    }
+    return 1;
+}
+
+static int pin_msvc_link_library(MsvcLinkGuard *guard, const wchar_t *path) {
+    HANDLE file = open_published_entry(path, 0);
+    if (file == INVALID_HANDLE_VALUE) return 0;
+    wchar_t canonical[PATH_CAPACITY];
+    FILE_ID_INFO identity;
+    DWORD count = GetFinalPathNameByHandleW(file, canonical, PATH_CAPACITY, FILE_NAME_NORMALIZED);
+    if (!count || count >= PATH_CAPACITY || !same_msvc_link_path(path, canonical) ||
+        !GetFileInformationByHandleEx(file, FileIdInfo, &identity, sizeof(identity))) {
+        CloseHandle(file);
+        return 0;
+    }
+    wchar_t *saved = malloc((count + 1) * sizeof(*saved));
+    if (!saved) {
+        CloseHandle(file);
+        return 0;
+    }
+    memcpy(saved, canonical, (count + 1) * sizeof(*saved));
+    guard->libraries[guard->library_count++] = (MsvcLinkLibrary){file, identity, saved};
+    return 1;
+}
+
+static MsvcLinkGuard *open_msvc_link_guard(const uint8_t *roots, uintptr_t length) {
+    MsvcLinkGuard *guard = calloc(1, sizeof(*guard));
+    if (!guard) return NULL;
+    wchar_t directories[MSVC_LINK_ROOT_LIMIT][PATH_CAPACITY];
+    size_t root_count = 0;
+    for (uintptr_t start = 0; start < length;) {
+        uintptr_t end = start;
+        while (end < length && roots[end] != ';') ++end;
+        if (end > start) {
+            if (root_count == MSVC_LINK_ROOT_LIMIT || !msvc_link_absolute_path(roots + start, end - start) ||
+                !windows_path(roots + start, end - start, directories[root_count]) ||
+                !pin_msvc_link_root(guard, directories[root_count])) {
+                close_msvc_link_guard(guard);
+                return NULL;
+            }
+            ++root_count;
+        }
+        start = end + 1;
+    }
+    for (size_t i = 0; i < MSVC_LINK_LIBRARY_LIMIT; ++i) {
+        for (size_t root = 0; root < root_count; ++root) {
+            wchar_t candidate[PATH_CAPACITY];
+            if (swprintf(candidate, PATH_CAPACITY, L"%ls\\%ls", directories[root], msvc_link_library_names[i]) < 0) break;
+            DWORD attrs = GetFileAttributesW(candidate);
+            if (attrs == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND) continue;
+            if (attrs != INVALID_FILE_ATTRIBUTES) (void)pin_msvc_link_library(guard, candidate);
+            // An unguardable earlier candidate shadows every following root.
+            break;
+        }
+    }
+    if (!guard->library_count) {
+        close_msvc_link_guard(guard);
+        return NULL;
+    }
+    return guard;
+}
 #else
 static int open_published_path(const uint8_t *path, uintptr_t length) {
     if (!length || length >= PATH_CAPACITY || path[0] != '/' || memchr(path, 0, length)) return -1;
@@ -254,6 +382,71 @@ static int open_published_path(const uint8_t *path, uintptr_t length) {
     }
 }
 #endif
+
+uintptr_t zdev_msvc_link_guard_open(const uint8_t *roots, uintptr_t length) {
+#ifdef _WIN32
+    return (uintptr_t)open_msvc_link_guard(roots, length);
+#else
+    (void)roots;
+    (void)length;
+    return 0;
+#endif
+}
+
+void zdev_msvc_link_guard_close(uintptr_t guard) {
+#ifdef _WIN32
+    close_msvc_link_guard((MsvcLinkGuard *)guard);
+#else
+    (void)guard;
+#endif
+}
+
+uint32_t zdev_msvc_link_guard_covers(uintptr_t token, const uint8_t *path, uintptr_t length) {
+#ifdef _WIN32
+    const MsvcLinkGuard *guard = (const MsvcLinkGuard *)token;
+    wchar_t name[PATH_CAPACITY];
+    if (!guard || !msvc_link_absolute_path(path, length) || !windows_path(path, length, name)) return 0;
+    for (size_t i = 0; i < guard->library_count; ++i) {
+        const MsvcLinkLibrary *known = &guard->libraries[i];
+        if (!same_msvc_link_path(name, known->path)) continue;
+        HANDLE observed = open_published_entry(name, 0);
+        if (observed == INVALID_HANDLE_VALUE) return 0;
+        FILE_ID_INFO identity;
+        int matches = GetFileInformationByHandleEx(observed, FileIdInfo, &identity, sizeof(identity)) &&
+            same_msvc_link_identity(&identity, &known->identity);
+        CloseHandle(observed);
+        return matches;
+    }
+#else
+    (void)token;
+    (void)path;
+    (void)length;
+#endif
+    return 0;
+}
+
+uint32_t zdev_msvc_link_same_file(const uint8_t *candidate, uintptr_t candidate_length,
+                                 const uint8_t *recorded, uintptr_t recorded_length) {
+#ifdef _WIN32
+    HANDLE left = open_published_path(candidate, candidate_length);
+    if (left == INVALID_HANDLE_VALUE) return 0;
+    HANDLE right = open_published_path(recorded, recorded_length);
+    FILE_ID_INFO left_id, right_id;
+    int matches = right != INVALID_HANDLE_VALUE &&
+        GetFileInformationByHandleEx(left, FileIdInfo, &left_id, sizeof(left_id)) &&
+        GetFileInformationByHandleEx(right, FileIdInfo, &right_id, sizeof(right_id)) &&
+        same_msvc_link_identity(&left_id, &right_id);
+    if (right != INVALID_HANDLE_VALUE) CloseHandle(right);
+    CloseHandle(left);
+    return matches;
+#else
+    (void)candidate;
+    (void)candidate_length;
+    (void)recorded;
+    (void)recorded_length;
+    return 0;
+#endif
+}
 
 uint32_t zdev_published_source_open(uint8_t *path, uintptr_t length, uint8_t *output, uint8_t *out_size) {
     uint64_t size;

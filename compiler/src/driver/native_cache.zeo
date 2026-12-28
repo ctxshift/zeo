@@ -5,6 +5,7 @@ use core.bytes;
 use core.string_builder as strings;
 use diagnostic;
 use resolver;
+use std;
 use std.console;
 use std.file;
 use std.process;
@@ -299,10 +300,6 @@ fn native_verify_implicit_libs(
     };
     var candidate = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move candidate);
-    var root_path = try native_buffer(heap);
-    defer core.mem.release(move root_path);
-    var selected_path = try native_buffer(heap);
-    defer core.mem.release(move selected_path);
     match native_read_text_file(heap, deps_path, &mut raw) {
         Result.Ok => {
         },
@@ -337,7 +334,7 @@ fn native_verify_implicit_libs(
         } else {}
         const expected = native_part(line, 0, 64);
         const lib_path = native_part(line, 65, llen);
-        if !try native_library_selection(stage, roots, lib_path, &mut candidate, &mut root_path, &mut selected_path) {
+        if !try native_library_selection(stage, roots, lib_path, &mut candidate) {
             return Result.Ok(false);
         } else {}
         const observed = match native_digest(lib_path, bytes) {
@@ -352,26 +349,27 @@ fn native_verify_implicit_libs(
     return Result.Ok(count != 0);
 }
 
+extern C fn zdev_msvc_link_same_file(
+    candidate: RawPointer,
+    candidate_len: usize,
+    recorded: RawPointer,
+    recorded_len: usize,
+) -> u32;
+
 fn native_library_selection(
     stage: Text,
     roots: Text,
     recorded: Text,
     scratch: &mut strings.StringBuilder,
-    root_path: &mut Buffer,
-    selected_path: &mut Buffer,
 ) -> Result<bool, NativeError> {
     const name = native_basename(recorded);
-    if native_length(name) == 0 || !native_ends_ignore_case(name, ".lib") {
+    if !proof_is_absolute_path(recorded) || native_length(name) == 0 || !native_ends_ignore_case(name, ".lib") {
         return Result.Ok(false);
     }
     const local = try native_join::<comptime 3>(&mut *scratch, [stage, "/", name]);
     if proof_path_kind(local) != ProofPathKind.Missing {
         return Result.Ok(false);
     }
-    const selected_parent = match proof_real(native_parent_dir(recorded), selected_path) {
-        Result.Ok(value) => value,
-        Result.Err(_) => return Result.Ok(false),
-    };
     const list = core.text.bytes(roots);
     const len = core.mem.len(list);
     var start: usize = 0;
@@ -387,28 +385,125 @@ fn native_library_selection(
         if !proof_is_absolute_path(root) {
             return Result.Ok(false);
         }
-        if proof_path_kind(root) == ProofPathKind.Missing {
+        const root_kind = proof_path_kind(root);
+        if root_kind == ProofPathKind.Missing {
             continue;
         }
-        const canonical = match proof_real(root, root_path) {
-            Result.Ok(value) => value,
-            Result.Err(_) => return Result.Ok(false),
-        };
-        const path = try native_join::<comptime 3>(&mut *scratch, [root, "/", name]);
-        const kind = proof_path_kind(path);
-        if native_equals_ignore_case(canonical, selected_parent) {
-            return Result.Ok(kind == ProofPathKind.File);
-        }
-        if kind != ProofPathKind.Missing {
+        if root_kind != ProofPathKind.Directory {
             return Result.Ok(false);
         }
+        const path = try native_join::<comptime 3>(&mut *scratch, [root, "/", name]);
+        const kind = proof_path_kind(path);
+        if kind == ProofPathKind.Missing {
+            continue;
+        }
+        if kind != ProofPathKind.File {
+            return Result.Ok(false);
+        }
+        const candidate_bytes = core.text.bytes(path);
+        const recorded_bytes = core.text.bytes(recorded);
+        // SAFETY: Both slices remain live during the identity comparison.
+        const same_file = unsafe {
+            zdev_msvc_link_same_file(core.mem.raw_slice(candidate_bytes), core.mem.len(candidate_bytes), core.mem.raw_slice(recorded_bytes), core.mem.len(recorded_bytes))
+        };
+        return Result.Ok(same_file != 0);
     }
     return Result.Ok(false);
 }
 
+extern C fn zdev_msvc_link_guard_open(roots: RawPointer, length: usize) -> usize;
+extern C fn zdev_msvc_link_guard_close(handle: usize) -> void;
+extern C fn zdev_msvc_link_guard_covers(handle: usize, path: RawPointer, length: usize) -> u32;
+
+resource struct MsvcLinkGuard {
+    handle: usize,
+}
+
+fn native_msvc_link_guard(environment: &mut Buffer) -> MsvcLinkGuard {
+    const phase = trace.enter("cache_validate");
+    defer trace.leave(phase);
+    const roots = match process.environment("LIB", environment) {
+        Result.Ok(value) => match value {
+            Option.Some(roots) => roots,
+            Option.None => return MsvcLinkGuard { handle: 0 },
+        },
+        Result.Err(_) => return MsvcLinkGuard { handle: 0 },
+    };
+    const data = core.text.bytes(roots);
+    // SAFETY: The adapter reads the live LIB bytes during this call.
+    const handle = unsafe {
+        zdev_msvc_link_guard_open(core.mem.raw_slice(data), core.mem.len(data))
+    };
+    return MsvcLinkGuard { handle };
+}
+
+fn native_release_msvc_link_guard(guard: MsvcLinkGuard) -> void {
+    var owner = move guard;
+    native_close_msvc_link_guard(&mut owner);
+    // SAFETY: The guard no longer owns a handle.
+    unsafe {
+        std.ownership.assume_released(move owner);
+    }
+}
+
+fn native_close_msvc_link_guard(guard: &mut MsvcLinkGuard) -> void {
+    const handle = (*guard).handle;
+    (*guard).handle = 0;
+    // SAFETY: The guard owned this handle. A zero handle owns nothing.
+    unsafe {
+        zdev_msvc_link_guard_close(handle);
+    }
+}
+
+fn native_msvc_link_guard_covers(guard: &MsvcLinkGuard, path: Text) -> bool {
+    const data = core.text.bytes(path);
+    // SAFETY: The borrowed guard and path remain live during the identity check.
+    return unsafe {
+        zdev_msvc_link_guard_covers((*guard).handle, core.mem.raw_slice(data), core.mem.len(data))
+    }
+    != 0;
+}
+
+fn native_staged_link_library(manifest: Text, name: Text) -> bool {
+    if !native_ends_ignore_case(name, ".lib") || !equals(native_basename(name), name) {
+        return false;
+    }
+    const data = core.text.bytes(manifest);
+    const name_bytes = core.text.bytes(name);
+    const name_size = core.mem.len(name_bytes);
+    const digest_size: usize = 64;
+    var start: usize = 0;
+    for end in 0..core.mem.len(data) {
+        if data[end] != b'\n' {
+            continue;
+        }
+        if end - start == name_size + 1 + digest_size && data[start + name_size] == b':' && core.bytes.equal(core.mem.subslice(data, start, name_size), name_bytes) {
+            return manifest_valid_digest(native_part(manifest, start + name_size + 1, end));
+        }
+        start = end + 1;
+    }
+    return false;
+}
+
+test "msvc transcript staged libraries require exact digested names" {
+    const manifest = "explicit-2.lib:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\nlibrary-1-sdk.lib:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n";
+    try core.testing.expect(native_staged_link_library(manifest, "explicit-2.lib"));
+    try core.testing.expect(native_staged_link_library(manifest, "library-1-sdk.lib"));
+    try core.testing.expect(!native_staged_link_library(manifest, "explicit-20.lib"));
+    try core.testing.expect(!native_staged_link_library(manifest, "./explicit-2.lib"));
+    try core.testing.expect(!native_staged_link_library(manifest, ".\\explicit-2.lib"));
+    try core.testing.expect(!native_staged_link_library(manifest, "EXPLICIT-2.LIB"));
+    try core.testing.expect(!native_staged_link_library(manifest, "library-1-sdk.lib:"));
+    try core.testing.expect(!native_staged_link_library("explicit-2.lib:short\n", "explicit-2.lib"));
+    try core.testing.expect(!native_staged_link_library("explicit-2.lib:Z123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n", "explicit-2.lib"));
+}
+
 fn native_record_implicit_libs(
     heap: &HeapAllocator,
+    stage: Text,
     verbose: Text,
+    link_manifest: Text,
+    guard: &MsvcLinkGuard,
     deps_path: Text,
     staging: Text,
     bytes: &mut Buffer,
@@ -420,6 +515,18 @@ fn native_record_implicit_libs(
     defer strings.release(move seen);
     var out = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move out);
+    var environment = try native_buffer(heap);
+    defer core.mem.release(move environment);
+    const roots = if (*guard).handle != 0 {
+        match try process.environment("LIB", &mut environment).map_err(native_process_error) {
+            Option.Some(value) => value,
+            Option.None => return Result.Err(NativeError.File),
+        }
+    } else {
+        ""
+    };
+    var candidate = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move candidate);
     const data = core.text.bytes(verbose);
     const len = core.mem.len(data);
     var start: usize = 0;
@@ -456,7 +563,15 @@ fn native_record_implicit_libs(
                 return Result.Err(NativeError.File);
             }
             const lib_path = native_trim_ascii(native_part(line, 10, llen - 1));
-            if !proof_is_absolute_path(lib_path) || !native_ends_ignore_case(lib_path, ".lib") || proof_path_kind(lib_path) != ProofPathKind.File {
+            if !proof_is_absolute_path(lib_path) {
+                // The link key already includes exact staged library names and
+                // digests. The second pass verifies their original inputs.
+                if (*guard).handle == 0 || !native_staged_link_library(link_manifest, lib_path) {
+                    return Result.Err(NativeError.File);
+                }
+                continue;
+            }
+            if !native_ends_ignore_case(lib_path, ".lib") || proof_path_kind(lib_path) != ProofPathKind.File {
                 return Result.Err(NativeError.File);
             }
             const name = native_basename(lib_path);
@@ -465,6 +580,9 @@ fn native_record_implicit_libs(
             if native_seen_line(try strings.view(&seen).map_err(native_text), lib_path) {
                 continue;
             } else {}
+            if (*guard).handle != 0 &&(!native_msvc_link_guard_covers(guard, lib_path) || !try native_library_selection(stage, roots, lib_path, &mut candidate)) {
+                return Result.Err(NativeError.File);
+            }
             try strings.append(&mut seen, lib_path).map_err(native_alloc);
             try strings.append(&mut seen, "\n").map_err(native_alloc);
             const sum = try native_digest(lib_path, bytes);

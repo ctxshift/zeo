@@ -453,6 +453,7 @@ struct NativeWinWork {
 
 struct NativeLinkState {
     manifest: strings.StringBuilder,
+    has_staged_library: bool,
     slot_entries: strings.StringBuilder,
     extra_link_args: strings.StringBuilder,
     source_proofs: vectors.Vec<MsvcSourceProof>,
@@ -513,6 +514,7 @@ fn native_new_link_state(heap: &HeapAllocator) -> Result<NativeLinkState, Native
     const compile_queue = try native_compile_queue(heap);
     return Result.Ok(NativeLinkState {
         manifest: move manifest_buf,
+        has_staged_library: false,
         slot_entries: move slot_entries_buf,
         extra_link_args: move extra_link_buf,
         source_proofs: move source_proofs,
@@ -1778,11 +1780,14 @@ fn native_read_link_meta(
         Option.Some(v) => v,
         Option.None => return Result.Ok(false),
     };
-    const saved_has_pdb = equals(saved_pdb_flag, "1");
     const saved_pdb_sha = match native_line(text, 4) {
         Option.Some(v) => v,
         Option.None => return Result.Ok(false),
     };
+    const want_pdb = native_length(stage_pdb) != 0;
+    if !native_link_pdb_metadata_matches(want_pdb, saved_pdb_flag, saved_pdb_sha) {
+        return Result.Ok(false);
+    }
     const saved_libs_sha = match native_line(text, 5) {
         Option.Some(v) => v,
         Option.None => return Result.Ok(false),
@@ -1803,10 +1808,10 @@ fn native_read_link_meta(
     {
         const trace_scope = trace.enter("cache_validate");
         defer trace.leave(trace_scope);
-        if saved_has_pdb {
+        if want_pdb {
             const pdb_path = try native_join::<comptime 4>(&mut pdb_path_buf, [cache, "/links/", link_key, ".pdb"]);
             var pdb_ok = false;
-            if native_exists(pdb_path) && native_length(saved_pdb_sha) == 64 {
+            if native_exists(pdb_path) {
                 match native_digest(pdb_path, bytes) {
                     Result.Ok(sum) => {
                         pdb_ok = equals(try native_digest_text(&sum), saved_pdb_sha);
@@ -1855,17 +1860,36 @@ fn native_read_link_meta(
         return Result.Ok(true);
     }
     try native_copy_file(heap, img_path, image);
-    if saved_has_pdb {
+    if want_pdb {
         const pdb_path = try native_join::<comptime 4>(&mut pdb_path_buf, [cache, "/links/", link_key, ".pdb"]);
         try native_copy_file(heap, pdb_path, stage_pdb);
     }
     return Result.Ok(true);
 }
 
+fn native_link_pdb_metadata_matches(want_pdb: bool, flag: Text, digest: Text) -> bool {
+    if want_pdb {
+        return equals(flag, "1") && manifest_valid_digest(digest);
+    }
+    return equals(flag, "0") && equals(digest, "-");
+}
+
+test "msvc link metadata requires the requested PDB mode" {
+    const digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    try core.testing.expect(native_link_pdb_metadata_matches(true, "1", digest));
+    try core.testing.expect(native_link_pdb_metadata_matches(false, "0", "-"));
+    try core.testing.expect(!native_link_pdb_metadata_matches(true, "2", "-"));
+    try core.testing.expect(!native_link_pdb_metadata_matches(false, "2", "-"));
+    try core.testing.expect(!native_link_pdb_metadata_matches(true, "0", "-"));
+    try core.testing.expect(!native_link_pdb_metadata_matches(true, "1", "-"));
+    try core.testing.expect(!native_link_pdb_metadata_matches(false, "1", digest));
+    try core.testing.expect(!native_link_pdb_metadata_matches(false, "0", digest));
+}
+
 fn native_write_link_meta(
     heap: &HeapAllocator,
     cache: Text,
-    stage_base: Text,
+    stage: Text,
     link_key: Text,
     image: Text,
     stage_pdb: Text,
@@ -1874,10 +1898,16 @@ fn native_write_link_meta(
     archive: bool,
     shared: bool,
     verbose_raw: &buffers.ByteBuffer,
+    link_manifest: Text,
+    guard: &MsvcLinkGuard,
     bytes: &mut Buffer,
 ) -> Result<void, NativeError> {
     const trace_scope = trace.enter("cache_publish");
     defer trace.leave(trace_scope);
+    if want_pdb && !native_exists(stage_pdb) {
+        return Result.Ok();
+    }
+    const stage_base = native_basename(stage);
     var path_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move path_buf);
     var tmp_buf = try strings.heap(heap, 0).map_err(native_alloc);
@@ -1893,10 +1923,9 @@ fn native_write_link_meta(
         try native_copy_file(heap, image, img_tmp);
         try file.rename(img_tmp, img_path).map_err(native_file_error);
     }
-    var has_pdb = false;
     var pdb_sha_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move pdb_sha_buf);
-    if want_pdb && native_exists(stage_pdb) {
+    if want_pdb {
         const pdb_sum = try native_digest(stage_pdb, bytes);
         try strings.append(&mut pdb_sha_buf, try native_digest_text(&pdb_sum)).map_err(native_alloc);
         const pdb_path = try native_join::<comptime 4>(&mut path_buf, [cache, "/links/", link_key, ".pdb"]);
@@ -1906,7 +1935,6 @@ fn native_write_link_meta(
         }
         try native_copy_file(heap, stage_pdb, pdb_tmp);
         try file.rename(pdb_tmp, pdb_path).map_err(native_file_error);
-        has_pdb = true;
     }
     if shared && native_exists(stage_implib) {
         const imp_path = try native_join::<comptime 4>(&mut path_buf, [cache, "/links/", link_key, ".implib"]);
@@ -1924,7 +1952,7 @@ fn native_write_link_meta(
             Result.Ok(value) => value,
             Result.Err(_) => "",
         };
-        try native_record_implicit_libs(heap, verbose_text, libs_path, libs_tmp, bytes)
+        try native_record_implicit_libs(heap, stage, verbose_text, link_manifest, guard, libs_path, libs_tmp, bytes)
     } else {
         [0; 64]
     };
@@ -1935,12 +1963,12 @@ fn native_write_link_meta(
     try strings.append(&mut meta, img_sha).map_err(native_alloc);
     try strings.append(&mut meta, "\n").map_err(native_alloc);
     try strings.append(&mut meta, cache).map_err(native_alloc);
-    try strings.append(&mut meta, if has_pdb {
+    try strings.append(&mut meta, if want_pdb {
         "\n1\n"
     } else {
         "\n0\n"
     }).map_err(native_alloc);
-    try strings.append(&mut meta, if has_pdb {
+    try strings.append(&mut meta, if want_pdb {
         try strings.view(&pdb_sha_buf).map_err(native_text)
     } else {
         "-"
@@ -2116,8 +2144,13 @@ fn native_link(
     if !archive {
         try link.arg("/INCREMENTAL:NO").map_err(native_process_error);
     }
-    if request.kind == NativeKind.Executable {
-        try link.arg("/STACK:8388608").map_err(native_process_error);
+    const stack_argument = if request.kind == NativeKind.Executable {
+        "/STACK:8388608"
+    } else {
+        ""
+    };
+    if native_length(stack_argument) != 0 {
+        try link.arg(stack_argument).map_err(native_process_error);
     }
     if request.kind == NativeKind.Shared {
         try link.arg("/DLL").map_err(native_process_error);
@@ -2336,6 +2369,9 @@ fn native_link(
     var slot_pdb_cache_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move slot_pdb_cache_buf);
     var link_reused = false;
+    const staged = link_state.has_staged_library;
+    const executable = request.kind == NativeKind.Executable || request.kind == NativeKind.Default;
+    const cache_system_link = request.cache && !use_lld && !reuse_disabled &&(!staged ||(is_cl && !has_cc && executable));
     if uses_incremental_slot {
         link_reused = false;
     } else if reuse_disabled {
@@ -2345,10 +2381,18 @@ fn native_link(
         (*timings).link_input_bytes += core.num.assert_exact(u64, strings.len(&link_state.manifest));
         (*timings).link_input_digest_ns += time.now().ticks_ns - ld_start;
         (*timings).has_link_input_digest = true;
-    } else if request.cache && !use_lld {
+    } else if cache_system_link {
         try strings.append(&mut link_key_buf, build.cache.identity).map_err(native_alloc);
         try strings.append(&mut link_key_buf, native_kind_tag(request.kind)).map_err(native_alloc);
         try strings.append(&mut link_key_buf, "sys:").map_err(native_alloc);
+        if staged {
+            try strings.append(&mut link_key_buf, "staged-implicit-guard-v2:").map_err(native_alloc);
+        }
+        if executable {
+            try strings.append(&mut link_key_buf, "stack:").map_err(native_alloc);
+            try strings.append(&mut link_key_buf, stack_argument).map_err(native_alloc);
+            try strings.append(&mut link_key_buf, ":").map_err(native_alloc);
+        }
         try strings.append(&mut link_key_buf, native_lto_tag(effective_lto)).map_err(native_alloc);
         try strings.append(&mut link_key_buf, ":").map_err(native_alloc);
         try strings.append(&mut link_key_buf, try native_digest_text(&linker_snapshot)).map_err(native_alloc);
@@ -2385,6 +2429,12 @@ fn native_link(
     if link_reused {
         trace.count(trace.Event.LinkHit);
     }
+    var guard = if staged && cache_system_link && !uses_incremental_slot && !link_reused {
+        native_msvc_link_guard(&mut environment)
+    } else {
+        MsvcLinkGuard { handle: 0 }
+    };
+    defer native_release_msvc_link_guard(move guard);
     const link_start = time.now().ticks_ns;
     var active_image = image;
     var active_implib = stage_implib;
@@ -2580,12 +2630,12 @@ fn native_link(
             }
         }
     }
-    if !uses_incremental_slot && !use_lld && !link_reused && request.cache && !reuse_disabled {
+    if !uses_incremental_slot && !link_reused && cache_system_link &&(!staged || guard.handle != 0) {
         const link_key = try native_digest_text(&link_key_bytes);
         _ = native_write_link_meta(
             heap,
             cache,
-            native_basename(stage),
+            stage,
             link_key,
             image,
             stage_pdb,
@@ -2594,9 +2644,14 @@ fn native_link(
             archive,
             request.kind == NativeKind.Shared,
             &verbose_raw,
+            try strings.view(&link_state.manifest).map_err(native_text),
+            &guard,
             &mut bytes,
         );
     } else {}
+    // A guarded LIB ancestor can be the output directory. Release its
+    // handle before replacing the output.
+    native_close_msvc_link_guard(&mut guard);
     if request.explain {
         if link_reused {
             native_explain_println(format, "link: reused; object/toolchain inputs and executable integrity match");
@@ -3188,6 +3243,9 @@ fn native_libraries(
             if pass == NativePass.Compile {
                 try native_copy_file(heap, original, copy);
                 const sum = try native_digest(copy, &mut bytes);
+                if !object {
+                    (*link_state).has_staged_library = true;
+                }
                 try strings.append(&mut(*link_state).manifest, asset).map_err(native_alloc);
                 try strings.append(&mut(*link_state).manifest, ":").map_err(native_alloc);
                 try strings.append(&mut(*link_state).manifest, try native_digest_text(&sum)).map_err(native_alloc);
@@ -3215,6 +3273,7 @@ fn native_libraries(
         if pass == NativePass.Compile {
             try native_copy_file(heap, original, snapshot);
             const sum = try native_digest(snapshot, &mut bytes);
+            (*link_state).has_staged_library = true;
             try strings.append(&mut(*link_state).manifest, library).map_err(native_alloc);
             try strings.append(&mut(*link_state).manifest, ":").map_err(native_alloc);
             try strings.append(&mut(*link_state).manifest, try native_digest_text(&sum)).map_err(native_alloc);
