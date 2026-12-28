@@ -122,6 +122,7 @@ The evidence directory holds [frozen manifests](../evidence/manifests/),
   [toolchain validation](../evidence/observations/toolchain-validation.md), [MSVC link reuse](../evidence/observations/msvc-link-reuse.md)
   and [native link timing](../evidence/observations/native-linking.md).
 - [Compiler self-build baseline](../evidence/observations/self-build-baseline.md),
+  [optimized Windows self-build](../evidence/observations/windows-optimized-self-build.md),
   [matched build graphs](../evidence/observations/build-equivalence.md) and [runtime helper migration](../evidence/observations/runtime-migration.md).
 - [Parser](../evidence/observations/parser.md), [containers](../evidence/observations/containers.md), [scoped services](../evidence/observations/services.md),
   [bytecode VM](../evidence/observations/vm.md), [C++ imports](../evidence/observations/cpp-interop.md) and [game loop](../evidence/observations/game-loop.md).

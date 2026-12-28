@@ -52,8 +52,11 @@ type Trace = {
 };
 
 export async function readTrace(stderr: string): Promise<Trace | null> {
+    return parseTrace(createInterface({ input: createReadStream(stderr), crlfDelay: Infinity }));
+}
+
+export async function parseTrace(lines: Iterable<string> | AsyncIterable<string>): Promise<Trace | null> {
     let trace: Trace | null = null;
-    const lines = createInterface({ input: createReadStream(stderr), crlfDelay: Infinity });
     for await (const line of lines) {
         if (!line.startsWith('{"kind":"zeo.build.trace.v1",')) continue;
         if (trace) throw new Error("multiple build trace records");

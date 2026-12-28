@@ -2,14 +2,15 @@
 
 ## Compiler self-build
 
-See [self-build measurements](../evidence/observations/self-build-baseline.md) for host budgets,
-cache experiments and the most expensive compiler stages.
+See the [optimized Windows edit cycle](../evidence/observations/windows-optimized-self-build.md)
+for the measured Windows costs. The [earlier self-build measurements](../evidence/observations/self-build-baseline.md)
+cover other source and host configurations.
 
 Run from the repository root with a prebuilt self-hosted `zeo-dev` seed and a
 hydrated package cache containing the exact Core and Std releases in
 [`compiler/package.lock`](../../compiler/package.lock). Use a seed that supports
-the current compiler package and the serial native driver. Supply its SHA-256
-and the full source commit recorded by the seed build. The harness verifies
+the current compiler package. Supply its SHA-256 and the full source commit
+recorded by the seed build. The harness verifies
 the digest and checks the seed's build identity and offline fetch support.
 The source revision you supply describes the seed's provenance. Use the
 revision from its build receipt.
@@ -33,8 +34,8 @@ of relevant native environment values, including ordered search paths,
 deployment settings and flags. For comparisons use the same tool versions,
 SDK, seed provenance, and host configuration.
 
-Each invocation takes its compiler and runtime sources from Git `HEAD` with
-LF archive conversion and starts with a new output directory. A subprocess
+The standard sequence takes its compiler and runtime sources from Git `HEAD`
+with LF archive conversion and starts with a new output directory. A subprocess
 stages only the registry package versions named by the lockfile and rejects
 links within those trees. The seed verifies the staged contents offline.
 Seed construction, source and package staging, offline validation, edit writes, and the executable
@@ -53,9 +54,10 @@ processes and the same target, output path, cache path, and working directory.
 | Revert | Restore the exact fresh sample source bytes and keep the accumulated cache. Reuse of the original executable is valid. |
 
 Every sample builds `compiler/package.toml` with target `zeo-dev`, the
-iteration profile, strict float mode, the system linker, and runtime checks
-enabled. The serial native driver uses one native compilation worker. Cold
-refers to Zeo caches. The operating system's file cache is left to the host.
+optimized iteration profile, strict float mode, the system linker, and runtime
+checks enabled. The harness clears inherited native job and nested compilation
+settings so the seed uses its own default worker policy. Cold refers to Zeo caches.
+The operating system's file cache is left to the host.
 Each sample measures seed process launch through completion, including output
 publication. The harness requires successful exit, verifies the executable's
 digest and reported path and markers, and compares the independent
@@ -63,28 +65,58 @@ digest and reported path and markers, and compares the independent
 rebuilt compiler also compiles a loose Zeo program which must return 42.
 Those checks use separate output and cache paths.
 
-Timed invocations use `--timings --explain`. Reports keep the compiler's
-cache and work counters, observed link outcome, object miss reasons and
+Timed builds use `--timings --explain`. Reports keep the compiler's phase
+times, cache and work counters, observed link outcome, object miss reasons and
 checked-manifest reuse. The per-sample stderr logs preserve the complete
-explanation, including diagnostics and fallback details. Matching binary
-hashes alone establish output equality.
+explanation, including diagnostics and fallback details. Use the same diagnostic
+flags for timing comparisons.
 
 The default build deadline is 1,800 seconds per sample. Use
 `--timeout SECONDS` to set a limit from 1 to 86,400 seconds. The harness gives
 archive, offline validation, and oracle processes shorter deadlines. Package
 staging is cancellable and has a 120-second deadline.
-A failure stops the sequence, retains the diagnostic logs and writes a failed
-`report.json`. The report
+A subprocess or executable-oracle failure stops the sequence, retains the
+diagnostic logs and writes a failed `report.json`. A traced edit cycle with
+a failed work control retains later valid measurements and still reports a
+failed qualification. The report
 stores source and package hashes, the seed identity, tool versions, worker
-count, options, sample cache states and output identity checks. Its command
+policy, options, sample cache states and output identity checks. Its command
 uses paths relative to scratch. Raw subprocess logs can include local paths.
 Scratch is removed on completion. Use `--keep-scratch` to retain it for
 investigation. Use one invocation per independent five-sample series and
 compare corresponding scenarios on the same host.
 
+### Trace the clean, unchanged and private edit cycle
+
+Add `--trace-edit-cycle` to the command above to measure the first three
+scenarios from an unmodified archive of the commit supplied as `--seed-revision`.
+Use a seed built from that commit with the same optimized, checked iteration
+profile. Keep the seed preparation receipt with the measurements. The harness
+checks the seed's reported build identity against the archive. The private edit
+changes one constant in the scratch tree and must compile exactly one native
+object, preserve the native unit count, and link. The unchanged build must
+reuse native objects, the link and the exact image.
+
+Each scenario first times a standalone `zeo check --explain` with a dedicated
+definition cache and records separate production and test views. Each view
+counts eligible definitions once and counts hits and checks at each visit.
+Expansion and declaration checking can visit the same definition. The
+independent build uses `--timings --explain` and a detailed build trace. Build
+wall time includes its own frontend work. The harness retains the separate check
+and build wall times and the build trace, with progress and resource sampling
+disabled in the compiler. The trace gives the driver phase wall times, native
+tool accounting, and peak compiles in flight. The compile and link phase
+calls must agree with the work counters, phase timings and link outcome.
+An in-flight compile can already
+be awaiting collection. Child CPU and overlapping compile intervals measure
+work and have different boundaries from [driver wall time](build-trace.md#phase-measurements).
+Traced build timings include instrumentation overhead. Compare them with
+equivalently instrumented runs.
+
 Run `mise run test:bench:self-build` for the fast sequence, unchanged-hit,
-stale-output, timeout and failed-oracle controls. The controls simulate build
-results. Run the benchmark with a real seed for host qualification.
+stale-output, timeout, check-cache, trace and failed-oracle controls. The controls
+simulate build results. Run the benchmark with a real seed for host
+qualification.
 
 ### Vary the frontend cache entry limit
 
