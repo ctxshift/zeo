@@ -14,6 +14,7 @@ for setup, comparison rules and report handling. Each suite guide lists required
 | [Rust compiler build](docs/compiler-builds.md#rust-compiler-build) | `mise run bench:rust-compiler -- …` | Cargo and rustc, with the rebuilt Rust reference as an oracle |
 | [Native build tracing](docs/build-trace.md) | `mise run bench:build-trace -- …` | Supplied self-hosted Zeo |
 | [Ordinary program edit latency](docs/incremental-latency.md) | `mise run bench:incremental-latency -- …` | Supplied self-hosted Zeo |
+| [Linux running-image digests](docs/build-trace.md#regression-controls) | `mise run bench:running-image-digest -- …` | Checkout digest adapter built by the supplied self-hosted Zeo |
 | [MSVC native cache edit cycle](docs/build-trace.md#msvc-native-cache-edit-cycle) | `mise run bench:native-cache-cycle -- …` | Two supplied self-hosted Zeo compilers |
 | [MSVC generated C edit cycle](docs/build-trace.md#msvc-generated-c-edit-cycle) | `mise run bench:generated-cache-cycle -- …` | Supplied self-hosted Zeo |
 | [Paired warm Windows self-build](docs/build-trace.md#paired-unchanged-self-builds) | `mise run bench:msvc-warm-self-build -- …` | Two supplied self-hosted Zeo compilers |

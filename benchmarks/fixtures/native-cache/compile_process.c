@@ -14,8 +14,8 @@ int main(int argc, char **argv) {
                         (unsigned long long)(uintptr_t)event);
     int status = 4;
     if (size > 0 && (size_t)size < sizeof(packed)) {
-        uint8_t *job = zdev_compile_spawn(packed, (uintptr_t)size + 1, 4, NULL, 0);
-        if (job) status = zdev_compile_reap(job, 0, NULL, NULL, NULL);
+        uint8_t *job = zdev_compile_spawn(packed, (uintptr_t)size + 1, 4, NULL, 0, 0);
+        if (job) status = zdev_compile_reap(job, 0, NULL, NULL, NULL, NULL);
     }
     if (WaitForSingleObject(event, 0) == WAIT_OBJECT_0) status = 5;
     CloseHandle(event);
@@ -26,7 +26,7 @@ static uint8_t *start(const char *exe, const char *tag, const char *first, const
     uint8_t packed[4096];
     int size = snprintf((char *)packed, sizeof(packed), "%s%c.%c%s.log%c%s%c%s", exe, 0, 0, tag, 0, first, 0, second);
     if (size < 0 || (size_t)size >= sizeof(packed)) return NULL;
-    return zdev_compile_spawn(packed, (uintptr_t)size + 1, 5, NULL, 0);
+    return zdev_compile_spawn(packed, (uintptr_t)size + 1, 5, NULL, 0, 0);
 }
 
 static int witness(const char *tag, const char *script, int cancel, int expected) {
@@ -35,7 +35,7 @@ static int witness(const char *tag, const char *script, int cancel, int expected
         struct timespec delay = {.tv_nsec = 100000000};
         nanosleep(&delay, NULL);
     }
-    return job && zdev_compile_reap(job, cancel, NULL, NULL, NULL) == expected;
+    return job && zdev_compile_reap(job, cancel, NULL, NULL, NULL, NULL) == expected;
 }
 
 static int mark(const char *path) {
@@ -85,7 +85,7 @@ static int nested(const char *mode) {
 static int outer_cancel(const char *exe, const char *mode, const char *ready) {
     uint8_t *job = start(exe, mode, mode, "nested");
     const int started = job && wait_for(ready);
-    return job && zdev_compile_reap(job, 1, NULL, NULL, NULL) == -1 && started;
+    return job && zdev_compile_reap(job, 1, NULL, NULL, NULL, NULL) == -1 && started;
 }
 
 int main(int argc, char **argv) {
@@ -93,15 +93,15 @@ int main(int argc, char **argv) {
     if (!witness("normal", "(sleep .5; touch normal-late) & exit 0", 0, 0)) return 1;
     if (!witness("failure", "(sleep .5; touch failure-late) & exit 9", 0, 9)) return 2;
     uint8_t *job = start(argv[0], "outer", "ordinary", "nested");
-    if (!job || zdev_compile_reap(job, 0, NULL, NULL, NULL) != 0) return 8;
+    if (!job || zdev_compile_reap(job, 0, NULL, NULL, NULL, NULL) != 0) return 8;
     job = start(argv[0], "missing-scope", "missing-scope", "nested");
-    if (!job || zdev_compile_reap(job, 0, NULL, NULL, NULL) != 0) return 8;
+    if (!job || zdev_compile_reap(job, 0, NULL, NULL, NULL, NULL) != 0) return 8;
     if (!outer_cancel(argv[0], "starting", "starting-ready") ||
         !outer_cancel(argv[0], "active", "active-ready")) return 9;
     job = start(argv[0], "descriptors", "descriptors", "nested");
     uint8_t *overlap = start("/bin/sh", "overlap", "-c", "sleep .2; touch overlap-done; exit 23");
-    if (!job || zdev_compile_reap(job, 0, NULL, NULL, NULL) != 0 || access("descriptor-closed", F_OK) == 0) return 10;
-    if (!overlap || zdev_compile_reap(overlap, 0, NULL, NULL, NULL) != 23 || access("overlap-done", F_OK) != 0) return 11;
+    if (!job || zdev_compile_reap(job, 0, NULL, NULL, NULL, NULL) != 0 || access("descriptor-closed", F_OK) == 0) return 10;
+    if (!overlap || zdev_compile_reap(overlap, 0, NULL, NULL, NULL, NULL) != 23 || access("overlap-done", F_OK) != 0) return 11;
     if (!wait_for("descriptor-closed")) return 12;
     return access("normal-late", F_OK) == 0 || access("failure-late", F_OK) == 0 ||
         access("starting-late", F_OK) == 0 || access("active-late", F_OK) == 0;

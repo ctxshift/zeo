@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { appendFileSync, copyFileSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, copyFileSync, fstatSync, openSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { writeMatchPackage, writeMatchRevision } from "../../fixtures/generators/incremental_match.ts";
 import { capture, readTrace, traceEnvironment } from "../../src/build/build_trace.ts";
@@ -17,16 +17,31 @@ export async function runBuildImageIdentity(compiler: string, work: string, outp
     const cache = join(work, "cache");
     const image = join(work, "program");
     const copy = join(work, "copied-compiler");
+    const racingCopy = join(work, "running-compiler");
+    const replacement = join(work, "replacement-compiler");
     copyFileSync(compiler, copy);
+    copyFileSync(compiler, racingCopy);
+    copyFileSync(compiler, replacement);
+    appendFileSync(replacement, Buffer.from([1]));
     const originalSha = digest(compiler);
+    const replacementSha = digest(replacement);
     assert.equal(digest(copy), originalSha);
+    assert.notEqual(replacementSha, originalSha);
+
+    const preload = join(work, "image-identity-replace.so");
+    const probe = join(repositoryRoot, "benchmarks/fixtures/native-cache/image_identity_replace.c");
+    const probeBuild = join(output, "replacement-hook");
+    newDirectory(probeBuild);
+    const hook = await capture([process.env.CC || "cc", "-std=c11", "-shared", "-fPIC", probe, "-ldl", "-o", preload],
+        probeBuild, timeout, env, repositoryRoot);
+    assert.equal(hook.exit, 0, hook.stderr);
     const samples = [];
 
     async function build(name: string, tool: string, sha: string, frontendHit: number, objectsCompiled: number, expectedExit: number,
-        buildCache = cache, program = image) {
+        buildCache = cache, program = image, buildEnv = env) {
         const directory = join(output, name);
         newDirectory(directory);
-        const result = await capture([tool, ...args, "--cache-dir", buildCache, "-o", program], directory, timeout, env, repositoryRoot);
+        const result = await capture([tool, ...args, "--cache-dir", buildCache, "-o", program], directory, timeout, buildEnv, repositoryRoot);
         assert.equal(result.timedOut, false, result.stderr);
         assert.equal(result.exit, 0, result.stderr);
         const trace = await readTrace(result.stderr);
@@ -37,6 +52,7 @@ export async function runBuildImageIdentity(compiler: string, work: string, outp
         assert.equal(trace.object_misses, objectsCompiled);
         assert.equal(trace.object_hits, 9 - objectsCompiled);
         assert.equal(trace.link_hits, objectsCompiled === 0 ? 1 : 0);
+        assert.equal(trace.link_misses, objectsCompiled === 0 ? 0 : 1);
         const manifests = join(buildCache, "source-manifests");
         const observations = readdirSync(manifests).filter(name => name.endsWith(".last"));
         assert.equal(observations.length, 1);
@@ -59,6 +75,20 @@ export async function runBuildImageIdentity(compiler: string, work: string, outp
     const changedSha = digest(copy);
     assert.notEqual(changedSha, originalSha);
     await build("changed-image-same-path", copy, changedSha, 0, 0, 42);
+    const runningFile = openSync(racingCopy, "r");
+    try {
+        const before = fstatSync(runningFile, { bigint: true });
+        await build("replaced-during-image-read", racingCopy, originalSha, 1, 0, 42, cache, image, {
+            ...env, LD_PRELOAD: preload, ZEO_TEST_RUNNING_IMAGE: racingCopy, ZEO_TEST_REPLACEMENT_IMAGE: replacement,
+        });
+        const after = fstatSync(runningFile, { bigint: true });
+        assert.equal(after.nlink, 0n);
+        assert.notEqual(after.ctimeNs, before.ctimeNs);
+    } finally {
+        closeSync(runningFile);
+    }
+    assert.equal(digest(racingCopy), replacementSha, "the read hook must replace the executable path");
+    await build("fresh-process-replacement-image", racingCopy, replacementSha, 0, 0, 42);
     await build("reused-original-image", compiler, originalSha, 1, 0, 42);
 
     writeMatchRevision(fixture, "private");

@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { copyFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, copyFileSync, createReadStream, mkdirSync, openSync, readFileSync,
+    statSync, symlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { repositoryRoot } from "../../src/shared/paths.ts";
 import { capture, validBuild } from "../../src/build/build_trace.ts";
-import { cli, integer, newDirectory, runCli, UsageError } from "../../src/shared/harness.ts";
+import { cli, integer, median, newDirectory, runCli, UsageError } from "../../src/shared/harness.ts";
 
 function extract(source: string, first: string, next?: string) {
     const start = source.indexOf(first);
@@ -145,10 +146,116 @@ fn main() -> i32 {
 `);
 }
 
+async function imageDigest(image: string) {
+    const hash = createHash("sha256");
+    for await (const data of createReadStream(image)) hash.update(data);
+    return hash.digest("hex");
+}
+
+async function verifyLinuxImage(executable: string, root: string, timeout: number, samples: number) {
+    const invokeImage = async (image: string, label: string, fault: string, prepare?: (directory: string) => void) => {
+        const evidence = join(root, label);
+        newDirectory(evidence);
+        prepare?.(evidence);
+        const env = { ...process.env, ZEO_DIGEST_TEST_FAULT: fault };
+        const result = await capture([image, "--image-control", image], evidence, timeout, env, evidence);
+        assert.ok(validBuild(result), `${label} exited ${result.exit}: ${readFileSync(result.stderr, "utf8")}`);
+        const [digest, backend, elapsed, stats] = readFileSync(result.stdout, "utf8").trimEnd().split("\n");
+        const phase_ms = Number(elapsed) / 1_000_000;
+        assert.ok(Number.isFinite(phase_ms) && phase_ms > 0, label);
+        return { digest, backend, phase_ms, stats: Number(stats), wall_ms: result.wall_seconds * 1000 };
+    };
+
+    const expected = await imageDigest(executable);
+    const host = await invokeImage(executable, "host", "host");
+    assert.equal(host.digest, expected);
+    assert.ok(host.backend === "openssl" || host.backend === "portable");
+    assert.equal(host.stats, 2);
+    const portable = await invokeImage(executable, "bundled", "image-no-provider");
+    assert.equal(portable.digest, expected);
+    assert.equal(portable.backend, "portable");
+    const failedProvider = await invokeImage(executable, "provider-error", "image-provider-error");
+    assert.equal(failedProvider.digest, expected);
+    assert.equal(failedProvider.backend, host.backend === "openssl" ? "portable after error" : "portable");
+    assert.equal((await invokeImage(executable, "interrupted", "interrupted")).digest, expected);
+    for (const [fault, snapshots] of [["open", 0], ["read", 1], ["close", 2], ["image-short", 1],
+        ["image-change", 4], ["image-change-bytes", 4]] as const) {
+        const rejected = await invokeImage(executable, fault, fault);
+        assert.equal(rejected.digest, "unavailable", fault);
+        assert.equal(rejected.stats, snapshots, fault);
+    }
+    const metadataOnly = await invokeImage(executable, "ctime-only", "image-ctime-only");
+    assert.equal(metadataOnly.digest, expected);
+    assert.equal(metadataOnly.stats, 4);
+
+    for (const stage of ["before", "during"]) {
+        const image = join(root, "replaced-" + stage);
+        const label = "image-replace-" + stage;
+        copyFileSync(executable, image);
+        const replacement = join(root, label, "replacement.bin");
+        const replacementBytes = Buffer.concat([readFileSync(executable), Buffer.from("other image")]);
+        const result = await invokeImage(image, label, label, () => writeFileSync(replacement, replacementBytes));
+        assert.equal(await imageDigest(image), createHash("sha256").update(replacementBytes).digest("hex"));
+        assert.equal(result.digest, expected);
+    }
+
+    const edited = join(root, "edited-image");
+    copyFileSync(executable, edited);
+    appendFileSync(edited, "a");
+    const timestamp = 1_700_000_000;
+    utimesSync(edited, timestamp, timestamp);
+    const before = statSync(edited, { bigint: true });
+    const first = await invokeImage(edited, "before-edit", "host");
+    assert.equal(first.digest, await imageDigest(edited));
+    const fd = openSync(edited, "r+");
+    try {
+        assert.equal(writeSync(fd, Buffer.from("b"), 0, 1, Number(before.size) - 1), 1);
+    } finally {
+        closeSync(fd);
+    }
+    utimesSync(edited, timestamp, timestamp);
+    const after = statSync(edited, { bigint: true });
+    assert.equal(after.size, before.size);
+    assert.equal(after.mtimeNs, before.mtimeNs);
+    const second = await invokeImage(edited, "after-edit", "host");
+    assert.equal(second.digest, await imageDigest(edited));
+    assert.notEqual(second.digest, first.digest);
+    console.log(`Linux running image controls passed (host backend ${host.backend}, bundled fallback and identity changes)`);
+
+    if (samples === 0) return;
+    assert.equal(host.backend, "openssl", "The comparison requires the optional OpenSSL 3 provider");
+    const large = join(root, "large-image");
+    copyFileSync(executable, large);
+    const size = 86 * 1024 * 1024;
+    const padding = Buffer.alloc(1024 * 1024, 0x6d);
+    for (let bytes = statSync(large).size; bytes < size; bytes += padding.length) {
+        appendFileSync(large, padding.subarray(0, Math.min(padding.length, size - bytes)));
+    }
+    const largeDigest = await imageDigest(large);
+    const timings: Record<string, { phase_ms: number; wall_ms: number }[]> = { openssl: [], portable: [] };
+    for (let i = 0; i < samples; i++) {
+        for (const backend of i % 2 === 0 ? ["openssl", "portable"] : ["portable", "openssl"]) {
+            const result = await invokeImage(large, `sample-${i + 1}-${backend}`,
+                backend === "openssl" ? "host" : "image-no-provider");
+            assert.equal(result.digest, largeDigest);
+            assert.equal(result.backend, backend);
+            timings[backend].push({ phase_ms: result.phase_ms, wall_ms: result.wall_ms });
+        }
+    }
+    const medians = Object.fromEntries(Object.entries(timings).map(([backend, runs]) => [backend, {
+        phase_ms: median(runs.map(run => run.phase_ms)), wall_ms: median(runs.map(run => run.wall_ms)),
+    }]));
+    writeFileSync(join(root, "timings.json"), JSON.stringify({
+        bytes: statSync(large).size, sha256: largeDigest, samples, medians, timings,
+    }, null, 2) + "\n");
+    console.log("Linux running image SHA-256 median milliseconds " + JSON.stringify(medians));
+}
+
 async function main(): Promise<number> {
-    const config = cli("tests/compiler/native_digest_test.ts --compiler PATH --package-cache DIR --output DIR [--timeout SECONDS]", {
+    const config = cli("tests/compiler/native_digest_test.ts --compiler PATH --package-cache DIR --output DIR [--timeout SECONDS] [--image-samples N]", {
         compiler: { type: "string" }, "package-cache": { type: "string" }, output: { type: "string" },
         timeout: { type: "string", default: "60" },
+        "image-samples": { type: "string", default: "0" },
     });
     if (!config) return 0;
     const linux = process.platform === "linux";
@@ -157,7 +264,9 @@ async function main(): Promise<number> {
     const packages = resolve(config.required("package-cache"));
     const output = resolve(config.required("output"));
     const timeout = integer(config.required("timeout"));
+    const samples = integer(config.required("image-samples"));
     if (timeout < 1 || timeout > 2_147_483) throw new UsageError("invalid timeout");
+    if (samples < 0 || (samples > 0 && !linux)) throw new UsageError("image samples require Linux and a nonnegative count");
     const repo = repositoryRoot;
     const probe = join(output, "probe");
     const executable = join(output, linux ? "probe-linux" : "probe.exe");
@@ -165,7 +274,7 @@ async function main(): Promise<number> {
     prepareProbe(repo, probe);
     const build = await capture([compiler, "build", join(probe, "package.toml"), "--target", "zeo-dev",
         "--no-cache", "--locked", "--package-cache", packages, "--runtime-root", repo,
-        "--profile", "debug", "-o", executable], output, timeout, process.env, repo);
+        "--profile", samples > 0 ? "iteration" : "debug", "-o", executable], output, timeout, process.env, repo);
     assert.ok(validBuild(build), build.stderr);
 
     const data = Buffer.alloc(131089);
@@ -222,11 +331,14 @@ async function main(): Promise<number> {
     console.log("Native digest named pipe passed");
     const image = join(output, "running-image");
     newDirectory(image);
-    const imageControl = await capture([executable, "--image-control", compiler], image, timeout, process.env);
-    assert.ok(validBuild(imageControl), `Running image control rejected the wrong file (exit ${imageControl.exit})`);
-    const executableDigest = createHash("sha256").update(readFileSync(executable)).digest("hex");
-    assert.equal(readFileSync(imageControl.stdout, "utf8").trim(), executableDigest);
-    console.log(linux ? "Native digest running image passed" : "Native digest running image and replacement passed");
+    if (linux) {
+        await verifyLinuxImage(executable, image, timeout, samples);
+    } else {
+        const imageControl = await capture([executable, "--image-control", compiler], image, timeout, process.env);
+        assert.ok(validBuild(imageControl), `Running image control rejected the wrong file (exit ${imageControl.exit})`);
+        assert.equal(readFileSync(imageControl.stdout, "utf8").trim(), await imageDigest(executable));
+        console.log("Native digest running image and replacement passed");
+    }
     return 0;
 }
 

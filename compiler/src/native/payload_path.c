@@ -30,6 +30,7 @@
 #include <unistd.h>
 #if defined(__linux__)
 #include <dirent.h>
+#include <dlfcn.h>
 #include <sys/syscall.h>
 #endif
 #ifdef __APPLE__
@@ -3330,6 +3331,111 @@ done:
 }
 #endif
 
+#ifdef __linux__
+typedef struct evp_md_ctx_st ImageDigestContext;
+typedef struct evp_md_st ImageDigestMethod;
+typedef struct engine_st ImageDigestEngine;
+
+typedef struct {
+    ImageDigestContext *context;
+    int (*update)(ImageDigestContext *, const void *, size_t);
+    int (*finish)(ImageDigestContext *, unsigned char *, unsigned int *);
+} OpenSslImageDigest;
+
+typedef enum { IMAGE_READ_FAILED, IMAGE_HASHED, IMAGE_PROVIDER_FAILED } ImageHashResult;
+
+static ImageHashResult linux_hash_image_stream(int fd, off_t remaining,
+        const OpenSslImageDigest *provider, unsigned char digest[32]) {
+    LeanSha256Ctx portable;
+    if (!provider) lean_sha256_init(&portable);
+    for (;;) {
+        unsigned char data[65536];
+        ssize_t count = read(fd, data, sizeof(data));
+        if (count < 0) {
+            if (errno == EINTR) continue;
+            return IMAGE_READ_FAILED;
+        }
+        if (count == 0) break;
+        if (count > remaining) return IMAGE_READ_FAILED;
+        remaining -= count;
+        if (provider) {
+            if (provider->update(provider->context, data, (size_t)count) != 1) return IMAGE_PROVIDER_FAILED;
+        } else {
+            lean_sha256_update(&portable, data, (size_t)count);
+        }
+    }
+    if (remaining != 0) return IMAGE_READ_FAILED;
+    if (provider) {
+        unsigned char output[64];
+        unsigned int size = 0;
+        if (provider->finish(provider->context, output, &size) != 1 || size != 32) return IMAGE_PROVIDER_FAILED;
+        memcpy(digest, output, size);
+    } else {
+        lean_sha256_final(&portable, digest);
+    }
+    return IMAGE_HASHED;
+}
+
+static ImageHashResult linux_hash_image_openssl(int fd, off_t size, unsigned char digest[32]) {
+    // Use the OpenSSL 3 ABI without development headers or a link dependency.
+    void *library = dlopen("libcrypto.so.3", RTLD_NOW | RTLD_LOCAL);
+    if (!library) return IMAGE_PROVIDER_FAILED;
+    ImageDigestContext *(*create)(void) = dlsym(library, "EVP_MD_CTX_new");
+    void (*release)(ImageDigestContext *) = dlsym(library, "EVP_MD_CTX_free");
+    const ImageDigestMethod *(*sha256)(void) = dlsym(library, "EVP_sha256");
+    int (*init)(ImageDigestContext *, const ImageDigestMethod *, ImageDigestEngine *) =
+        dlsym(library, "EVP_DigestInit_ex");
+    OpenSslImageDigest provider = {
+        .update = dlsym(library, "EVP_DigestUpdate"),
+        .finish = dlsym(library, "EVP_DigestFinal_ex"),
+    };
+    ImageHashResult result = IMAGE_PROVIDER_FAILED;
+    if (create && release && sha256 && init && provider.update && provider.finish) {
+        provider.context = create();
+        if (provider.context) {
+            if (init(provider.context, sha256(), NULL) == 1) {
+                result = linux_hash_image_stream(fd, size, &provider, digest);
+            }
+            release(provider.context);
+        }
+    }
+    dlclose(library);
+    return result;
+}
+
+static int linux_image_time_equal(struct timespec left, struct timespec right) {
+    return left.tv_sec == right.tv_sec && left.tv_nsec == right.tv_nsec;
+}
+
+static int linux_hash_image_pass(int fd, struct stat *before, struct stat *after, unsigned char digest[32]) {
+    if (fstat(fd, before) != 0 || !S_ISREG(before->st_mode) || before->st_size <= 0) return 0;
+    ImageHashResult result = linux_hash_image_openssl(fd, before->st_size, digest);
+    if (result == IMAGE_PROVIDER_FAILED && lseek(fd, 0, SEEK_SET) == 0) {
+        result = linux_hash_image_stream(fd, before->st_size, NULL, digest);
+    }
+    return result == IMAGE_HASHED && fstat(fd, after) == 0 && before->st_size == after->st_size &&
+        linux_image_time_equal(before->st_mtim, after->st_mtim);
+}
+
+static int linux_hash_running_image(unsigned char digest[32]) {
+    // Open the proc link itself to pin the executed inode across rename or unlink.
+    int fd = open("/proc/self/exe", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    struct stat before, after;
+    int ok = linux_hash_image_pass(fd, &before, &after, digest);
+    if (ok && !linux_image_time_equal(before.st_ctim, after.st_ctim)) {
+        // A replaced pathname can change the old inode's ctime without changing its bytes.
+        struct stat retry_before, retry_after;
+        unsigned char confirm[32];
+        ok = lseek(fd, 0, SEEK_SET) == 0 && linux_hash_image_pass(fd, &retry_before, &retry_after, confirm) &&
+            linux_image_time_equal(after.st_ctim, retry_before.st_ctim) &&
+            linux_image_time_equal(retry_before.st_ctim, retry_after.st_ctim) &&
+            memcmp(digest, confirm, sizeof(confirm)) == 0;
+    }
+    return close(fd) == 0 && ok;
+}
+#endif
+
 uint32_t zdev_running_image_hash(uint8_t output[64]) {
 #if defined(_WIN32) || defined(__linux__)
     unsigned char digest[32];
@@ -3338,19 +3444,7 @@ uint32_t zdev_running_image_hash(uint8_t output[64]) {
     DWORD count = GetModuleFileNameW(NULL, path, PATH_CAPACITY);
     if (!count || count >= PATH_CAPACITY || !windows_hash_image_file(path, digest)) return 0;
 #else
-    int fd = open("/proc/self/exe", O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return 0;
-    LeanSha256Ctx hash;
-    lean_sha256_init(&hash);
-    for (;;) {
-        unsigned char data[65536];
-        ssize_t count = read(fd, data, sizeof(data));
-        if (count > 0) lean_sha256_update(&hash, data, (size_t)count);
-        else if (!count) break;
-        else if (errno != EINTR) { close(fd); return 0; }
-    }
-    close(fd);
-    lean_sha256_final(&hash, digest);
+    if (!linux_hash_running_image(digest)) return 0;
 #endif
     char hex[65];
     lean_hex_digest(digest, hex);

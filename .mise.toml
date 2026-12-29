@@ -263,6 +263,10 @@ run = "node benchmarks/tests/compiler/resolver_check_test.ts --samples 3"
 description = "Check host file digest handling and running executable identity"
 run = "mise run toolchain -- node benchmarks/tests/compiler/native_digest_test.ts"
 
+[tasks."bench:running-image-digest"]
+description = "Compare optional OpenSSL and bundled running-image SHA-256 on Linux"
+run = "mise run toolchain -- node benchmarks/tests/compiler/native_digest_test.ts --image-samples 5"
+
 [tasks.toolchain]
 description = "Run a command with the native C toolchain configured"
 run = "node scripts/dev.ts toolchain"

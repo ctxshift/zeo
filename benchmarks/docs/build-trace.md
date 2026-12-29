@@ -493,11 +493,25 @@ On Windows and Linux, the focused digest probe builds a small package with the
 production digest adapter and the locked compiler dependencies. It checks
 fallback before a content open, read errors after a host open attempt, pipe
 ownership, and the running image digest. Linux also checks symlink resolution,
-interrupted reads, and replacement between path lookup and open. Windows
-checks that a substituted file cannot stand in for the mapped running image.
+interrupted reads, and replacement between path lookup and open. The Linux
+image controls cover missing and failing SHA-256 providers, replacement
+before and during a read, and byte edits that preserve size and mtime.
+Windows checks that a substituted file cannot stand in for the mapped running
+image.
 
 ```sh
 mise run test:native-digest -- --compiler PATH --package-cache compiler/.zeo-packages --output artifacts/native-digest-test
+```
+
+On Linux with OpenSSL 3 available, measure five paired fresh-process reads
+of the same 86 MiB probe image built with the iteration profile. The task
+verifies both digests against an independent reader and records phase and
+process wall times in
+`running-image/timings.json`. Use the ordinary program latency benchmark to
+measure whole compiler checks and builds.
+
+```sh
+mise run bench:running-image-digest -- --compiler PATH --package-cache compiler/.zeo-packages --output artifacts/running-image-digest
 ```
 
 ## Scaled frontend fixture

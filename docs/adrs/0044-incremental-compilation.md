@@ -77,6 +77,17 @@ work saved. The checked-build snapshot and the
 editor's overlay analysis have additional consumers of checker state and
 keep their own reuse policies.
 
+On Linux, each compiler identity observation streams SHA-256 over the running
+image from a single open proc descriptor. The descriptor keeps selecting the
+executed file after pathname replacement. A change only to ctime permits one
+complete reread of that descriptor. The repeat must have stable metadata and
+produce the same digest. Incomplete reads and unresolved changes make the
+identity unavailable. Only the complete byte digest can establish identity.
+Use the host's optional OpenSSL 3 SHA-256 through the process's trusted
+library loader. If the backend is unavailable or fails, restart with the
+bundled SHA-256 on the same open image. The image digest and cache keys have
+the same meaning with either backend.
+
 Generated C for separately compiled units uses function-relative identities
 for local bindings and loop labels. Task suspension sites use their order
 within the function's checked body, shared by frame fields, dispatch and

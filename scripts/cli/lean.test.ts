@@ -25,7 +25,7 @@ test("Lean installation scan tracks in-tree shared library aliases", { skip: pro
     const dir = resolve(scratch(t));
     const tool = join(dir, "scan");
     const build = spawnSync("cc", ["-std=c11", "-pthread", "compiler/src/native/payload_path.c",
-        "-x", "c", "-", "-o", tool], {
+        "-x", "c", "-", ...(process.platform === "linux" ? ["-ldl"] : []), "-o", tool], {
         encoding: "utf8",
         input: `#include <stdint.h>
 #include <stdio.h>

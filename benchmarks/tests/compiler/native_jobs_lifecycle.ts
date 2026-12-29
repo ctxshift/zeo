@@ -65,7 +65,8 @@ async function buildProbe(directory: string, name: string, timeout: number) {
     const args = windows
         ? ["cl.exe", "/nologo", "/std:c17", `/I${headers}`, fixture, `/Fe${executable}`, `/Fo${join(directory, name + ".obj")}`]
         : [realCC, "-std=c11", "-O1", "-pthread", "-ffunction-sections",
-            process.platform === "darwin" ? "-Wl,-dead_strip" : "-Wl,--gc-sections", "-I", headers, fixture, "-o", executable];
+            process.platform === "darwin" ? "-Wl,-dead_strip" : "-Wl,--gc-sections", "-I", headers, fixture,
+            ...(process.platform === "linux" ? ["-ldl"] : []), "-o", executable];
     await run(args, join(directory, name + "-build"), timeout, 0);
     return executable;
 }

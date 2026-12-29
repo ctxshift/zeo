@@ -109,9 +109,12 @@ mise run test:incremental-build -- --linux-image-identity --compiler PATH --outp
 
 The fixture checks the recorded compiler digest against the executable bytes.
 It moves between equal compiler images at different paths, then appends a byte
-to one copy and verifies that the frontend selects a new snapshot. An ordinary
-private edit recompiles one object and agrees with a clean executable. The
-trace records running-image identity time in `check_compiler_identity`.
+to one copy and verifies that the frontend selects a new snapshot. It also
+replaces the executable path during hashing and checks the recorded identity
+and cache reuse for both the running process and a fresh invocation. An
+ordinary private edit recompiles one object and agrees with a clean
+executable. The trace records running-image identity time in
+`check_compiler_identity`.
 
 On Linux and macOS, the compiler search path fixture checks named `CC`
 resolution across byte lengths and search orders. It verifies object and link
@@ -183,14 +186,16 @@ passes. The stateful count includes eligible-looking functions whose check
 observed an ambient value, produced additional analysis state, or failed.
 
 The Windows adapter verifies the opened file against the loaded image
-mapping before hashing that handle. The Linux adapter reads the image
-through `/proc/self/exe`. On macOS and other hosts where this identity check
+mapping before hashing that handle. The Linux adapter streams the running
+image through `/proc/self/exe`. It uses OpenSSL 3 when available and has a
+bundled SHA-256 fallback. On macOS and other hosts where this identity check
 is unavailable, or when it fails on a supported host, checks run cleanly
 and `--explain` reports reuse as unavailable. The cache regression requires a
-host with verified running-image identity. The Windows
+host with verified running-image identity. The
 [`test:native-digest` probe](../../benchmarks/docs/build-trace.md#regression-controls)
-checks that substituting a different file at open time cannot supply the
-running image's digest.
+checks that the digest corresponds to the running image after pathname
+replacement. Linux also checks provider fallback, failure handling, and
+same-size edits with a restored timestamp.
 
 Use the saved medians for these fixtures. Full-compiler qualification needs
 separate paired measurements over the compiler checkout. The fixture timings
