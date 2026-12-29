@@ -8,16 +8,28 @@ status: accepted
 
 Independent dirty units can run concurrently. Persistent reuse needs a sound
 record of what each compiler and preprocessor actually read.
+On Windows, drivers can accept the same command-line syntax and produce
+compatible objects while selecting different headers and runtime inputs.
 
 ## Decision
 
 Use bounded parallel compilation with deterministic output and link
-ordering. For recognized GCC, Clang and clang-cl drivers, compare discovery
+ordering. For drivers using dependency files, compare discovery
 and production depfiles and track selected headers, ordered search roots,
 negative lookups, tool identities, environment and flags. Require a
 preprocessor transcript where static resolution cannot account for dynamic
 includes or framework precedence. Build without persistent object reuse
 when the driver or its dependency closure cannot be validated.
+
+Keep the Windows host default predictable by using MSVC when no compiler
+is selected. Allow explicit selection of `clang-cl` with the Windows SDK
+and MSVC libraries. Installing LLVM alone must not change the default.
+Treat the drivers as distinct cache identities. Never infer support for
+MSVC-specific preprocessing proofs from command-line compatibility.
+Without a proof that covers the selected driver's search behavior, compare
+the preprocessed input used for object selection with a fresh observation
+before publication. An object hit alone cannot establish that headers
+remained unchanged while the build ran.
 
 ## Consequences
 
@@ -25,3 +37,5 @@ Object reuse can avoid recompilation across processes. Linking is a separate
 reuse decision with its own dependencies. The
 [toolchain internals](../architecture/toolchain-internals.md) distinguish
 driver coverage.
+Compare both cold builds and unchanged rebuilds before changing defaults.
+Faster object generation can coexist with more expensive input validation.

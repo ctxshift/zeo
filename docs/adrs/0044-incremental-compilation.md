@@ -310,7 +310,13 @@ still evaluates `__TIMESTAMP__` for each file. These proofs protect the linked
 output even when an object is ineligible for persistent reuse. The POSIX native
 object cache format version identifies records captured by this protocol.
 
-For MSVC executables with staged libraries, the link key includes the names
+On Windows x64, reusable system links for executables with staged libraries
+require the default MSVC selection. The proof covers a bounded set of
+implicit library choices. An explicit C driver can select different defaults
+even when it targets the same ABI. Relink in that case, including with
+`clang-cl`, while retaining independently validated objects.
+
+For eligible MSVC executables with staged libraries, the link key includes the names
 and digests of staged inputs and the effective stack option. The driver
 rechecks the originals before publication. On a cacheable system-link miss,
 the driver takes read-sharing guards before the linker runs. The guards

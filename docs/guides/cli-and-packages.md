@@ -315,15 +315,20 @@ prevents concurrent writers and is released by the OS when the process exits;
 a competing build waits, then reuses the published artifacts. Final output
 publication is atomic and failed builds preserve an existing executable.
 
-Native object reuse is validated for Windows MSVC `cl.exe` as well as depfile-capable
-Clang, `clang-cl`, and GCC toolchains with controlled driver environments. Content
+On Windows x64 the self-hosted compiler defaults to MSVC `cl.exe`. You can
+[select clang-cl](../architecture/toolchain-internals.md#c-compiler-discovery-and-selection)
+to compile the same generated C. An object hit can still require preprocessing
+to verify the inputs. Switching drivers changes the native cache identity.
+
+The Rust reference supports MSVC and depfile-capable Clang, `clang-cl`,
+and GCC toolchains with controlled driver environments. Content
 fingerprints cover compiler/tool binaries (including GCC `cc1` and `as`), probed
 include search trees (including `#include_next` precedence chains), selected runtime
 DLLs on MSVC, environment variables, driver implementation, and options. Tool inputs
 are verified again before new artifacts are published. Ambient `CL`/`_CL_` flags
 are rejected on MSVC-style Windows drivers. Unknown driver layouts and custom compiler
 wrappers build normally with native reuse disabled; they still benefit from cached
-successful checks and parallel compilation of dirty units. Validates object caches
+successful checks and parallel compilation of dirty units. It validates object caches
 across fresh compiler invocations using static C include-closure proofs on MSVC, static
 local plus `-M`/`-MD -MF` depfile closures on GCC/Clang/`clang-cl`, and automatic
 `/P` or `-E` preprocessor transcripts when a unit uses dynamic preprocessor constructs;

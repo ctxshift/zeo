@@ -2,22 +2,41 @@
 status: accepted
 ---
 
-# Establish the first implementation through separate C output
+# Keep portable C11 output and a backend-neutral checked representation
 
 ## Context
 
-Existing hosted and embedded toolchains provide C compilation and platform ABI
-support. Reusing them limits the compiler's initial backend surface.
+Embedded targets and custom toolchains may have a C compiler and no LLVM
+installation. Direct WebAssembly emission also needs Zeo's checked semantics
+without passing through a native compiler. Tying those semantics to one
+backend would make its representation and tool dependencies mandatory for
+unrelated targets.
 
 ## Decision
 
-Keep semantic checking independent of separately emitted and compiled C.
-Use a conservative C subset, preserve Zeo semantics in generated operations,
-and check actual driver capabilities. Identify each reusable object by its
-generated input, target, toolchain and options.
+Zeo owns its checked representation. Resolve language rules once, including
+checked arithmetic, ownership and cleanup. Express target facts needed for
+checking, such as pointer width, in Zeo terms. Each emitter chooses how to
+implement those rules for its target. Direct Wasm emission can consume checked
+functions without generating C.
+
+Keep standalone C11 output available for inspection, independent compilation
+and bootstrapping. Native builds compile that output with a compatible C
+toolchain. Selecting Clang changes the C compiler. It does not select a
+different Zeo emitter.
+
+Keep backend-specific types, instructions, intrinsics and metadata inside
+the relevant lowering and emission code. An optional LLVM IR emitter would
+translate from Zeo's representation at that boundary. Neither the checker,
+the C11 emitter nor direct Wasm emission may require LLVM for that translation.
 
 ## Consequences
 
-External C compilation and linking count toward latency. Evaluate direct
-backends on their own target coverage, diagnostics, and measured costs. See
-[toolchain internals](../architecture/toolchain-internals.md).
+Compare emitters on shared programs for observable behavior, diagnostics,
+ABI, traps and floating-point semantics. Measure emission, external compilation,
+linking and edit latency separately. A faster C compiler still pays for C
+parsing and preprocessing.
+
+Keep reusable artifacts specific to the emitter, target, toolchain and
+options that produced them. See [native object reuse](0038-parallel-depfile-native-object-caching.md)
+and [toolchain internals](../architecture/toolchain-internals.md).

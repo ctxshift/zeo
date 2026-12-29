@@ -29,7 +29,7 @@ Read the [core values](core-values.md) for the principles behind the design.
 - [Rust reference inputs](development/rust-reference.md) and [black-box compiler comparison](development/compiler-differential.md).
 - [Benchmark suites](../benchmarks/README.md), [measurement methodology](../benchmarks/docs/methodology.md), and [incremental build verification](development/incremental-compilation.md).
 - [Language server architecture](architecture/language-server.md) and [toolchain internals](architecture/toolchain-internals.md).
-- [Architecture decisions](adrs/) record accepted boundaries, including [incremental compilation](adrs/0044-incremental-compilation.md).
+- [Architecture decisions](adrs/) cover [portable C11 and backend independence](adrs/0012-c-output-first.md), [native toolchain reuse](adrs/0038-parallel-depfile-native-object-caching.md) and [incremental compilation](adrs/0044-incremental-compilation.md).
 
 ## Find evidence and releases
 

@@ -62,3 +62,38 @@ declaration lines common to all 16 units, representing about 520 kB per
 unit. An MSVC syntax-only sweep took 1.40 seconds across the 16 inputs.
 It includes startup and checks other source text too. The probe did not
 isolate the time spent parsing the repeated declarations.
+
+## Windows x64 self-build with two C drivers
+
+On 2026-12-29 the same self-hosted Zeo executable built the locked compiler
+package with MSVC 19.52.37029 and Clang 23.1.2 in MSVC mode. Both runs used
+checked iteration, strict floats, four workers, the system linker and separate
+empty 2 GiB caches. The generated index matched byte for byte across all
+1,746 generated units. Another 17 native units brought the total to 1,763.
+The MSVC run was retained from the same machine. These are individual
+observations on separate runs, so small differences can reflect machine load.
+
+| Wall time in seconds | Default MSVC | Explicit clang-cl |
+| --- | ---: | ---: |
+| Cold build | 559.95 | 591.22 |
+| Cold C compilation | 203.16 | 82.63 |
+| Cold preprocessing | 90.44 | 268.22 |
+| First unchanged build | 15.50 | 288.77 |
+| Second unchanged build | 15.06 | 296.29 |
+| Preprocessing in second unchanged build | 5.60 | 272.38 |
+
+Both unchanged builds reused every object. MSVC reused the generated
+input proofs and the link, leaving 34 native preprocessing processes.
+Clang launched 3,526 preprocessors per build, including on object hits.
+The package stages a native library, so explicit driver selection also
+required a new system link, about 2.2 seconds. Compare [reuse
+boundaries](../../../docs/adrs/0044-incremental-compilation.md) when
+interpreting an object hit.
+
+To measure the resulting compilers separately, each emitted standalone C
+for a single source with 1,000 integer functions. Function N adds N to its
+argument. The entry point applies them in order from zero and subtracts
+499,500. Across six alternating pairs, median process wall time was 373 ms
+for the MSVC-built compiler and 292 ms for the Clang-built compiler.
+All outputs matched byte for byte. This measures one emission workload
+and does not predict a full bootstrap or direct LLVM IR performance.

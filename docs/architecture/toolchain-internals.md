@@ -30,11 +30,13 @@ To export that environment into an interactive PowerShell session:
 zeo env powershell | Invoke-Expression
 ```
 
-To override the C compiler explicitly, set `CC`:
+The self-hosted Windows x64 driver defaults to MSVC. To use an installed
+LLVM toolchain with the same Windows SDK and MSVC libraries, put
+`clang-cl.exe` on `PATH` and select it for the current PowerShell session.
+This still compiles [Zeo-generated C11](../adrs/0012-c-output-first.md).
 
 ```powershell
-# PowerShell
-$env:CC = "clang"
+$env:CC = "clang-cl.exe"
 ```
 
 ```bash
@@ -47,10 +49,15 @@ files, and implements validated persistent native object caches for supported
 drivers. Its linker modes and reuse contracts are described by the
 [native build decisions](../adrs/0038-parallel-depfile-native-object-caching.md)
 and [linking decision](../adrs/0040-fast-incremental-linking-and-thinlto.md).
-The self-hosted driver has its own
-[native compilation and reuse paths](../../compiler/src/driver/) in
-`native_manifest_cache.zeo` and the target-specific native drivers.
-Use the candidate binary for current self-hosted coverage.
+The self-hosted driver validates [incremental reuse](../adrs/0044-incremental-compilation.md)
+against the selected compiler. Switching between MSVC and `clang-cl`
+selects a different set of native objects even when the generated C is unchanged.
+On Windows x64 the self-hosted `clang-cl` path preprocesses each unit for
+object selection and repeats the observation before publication. This work
+can dominate an unchanged build even when every object and the link are reused.
+When the package stages native libraries, an explicit `CC` also requires a
+fresh system link. The Windows compiler package is one example because its
+standard library supplies a native library.
 
 ## Component map composition tool
 
