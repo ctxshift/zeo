@@ -2,6 +2,10 @@
 
 ## Compiler self-build
 
+The [Windows driver comparison](../evidence/observations/windows-driver-selection.md)
+compares automatic MSVC selection with explicit clang-cl for self-builds,
+application edits and execution of the resulting compilers.
+
 See the [optimized Windows edit cycle](../evidence/observations/windows-optimized-self-build.md)
 for the measured Windows costs. The [earlier self-build measurements](../evidence/observations/self-build-baseline.md)
 cover other source and host configurations.

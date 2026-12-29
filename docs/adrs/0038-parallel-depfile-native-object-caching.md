@@ -26,6 +26,18 @@ is selected. Allow explicit selection of `clang-cl` with the Windows SDK
 and MSVC libraries. Installing LLVM alone must not change the default.
 Treat the drivers as distinct cache identities. Never infer support for
 MSVC-specific preprocessing proofs from command-line compatibility.
+
+On Windows x64, prefer the default MSVC path for its generated C batching
+and ability to reuse a validated system link with staged native libraries.
+Clang can shorten cold builds and edits in multi-module applications, but
+the advantage varies by workload. Small programs and unchanged compiler
+builds favor MSVC. Both paths need the Windows SDK and MSVC libraries, so
+selecting Clang also adds a toolchain prerequisite. Keep it opt-in.
+
+Honor an explicit compiler selection. If it cannot run, diagnose the
+selection instead of silently substituting another compiler. Keep the
+[standalone C11 contract](0012-c-output-first.md) independent of this choice.
+
 On Windows x64, explicit `clang-cl` selection can reuse generated C objects
 using a separate proof. Capture the driver's preprocessing and object
 compilation plans and use their resolved arguments for the observed jobs.

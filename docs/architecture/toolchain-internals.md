@@ -39,6 +39,11 @@ This still compiles [Zeo-generated C11](../adrs/0012-c-output-first.md).
 $env:CC = "clang-cl.exe"
 ```
 
+To return to automatic MSVC selection in PowerShell, run
+`Remove-Item Env:CC -ErrorAction SilentlyContinue`. Setting `CC=cl.exe`
+explicitly bypasses the default driver's generated C batching. Leave
+`CC` unset when measuring the [Windows default](../adrs/0038-parallel-depfile-native-object-caching.md).
+
 ```bash
 # POSIX / WSL
 CC=clang zeo build app.zeo
