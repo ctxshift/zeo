@@ -3189,12 +3189,24 @@ fn native_units(
                 try native_unit_labeled(heap, build, source, unit_list_label(units, i), i, Option.None(), &mut *link, pass, build.is_cl || build.clang_cl, link_state);
             }
         }
-        // Drain staging writes in groups even though Clang restores units independently.
-        if (!clang_proof && restored) || (clang_proof && pass == NativePass.Compile &&
-            (*link_state).generated_guard_required && (end % MSVC_PREPROCESS_BATCH == 0 || end == unit_count)) {
-            match observe_generated {
-                Option.Some(guard) => try MsvcInputGuard.check_observations(guard, build.stage),
+        // MSVC's live passes also write transcripts under the watched stage.
+        const drain_msvc = !clang_proof && !skip && ((*link_state).generated_guard_required ||
+            (pass == NativePass.Compile && (*link_state).generated_proof.loaded));
+        const drain_clang = clang_proof && pass == NativePass.Compile && (*link_state).generated_guard_required &&
+            (end % MSVC_PREPROCESS_BATCH == 0 || end == unit_count);
+        if drain_msvc || drain_clang {
+            const guard = match observe_generated {
+                Option.Some(value) => value,
                 Option.None => return Result.Err(NativeError.ChangedInputs),
+            };
+            match MsvcInputGuard.check_observations(guard, build.stage) {
+                Result.Ok => {},
+                Result.Err(problem) if (*link_state).generated_guard_required => return Result.Err(problem),
+                Result.Err(_) => {
+                    // No batch has relied on this proof. Verify all remaining units live.
+                    (*link_state).generated_proof.loaded = false;
+                    (*link_state).generated_observation_failed = true;
+                },
             }
         }
         first = end;

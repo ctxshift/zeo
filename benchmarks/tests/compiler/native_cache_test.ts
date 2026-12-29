@@ -712,6 +712,82 @@ async function generatedCompileRefill(root: string, compiler: string, msvc: stri
     assert.ok(!readdirSync(root).some(path => path.startsWith(".zeo-build-")));
 }
 
+async function generatedBatchReplay(root: string, compiler: string, timeout: number, env: NodeJS.ProcessEnv, generatedUnits: number) {
+    const source = join(root, "src");
+    const native = join(root, "native");
+    newDirectory(source);
+    newDirectory(native);
+    const manifest = join(root, "package.toml");
+    writeFileSync(manifest, `manifest-version = 1
+common-sources = ["native/left.c", "native/right.c"]
+[package]
+name = "generated-batch-replay"
+version = "0.1.0"
+source-root = "src"
+[targets.fixture]
+kind = "executable"
+root-module = ""
+`);
+    for (const side of ["left", "right"]) {
+        writeFileSync(join(native, `${side}.c`), `#include <stdint.h>\nint native_${side}(void) { return 0; }\n`);
+    }
+    for (let i = 0; i < generatedUnits - 1; ++i) {
+        const id = String(i).padStart(4, "0");
+        writeFileSync(join(source, `value_${id}.zeo`), `pub fn value_${id}() -> i32 { return ${i === 0 ? 42 : 0}; }\n`);
+    }
+    const main = join(source, "main.zeo");
+    function writeEntry(callee: string) {
+        writeFileSync(main, `extern C fn native_left() -> i32;
+extern C fn native_right() -> i32;
+fn main() -> i32 {
+    unsafe { return value_0000() + ${callee}() + native_left() + native_right(); }
+}
+`);
+    }
+    async function build(name: string, image: string, cache: string, expected: number) {
+        const log = join(root, name);
+        newDirectory(log);
+        const result = await capture([compiler, "build", manifest, "--target", "fixture", "--profile", "iteration",
+            "--runtime-checks", "on", "--float-mode", "strict", "--linker", "system", "--runtime-root", repositoryRoot,
+            "--cache-dir", cache, "-o", image], log, timeout, env, root);
+        assert.ok(validBuild(result), result.stderr);
+        const trace = await readTrace(result.stderr);
+        assert.ok(trace?.success && trace.complete, result.stderr);
+        const runLog = join(log, "run");
+        newDirectory(runLog);
+        const run = await capture([image], runLog, timeout, env, root);
+        assert.ok(!run.timedOut && !run.interrupted && !run.launchError, run.stderr);
+        assert.equal(run.exit, expected, run.stderr);
+        return trace;
+    }
+
+    writeEntry("value_0060");
+    const image = join(root, "app.exe");
+    const cache = join(root, "cache");
+    const objectCount = generatedUnits + 2;
+    const cold = await build("cold", image, cache, 42);
+    assert.equal(cold.object_misses, objectCount);
+    const warm = await build("warm", image, cache, 42);
+    assert.deepEqual([warm.object_misses, warm.object_hits, warm.link_hits], [0, objectCount, 1]);
+    assert.deepEqual([warm.msvc_generated_proof_hits, warm.msvc_generated_preprocesses], [generatedUnits, 0]);
+
+    // The declaration and its caller make two consecutive batches replay.
+    writeFileSync(join(source, "value_0060.zeo"), "pub fn renamed_value() -> i32 { return 1; }\n");
+    writeEntry("renamed_value");
+    const edit = await build("public-rename", image, cache, 43);
+    assert.deepEqual([edit.object_misses, edit.object_hits, edit.link_misses], [2, objectCount - 2, 1]);
+    assert.deepEqual([edit.msvc_generated_proof_hits, edit.msvc_generated_preprocesses], [generatedUnits - 96, 5]);
+    const clean = await build("clean-rename", join(root, "clean.exe"), join(root, "clean-cache"), 43);
+    assert.equal(clean.object_misses, objectCount);
+}
+
+async function verifyGeneratedCompiles(root: string, compiler: string, msvc: string, timeout: number, env: NodeJS.ProcessEnv) {
+    await generatedCompileRefill(join(root, "generated-compile"), compiler, msvc, timeout, env);
+    for (const units of [96, 145]) {
+        await generatedBatchReplay(join(root, `generated-batch-replay-${units}`), compiler, timeout, env, units);
+    }
+}
+
 async function main(): Promise<number> {
     const config = cli("tests/compiler/native_cache_test.ts --compiler PATH --output DIR [--timeout SECONDS] " +
         "[--native-replay-only | --native-replay-lld | --generated-compile-only | --small-generated-only | --clang-generated-only | --link-publication-only | --staged-libraries-only | --input-guard-only | --link-guard-only [--link-transcript PATH]]", {
@@ -750,7 +826,7 @@ async function main(): Promise<number> {
 
     newDirectory(root);
     if (config.flags.has("generated-compile-only")) {
-        await generatedCompileRefill(join(root, "generated-compile"), compiler, msvc, timeout, env);
+        await verifyGeneratedCompiles(root, compiler, msvc, timeout, env);
         return 0;
     }
     if (config.flags.has("link-publication-only")) {
@@ -773,7 +849,7 @@ async function main(): Promise<number> {
         await stagedLibraries(join(root, "staged-libraries"), compiler, msvc, timeout, env);
         if (config.flags.has("staged-libraries-only")) return 0;
         await cachedLinkPublication(join(root, "link-publication"), compiler, msvc, timeout, env);
-        await generatedCompileRefill(join(root, "generated-compile"), compiler, msvc, timeout, env);
+        await verifyGeneratedCompiles(root, compiler, msvc, timeout, env);
     }
     for (const dir of ["src/app", "native/left", "native/right", "native/include", "extra-include", "extra-lib"]) {
         newDirectory(join(root, dir));

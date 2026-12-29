@@ -260,7 +260,8 @@ cached object's bytes against its sidecar. The verified object digests select
 the link. A reusable image needs no object copies. When linking is required,
 the driver stages the reused objects and verifies each staged copy against the
 digest selected earlier, even if the cache entry and sidecar have since changed.
-The driver drains the stage watch between groups of copies to bound queued events.
+The driver drains the stage watch between generated preprocessing batches and
+groups of object copies to bound queued events.
 The generated input guard indexes held handles by exact path spelling. The
 index shares their lifetime and discards entries when admission fails. The
 driver checks the held handles and directory watches again at publication.
