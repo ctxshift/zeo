@@ -9,7 +9,8 @@ the MSVC build tools installed.
 mise run bench:generated-cache-cycle -- --compiler ZEO.exe --output artifacts/generated-cache-cycle
 ```
 
-The fixture uses 105 generated C units and spans three preprocessing batches.
+The fixture defaults to 105 generated C units and spans three preprocessing
+batches. Use `--units 49` for a two-batch control.
 It builds with checked iteration, strict floating point and the system linker.
 The runner records standalone check and build times for a fresh build, an
 unchanged build and a private Zeo function body edit. The unchanged build must
@@ -30,14 +31,15 @@ COUNT` when the comparison also requires a bound on the number of warm MSVC
 invocations. Use `--telemetry` to build a partitioned sensor calibration and
 reporting application. Pass `--other-compiler PATH` to compare a changed
 compiler and a changed floating-point mode with their clean controls.
-With a compiler that persists generated dependency records, use `--proof-reuse`
-to record a separate priming build. The unchanged build must then skip every
-MSVC preprocessing invocation. The private edit must reuse the records for
-the other batches, and the corrupt-record control must return to live
+Use `--proof-reuse` to require cold publication of the generated dependency
+record. The first and second unchanged builds must skip every MSVC
+preprocessing invocation, reuse all objects, and preserve the cold image's
+SHA-256. The private edit must revalidate one batch and reuse the records for
+the other batches. Corrupt and missing records must return to live
 preprocessing and repopulate the record. With `--headers`, the control also
-publishes an executable beneath a watched include root while reusing the
-same dependency record. The header and shadow controls prime the dependency
-records before the next mutation.
+publishes an executable beneath a watched include root, then tests invalidation
+when a header changes or a shadow appears. The next two unchanged builds check
+record recovery and reuse.
 
 ### Paired unchanged self-builds
 
@@ -532,3 +534,15 @@ builds use the debug profile, system linker, runtime checks and strict float
 mode. Fresh builds provide an oracle for the edited executables and their
 generated units. The paired runs compare emitted C and the non-exhaustive
 match diagnostic. Omit `--baseline-compiler` for a single compiler run.
+
+The fresh frontend control uses 193 generated translation units and more
+than 1,000 checked shards. It records cold, first unchanged, and steady C
+exports, then copies the authoritative cache files and verifies that the
+copied cache emits identical C. On Windows, the candidate must use checked
+and generated packs. The control damages both kinds of pack, removes a
+checked pack, truncates a generated pack, and checks recovery when an intact
+pack disagrees with the unit digest in its index.
+
+```sh
+mise run test:incremental-build -- --fresh-frontend --compiler PATH --baseline-compiler BASELINE --work target/fresh-frontend --output artifacts/fresh-frontend
+```

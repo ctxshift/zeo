@@ -107,6 +107,33 @@ build-step environment values by their exact byte digests. Bind a generated-unit
 to its snapshot and emission configuration, including the target guards for
 native builds and C export.
 
+On Windows, large frontend snapshots use content-addressed packs to reduce
+file opens on the first unchanged build. Snapshots with at least 256 checked
+shards store up to 256 shards and 2 MiB per pack. Snapshots with at least 128
+generated C units store up to 64 units and 16 MiB per pack. Versioned indices
+select the authoritative location for each entry. The driver authenticates
+each pack, decodes each checked shard, and verifies each C unit copied to
+native staging. Missing, truncated, or corrupt packs cause the driver to
+rebuild the affected frontend snapshot.
+
+Windows verifies a packed C unit by reading back its exact bytes through the
+same handle that created the private staged file. The handle excludes writers
+and replacement until it closes. This removes a path lookup and reopen for each
+unit while retaining the per-unit digest and the existing corrupt-cache fallback.
+
+Pack groups are anchored to entry order, so an entry growing past a byte
+limit can split its group without shifting later groups. Packed entries have
+a single authoritative copy. Small snapshots and entries
+larger than a pack use loose files. The Windows loose reader uses up to 16
+readers and 64 MiB of payload buffers, with ordinary reads for files outside
+its limits. Packs count toward the normal cache retention limits.
+
+We accept extra writes on a private edit to reduce file opens on unchanged
+builds. In the 128-unit Windows generated-cache control, changing one
+function rewrote one 64-unit pack, including 63 unchanged units. The other
+pack stayed intact. Keeping native object keys independent of pack identity
+let the compiler reuse 127 objects, compile one and relink.
+
 For builds, keep the last successful observation for each checking configuration as
 the baseline for compiler and transfer diagnostics and semantic comparisons.
 Advance it when output publication succeeds. A retained snapshot restored
@@ -174,13 +201,15 @@ driver. The driver hashes the producer's still-open file objects and checks
 the bytes it reads under pinned paths against those digests. A private forced
 include delimits each translation unit. Admission
 requires one corresponding include-log boundary per unit in compilation
-order. For a build with multiple generated units that fit in one batch, the
-driver can use the authenticated transcript on the cold build. A single unit
-uses ordinary preprocessing and replay to avoid the capture overhead. The
-driver hashes each captured span and verifies the staged copy before compiling a
-miss. For a larger build, capture starts after the cold build and replay can
-be skipped for batches made up of verified object hits. Each replayed unit is
-checked against the digest from its first pass.
+order. Within the generated proof limit, the driver can use authenticated
+transcripts for object misses on the cold build across multiple batches.
+It releases each batch's transcript before capturing the next one. A single
+unit uses ordinary preprocessing and replay to avoid capture overhead. The
+driver hashes each captured span and verifies the staged copy before compiling
+a miss. With prior cache state, a multi-batch capture requires a corresponding
+cached object for every span. A missing object returns the batch to live
+preprocessing. Each replayed unit is checked against the digest from its first
+pass.
 
 The driver watches the ordered include roots and generated staging namespace
 before invoking MSVC. It pins each generated source before preprocessing and
@@ -196,12 +225,12 @@ driver cannot establish those conditions. An ordinary private Zeo edit
 recompiles the object whose emitted C changes and rebuilds its dependent link.
 
 For eligible generated batches the driver also retains a bounded dependency
-record after a guarded build validates all its generated objects. A build
-with one batch can write the record after cold replay, so its first unchanged
-rebuild can reuse it. The record
-binds the ordered translation units and their raw and preprocessed digests
-to the compiler context, options, include arguments, and contents of the
-headers reported by MSVC. It records the observed search topology, including
+record after a guarded build validates all its generated objects. A cold build
+can write the record after replaying the batches that discover new inputs, so
+the first unchanged build can reuse it. The record binds the ordered
+translation units and their raw and preprocessed digests to the compiler
+context, options, include arguments, and contents of the headers reported by
+MSVC. It records the observed search topology, including
 absent candidates and directory prefixes. The driver recomputes that evidence
 under a fresh guard before invoking MSVC. Present entries must be accessible
 without reparses or case-sensitive lookup, and the private staging root must
@@ -222,8 +251,10 @@ the edited C and can reuse the other batches without preprocessing. Changes to
 header content or search topology invalidate the shared record. Unsupported
 inputs, uncertain searches, absent objects, and invalid records return to live
 preprocessing.
-The driver holds the observed inputs through publication, including captures
-whose newly discovered headers required replay. It checks for races
+The driver holds the observed inputs through publication for every accepted
+capture and restored batch. This includes captures that require replay after
+discovering headers or recompiling objects with missing integrity records.
+Losing those observations rejects publication. The driver checks for races
 after preparing a cached image for replacement and after validating an image
 that can remain in place. An include-root watch that contains the private
 staging directory applies the same stage-relative filtering as the direct

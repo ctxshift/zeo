@@ -10,7 +10,8 @@ import { cli, digest, files, integer, newDirectory, runCli, sha256, UsageError }
 // These are the managed buckets scanned by the self-hosted cache pruner.
 const managedBuckets = ["parsed", "checked", "checked-units", "semantic-state", "semantic-units",
     "source-manifests", "codegen", "generated", "objects", "links", "native-probes", "object-closures",
-    "link-closures", "wasm-components", "cpp-import", "cpp-objects", "cpp-source-objects", "native-objects"];
+    "link-closures", "wasm-components", "cpp-import", "cpp-objects", "cpp-source-objects", "native-objects",
+    "checked-packs", "generated-packs"];
 
 function managedCacheFiles(cache: string) {
     return managedBuckets.flatMap(bucket => files(join(cache, bucket)).filter(path => {
@@ -154,11 +155,14 @@ async function inputGuardControl(root: string, msvc: string, timeout: number, en
     assert.ok(validBuild(compile), readFileSync(compile.stdout, "utf8") + readFileSync(compile.stderr, "utf8"));
     const logs = join(root, "probe");
     newDirectory(logs);
-    const run = await capture([image, join(physical, "private.h"), join(alias, "private.h")], logs, timeout, env, root);
+    const unsupported = join(physical, "unsupported.h");
+    writeFileSync(unsupported, "static const char stamp[] = __TIMESTAMP__;\n");
+    const run = await capture([image, join(physical, "private.h"), join(alias, "private.h"), physical, unsupported], logs, timeout, env, root);
     const stdout = readFileSync(run.stdout, "utf8");
     assert.ok(validBuild(run), stdout + readFileSync(run.stderr, "utf8"));
     assert.match(stdout, /Snapshot edits rejected before and after guard acquisition/);
     assert.match(stdout, /Rejected generated input released its handle for rescanning/);
+    assert.match(stdout, /Unsupported tokens preserved earlier observations for replay/);
 
     for (const kind of ["direct", "dangling", "quoted-dangling"]) {
         const fixture = join(root, kind);
@@ -1367,8 +1371,9 @@ root-module = ""
         env: { ...isolatedEnv, INCLUDE: generatedInclude + ";" + env.INCLUDE, ZEO_TEST_HEADER: generatedHeader, ZEO_NATIVE_JOBS: "4" },
     };
     const generatedCold = await build("generated-batch-cold", 42, generatedOptions);
-    assert.equal(preprocessed(generatedCold), 4);
+    assert.equal(preprocessed(generatedCold), 5);
     assert.equal(generatedCold.object_misses, additionalGeneratedUnits + 2);
+    assert.deepEqual(generatedProofs(generatedOptions.cacheDir), []);
     const priorGeneratedImage = digest(generatedOptions.image);
     await build("reject-generated-batch-header-edit", 42, {
         ...generatedOptions, env: { ...generatedOptions.env, ZEO_TEST_MUTATION: "generated-header-edit" },
@@ -1405,19 +1410,91 @@ root-module = ""
         manifestPath: generatedManifest, runtimeRoot: relativeRuntime, image: join(generatedRoot, "relative.exe"),
         cacheDir: join(generatedRoot, "relative-cache"), env: isolatedEnv,
     };
-    assert.equal(preprocessed(await build("generated-relative-cold", 42, relativeOptions)), 4);
+    const relativeCold = await build("generated-relative-cold", 42, relativeOptions);
+    assert.equal(preprocessed(relativeCold), 3);
+    assert.equal(relativeCold.object_misses, additionalGeneratedUnits + 2);
+    const priorRelativeImage = digest(relativeOptions.image);
+    const relativeRecords = generatedProofs(relativeOptions.cacheDir);
+    assert.equal(relativeRecords.length, 1);
     const relativeWarm = await build("generated-relative-warm", 42, relativeOptions);
-    assert.equal(preprocessed(relativeWarm), 3);
+    assert.equal(preprocessed(relativeWarm), 0);
+    assert.equal(relativeWarm.msvc_generated_proof_hits, additionalGeneratedUnits + 2);
     assert.equal(relativeWarm.object_hits, additionalGeneratedUnits + 2);
     assert.deepEqual(linked(relativeWarm), [1, 0]);
-    const priorRelativeImage = digest(relativeOptions.image);
-    const relativeRecords = managedCacheFiles(relativeOptions.cacheDir).filter(path => basename(path).startsWith("msvc-generated-"));
-    assert.equal(relativeRecords.length, 1);
+    assert.equal(digest(relativeOptions.image), priorRelativeImage);
     const relativeSaved = await build("generated-relative-saved", 42, relativeOptions);
     assert.equal(preprocessed(relativeSaved), 0);
     assert.equal(relativeSaved.msvc_generated_proof_hits, additionalGeneratedUnits + 2);
     assert.deepEqual(linked(relativeSaved), [1, 0]);
     assert.equal(digest(relativeOptions.image), priorRelativeImage);
+
+    const invalidatedCache = join(generatedRoot, "invalidated-capture-cache");
+    const linkNote = join(runtimeNative, "link-note.h");
+    writeFileSync(relativeHeader, generatedValue(1));
+    try {
+        const invalidated = await build("reject-cold-capture-guard-loss", 43, {
+            ...relativeOptions, cacheDir: invalidatedCache,
+            env: { ...isolatedEnv, ZEO_TEST_MUTATION: "link-edit", ZEO_TEST_HEADER: linkNote },
+            failure: changedInputs,
+        });
+        assert.ok(existsSync(linkNote));
+        assert.equal(invalidated.msvc_generated_proof_hits ?? 0, 0);
+        assert.equal(preprocessed(invalidated), 2);
+        assert.equal(invalidated.object_misses, additionalGeneratedUnits + 2);
+        assert.deepEqual(linked(invalidated), [0, 1]);
+        assert.equal(digest(relativeOptions.image), priorRelativeImage);
+        assert.equal(managedCacheFiles(invalidatedCache).filter(path => /\.(?:obj|proof|img)$/.test(path)).length, 0);
+    } finally {
+        writeFileSync(relativeHeader, generatedValue(0));
+        if (existsSync(linkNote)) unlinkSync(linkNote);
+    }
+
+    const missingSidecarsCache = join(generatedRoot, "missing-sidecars-cache");
+    cpSync(relativeOptions.cacheDir, missingSidecarsCache, { recursive: true });
+    const cachedObjects = files(join(missingSidecarsCache, "objects")).filter(path => path.endsWith(".obj"));
+    assert.equal(cachedObjects.length, additionalGeneratedUnits + 2);
+    const sidecars = cachedObjects.map(path => path.replace(/\.obj$/, ".sha256"));
+    const originalObjects = cachedObjects.map(digest);
+    for (const path of sidecars) unlinkSync(path);
+    const cachedLinks = files(join(missingSidecarsCache, "links")).filter(path => path.endsWith(".img"));
+    assert.equal(cachedLinks.length, 1);
+    unlinkSync(cachedLinks[0]);
+    const sidecarsImage = join(generatedRoot, "sidecar-recovery.exe");
+    copyFileSync(generatedOptions.image, sidecarsImage);
+    const priorSidecarsImage = digest(sidecarsImage);
+    assert.notEqual(priorSidecarsImage, priorRelativeImage);
+    const missingSidecarsOptions = { ...relativeOptions, image: sidecarsImage, cacheDir: missingSidecarsCache };
+    try {
+        const rejected = await build("reject-guard-loss-with-missing-sidecars", 42, {
+            ...missingSidecarsOptions,
+            env: { ...isolatedEnv, ZEO_TEST_MUTATION: "link-edit", ZEO_TEST_HEADER: linkNote },
+            failure: changedInputs,
+        });
+        assert.ok(existsSync(linkNote));
+        assert.equal(rejected.msvc_generated_proof_hits ?? 0, 0);
+        assert.equal(preprocessed(rejected), 2);
+        assert.equal(rejected.object_misses, cachedObjects.length);
+        assert.deepEqual(linked(rejected), [0, 1]);
+        assert.equal(digest(sidecarsImage), priorSidecarsImage);
+        assert.deepEqual(cachedObjects.map(digest), originalObjects);
+        assert.ok(sidecars.every(path => !existsSync(path)));
+        assert.equal(files(join(missingSidecarsCache, "links")).filter(path => path.endsWith(".img")).length, 0);
+    } finally {
+        if (existsSync(linkNote)) unlinkSync(linkNote);
+    }
+    const recoveredSidecars = await build("recover-missing-generated-sidecars", 42, missingSidecarsOptions);
+    assert.equal(recoveredSidecars.msvc_generated_proof_hits ?? 0, 0);
+    assert.equal(preprocessed(recoveredSidecars), 4);
+    assert.equal(recoveredSidecars.object_misses, cachedObjects.length);
+    assert.deepEqual(linked(recoveredSidecars), [0, 1]);
+    assert.ok(sidecars.every(path => existsSync(path)));
+    const recoveredSidecarsImage = digest(sidecarsImage);
+    assert.notEqual(recoveredSidecarsImage, priorSidecarsImage);
+    const recoveredSidecarsWarm = await build("reuse-recovered-generated-sidecars", 42, missingSidecarsOptions);
+    assert.equal(recoveredSidecarsWarm.msvc_generated_proof_hits, cachedObjects.length);
+    assert.equal(preprocessed(recoveredSidecarsWarm), 0);
+    assert.deepEqual(linked(recoveredSidecarsWarm), [1, 0]);
+    assert.equal(digest(sidecarsImage), recoveredSidecarsImage);
 
     // A valid checksum must still leave the proof parser responsible for missing fields.
     const proofPath = relativeRecords[0];

@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { cpSync, existsSync, lstatSync, readFileSync, readdirSync, renameSync, statSync, truncateSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { writeMatchPackage, writeMatchRevision, withoutLastMatchArm } from "../../fixtures/generators/incremental_match.ts";
-import { capture, readTrace, traceEnvironment } from "../../src/build/build_trace.ts";
+import { capture, readTrace, traceEnvironment, validBuild } from "../../src/build/build_trace.ts";
 import { digest, files, newDirectory, relativePath, UsageError } from "../../src/shared/harness.ts";
 import { repositoryRoot } from "../../src/shared/paths.ts";
 
@@ -193,6 +195,155 @@ export async function runScaledIncremental(compiler: string, baseline: string | 
     const expected = baseline && await collect(baseline, source, manifest, join(work, "a"), join(output, "baseline"), timeout);
     const actual = await collect(compiler, source, manifest, join(work, "b"), join(output, "candidate"), timeout);
     if (expected) assert.deepEqual(actual.oracle, expected.oracle);
+}
+
+export async function runFreshFrontend(compiler: string, baseline: string | undefined, work: string, output: string, timeout: number) {
+    const source = join(work, "source");
+    newDirectory(source);
+    const manifest = join(work, "package.toml");
+    writeFileSync(manifest, `manifest-version = 1
+[package]
+name = "frontend-cache-fixture"
+version = "0.1.0"
+source-root = "source"
+[targets.fixture]
+kind = "executable"
+root-module = ""
+`);
+    const count = 192;
+    for (let index = 0; index < count; ++index) {
+        const parts = Array.from({ length: 6 }, (_, part) => `part_${index}_${part}`);
+        const functions = parts.map((name, part) => `fn ${name}() -> i32 { return ${index + part}; }`);
+        functions.push(`pub fn value_${index}() -> i32 { return ${parts.map(part => `${part}()`).join(" + ")}; }`);
+        writeFileSync(join(source, `unit_${index}.zeo`), functions.join("\n") + "\n");
+    }
+    const sum = Array.from({ length: count }, (_, index) => `    total += value_${index}();`).join("\n");
+    writeFileSync(join(source, "main.zeo"), `fn main() -> i32 {\n    var total: i32 = 0;\n${sum}\n    return total;\n}\n`);
+
+    const collectFrontend = async (label: string, executable: string, directory: string) => {
+        newDirectory(directory);
+        const compilerLogs = join(output, label);
+        newDirectory(compilerLogs);
+        const cache = join(directory, "cache");
+        const env = traceEnvironment(true, false, false);
+        env.ZEO_CACHE_MAX_ENTRIES = "65536";
+        const samples = [];
+        const emit = async (scenario: string, expectedHit: number, deadline = timeout) => {
+            const logs = join(compilerLogs, scenario);
+            newDirectory(logs);
+            const generated = join(directory, `${scenario}-c`);
+            const result = await capture([executable, "emit-c", manifest, "-o", generated, "--target", "fixture",
+                "--profile", "iteration", "--runtime-checks", "on", "--float-mode", "strict", "--timings",
+                "--cache-dir", cache], logs, deadline, env, repositoryRoot);
+            assert.ok(validBuild(result), readFileSync(result.stderr, "utf8"));
+            const trace = await readTrace(result.stderr);
+            assert.ok(trace?.success);
+            assert.equal(trace.frontend_cache_hits, expectedHit, scenario);
+            assert.equal(trace.frontend_cache_misses, 1 - expectedHit, scenario);
+            samples.push({ scenario, wallSeconds: result.wall_seconds, validation: trace.phases.cache_validate });
+            writeFileSync(join(compilerLogs, "samples.json"), JSON.stringify({ compilerSha256: digest(executable), samples }, null, 2) + "\n");
+            const digests = Object.fromEntries(files(generated).filter(path => /\.[ch]$/.test(path)).sort()
+                .map(path => [relativePath(generated, path), digest(path)]));
+            assert.ok(Object.keys(digests).length > count);
+            return digests;
+        };
+        const cold = await emit("cold", 0);
+        const assertEmit = async (scenario: string, expectedHit: number) => assert.deepEqual(await emit(scenario, expectedHit), cold);
+        await assertEmit("first-unchanged", 1);
+        await assertEmit("steady", 1);
+        const checkedPacks = existsSync(join(cache, "checked-packs")) ? files(join(cache, "checked-packs")) : [];
+        const generatedPacks = existsSync(join(cache, "generated-packs")) ? files(join(cache, "generated-packs")) : [];
+        const packed = checkedPacks.length > 0;
+        if (process.platform === "win32" && label === "candidate") assert.ok(packed, "large Windows snapshots must use packs");
+        if (packed) {
+            assert.ok(checkedPacks.length > 1 && checkedPacks.length < 20);
+            assert.ok(generatedPacks.length >= Math.ceil((count + 1) / 64) && generatedPacks.length < 20);
+            assert.equal(files(join(cache, "checked-units")).length, 0);
+            assert.ok(files(join(cache, "generated")).every(path => !path.endsWith(".c")));
+        } else {
+            assert.ok(files(join(cache, "checked-units")).length > 256);
+            assert.ok(files(join(cache, "generated")).length > 32);
+        }
+        const freshCopy = (bucket: string, label: string) => {
+            const path = join(cache, bucket);
+            const retained = join(directory, `${label}-${bucket}-retained`);
+            renameSync(path, retained);
+            cpSync(retained, path, { recursive: true });
+        };
+        const groups = packed ? [["checked-packs", "checked"], ["generated-packs", "generated"]] : [["checked-units"], ["generated"]];
+        for (const group of groups) {
+            for (const bucket of group) freshCopy(bucket, "individual");
+            await assertEmit(`fresh-${group[0]}`, 1);
+        }
+        for (const bucket of groups.flat()) freshCopy(bucket, "combined");
+        await assertEmit("fresh-both", 1);
+        const artifacts = packed ? [["checked-packs", ".pack"], ["generated-packs", ".pack"]] : [["checked-units", ".bin"], ["generated", ".c"]];
+        for (const [bucket, extension] of artifacts) {
+            const artifact = files(join(cache, bucket)).sort().find(path => path.endsWith(extension));
+            assert.ok(artifact);
+            const corrupted = readFileSync(artifact);
+            corrupted[corrupted.length - 1] ^= 1;
+            writeFileSync(artifact, corrupted);
+            await assertEmit(`corrupt-${bucket}`, 0);
+            await assertEmit(`recovered-${bucket}`, 1);
+        }
+        if (packed) {
+            const checked = checkedPacks[0];
+            renameSync(checked, join(directory, "missing-checked.pack"));
+            await assertEmit("missing-checked-pack", 0);
+            await assertEmit("recovered-missing-checked-pack", 1);
+            const generated = generatedPacks[0];
+            const original = readFileSync(generated);
+            writeFileSync(generated, original.subarray(0, original.length - 1));
+            await assertEmit("truncated-generated-pack", 0);
+            await assertEmit("recovered-truncated-generated-pack", 1);
+            const index = join(cache, "codegen", coldIndex(cache));
+            const contents = readFileSync(index, "utf8");
+            const body = contents.slice(contents.indexOf("\n") + 1);
+            const rows = body.split("\n");
+            const firstPack = rows.findIndex(row => row.startsWith("pack\t"));
+            assert.ok(firstPack >= 0);
+            const unit = rows[firstPack + 1].split("\t");
+            assert.equal(unit[0], "unit");
+            assert.match(unit[3], /^[0-9a-f]{64}$/);
+            unit[3] = (unit[3][0] === "0" ? "1" : "0") + unit[3].slice(1);
+            rows[firstPack + 1] = unit.join("\t");
+            const mismatched = rows.join("\n");
+            const envelope = createHash("sha256").update(mismatched).digest("hex");
+            writeFileSync(index, `zeo-cg-index-v4\t${envelope}\n${mismatched}`);
+            await assertEmit("mismatched-packed-unit-digest", 0);
+            assert.equal(readFileSync(index, "utf8"), contents);
+            await assertEmit("recovered-mismatched-packed-unit-digest", 1);
+            for (const [artifact, kind, limit] of [[checked, "checked", 2], [generated, "generated", 16]] as const) {
+                const length = statSync(artifact).size;
+                const checksum = digest(artifact);
+                truncateSync(artifact, limit * 1024 * 1024 + 1);
+                await assertEmit(`oversized-${kind}-pack`, 0);
+                assert.equal(statSync(artifact).size, length);
+                assert.equal(digest(artifact), checksum);
+                await assertEmit(`recovered-oversized-${kind}-pack`, 1);
+            }
+        }
+        if (label === "candidate" && (process.platform === "linux" || process.platform === "darwin")) {
+            const shard = files(join(cache, "checked-units")).sort().find(path => path.endsWith(".bin"));
+            assert.ok(shard);
+            const retained = join(directory, "original-checked-unit.bin");
+            renameSync(shard, retained);
+            const fifo = spawnSync("mkfifo", [shard], { encoding: "utf8", timeout: 5000 });
+            assert.ifError(fifo.error);
+            assert.equal(fifo.status, 0, fifo.stderr);
+            assert.ok(lstatSync(shard).isFIFO());
+            assert.deepEqual(await emit("nonregular-checked-unit", 0, Math.min(timeout, 30)), cold);
+            assert.ok(lstatSync(shard).isFile());
+            assert.equal(digest(shard), digest(retained));
+            await assertEmit("recovered-nonregular-unit", 1);
+        }
+        return cold;
+    };
+
+    const expected = baseline && await collectFrontend("baseline", baseline, join(work, "a"));
+    const actual = await collectFrontend("candidate", compiler, join(work, "b"));
+    if (expected) assert.deepEqual(actual, expected);
 }
 
 export async function runMsvcBatchPaths(compiler: string, work: string, output: string, timeout: number) {

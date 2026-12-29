@@ -47,9 +47,12 @@ fn codec_write_usize(out: &mut buffers.ByteBuffer, value: usize) -> Result<void,
 }
 
 fn codec_write_str(out: &mut buffers.ByteBuffer, text: Text) -> Result<void, NativeError> {
-    const raw = core.text.bytes(text);
-    try codec_write_usize(out, core.mem.len(raw));
-    return buffers.append(out, raw).map_err(native_alloc);
+    return codec_write_slice(out, core.text.bytes(text));
+}
+
+fn codec_write_slice(out: &mut buffers.ByteBuffer, data: Slice) -> Result<void, NativeError> {
+    try codec_write_usize(out, core.mem.len(data));
+    return buffers.append(out, data).map_err(native_alloc);
 }
 
 struct CodecReader<'a> {
@@ -103,6 +106,16 @@ fn codec_read_usize(reader: &mut CodecReader) -> Option<usize> {
 }
 
 fn codec_read_str<'a>(reader: &mut CodecReader, data: Slice<'a>) -> Option<Text<'a>> {
+    return match codec_read_slice(reader, data) {
+        Option.Some(slice) => match core.text.validate(slice) {
+            Result.Ok(v) => Option.Some(v),
+            Result.Err(_) => Option.None(),
+        },
+        Option.None => Option.None(),
+    };
+}
+
+fn codec_read_slice<'a>(reader: &mut CodecReader, data: Slice<'a>) -> Option<Slice<'a>> {
     const len = match codec_read_usize(reader) {
         Option.Some(v) => v,
         Option.None => return Option.None(),
@@ -113,10 +126,7 @@ fn codec_read_str<'a>(reader: &mut CodecReader, data: Slice<'a>) -> Option<Text<
     }
     const slice = core.mem.subslice(data, (*reader).pos, len);
     (*reader).pos += len;
-    return match core.text.validate(slice) {
-        Result.Ok(v) => Option.Some(v),
-        Result.Err(_) => Option.None(),
-    };
+    return Option.Some(slice);
 }
 
 fn codec_encode_envelope(schema: Text, payload: Slice, out: &mut buffers.ByteBuffer) -> Result<[u8; 64], NativeError> {
@@ -191,20 +201,61 @@ fn codec_write_bytes_atomic(heap: &HeapAllocator, path: Text, stage_base: Text, 
 }
 
 fn codec_read_bytes_file(heap: &HeapAllocator, path: Text, out: &mut buffers.ByteBuffer) -> Result<void, NativeError> {
-    var chunk = try core.mem.allocate_heap(heap, 32 * 1024, 0).map_err(native_alloc);
+    _ = try codec_read_bounded(heap, path, out, 0);
+    return Result.Ok();
+}
+
+fn codec_read_bounded(heap: &HeapAllocator, path: Text, out: &mut buffers.ByteBuffer, limit: usize) -> Result<bool, NativeError> {
+    const chunk_size: usize = 32 * 1024;
+    var chunk = try core.mem.allocate_heap(heap, chunk_size, 0).map_err(native_alloc);
     defer core.mem.release(move chunk);
     var input = try file.open(path, file.Mode.Read).map_err(native_file_error);
     defer { _ = file.close(move input); }
+    var used = core.mem.len(buffers.view(&*out));
     while true {
-        const read = try file.read_some(&mut input, &mut chunk).map_err(native_file_error);
+        if limit != 0 && used > limit { return Result.Ok(false); }
+        const remaining = if limit == 0 { chunk_size } else { limit - used };
+        // Read one byte past a finite limit to distinguish EOF from a growing file.
+        const width = if remaining < chunk_size { remaining + 1 } else { chunk_size };
+        const read = try file.read_some_slice(&mut input, core.mem.subslice_mut(core.mem.slice_mut(&mut chunk), 0, width)).map_err(native_file_error);
+        if read.count > remaining { return Result.Ok(false); }
         if read.count != 0 {
             try buffers.append(out, core.mem.subslice(core.mem.slice(&chunk), 0, read.count)).map_err(native_alloc);
+            used += read.count;
         }
         if read.eof || read.count == 0 {
             break;
         }
     }
-    return Result.Ok();
+    return Result.Ok(true);
+}
+
+fn codec_load_pack(heap: &HeapAllocator, path: Text, sha: Text, limit: usize, out: &mut buffers.ByteBuffer) -> Result<bool, NativeError> {
+    buffers.clear(out);
+    match codec_read_bounded(heap, path, out, limit) {
+        Result.Ok(complete) if complete => {},
+        Result.Ok(_) => return Result.Ok(false),
+        Result.Err(_) => return Result.Ok(false),
+    }
+    const actual = resolver.resolver_bytes_digest(buffers.view(&*out));
+    return Result.Ok(equals(try native_digest_text(&actual), sha));
+}
+
+fn codec_save_pack(heap: &HeapAllocator, cache: Text, bucket: Text, stage_base: Text, data: Slice, digest: &[u8; 64]) -> Result<bool, NativeError> {
+    var path_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move path_buf);
+    const sha = try native_digest_text(digest);
+    const path = try native_join::<comptime 4>(&mut path_buf, [cache, bucket, sha, ".pack"]);
+    const length = core.mem.len(data);
+    if length != 0 && native_exists(path) {
+        var scratch = try buffers.heap(heap, 0).map_err(native_alloc);
+        defer buffers.release(move scratch);
+        if (try codec_load_pack(heap, path, sha, length, &mut scratch)) && core.mem.len(buffers.view(&scratch)) == length {
+            return Result.Ok(true);
+        }
+    }
+    try codec_write_bytes_atomic(heap, path, stage_base, data);
+    return Result.Ok(false);
 }
 
 struct SemSnapUnit {
@@ -608,6 +659,23 @@ fn codec_edge_list_digest(snap: &SemSnapshot, buf: &mut buffers.ByteBuffer) -> R
     return Result.Ok(resolver.native_bytes_digest(buffers.view(&*buf)));
 }
 
+const CHECKED_PACK_ENTRIES: usize = 256;
+const CHECKED_PACK_BYTES: usize = 2 * 1024 * 1024;
+
+fn codec_flush_checked_pack(
+    heap: &HeapAllocator, cache: Text, stage_base: Text, count: usize,
+    pack: &mut buffers.ByteBuffer, index: &mut buffers.ByteBuffer,
+) -> Result<void, NativeError> {
+    if count == 0 { return Result.Ok(); }
+    const data = buffers.view(&*pack);
+    const digest = resolver.resolver_bytes_digest(data);
+    _ = try codec_save_pack(heap, cache, "/checked-packs/", stage_base, data, &digest);
+    try codec_write_usize(index, count);
+    try codec_write_str(index, try native_digest_text(&digest));
+    buffers.clear(pack);
+    return Result.Ok();
+}
+
 fn codec_write_checked_and_semantic(
     heap: &HeapAllocator, cache: Text, stage_base: Text, snapshot_key: Text,
     snap: &SemSnapshot, checked_digest_out: &mut strings.StringBuilder,
@@ -621,6 +689,12 @@ fn codec_write_checked_and_semantic(
     var shard_pool = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move shard_pool);
     const ucount = vectors.len::<SemSnapUnit>(&(*snap).units);
+    const packed = core.comptime.is_windows() && ucount >= CHECKED_PACK_ENTRIES;
+    var pack = try buffers.heap(heap, 0).map_err(native_alloc);
+    defer buffers.release(move pack);
+    var pack_index = try buffers.heap(heap, 0).map_err(native_alloc);
+    defer buffers.release(move pack_index);
+    var pack_count: usize = 0;
     var first_edge: usize = 0;
 
     for ui in 0..ucount {
@@ -629,14 +703,32 @@ fn codec_write_checked_and_semantic(
         first_edge = end_edge;
         const csum = try codec_encode_envelope("zeo-checked-unit-v4", buffers.view(&payload), &mut env);
         const chex = try native_digest_text(&csum);
-        const cpath = try native_join::<comptime 4>(&mut shard_path_buf, [cache, "/checked-units/", chex, ".bin"]);
-        try codec_write_bytes_atomic(heap, cpath, stage_base, buffers.view(&env));
+        const shard = buffers.view(&env);
+        // The entry has a 64-byte digest and two length prefixes.
+        const entry_size = core.mem.len(shard) + 75;
+        if pack_count != 0 && (ui % CHECKED_PACK_ENTRIES == 0 || core.mem.len(buffers.view(&pack)) + entry_size > CHECKED_PACK_BYTES) {
+            try codec_flush_checked_pack(heap, cache, stage_base, pack_count, &mut pack, &mut pack_index);
+            pack_count = 0;
+        }
+        if packed && entry_size <= CHECKED_PACK_BYTES {
+            try codec_write_str(&mut pack, chex);
+            try codec_write_slice(&mut pack, shard);
+            pack_count += 1;
+        } else {
+            const cpath = try native_join::<comptime 4>(&mut shard_path_buf, [cache, "/checked-units/", chex, ".bin"]);
+            try codec_write_bytes_atomic(heap, cpath, stage_base, shard);
+            if packed {
+                try codec_write_usize(&mut pack_index, 0);
+                try codec_write_str(&mut pack_index, chex);
+            }
+        }
         const ssum = try codec_encode_envelope("zeo-semantic-unit-v4", buffers.view(&payload), &mut env);
         const shex = try native_digest_text(&ssum);
         const spath = try native_join::<comptime 4>(&mut shard_path_buf, [cache, "/semantic-units/", shex, ".bin"]);
         try codec_write_bytes_atomic(heap, spath, stage_base, buffers.view(&env));
         try strings.append(&mut shard_pool, chex).map_err(native_alloc);
     }
+    try codec_flush_checked_pack(heap, cache, stage_base, pack_count, &mut pack, &mut pack_index);
     const shard_hexes = try strings.view(&shard_pool).map_err(native_text);
 
     // CheckedIndex
@@ -652,10 +744,14 @@ fn codec_write_checked_and_semantic(
     }
     try codec_write_varint(&mut payload, 0); // test_cases
     try codec_write_usize(&mut payload, ucount);
-    for ui in 0..ucount {
-        try codec_write_str(&mut payload, native_part(shard_hexes, ui * 64, (ui + 1) * 64));
+    if packed {
+        try buffers.append(&mut payload, buffers.view(&pack_index)).map_err(native_alloc);
+    } else {
+        for ui in 0..ucount {
+            try codec_write_str(&mut payload, native_part(shard_hexes, ui * 64, (ui + 1) * 64));
+        }
     }
-    const idx_sum = try codec_encode_envelope("zeo-checked-index-v4", buffers.view(&payload), &mut env);
+    const idx_sum = try codec_encode_envelope(if packed { "zeo-checked-index-v5" } else { "zeo-checked-index-v4" }, buffers.view(&payload), &mut env);
     const idx_path = try native_join::<comptime 4>(&mut shard_path_buf, [cache, "/checked/", snapshot_key, ".bin"]);
     try codec_write_bytes_atomic(heap, idx_path, stage_base, buffers.view(&env));
     strings.clear(checked_digest_out);
@@ -732,9 +828,14 @@ fn codec_verify_checked_artifact(
             Result.Ok => {},
             Result.Err(_) => return Result.Ok(false),
         }
-        const decoded = match codec_decode_envelope(buffers.view(&raw), "zeo-checked-index-v4") {
+        const packed_index = codec_decode_envelope(buffers.view(&raw), "zeo-checked-index-v5");
+        const packed = match packed_index { Option.Some(_) => true, Option.None => false };
+        const decoded = match packed_index {
             Option.Some(v) => v,
-            Option.None => return Result.Ok(false),
+            Option.None => match codec_decode_envelope(buffers.view(&raw), "zeo-checked-index-v4") {
+                Option.Some(v) => v,
+                Option.None => return Result.Ok(false),
+            },
         };
         if !equals(decoded.1, expected_digest) {
             return Result.Ok(false);
@@ -762,19 +863,83 @@ fn codec_verify_checked_artifact(
         defer vectors.release::<DecodedShardEdge>(move sedges);
         var spath_buf = try strings.heap(heap, 0).map_err(native_alloc);
         defer strings.release(move spath_buf);
-        for _ in 0..ulen {
-            const shard_hex = match codec_read_str(&mut r, decoded.0) { Option.Some(v) => v, Option.None => return Result.Ok(false) };
-            const spath = try native_join::<comptime 4>(&mut spath_buf, [cache, "/checked-units/", shard_hex, ".bin"]);
-            if !native_exists(spath) { return Result.Ok(false); }
-            buffers.clear(&mut shard_raw);
-            match codec_read_bytes_file(heap, spath, &mut shard_raw) {
-                Result.Ok => {},
-                Result.Err(_) => return Result.Ok(false),
+        if packed {
+            var remaining = ulen;
+            while remaining != 0 {
+                const count = match codec_read_usize(&mut r) { Option.Some(v) => v, Option.None => return Result.Ok(false) };
+                const sha = match codec_read_str(&mut r, decoded.0) { Option.Some(v) => v, Option.None => return Result.Ok(false) };
+                if count > CHECKED_PACK_ENTRIES || count > remaining || !manifest_valid_digest(sha) { return Result.Ok(false); }
+                if count == 0 {
+                    const path = try native_join::<comptime 4>(&mut spath_buf, [cache, "/checked-units/", sha, ".bin"]);
+                    buffers.clear(&mut shard_raw);
+                    match codec_read_bytes_file(heap, path, &mut shard_raw) {
+                        Result.Ok => {},
+                        Result.Err(_) => return Result.Ok(false),
+                    }
+                    var dummy_async = false;
+                    if !(try codec_decode_function_shard(heap, buffers.view(&shard_raw), "zeo-checked-unit-v4", sha, &mut sym_buf, &mut safe_buf, &mut dummy_async, &mut sedges)) {
+                        return Result.Ok(false);
+                    }
+                    remaining -= 1;
+                } else {
+                    const path = try native_join::<comptime 4>(&mut spath_buf, [cache, "/checked-packs/", sha, ".pack"]);
+                    if !(try codec_load_pack(heap, path, sha, CHECKED_PACK_BYTES, &mut shard_raw)) { return Result.Ok(false); }
+                    const bytes = buffers.view(&shard_raw);
+                    var pack_reader = CodecReader { data: bytes, pos: 0 };
+                    for _ in 0..count {
+                        const entry = match codec_read_str(&mut pack_reader, bytes) { Option.Some(v) => v, Option.None => return Result.Ok(false) };
+                        const shard = match codec_read_slice(&mut pack_reader, bytes) { Option.Some(v) => v, Option.None => return Result.Ok(false) };
+                        var dummy_async = false;
+                        if !manifest_valid_digest(entry) || !(try codec_decode_function_shard(heap, shard, "zeo-checked-unit-v4", entry, &mut sym_buf, &mut safe_buf, &mut dummy_async, &mut sedges)) {
+                            return Result.Ok(false);
+                        }
+                    }
+                    if pack_reader.pos != core.mem.len(bytes) { return Result.Ok(false); }
+                    remaining -= count;
+                }
             }
-            var dummy_async = false;
-            if !(try codec_decode_function_shard(heap, buffers.view(&shard_raw), "zeo-checked-unit-v4", shard_hex, &mut sym_buf, &mut safe_buf, &mut dummy_async, &mut sedges)) {
-                return Result.Ok(false);
+            return Result.Ok(r.pos == core.mem.len(decoded.0));
+        }
+        const batch_size: usize = comptime if core.comptime.is_windows() { 128 } else { 1 };
+        var paths = try strings.heap(heap, 0).map_err(native_alloc);
+        defer strings.release(move paths);
+        var remaining = ulen;
+        while remaining != 0 {
+            const count = if remaining < batch_size { remaining } else { batch_size };
+            var verify = CodecReader { data: decoded.0, pos: r.pos };
+            strings.clear(&mut paths);
+            for _ in 0..count {
+                const shard_hex = match codec_read_str(&mut r, decoded.0) { Option.Some(v) => v, Option.None => return Result.Ok(false) };
+                if !manifest_valid_digest(shard_hex) { return Result.Ok(false); }
+                comptime if core.comptime.is_windows() {
+                    const path = try native_join::<comptime 4>(&mut spath_buf, [cache, "/checked-units/", shard_hex, ".bin"]);
+                    try strings.append(&mut paths, path).map_err(native_alloc);
+                    try strings.append(&mut paths, "\0").map_err(native_alloc);
+                }
             }
+            const reads = NativeCacheReads.open(try strings.view(&paths).map_err(native_text), 16 * 1024);
+            defer NativeCacheReads.close(move reads);
+            for i in 0..count {
+                const shard_hex = match codec_read_str(&mut verify, decoded.0) { Option.Some(v) => v, Option.None => return Result.Ok(false) };
+                const shard = match NativeCacheReads.bytes(&reads, i) {
+                    Option.Some(data) => data,
+                    Option.None => {
+                        const path = try native_join::<comptime 4>(&mut spath_buf, [cache, "/checked-units/", shard_hex, ".bin"]);
+                        if !native_exists(path) { return Result.Ok(false); }
+                        buffers.clear(&mut shard_raw);
+                        match codec_read_bytes_file(heap, path, &mut shard_raw) {
+                            Result.Ok => {},
+                            Result.Err(_) => return Result.Ok(false),
+                        }
+                        buffers.view(&shard_raw)
+                    },
+                };
+                var dummy_async = false;
+                if !(try codec_decode_function_shard(heap, shard, "zeo-checked-unit-v4", shard_hex, &mut sym_buf, &mut safe_buf, &mut dummy_async, &mut sedges)) {
+                    return Result.Ok(false);
+                }
+            }
+            remaining -= count;
         }
         return Result.Ok(r.pos == core.mem.len(decoded.0));
     }
@@ -1532,8 +1697,10 @@ fn native_prune_cache(heap: &HeapAllocator, cache: Text, pinned: Text, timings: 
         "/source-manifests", "/codegen", "/generated", "/objects", "/links",
         "/native-probes", "/object-closures", "/link-closures", "/wasm-components",
         "/cpp-import", "/cpp-objects", "/cpp-source-objects", "/native-objects",
+        "/checked-packs", "/generated-packs",
     ];
-    for di in 0..18 {
+    const dir_count: usize = comptime if core.comptime.is_windows() { 20 } else { 18 };
+    for di in 0..dir_count {
         const sub = try native_join::<comptime 2>(&mut dir_buf, [cache, dirs[di]]);
         try native_prune_collect(heap, sub, pinned, &mut paths, &mut items);
     }

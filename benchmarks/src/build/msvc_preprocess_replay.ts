@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { copyFileSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { capture, validBuild } from "./build_trace.ts";
+import { GeneratedPackReader, parseGeneratedPack } from "./generated_pack.ts";
 import { cli, digest, newDirectory, runCli } from "../shared/harness.ts";
 import { repositoryRoot } from "../shared/paths.ts";
 
@@ -25,15 +26,32 @@ await runCli(import.meta.main, async () => {
     const env = { ...process.env, TMP: temp, TEMP: temp, TMPDIR: temp };
     assert.ok(!env.CL && !env._CL_, "MSVC options must come from the recorded command");
     const rows = readFileSync(index, "utf8").trimEnd().split(/\r?\n/).map(line => line.split("\t"));
-    assert.equal(rows[0][0], "zeo-cg-index-v3");
-    const names = rows.filter(([kind]) => kind === "unit").map(([, name, , expected]) => {
+    const packed = rows[0][0] === "zeo-cg-index-v4";
+    assert.ok(packed || rows[0][0] === "zeo-cg-index-v3", "unknown generated index schema");
+    const packs = new GeneratedPackReader(cache);
+    const names = [];
+    for (const row of rows.slice(1)) {
+        const [kind, name, , expected] = row;
+        if (packed && kind === "pack") {
+            packs.begin(parseGeneratedPack(row));
+            continue;
+        }
+        if (kind !== "unit") {
+            packs.finish();
+            continue;
+        }
         assert.match(name, /^(?:program|zeo_[a-z0-9_]+)\.c$/);
         assert.match(expected, /^[0-9a-f]{64}$/);
-        const blob = join(cache, "generated", `${expected}.c`);
-        assert.equal(digest(blob), expected, `invalid retained source for ${name}`);
-        copyFileSync(blob, join(source, name));
-        return name;
-    });
+        const bytes = packs.take(expected);
+        if (bytes) writeFileSync(join(source, name), bytes);
+        else {
+            const blob = join(cache, "generated", `${expected}.c`);
+            assert.equal(digest(blob), expected, `invalid retained source for ${name}`);
+            copyFileSync(blob, join(source, name));
+        }
+        names.push(name);
+    }
+    packs.finish();
     assert.ok(names.length > 48);
     assert.equal(new Set(names).size, names.length);
 

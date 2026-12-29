@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 import { specializationCensus } from "../../src/build/specialization_census.ts";
 
-const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+const sha = (text: Buffer | string) => createHash("sha256").update(text).digest("hex");
 const symbol = "zeo_fn_f0_example_g1111111111111111";
 const owner = `zeo_spec_${sha(symbol).slice(0, 16)}.c`;
 const label = "example::<i32>";
@@ -29,14 +29,32 @@ function fixture(t: TestContext) {
     function unit(name: string, input: string, indexedLabel = name === owner ? `spec:${label}` : `pkg:/${name}.zeo`) {
         return `unit\t${name}\t${indexedLabel}\t${artifact(".c", input)}`;
     }
-    function index(rows: string[], key = sha("snapshot")) {
+    function index(rows: string[], key = sha("snapshot"), schema = "zeo-cg-index-v3") {
         const contents = [`snapshot\t${key}\t${sha("source")}`, ...rows, metadata].join("\n") + "\n";
         const path = join(cache, "codegen", `${key}.index`);
-        writeFileSync(path, `zeo-cg-index-v3\t${sha(contents)}\n${contents}`);
+        writeFileSync(path, `${schema}\t${sha(contents)}\n${contents}`);
         return path;
     }
     return { cache, artifact, metadata, unit, index };
 }
+
+test("reads authoritative packed units and rejects a corrupt pack", t => {
+    const f = fixture(t);
+    const rows = [`unit\t${owner}\tspec:${label}\t${sha(body)}`];
+    assert.ok(Buffer.byteLength(body) < 128);
+    const pack = Buffer.concat([Buffer.from([Buffer.byteLength(body)]), Buffer.from(body)]);
+    const packHash = sha(pack);
+    mkdirSync(join(f.cache, "generated-packs"));
+    const path = join(f.cache, "generated-packs", packHash + ".pack");
+    writeFileSync(path, pack);
+    const index = f.index([`pack\t${packHash}\t1`, ...rows], sha("snapshot"), "zeo-cg-index-v4");
+    assert.equal(specializationCensus(f.cache, index).summary.generatedBytes, body.length);
+    const wrongUnit = `unit\t${owner}\tspec:${label}\t${sha("different unit")}`;
+    const wrongIndex = f.index([`pack\t${packHash}\t1`, wrongUnit], sha("wrong unit"), "zeo-cg-index-v4");
+    assert.throws(() => specializationCensus(f.cache, wrongIndex), /packed unit checksum/);
+    writeFileSync(path, pack.subarray(0, -1));
+    assert.throws(() => specializationCensus(f.cache, index), /generated pack checksum/);
+});
 
 test("uses indexed units even when other revisions' blobs remain", t => {
     const f = fixture(t);

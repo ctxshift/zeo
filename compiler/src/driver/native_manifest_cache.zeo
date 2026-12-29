@@ -3,6 +3,7 @@ use checker;
 use core;
 use core.buffer as buffers;
 use core.bytes;
+use core.decimal;
 use core.string_builder as strings;
 use core.vector as vectors;
 use diagnostic;
@@ -880,6 +881,120 @@ fn manifest_write_parsed_markers(
     return Result.Ok();
 }
 
+struct ManifestRestoreEntry<'a> {
+    name: Text<'a>,
+    label: Text<'a>,
+    sha: Text<'a>,
+    directory: Text<'a>,
+    extension: Text<'a>,
+    unit: bool,
+}
+
+fn manifest_next_codegen_line<'a>(body: Text<'a>, cursor: &mut usize) -> Option<Text<'a>> {
+    const data = core.text.bytes(body);
+    const length = core.mem.len(data);
+    while *cursor < length {
+        const start = *cursor;
+        var end = start;
+        while end < length && data[end] != b'\n' { end += 1; }
+        *cursor = end + 1;
+        const line = native_trim_ascii(native_part(body, start, end));
+        if native_length(line) != 0 { return Option.Some(line); }
+    }
+    return Option.None();
+}
+
+fn manifest_codegen_entry<'a>(line: Text<'a>) -> Option<ManifestRestoreEntry<'a>> {
+    const tag = manifest_col(line, 0);
+    const name = manifest_col(line, 1);
+    const unit = equals(tag, "unit");
+    const sha = manifest_col(line, if unit { 3 } else { 2 });
+    if !manifest_valid_digest(sha) { return Option.None(); }
+    const artifact = if unit && equals(native_basename(name), name) && native_ends_ignore_case(name, ".c") {
+        ("/generated/", ".c")
+    } else if equals(tag, "hdr") && equals(name, "zeo_program.h") {
+        ("/generated/", ".h")
+    } else if equals(tag, "spec") && equals(name, ".spec-units") {
+        ("/generated/", ".spec")
+    } else if equals(tag, "plan") && equals(name, ".test-plan") {
+        ("/test-plans/", ".plan")
+    } else {
+        return Option.None();
+    };
+    return Option.Some(ManifestRestoreEntry {
+        name, label: if unit { manifest_col(line, 2) } else { "" }, sha,
+        directory: artifact.0, extension: artifact.1, unit,
+    });
+}
+
+const GENERATED_PACK_ENTRIES: usize = 64;
+const GENERATED_PACK_BYTES: usize = 16 * 1024 * 1024;
+
+fn manifest_restore_entry(
+    heap: &HeapAllocator, cache: Text, stage: Text, entry: ManifestRestoreEntry, data: Option<Slice>,
+    gen_path_buf: &mut strings.StringBuilder, dst_path_buf: &mut strings.StringBuilder,
+    units: &mut NativeUnitList, io_buf: &mut Buffer, timings: &mut NativeTimings,
+) -> Result<bool, NativeError> {
+    const staged = try native_join::<comptime 3>(dst_path_buf, [stage, "/", entry.name]);
+    const restored = match data {
+        Option.Some(bytes) => manifest_write_restored_bytes(staged, bytes),
+        Option.None => {
+            const cached = try native_join::<comptime 4>(gen_path_buf, [cache, entry.directory, entry.sha, entry.extension]);
+            native_copy_file(heap, cached, staged)
+        },
+    };
+    const ok = match restored {
+        Result.Ok => try manifest_file_matches(staged, entry.sha, io_buf),
+        Result.Err(_) => false,
+    };
+    return manifest_record_restored_entry(units, timings, entry, ok);
+}
+
+fn manifest_record_restored_entry(
+    units: &mut NativeUnitList, timings: &mut NativeTimings, entry: ManifestRestoreEntry, ok: bool,
+) -> Result<bool, NativeError> {
+    if !ok {
+        if entry.unit { (*timings).generated_c_probes += 1; }
+        return Result.Ok(false);
+    }
+    if entry.unit { try unit_list_push(units, entry.name, entry.label); }
+    return Result.Ok(true);
+}
+
+fn manifest_restore_pack(
+    heap: &HeapAllocator, cache: Text, stage: Text, line: Text, body: Text, start: &mut usize,
+    pack: &mut buffers.ByteBuffer, gen_path_buf: &mut strings.StringBuilder, dst_path_buf: &mut strings.StringBuilder,
+    units: &mut NativeUnitList, io_buf: &mut Buffer, timings: &mut NativeTimings,
+) -> Result<bool, NativeError> {
+    const sha = manifest_col(line, 1);
+    const count = match decimal.parse_usize(manifest_col(line, 2)) {
+        Result.Ok(v) => v,
+        Result.Err(_) => return Result.Ok(false),
+    };
+    if !manifest_valid_digest(sha) || count == 0 || count > GENERATED_PACK_ENTRIES { return Result.Ok(false); }
+    const path = try native_join::<comptime 4>(gen_path_buf, [cache, "/generated-packs/", sha, ".pack"]);
+    if !(try codec_load_pack(heap, path, sha, GENERATED_PACK_BYTES, pack)) { return Result.Ok(false); }
+    const bytes = buffers.view(&*pack);
+    var reader = CodecReader { data: bytes, pos: 0 };
+    for _ in 0..count {
+        const row = match manifest_next_codegen_line(body, start) {
+            Option.Some(v) => v,
+            Option.None => return Result.Ok(false),
+        };
+        const entry = match manifest_codegen_entry(row) {
+            Option.Some(v) if v.unit => v,
+            _ => return Result.Ok(false),
+        };
+        const data = match codec_read_slice(&mut reader, bytes) { Option.Some(v) => v, Option.None => return Result.Ok(false) };
+        const staged = try native_join::<comptime 3>(dst_path_buf, [stage, "/", entry.name]);
+        const ok = try manifest_stage_packed_unit(staged, data, entry.sha, io_buf);
+        if !(try manifest_record_restored_entry(units, timings, entry, ok)) {
+            return Result.Ok(false);
+        }
+    }
+    return Result.Ok(reader.pos == core.mem.len(bytes));
+}
+
 fn manifest_restore_codegen(
     heap: &HeapAllocator, cache: Text, codegen_key: Text, source_digest: Text, stage: Text, units: &mut NativeUnitList,
     io_buf: &mut Buffer, timings: &mut NativeTimings,
@@ -902,9 +1017,14 @@ fn manifest_restore_codegen(
         Result.Ok(v) => v,
         Result.Err(_) => return Result.Ok(ManifestLookup.CodegenCorrupt),
     };
-    const body = match manifest_verify_envelope(text, "zeo-cg-index-v3") {
+    const packed = manifest_verify_envelope(text, "zeo-cg-index-v4");
+    const has_packs = match packed { Option.Some(_) => true, Option.None => false };
+    const body = match packed {
         Option.Some(v) => v,
-        Option.None => return Result.Ok(ManifestLookup.CodegenCorrupt),
+        Option.None => match manifest_verify_envelope(text, "zeo-cg-index-v3") {
+            Option.Some(v) => v,
+            Option.None => return Result.Ok(ManifestLookup.CodegenCorrupt),
+        },
     };
     unit_list_clear(units);
     var gen_path_buf = try strings.heap(heap, 0).map_err(native_alloc);
@@ -921,41 +1041,69 @@ fn manifest_restore_codegen(
         return Result.Ok(ManifestLookup.CodegenCorrupt);
     }
     start += 1;
+    const batch_size: usize = comptime if core.comptime.is_windows() { 32 } else { 1 };
+    var paths = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move paths);
+    var pack = try buffers.heap(heap, 0).map_err(native_alloc);
+    defer buffers.release(move pack);
     while start < n {
-        var end = start;
-        while end < n && b[end] != b'\n' { end += 1; }
-        const line = native_trim_ascii(native_part(body, start, end));
-        start = end + 1;
-        if native_length(line) == 0 { continue; }
-        const tag = manifest_col(line, 0);
-        const name = manifest_col(line, 1);
-        const unit = equals(tag, "unit");
-        const sha = manifest_col(line, if unit { 3 } else { 2 });
-        const artifact = if unit && equals(native_basename(name), name) && native_ends_ignore_case(name, ".c") {
-            ("/generated/", ".c")
-        } else if equals(tag, "hdr") && equals(name, "zeo_program.h") {
-            ("/generated/", ".h")
-        } else if equals(tag, "spec") && equals(name, ".spec-units") {
-            ("/generated/", ".spec")
-        } else if equals(tag, "plan") && equals(name, ".test-plan") {
-            ("/test-plans/", ".plan")
-        } else {
-            unit_list_clear(units);
-            return Result.Ok(ManifestLookup.CodegenCorrupt);
-        };
-        if !manifest_valid_digest(sha) {
-            unit_list_clear(units);
-            return Result.Ok(ManifestLookup.CodegenCorrupt);
+        if has_packs {
+            var next = start;
+            const line = match manifest_next_codegen_line(body, &mut next) {
+                Option.Some(value) => value,
+                Option.None => break,
+            };
+            if equals(manifest_col(line, 0), "pack") {
+                start = next;
+                if !(try manifest_restore_pack(heap, cache, stage, line, body, &mut start, &mut pack, &mut gen_path_buf, &mut dst_path_buf, units, io_buf, timings)) {
+                    unit_list_clear(units);
+                    return Result.Ok(ManifestLookup.GeneratedCorrupt);
+                }
+                continue;
+            }
         }
-        const cached = try native_join::<comptime 4>(&mut gen_path_buf, [cache, artifact.0, sha, artifact.1]);
-        const staged = try native_join::<comptime 3>(&mut dst_path_buf, [stage, "/", name]);
-        if !manifest_restore_artifact(heap, cached, staged, sha, io_buf) {
-            if unit { (*timings).generated_c_probes += 1; }
-            unit_list_clear(units);
-            return Result.Ok(ManifestLookup.GeneratedCorrupt);
+        var restore = start;
+        var count: usize = 0;
+        strings.clear(&mut paths);
+        while start < n && count < batch_size {
+            const before = start;
+            const line = match manifest_next_codegen_line(body, &mut start) {
+                Option.Some(value) => value,
+                Option.None => break,
+            };
+            if has_packs && equals(manifest_col(line, 0), "pack") {
+                start = before;
+                break;
+            }
+            const entry = match manifest_codegen_entry(line) {
+                Option.Some(value) => value,
+                Option.None => {
+                    unit_list_clear(units);
+                    return Result.Ok(ManifestLookup.CodegenCorrupt);
+                },
+            };
+            count += 1;
+            comptime if core.comptime.is_windows() {
+                const cached = try native_join::<comptime 4>(&mut gen_path_buf, [cache, entry.directory, entry.sha, entry.extension]);
+                try strings.append(&mut paths, cached).map_err(native_alloc);
+                try strings.append(&mut paths, "\0").map_err(native_alloc);
+            }
         }
-        if unit {
-            try unit_list_push(units, name, manifest_col(line, 2));
+        const reads = NativeCacheReads.open(try strings.view(&paths).map_err(native_text), 2 * 1024 * 1024);
+        defer NativeCacheReads.close(move reads);
+        for i in 0..count {
+            const line = match manifest_next_codegen_line(body, &mut restore) {
+                Option.Some(value) => value,
+                Option.None => return Result.Err(NativeError.Storage),
+            };
+            const entry = match manifest_codegen_entry(line) {
+                Option.Some(value) => value,
+                Option.None => return Result.Err(NativeError.Storage),
+            };
+            if !(try manifest_restore_entry(heap, cache, stage, entry, NativeCacheReads.bytes(&reads, i), &mut gen_path_buf, &mut dst_path_buf, units, io_buf, timings)) {
+                unit_list_clear(units);
+                return Result.Ok(ManifestLookup.GeneratedCorrupt);
+            }
         }
     }
     return Result.Ok(if unit_list_count(&*units) != 0 { ManifestLookup.Hit } else { ManifestLookup.CodegenCorrupt });
@@ -971,18 +1119,67 @@ fn manifest_valid_digest(text: Text) -> bool {
     return true;
 }
 
-fn manifest_restore_artifact(heap: &HeapAllocator, path: Text, staged: Text, expected: Text, io_buf: &mut Buffer) -> bool {
-    match native_copy_file(heap, path, staged) {
-        Result.Err(_) => return false,
-        Result.Ok => {},
+fn manifest_write_restored_bytes(staged: Text, data: Slice) -> Result<void, NativeError> {
+    var output = try file.open(staged, file.Mode.Write).map_err(native_file_error);
+    defer { _ = file.close(move output); }
+    try file.write_all(&mut output, data).map_err(native_file_error);
+    return file.flush(&mut output).map_err(native_file_error);
+}
+
+extern C fn zdev_stage_verified_unit(path: RawPointer, path_length: usize, bytes: RawPointer,
+                                    length: usize, expected: RawPointer) -> u32;
+
+fn manifest_stage_packed_unit(staged: Text, data: Slice, digest: Text, io_buf: &mut Buffer) -> Result<bool, NativeError> {
+    comptime if core.comptime.is_windows() {
+        const name = core.text.bytes(staged);
+        const expected = core.text.bytes(digest);
+        const status: u32;
+        // SAFETY: The adapter borrows the live slices and the entry digest was validated to be 64 bytes.
+        unsafe {
+            status = zdev_stage_verified_unit(core.mem.raw_slice(name), core.mem.len(name),
+                                              core.mem.raw_slice(data), core.mem.len(data), core.mem.raw_slice(expected));
+        }
+        if status != 2 { return Result.Ok(status == 1); }
     }
-    return match native_digest(staged, io_buf) {
-        Result.Ok(sum) => match native_digest_text(&sum) {
-            Result.Ok(actual) => equals(actual, expected),
-            Result.Err(_) => false,
-        },
-        Result.Err(_) => false,
+    return match manifest_write_restored_bytes(staged, data) {
+        Result.Ok => manifest_file_matches(staged, digest, io_buf),
+        Result.Err(_) => Result.Ok(false),
     };
+}
+
+fn manifest_append_codegen_unit(rows: &mut strings.StringBuilder, name: Text, label: Text, sha: Text) -> Result<void, NativeError> {
+    try strings.append(rows, "unit\t").map_err(native_alloc);
+    try strings.append(rows, name).map_err(native_alloc);
+    try strings.append(rows, "\t").map_err(native_alloc);
+    try strings.append(rows, label).map_err(native_alloc);
+    try strings.append(rows, "\t").map_err(native_alloc);
+    try strings.append(rows, sha).map_err(native_alloc);
+    return strings.append(rows, "\n").map_err(native_alloc);
+}
+
+fn manifest_flush_generated_pack(
+    heap: &HeapAllocator, cache: Text, stage_base: Text, pack: &mut buffers.ByteBuffer,
+    rows: &mut strings.StringBuilder, count: &mut usize, index: &mut strings.StringBuilder,
+    timings: &mut NativeTimings,
+) -> Result<void, NativeError> {
+    if *count == 0 { return Result.Ok(); }
+    const data = buffers.view(&*pack);
+    const digest = resolver.resolver_bytes_digest(data);
+    if try codec_save_pack(heap, cache, "/generated-packs/", stage_base, data, &digest) {
+        (*timings).c_units_reused += *count;
+    } else {
+        (*timings).c_units_emitted += *count;
+    }
+    try strings.append(index, "pack\t").map_err(native_alloc);
+    try strings.append(index, try native_digest_text(&digest)).map_err(native_alloc);
+    try strings.append(index, "\t").map_err(native_alloc);
+    try strings.append_usize(index, *count).map_err(native_format_error);
+    try strings.append(index, "\n").map_err(native_alloc);
+    try strings.append(index, try strings.view(&*rows).map_err(native_text)).map_err(native_alloc);
+    buffers.clear(pack);
+    strings.clear(rows);
+    *count = 0;
+    return Result.Ok();
 }
 
 fn manifest_save_codegen_index(
@@ -1030,10 +1227,33 @@ fn manifest_save_codegen_index(
         try strings.append(&mut cg_body, "\n").map_err(native_alloc);
     }
     const ucount = unit_list_count(units);
+    const packed = core.comptime.is_windows() && ucount >= 128;
+    var pack = try buffers.heap(heap, 0).map_err(native_alloc);
+    defer buffers.release(move pack);
+    var pack_rows = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move pack_rows);
+    var unit_bytes = try buffers.heap(heap, 0).map_err(native_alloc);
+    defer buffers.release(move unit_bytes);
+    var pack_count: usize = 0;
     for i in 0..ucount {
         const uname = unit_list_filename(units, i);
         const ulabel = unit_list_label(units, i);
         const src_path = try native_join::<comptime 3>(&mut src_path_buf, [stage, "/", uname]);
+        if packed && native_file_size(src_path) <= core.num.assert_exact(u64, GENERATED_PACK_BYTES - 10) {
+            buffers.clear(&mut unit_bytes);
+            if try codec_read_bounded(heap, src_path, &mut unit_bytes, GENERATED_PACK_BYTES - 10) {
+                const raw = buffers.view(&unit_bytes);
+                if pack_count != 0 && (i % GENERATED_PACK_ENTRIES == 0 || core.mem.len(buffers.view(&pack)) + core.mem.len(raw) + 10 > GENERATED_PACK_BYTES) {
+                    try manifest_flush_generated_pack(heap, cache, stage_base, &mut pack, &mut pack_rows, &mut pack_count, &mut cg_body, timings);
+                }
+                const digest = resolver.resolver_bytes_digest(raw);
+                try codec_write_slice(&mut pack, raw);
+                try manifest_append_codegen_unit(&mut pack_rows, uname, ulabel, try native_digest_text(&digest));
+                pack_count += 1;
+                continue;
+            }
+        }
+        try manifest_flush_generated_pack(heap, cache, stage_base, &mut pack, &mut pack_rows, &mut pack_count, &mut cg_body, timings);
         const c_sum = try native_digest(src_path, &mut io_buf);
         const c_sha = try native_digest_text(&c_sum);
         const gen_path = try native_join::<comptime 4>(&mut gen_path_buf, [cache, "/generated/", c_sha, ".c"]);
@@ -1053,14 +1273,9 @@ fn manifest_save_codegen_index(
             try file.rename(tmp, gen_path).map_err(native_file_error);
             (*timings).c_units_emitted += 1;
         }
-        try strings.append(&mut cg_body, "unit\t").map_err(native_alloc);
-        try strings.append(&mut cg_body, uname).map_err(native_alloc);
-        try strings.append(&mut cg_body, "\t").map_err(native_alloc);
-        try strings.append(&mut cg_body, ulabel).map_err(native_alloc);
-        try strings.append(&mut cg_body, "\t").map_err(native_alloc);
-        try strings.append(&mut cg_body, c_sha).map_err(native_alloc);
-        try strings.append(&mut cg_body, "\n").map_err(native_alloc);
+        try manifest_append_codegen_unit(&mut cg_body, uname, ulabel, c_sha);
     }
+    try manifest_flush_generated_pack(heap, cache, stage_base, &mut pack, &mut pack_rows, &mut pack_count, &mut cg_body, timings);
     const spec_src = try native_join::<comptime 2>(&mut src_path_buf, [stage, "/.spec-units"]);
     if native_exists(spec_src) {
         const s_sum = try native_digest(spec_src, &mut io_buf);
@@ -1109,7 +1324,7 @@ fn manifest_save_codegen_index(
     const cg_sum = resolver.native_text_digest(cg_text);
     var cg_doc = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move cg_doc);
-    try strings.append(&mut cg_doc, "zeo-cg-index-v3\t").map_err(native_alloc);
+    try strings.append(&mut cg_doc, if packed { "zeo-cg-index-v4\t" } else { "zeo-cg-index-v3\t" }).map_err(native_alloc);
     try strings.append(&mut cg_doc, try native_digest_text(&cg_sum)).map_err(native_alloc);
     try strings.append(&mut cg_doc, "\n").map_err(native_alloc);
     try strings.append(&mut cg_doc, cg_text).map_err(native_alloc);

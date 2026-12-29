@@ -3,8 +3,9 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { cli, digest, runCli } from "../shared/harness.ts";
+import { GeneratedPackReader, parseGeneratedPack, type GeneratedPack } from "./generated_pack.ts";
 
-type Unit = { name: string; label: string; sha: string };
+type Unit = { name: string; label: string; sha: string; pack?: GeneratedPack };
 type Use = { external: number; inline: number; prototypes: number; inlinePrototypes: number; references: number };
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -30,7 +31,8 @@ function snapshot(cache: string, index?: string) {
     const body = document.slice(newline + 1);
     const [schema, checksum, ...extra] = document.slice(0, newline).split("\t");
     const legacy = schema === "zeo-cg-index-v1";
-    assert.ok(legacy || schema === "zeo-cg-index-v3", "unknown generated index schema");
+    const packed = schema === "zeo-cg-index-v4";
+    assert.ok(legacy || packed || schema === "zeo-cg-index-v3", "unknown generated index schema");
     assert.deepEqual(extra, [], "generated index header fields");
     assert.equal(checksum, sha256(body), "generated index checksum");
     assert.ok(body.endsWith("\n"), "unterminated generated index");
@@ -46,10 +48,17 @@ function snapshot(cache: string, index?: string) {
     const units: Unit[] = [];
     const names = new Set<string>();
     let spec: string | undefined;
+    let pack: GeneratedPack | undefined;
+    let remaining = 0;
     for (const line of lines) {
         const fields = line.split("\t");
         const [tag, name, label] = fields;
-        if (tag === "unit") {
+        if (packed && tag === "pack") {
+            assert.equal(remaining, 0, "missing packed unit records");
+            pack = parseGeneratedPack(fields);
+            remaining = pack.count;
+            continue;
+        } else if (tag === "unit") {
             assert.equal(fields.length, legacy ? 5 : 4, `invalid unit field count for ${name}`);
             assert.match(name, /^[\w.-]+\.c$/);
             assert.ok(label.trim(), "empty unit label");
@@ -57,8 +66,11 @@ function snapshot(cache: string, index?: string) {
             if (legacy) assert.match(fields[3], hash);
             const sha = fields[legacy ? 4 : 3];
             assert.match(sha, hash);
-            units.push({ name, label, sha });
+            units.push({ name, label, sha, pack });
+            pack = undefined;
+            if (remaining) remaining--;
         } else {
+            assert.equal(remaining, 0, "missing packed unit records");
             assert.equal(fields.length, 3, line);
             assert.ok(metadata.has(tag), `unknown generated index record ${tag}`);
             assert.equal(name, metadata.get(tag));
@@ -68,6 +80,7 @@ function snapshot(cache: string, index?: string) {
         assert.ok(!names.has(name), `duplicate generated unit or metadata ${name}`);
         names.add(name);
     }
+    assert.equal(remaining, 0, "missing packed unit records");
     assert.ok(spec && units.length, "snapshot contains no specialization list or C units");
     return { units, spec, indexDigest: digest(index) };
 }
@@ -96,10 +109,12 @@ export function specializationCensus(cache: string, index?: string) {
     const ordinarySymbols = new Set<string>();
     const generatedBytesByUnit: Record<string, number> = {};
     const unitDigests: Record<string, string> = {};
-    for (const { name, sha } of units) {
+    const packs = new GeneratedPackReader(cache);
+    for (const { name, sha, pack } of units) {
         assert.equal(basename(name), name);
         assert.ok(!Object.hasOwn(generatedBytesByUnit, name), name);
-        const bytes = checkedArtifact(sha, ".c");
+        if (pack) packs.begin(pack);
+        const bytes = packs.take(sha) ?? checkedArtifact(sha, ".c");
         generatedBytesByUnit[name] = bytes.length;
         unitDigests[name] = sha;
         const code = bytes.toString("utf8").replace(/\/\*[\s\S]*?\*\/|\/\/(?:\\\r?\n|[^\r\n])*|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'/g,
@@ -136,6 +151,7 @@ export function specializationCensus(cache: string, index?: string) {
             }
         }
     }
+    packs.finish();
     const definitions: Record<string, { name: string; instances: number }> = {};
     let externalDefinitions = 0, duplicateExternalDefinitions = 0, inlineCopies = 0;
     let genericInstances = 0, generatedEntries = 0, missingExternalDefinitions = 0;

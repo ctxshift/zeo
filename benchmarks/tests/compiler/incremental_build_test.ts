@@ -7,7 +7,7 @@ import { cli, digest, integer, newDirectory, runCli, UsageError } from "../../sr
 import { repositoryRoot } from "../../src/shared/paths.ts";
 import { runBuildImageIdentity } from "./build_image_identity.ts";
 import { runPosixCompilerPath } from "./posix_compiler_path.ts";
-import { runMsvcBatchPaths, runScaledIncremental } from "./scaled_incremental.ts";
+import { runFreshFrontend, runMsvcBatchPaths, runScaledIncremental } from "./scaled_incremental.ts";
 
 const implementations = `private fn inc(value: i32) -> i32 { return value + 1; }
 pub fn adjust(value: i32) -> i32 { _ = value; return inc(20); }
@@ -92,10 +92,11 @@ function generatedUnits(cache: string, path: string, requireAll = true) {
 }
 
 async function main() {
-    const config = cli("tests/compiler/incremental_build_test.ts --compiler PATH --output DIR --work DIR [--timeout SECONDS] [--scaled [--baseline-compiler PATH] | --msvc-batch-paths | --linux-image-identity | --posix-compiler-path]", {
+    const config = cli("tests/compiler/incremental_build_test.ts --compiler PATH --output DIR --work DIR [--timeout SECONDS] [--scaled | --fresh-frontend | --msvc-batch-paths | --linux-image-identity | --posix-compiler-path] [--baseline-compiler PATH]", {
         compiler: { type: "string" }, output: { type: "string" }, work: { type: "string" },
         timeout: { type: "string", default: "45" },
-        scaled: { type: "boolean" }, "baseline-compiler": { type: "string" }, "msvc-batch-paths": { type: "boolean" },
+        scaled: { type: "boolean" }, "fresh-frontend": { type: "boolean" },
+        "baseline-compiler": { type: "string" }, "msvc-batch-paths": { type: "boolean" },
         "linux-image-identity": { type: "boolean" }, "posix-compiler-path": { type: "boolean" },
     });
     if (!config) return 0;
@@ -105,8 +106,10 @@ async function main() {
     const timeout = integer(config.required("timeout"));
     if (timeout < 1 || timeout > 2_147_483) throw new UsageError("invalid timeout");
     const baseline = config.values["baseline-compiler"];
-    if (baseline && !config.flags.has("scaled")) throw new UsageError("--baseline-compiler requires --scaled");
-    const modes = ["msvc-batch-paths", "scaled", "linux-image-identity", "posix-compiler-path"];
+    if (baseline && !config.flags.has("scaled") && !config.flags.has("fresh-frontend")) {
+        throw new UsageError("--baseline-compiler requires --scaled or --fresh-frontend");
+    }
+    const modes = ["msvc-batch-paths", "scaled", "fresh-frontend", "linux-image-identity", "posix-compiler-path"];
     if (modes.filter(mode => config.flags.has(mode)).length > 1) throw new UsageError("choose one incremental build fixture");
     if (config.flags.has("msvc-batch-paths")) {
         await runMsvcBatchPaths(compiler, work, output, timeout);
@@ -114,6 +117,10 @@ async function main() {
     }
     newDirectory(output);
     newDirectory(work);
+    if (config.flags.has("fresh-frontend")) {
+        await runFreshFrontend(compiler, baseline && resolve(baseline), work, output, timeout);
+        return 0;
+    }
     if (config.flags.has("posix-compiler-path")) {
         await runPosixCompilerPath(compiler, work, output, timeout);
         return 0;
@@ -859,8 +866,10 @@ fn main() -> i32 {
         const evidence = join(output, name);
         newDirectory(evidence);
         let replaced = false;
-        const observer = watch(edgeRoot, { recursive: true }, (_, path) => {
-            if (!field || replaced || !path?.replaceAll("\\", "/").startsWith(cacheName + "/parsed/")) return;
+        const parsed = join(edgeCache, "parsed");
+        newDirectory(parsed);
+        const observer = field ? watch(parsed, () => {
+            if (replaced) return;
             const stage = readdirSync(edgeRoot).find(entry => entry.startsWith(".zeo-build-"));
             if (!stage) return;
             const meta = join(edgeRoot, stage, ".semantic-units");
@@ -873,7 +882,7 @@ fn main() -> i32 {
             writeFileSync(meta, original.replace(edge, columns.join("\t")));
             writeFileSync(join(evidence, "mutation.txt"), edge + "\n" + columns.join("\t") + "\n");
             replaced = true;
-        });
+        }) : undefined;
         try {
             await invoke(join(evidence, "emit"), [compiler, "emit-c", edgeManifest, "-o", edgeOutput, "--target", "fixture",
                 "--cache-dir", edgeCache], 0, { ...env, ZEO_CACHE_MAX_ENTRIES: "65536" }, repositoryRoot);
@@ -881,7 +890,7 @@ fn main() -> i32 {
             assert.equal(readdirSync(join(edgeCache, "codegen")).filter(path => path.endsWith(".index")).length, field ? 0 : 1);
             assert.ok(cFiles(edgeOutput).length > 0);
         } finally {
-            observer.close();
+            observer?.close();
         }
     }
     return 0;

@@ -61,6 +61,15 @@ The C header case needs libclang and the configured native toolchain.
 For comptime file inputs, the runner measures checking inside the build
 trace because the manifest check command accepts no file input options.
 
+Use `--fresh-frontend` with separate `--work` and `--output` directories to
+measure scaled C export on the first unchanged build, a steady build, and
+builds with fresh copies of the checked shards and generated files. The
+fixture verifies matching emitted bytes, cache hits for identical copies,
+and recovery from corrupt content. On Linux and macOS it also checks that
+recovery from a named pipe in place of a checked shard finishes within the
+deadline.
+Use `--baseline-compiler PATH` for a paired comparison.
+
 The Windows x64 native cache suite exercises the MSVC preprocessing boundary.
 It checks that a closed quoted include chain needs one preprocessing pass on a
 miss and zero on a hit. Removed and shadowed headers, volatile macros, and
@@ -90,6 +99,12 @@ build, steady reuse, private and public edits, revert, corrupt records, failed
 preprocessor subprocesses, header search changes, unsafe presence probes, and
 shadows introduced during linking and delayed image publication.
 
+The [MSVC generated C edit cycle](../../benchmarks/docs/build-trace.md#msvc-generated-c-edit-cycle)
+checks cold proof publication across multiple batches. With `--proof-reuse`, it
+requires zero generated preprocessing and full object and link reuse on both
+unchanged builds. The receipt records cold validation costs separately from
+the first and second unchanged builds.
+
 To isolate eviction cost, compare warm builds with the same cache contents
 under a limit that fits them and a limit that evicts a known number of old
 entries. Record entry and byte counts alongside evictions. Check that both
@@ -98,6 +113,8 @@ difference to cache retention.
 
 Use the [scaled frontend fixture](../../benchmarks/docs/build-trace.md#scaled-frontend-fixture)
 to compare check, C export and linked-build performance across two executables.
+Its fresh-cache control copies the authoritative Windows packs, then exercises
+cache recovery when a pack is corrupt, missing, or truncated.
 
 On Linux, the native frontend cache binds snapshots to the executable loaded
 by the kernel. Run the identity fixture with an unstripped checked debug

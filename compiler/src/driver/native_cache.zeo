@@ -61,8 +61,11 @@ fn native_create_cache_dirs(heap: &HeapAllocator, cache: Text) -> Result<void, N
         "/cpp-source-objects",
         "/incremental-links",
         "/thinlto",
+        "/checked-packs",
+        "/generated-packs",
     ];
-    for i in 0..22 {
+    const dir_count: usize = comptime if core.comptime.is_windows() { 24 } else { 22 };
+    for i in 0..dir_count {
         const sub = try native_join::<comptime 2>(&mut scratch, [cache, subs[i]]);
         try file.create_directory_all(sub).map_err(native_file_error);
     }
@@ -655,6 +658,39 @@ fn native_digest_with_spelling(
 
 fn native_digest_text<'a>(sum: &'a [u8; 64]) -> Result<Text<'a>, NativeError> {
     return core.text.validate(core.mem.slice_from_array(sum)).map_err(native_text);
+}
+
+extern C fn zdev_cache_read_batch(paths: RawPointer, length: usize, limit: usize) -> usize;
+extern C fn zdev_cache_read_bytes(batch: usize, index: usize, length: RawPointer) -> RawPointer;
+extern C fn zdev_cache_read_close(batch: usize) -> void;
+
+resource struct NativeCacheReads { handle: usize }
+
+impl NativeCacheReads {
+    fn open(paths: Text, limit: usize) -> Self {
+        const raw = core.text.bytes(paths);
+        // SAFETY: All reads finish before the adapter returns, while the paths are live.
+        unsafe { return NativeCacheReads { handle: zdev_cache_read_batch(core.mem.raw_slice(raw), core.mem.len(raw), limit) }; }
+    }
+
+    fn bytes<'a>(reads: &'a Self, index: usize) -> Option<Slice<'a>> {
+        if (*reads).handle == 0 { return Option.None(); }
+        var length: usize = 0;
+        // SAFETY: The batch owns the returned bytes for the lifetime of this borrow.
+        unsafe {
+            const pointer = zdev_cache_read_bytes((*reads).handle, index, core.mem.raw_ref_mut(&mut length));
+            if core.mem.raw_is_null(pointer) { return Option.None(); }
+            return Option.Some(core.mem.slice_from_raw(core.mem.lease(reads), pointer, length));
+        }
+    }
+
+    fn close(reads: Self) -> void {
+        // SAFETY: Consuming the batch ends its loans before the adapter frees it.
+        unsafe {
+            zdev_cache_read_close(reads.handle);
+            std.ownership.assume_released(move reads);
+        }
+    }
 }
 
 fn native_copy(

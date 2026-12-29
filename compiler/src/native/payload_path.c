@@ -74,6 +74,134 @@ static int windows_path(const uint8_t *path, uintptr_t length, wchar_t output[PA
 #endif
 
 #ifdef _WIN32
+enum { CACHE_READ_MAX_FILES = 128, CACHE_READ_MAX_WORKERS = 16 };
+
+typedef struct {
+    const uint8_t *path;
+    uintptr_t path_length;
+    uint8_t *bytes;
+    uintptr_t length;
+} CacheReadItem;
+
+typedef struct {
+    CacheReadItem items[CACHE_READ_MAX_FILES];
+    DWORD limit;
+    LONG count;
+    volatile LONG next;
+} CacheReadBatch;
+
+static void cache_read_file(CacheReadItem *item, DWORD limit) {
+    wchar_t name[PATH_CAPACITY];
+    if (!windows_utf8_path(item->path, item->path_length, name) ||
+        ((name[0] == L'\\' || name[0] == L'/') && (name[1] == L'\\' || name[1] == L'/'))) return;
+    const DWORD attributes = GetFileAttributesW(name);
+    if (attributes == INVALID_FILE_ATTRIBUTES ||
+        (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_DEVICE | FILE_ATTRIBUTE_REPARSE_POINT))) return;
+    HANDLE file = CreateFileW(name, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                              NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (file == INVALID_HANDLE_VALUE) return;
+    FILE_ATTRIBUTE_TAG_INFO tag;
+    LARGE_INTEGER size;
+    uint8_t *data = NULL;
+    int ok = GetFileType(file) == FILE_TYPE_DISK &&
+        GetFileInformationByHandleEx(file, FileAttributeTagInfo, &tag, sizeof(tag)) &&
+        !(tag.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_DEVICE | FILE_ATTRIBUTE_REPARSE_POINT)) &&
+        GetFileSizeEx(file, &size) && size.QuadPart > 0 && size.QuadPart <= limit;
+    if (ok) {
+        const DWORD length = (DWORD)size.QuadPart;
+        DWORD got;
+        uint8_t tail;
+        data = malloc(length);
+        ok = data && ReadFile(file, data, length, &got, NULL) && got == length &&
+            ReadFile(file, &tail, 1, &got, NULL) && got == 0;
+    }
+    if (CloseHandle(file) && ok) {
+        item->bytes = data;
+        item->length = (uintptr_t)size.QuadPart;
+    } else {
+        free(data);
+    }
+}
+
+static void cache_read_worker(CacheReadBatch *batch) {
+    for (;;) {
+        LONG index = InterlockedIncrement(&batch->next) - 1;
+        if (index >= batch->count) return;
+        cache_read_file(&batch->items[index], batch->limit);
+    }
+}
+
+static VOID CALLBACK cache_read_work(PTP_CALLBACK_INSTANCE instance, PVOID context, PTP_WORK work) {
+    (void)instance;
+    (void)work;
+    cache_read_worker(context);
+}
+#endif
+
+uintptr_t zdev_cache_read_batch(uint8_t *paths, uintptr_t length, uintptr_t limit) {
+#ifdef _WIN32
+    if (!length || !limit || limit > 2 * 1024 * 1024) return 0;
+    CacheReadBatch *batch = calloc(1, sizeof(*batch));
+    if (!batch) return 0;
+    batch->limit = (DWORD)limit;
+    const uint8_t *cursor = paths;
+    while (length && batch->count < CACHE_READ_MAX_FILES) {
+        const uint8_t *end = memchr(cursor, 0, length);
+        if (!end || end == cursor) break;
+        CacheReadItem *item = &batch->items[batch->count++];
+        item->path = cursor;
+        item->path_length = (uintptr_t)(end - cursor);
+        length -= item->path_length + 1;
+        cursor = end + 1;
+    }
+    if (length || batch->count < 8 || (uintptr_t)batch->count * limit > 64 * 1024 * 1024) {
+        free(batch);
+        return 0;
+    }
+    PTP_WORK work = CreateThreadpoolWork(cache_read_work, batch, NULL);
+    if (work) {
+        for (LONG i = 1; i < CACHE_READ_MAX_WORKERS && i < batch->count; ++i) SubmitThreadpoolWork(work);
+    }
+    cache_read_worker(batch);
+    if (work) {
+        WaitForThreadpoolWorkCallbacks(work, FALSE);
+        CloseThreadpoolWork(work);
+    }
+    return (uintptr_t)batch;
+#else
+    (void)paths; (void)length; (void)limit;
+    return 0;
+#endif
+}
+
+uint8_t *zdev_cache_read_bytes(uintptr_t token, uintptr_t index, uint8_t *length_output) {
+    uintptr_t length = 0;
+    uint8_t *bytes = NULL;
+#ifdef _WIN32
+    const CacheReadBatch *batch = (const CacheReadBatch *)token;
+    if (batch && index < (uintptr_t)batch->count) {
+        length = batch->items[index].length;
+        bytes = batch->items[index].bytes;
+    }
+#else
+    (void)token; (void)index;
+#endif
+    memcpy(length_output, &length, sizeof(length));
+    return bytes;
+}
+
+void zdev_cache_read_close(uintptr_t token) {
+#ifdef _WIN32
+    CacheReadBatch *batch = (CacheReadBatch *)token;
+    if (!batch) return;
+    for (LONG i = 0; i < batch->count; ++i) free(batch->items[i].bytes);
+    free(batch);
+#else
+    (void)token;
+#endif
+}
+
+#ifdef _WIN32
 uintptr_t zdev_formatter_disk_path(uint8_t *path, uintptr_t length,
                                    uint8_t *output, uintptr_t capacity) {
     wchar_t name[PATH_CAPACITY];
@@ -990,10 +1118,8 @@ uint32_t zdev_msvc_generated_inputs_observable(uintptr_t token) {
 #ifdef _WIN32
     MsvcInputGuard *guard = (MsvcInputGuard *)token;
     if (!guard || !guard->generated || guard->generated->invalid) return 0;
-    if (!generated_tokens_observable(guard->generated)) {
-        guard->generated->invalid = 1;
-        return 0;
-    }
+    // Unsupported tokens require replay while prior captures retain their watches.
+    if (!generated_tokens_observable(guard->generated)) return 0;
     for (MsvcDirectoryWatch *watch = guard->watches; watch; watch = watch->next) {
         if (!watch->missing &&
             ((!watch->generated_checked_candidates && !generated_direct_path(watch->directory, watch->path)) ||
@@ -3110,6 +3236,67 @@ static void lean_hex_digest(const unsigned char digest[32], char hex_out[65]) {
         hex_out[i * 2 + 1] = hex[digest[i] & 15];
     }
     hex_out[64] = '\0';
+}
+
+#ifdef _WIN32
+static int staged_file_matches(HANDLE file, DWORD size, const uint8_t expected[64]) {
+    LARGE_INTEGER start = {0};
+    if (!SetFilePointerEx(file, start, NULL, FILE_BEGIN)) return 0;
+
+    BCRYPT_ALG_HANDLE provider = NULL;
+    BCRYPT_HASH_HANDLE hash = NULL;
+    int ok = 0;
+    if (BCryptOpenAlgorithmProvider(&provider, BCRYPT_SHA256_ALGORITHM, NULL, 0) < 0 ||
+        BCryptCreateHash(provider, &hash, NULL, 0, NULL, 0, 0) < 0) goto done;
+
+    uint8_t buffer[65536], digest[32];
+    char hex[65];
+    for (;;) {
+        DWORD count;
+        // Read one byte past the expected size to reject a trailing suffix.
+        const DWORD request = size < sizeof(buffer) ? size + 1 : sizeof(buffer);
+        if (!ReadFile(file, buffer, request, &count, NULL) || count > size) goto done;
+        if (!count) break;
+        if (BCryptHashData(hash, buffer, count, 0) < 0) goto done;
+        size -= count;
+    }
+    if (size || BCryptFinishHash(hash, digest, sizeof(digest), 0) < 0) goto done;
+    lean_hex_digest(digest, hex);
+    ok = memcmp(hex, expected, 64) == 0;
+
+done:
+    if (hash) BCryptDestroyHash(hash);
+    if (provider) BCryptCloseAlgorithmProvider(provider, 0);
+    return ok;
+}
+#endif
+
+// Status 2 delegates unsupported path spellings to the ordinary staging path.
+// A failed create, write, verification, or close rejects the restored snapshot.
+uint32_t zdev_stage_verified_unit(uint8_t *path, uintptr_t path_length, uint8_t *bytes,
+                                  uintptr_t length, uint8_t *expected) {
+#ifdef _WIN32
+    wchar_t name[PATH_CAPACITY];
+    if (length > MAXDWORD || !windows_utf8_path(path, path_length, name)) return 0;
+    if ((name[0] == L'\\' || name[0] == L'/') && (name[1] == L'\\' || name[1] == L'/')) return 2;
+
+    // Keep the new file protected from a second writer through verification.
+    HANDLE file = CreateFileW(name, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ,
+                              NULL, CREATE_NEW, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (file == INVALID_HANDLE_VALUE) return 0;
+    FILE_ATTRIBUTE_TAG_INFO tag;
+    DWORD written;
+    const DWORD size = (DWORD)length;
+    const int ok = GetFileType(file) == FILE_TYPE_DISK &&
+        GetFileInformationByHandleEx(file, FileAttributeTagInfo, &tag, sizeof(tag)) &&
+        !(tag.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_DEVICE | FILE_ATTRIBUTE_REPARSE_POINT)) &&
+        WriteFile(file, bytes, size, &written, NULL) && written == size &&
+        staged_file_matches(file, size, expected);
+    return CloseHandle(file) && ok;
+#else
+    (void)path; (void)path_length; (void)bytes; (void)length; (void)expected;
+    return 2;
+#endif
 }
 
 typedef struct {

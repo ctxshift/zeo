@@ -483,6 +483,7 @@ struct NativeLinkState {
     replay_source_next: usize,
     generated_digest_next: usize,
     generated_observed_batches: vectors.Vec<usize>,
+    generated_guard_required: bool,
     generated_observation_failed: bool,
     generated_proof: MsvcGeneratedProof,
     native_slot_index: usize,
@@ -559,6 +560,7 @@ fn native_new_link_state(heap: &HeapAllocator) -> Result<NativeLinkState, Native
         replay_source_next: 0,
         generated_digest_next: 0,
         generated_observed_batches: move generated_observed_batches,
+        generated_guard_required: false,
         generated_observation_failed: false,
         generated_proof: move generated_proof,
         native_slot_index: 0,
@@ -2324,7 +2326,7 @@ fn native_link(
         (if generated_count <= MSVC_PREPROCESS_BATCH {
             generated_count > 1 && native_batch_names(units, 0, generated_count)
         } else {
-            build.had_prior
+            generated_count <= MSVC_GENERATED_PROOF_UNIT_LIMIT || build.had_prior
         }) && match build.msvc_closure_context {
             Option.Some(_) => true,
             Option.None => false,
@@ -2667,13 +2669,15 @@ fn native_link(
         const input_guard = try MsvcInputGuard.open();
         defer MsvcInputGuard.close(move input_guard);
         try native_pin_msvc_sources(heap, build, &link_state, &input_guard);
-        publication_guard = match observe_generated {
-            Option.Some(value) if link_state.generated_proof.witnessed != 0 => match MsvcInputGuard.check_observations(value, stage) {
-                Result.Ok => Option.Some(value),
-                Result.Err(error) if link_state.generated_proof.used != 0 => return Result.Err(error),
-                Result.Err(_) => Option.None(),
-            },
-            _ => Option.None(),
+        publication_guard = if link_state.generated_guard_required {
+            const value = match observe_generated {
+                Option.Some(value) => value,
+                Option.None => return Result.Err(NativeError.ChangedInputs),
+            };
+            try MsvcInputGuard.check_observations(value, stage);
+            Option.Some(value)
+        } else {
+            Option.None()
         };
         try native_units(heap, build, units, &mut link, NativePass.Verify, publication_guard, &mut link_state);
         try native_libraries(heap, build, &mut link, NativePass.Verify, &mut link_state);
@@ -3238,10 +3242,15 @@ fn native_generated_batch(
     var transcript = try core.mem.allocate_heap(heap, 0, 0).map_err(native_alloc);
     defer core.mem.release(move transcript);
     var spans: [MsvcGeneratedSpan; MSVC_PREPROCESS_BATCH] = [MsvcGeneratedSpan { start: 0, length: 0, digest: [0; 64] }; MSVC_PREPROCESS_BATCH];
-    const capture_misses = unit_list_count(units) <= MSVC_PREPROCESS_BATCH;
+    const generated_count = unit_list_count(units);
+    const capture_misses = generated_count <= MSVC_PREPROCESS_BATCH ||
+        (!build.had_prior && generated_count <= MSVC_GENERATED_PROOF_UNIT_LIMIT);
     const capture = match observe_generated {
         Option.Some(guard) if pass == NativePass.Compile && !(*state).generated_observation_failed => match native_observe_generated_batch(heap, build, units, first, end, stage, guard, capture_misses, &mut transcript, &mut spans, &mut(*state).generated_proof.includes) {
-            Result.Ok(pinned) => Option.Some(pinned),
+            Result.Ok(pinned) => {
+                (*state).generated_guard_required = true;
+                Option.Some(pinned)
+            },
             Result.Err(_) => {
                 (*state).generated_observation_failed = true;
                 Option.None()
@@ -3729,6 +3738,7 @@ fn native_restore_generated_batch(
         }, state);
     }
     try native_record_guarded_batch(state, first);
+    (*state).generated_guard_required = true;
     (*state).generated_proof.used += end - first;
     (*state).generated_proof.witnessed += end - first;
     trace.msvc_generated_proof_hit(end - first);

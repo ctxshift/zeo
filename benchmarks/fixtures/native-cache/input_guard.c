@@ -109,9 +109,26 @@ static void generated_retry(const wchar_t *file, const uint8_t *path, uintptr_t 
     puts("Rejected generated input released its handle for rescanning");
 }
 
+static void generated_fallback(const wchar_t *directory, const wchar_t *selected, const wchar_t *unsupported) {
+    uint8_t root[4096], path[4096];
+    const uintptr_t root_length = spelling(directory, root, sizeof(root));
+    const uintptr_t guard = zdev_msvc_input_guard_open();
+    assert(guard && zdev_msvc_enable_generated_observations(guard));
+    assert(zdev_msvc_watch_directory(guard, root, root_length));
+    const uintptr_t selected_length = spelling(selected, path, sizeof(path));
+    assert(zdev_msvc_observe_generated_input(guard, path, selected_length));
+    assert(zdev_msvc_generated_inputs_observable(guard));
+    const uintptr_t unsupported_length = spelling(unsupported, path, sizeof(path));
+    assert(zdev_msvc_observe_generated_input(guard, path, unsupported_length));
+    assert(!zdev_msvc_generated_inputs_observable(guard));
+    assert(zdev_msvc_check_observations(guard, root, root_length));
+    zdev_msvc_input_guard_close(guard);
+    puts("Unsupported tokens preserved earlier observations for replay");
+}
+
 int wmain(int argc, wchar_t **argv) {
     if (argc == 10) return generated_shadow(argv + 1);
-    assert(argc == 3);
+    assert(argc == 5);
     uint8_t physical[4096], junction[4096], expected[64];
     const uintptr_t physical_size = spelling(argv[1], physical, sizeof(physical));
     const uintptr_t junction_size = spelling(argv[2], junction, sizeof(junction));
@@ -131,5 +148,6 @@ int wmain(int argc, wchar_t **argv) {
     write_snapshot(argv[1], "#define ANSWER 43\n");
     puts("Snapshot edits rejected before and after guard acquisition");
     generated_retry(argv[1], physical, physical_size);
+    generated_fallback(argv[3], argv[1], argv[4]);
     return 0;
 }

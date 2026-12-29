@@ -391,8 +391,7 @@ fn native_observe_generated_batch(
     try native_read_generated_snapshot(output_path, output_size, &output_digest, transcript);
     const separator = try native_join::<comptime 3>(&mut argument, ["\r\n", marker, "\r\n"]);
     try native_msvc_generated_spans(core.mem.slice(&*transcript), core.text.bytes(separator), spans, end - first);
-    // Only a single bounded batch uses a captured transcript to compile misses.
-    // Larger builds keep the staged-file path when a batch needs compilation.
+    // Without capture on misses, an unrecognized transcript needs live preprocessing.
     if !capture_misses {
         var key_buf = try strings.heap(heap, 0).map_err(native_alloc);
         defer strings.release(move key_buf);
