@@ -41,6 +41,12 @@ Apply these rules to every spawned delegate and repair prompt:
 
 ## Establish the boundary
 
+Apply the [implementation language rule](../../../AGENTS.md#implementation-language)
+before choosing files. For each proposed handwritten C addition, identify
+the exact operation that must remain native and why. For performance, compare
+equivalent Zeo and C implementations with the same safety settings against
+the required budget. Keep the calling policy and portable logic in Zeo.
+
 1. Read `AGENTS.md`, run `mise exec -- bees prime`, and load the repository
    skills required by the issue and affected subsystem (including
    `.agents/skills/verify-zeo/SKILL.md` for end-to-end CLI/LSP verification or

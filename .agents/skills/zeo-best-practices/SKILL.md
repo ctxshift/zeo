@@ -15,6 +15,14 @@ pattern matching, checked arithmetic, and compile-time target checks carry invar
 instead of duplicating fragile C patterns. Detailed examples and patterns live in
 `references/`.
 
+## Z-ZEO-FIRST
+
+Use Zeo for project-owned compiled code. Apply the
+[implementation language rule](../../../AGENTS.md#implementation-language)
+to handwritten helpers, including code embedded in emitter strings. Expose
+only the necessary foreign operation and express ownership, validation and
+policy in Zeo. Preserve generated C11 output and foreign interoperability.
+
 ## Self-documenting compiler workflow
 
 - Start with `zeo guide` for the offline overview, or run `zeo guide list` to

@@ -15,6 +15,13 @@ files only when explicitly asked.
 
 ## 1. Establish scope
 
+- **Z-ZEO-FIRST:** Block new or expanded handwritten C without a specific
+  compatibility constraint, a required capability missing in Zeo, or a
+  matched benchmark showing Zeo misses a required performance target.
+  Check that the exception covers only the necessary operations. Apply the
+  [implementation language rule](../../../AGENTS.md#implementation-language)
+  to compiled helpers even when the surrounding subsystem already uses C.
+
 - **What to read:** Review only what was requested — a file, module, package, or diff
   (for a diff, inspect changed hunks and callers affected by signature or invariant
   changes).

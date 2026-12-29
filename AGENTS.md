@@ -6,6 +6,15 @@ changes that shipped in that version. Keep installation commands, project
 quickstarts, CLI walkthroughs, and build or verification procedures in the
 README, user guides, or contributor docs.
 
+# Implementation language
+
+Write project-owned compiled code in Zeo, including the compiler, runtime,
+libraries and tools. Apply [Core Value 6](docs/core-values.md#6-pragmatic-honest-interoperability)
+and [ADR 0012](docs/adrs/0012-c-output-first.md). Keep handwritten C to the
+smallest necessary compatibility boundary, missing capability or measured
+performance requirement. Explain the need in review. Existing C in a subsystem
+does not justify adding more.
+
 # Native toolchain and verification
 
 Treat the self-hosted compiler as the implementation under development. Keep

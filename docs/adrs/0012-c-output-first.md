@@ -30,6 +30,14 @@ the relevant lowering and emission code. An optional LLVM IR emitter would
 translate from Zeo's representation at that boundary. Neither the checker,
 the C11 emitter nor direct Wasm emission may require LLVM for that translation.
 
+Implement the compiler and runtime in Zeo wherever possible. Generated C11
+is an output format. Keep handwritten C limited to operations required for
+compatibility, features unavailable in Zeo, or performance targets a measured
+Zeo implementation cannot meet. For example, a platform binding may need
+native declarations while Zeo owns the search order and error handling.
+Keep portable algorithms and policy on the Zeo side so other backends can
+use them without adopting the C runtime.
+
 ## Consequences
 
 Compare emitters on shared programs for observable behavior, diagnostics,

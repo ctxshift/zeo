@@ -40,6 +40,12 @@ Integrate cleanly with native and WebAssembly ecosystems through explicit C and 
 
 Importing a foreign declaration never implies safety. Raw foreign calls stay `unsafe` until wrapped behind a reviewed contract.
 
+Implement project-owned compiled code in Zeo. Keep handwritten C only where
+compatibility, a required feature Zeo cannot express, or a demonstrated
+performance requirement makes it necessary. Keep that boundary small and
+move logic back to Zeo when the constraint disappears. This principle applies
+to the implementation of the [C11 backend](adrs/0012-c-output-first.md) too.
+
 ## 7. Clear, explainable diagnostics and tooling
 
 Explain compiler errors and build invalidations in user terms with accurate source provenance across lowering and generated code. Never guess programmer intent, fabricate blame, or suggest `unsafe`, resource leaks, or lossy conversions merely to silence a diagnostic.
