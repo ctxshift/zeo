@@ -57,11 +57,30 @@ static int append_marker(const wchar_t *path, int marker) {
 
 static int wait_for_marker(const wchar_t *path) {
     const ULONGLONG deadline = GetTickCount64() + 8000;
-    while (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) {
+    for (;;) {
+        FILE *file = NULL;
+        if (_wfopen_s(&file, path, L"rb") == 0) {
+            const int byte = fgetc(file);
+            fclose(file);
+            if (byte != EOF) return 1;
+        }
         if (GetTickCount64() >= deadline) return 0;
         Sleep(10);
     }
-    return 1;
+}
+
+static int captured_file_locked(DWORD stream) {
+    wchar_t path[4096];
+    const DWORD length = GetFinalPathNameByHandleW(GetStdHandle(stream), path,
+                                                   sizeof(path) / sizeof(*path), FILE_NAME_NORMALIZED);
+    if (!length || length >= sizeof(path) / sizeof(*path)) return 0;
+    HANDLE edit = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                              NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (edit != INVALID_HANDLE_VALUE) {
+        CloseHandle(edit);
+        return 0;
+    }
+    return GetLastError() == ERROR_SHARING_VIOLATION;
 }
 
 static int publish_generated_peer(const wchar_t *path, const wchar_t *ready) {
@@ -147,6 +166,29 @@ static int set_header_time(const wchar_t *path, const FILETIME *time, FILETIME *
     return ok != 0;
 }
 
+static int change_header_time(const wchar_t *path, FILETIME *previous) {
+    SYSTEMTIME local = {.wYear = 2024, .wMonth = 1, .wDay = 2, .wHour = 12};
+    SYSTEMTIME utc;
+    FILETIME changed;
+    return path && TzSpecificLocalTimeToSystemTime(NULL, &local, &utc) &&
+        SystemTimeToFileTime(&utc, &changed) && set_header_time(path, &changed, previous);
+}
+
+static int start_native_capture_holder(const wchar_t *marker) {
+    wchar_t exe[4096], command[8192];
+    const DWORD length = GetModuleFileNameW(NULL, exe, sizeof(exe) / sizeof(*exe));
+    if (!marker || !length || length >= sizeof(exe) / sizeof(*exe) ||
+        swprintf(command, sizeof(command) / sizeof(*command), L"\"%ls\" --hold-native-capture \"%ls\"", exe, marker) < 0) return 0;
+    STARTUPINFOW startup = { .cb = sizeof(startup), .dwFlags = STARTF_USESTDHANDLES,
+        .hStdInput = GetStdHandle(STD_INPUT_HANDLE), .hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE),
+        .hStdError = GetStdHandle(STD_ERROR_HANDLE) };
+    PROCESS_INFORMATION child;
+    if (!CreateProcessW(exe, command, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL, &startup, &child)) return 0;
+    CloseHandle(child.hThread);
+    CloseHandle(child.hProcess);
+    return wait_for_marker(marker);
+}
+
 static int replace_left(const wchar_t *path, wchar_t *backup, size_t capacity) {
     FILE *file = NULL;
     if (_wfopen_s(&file, path, L"rb") != 0) return -1;
@@ -193,6 +235,14 @@ static int run_real(const wchar_t *path) {
 }
 
 int wmain(int argc, wchar_t **argv) {
+    if (argc == 3 && wcscmp(argv[1], L"--hold-native-capture") == 0) {
+        FILE *file = NULL;
+        if (_wfopen_s(&file, argv[2], L"wb") != 0) return 125;
+        const int written = fprintf(file, "%lu\n", GetCurrentProcessId());
+        if (fclose(file) != 0 || written < 1) return 125;
+        Sleep(20000);
+        return 0;
+    }
     if (argc == 4 && wcscmp(argv[1], L"--edit-on-image-open") == 0) return edit_on_open(argv[2], argv[3], NULL, NULL, NULL);
     if (argc == 5 && wcscmp(argv[1], L"--replace-link-file-on-open") == 0)
         return edit_on_open(argv[2], argv[3], argv[4], NULL, NULL);
@@ -251,6 +301,51 @@ int wmain(int argc, wchar_t **argv) {
         }
     }
     if (preprocess && (generated_marker || c_sources > 1) && wcscmp(mode, L"reject-generated-batches") == 0) return 125;
+    if (preprocess && live_replay && wcscmp(mode, L"native-replay-overlap") == 0) {
+        if (!header) return 125;
+        if (right_source && (!captured_file_locked(STD_OUTPUT_HANDLE) ||
+                             !captured_file_locked(STD_ERROR_HANDLE) || !append_marker(header, 'R'))) return 125;
+        if (left_source && !wait_for_marker(header)) {
+            fputs("native replay peer did not reach its exclusive captures\n", stderr);
+            return 125;
+        }
+    }
+    if (preprocess && live_replay && wcscmp(mode, L"native-replay-ordered-error") == 0) {
+        if (right_source) {
+            if (!start_native_capture_holder(_wgetenv(L"ZEO_TEST_NATIVE_DESCENDANT"))) return 125;
+            fputs("SECOND_NATIVE_REPLAY_ERROR\n", stderr);
+            if (fflush(stderr) != 0 || !header || !append_marker(header, 'R')) return 125;
+            return 98;
+        }
+        if (left_source) {
+            if (!header || !wait_for_marker(header)) return 125;
+            fputs("FIRST_NATIVE_REPLAY_ERROR\n", stderr);
+            return 97;
+        }
+    }
+    if (preprocess && live_replay && right_source && wcscmp(mode, L"native-replay-writer-timeout") == 0) {
+        return start_native_capture_holder(_wgetenv(L"ZEO_TEST_NATIVE_DESCENDANT")) ? 0 : 125;
+    }
+    if (preprocess && live_replay && right_source && wcscmp(mode, L"native-serial-writer-error") == 0) {
+        if (!start_native_capture_holder(_wgetenv(L"ZEO_TEST_NATIVE_DESCENDANT"))) return 125;
+        fputs("SERIAL_NATIVE_REPLAY_ERROR\n", stderr);
+        return 97;
+    }
+    const int replay_namespace = wcscmp(mode, L"native-replay-namespace-aba") == 0;
+    const int replay_timestamp = wcscmp(mode, L"native-replay-timestamp-aba") == 0;
+    if (preprocess && live_replay && compile_input && (replay_namespace || replay_timestamp)) {
+        const wchar_t *ready = _wgetenv(L"ZEO_TEST_NATIVE_READY");
+        if (!ready) return 125;
+        if (wcsstr(compile_input, L"later_right.c")) {
+            const wchar_t *backup = _wgetenv(L"ZEO_TEST_FLAG_BACKUP");
+            FILETIME previous;
+            const int restored = replay_namespace
+                ? header && backup && MoveFileW(backup, header) && MoveFileW(header, backup)
+                : change_header_time(header, &previous) && set_header_time(header, &previous, NULL);
+            if (!restored || !append_marker(ready, 'R')) return 125;
+        }
+        if (wcsstr(compile_input, L"later_left.c") && !wait_for_marker(ready)) return 125;
+    }
     const int refill = wcscmp(mode, L"generated-refill") == 0;
     const int ordered_failure = wcscmp(mode, L"generated-ordered-failure") == 0;
     const int staging_failure = wcscmp(mode, L"generated-staging-failure") == 0;
@@ -349,13 +444,7 @@ int wmain(int argc, wchar_t **argv) {
     if (presence_aba && (!header || !flag_backup || !MoveFileW(flag_backup, header))) return 125;
     const int timestamp_aba = preprocess && right_source && wcscmp(mode, L"timestamp-aba") == 0;
     FILETIME previous;
-    if (timestamp_aba) {
-        SYSTEMTIME local_date = {.wYear = 2024, .wMonth = 1, .wDay = 2, .wHour = 12};
-        SYSTEMTIME date;
-        FILETIME changed;
-        if (!header || !TzSpecificLocalTimeToSystemTime(NULL, &local_date, &date) ||
-            !SystemTimeToFileTime(&date, &changed) || !set_header_time(header, &changed, &previous)) return 125;
-    }
+    if (timestamp_aba && !change_header_time(header, &previous)) return 125;
     if (preprocess && generated_marker && wcscmp(mode, L"early-generated-marker") == 0 &&
         fwprintf(stderr, L"Note: including file: %ls\n", generated_marker) < 0) return 125;
     const int code = run_real(real);

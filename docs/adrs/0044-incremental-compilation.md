@@ -182,9 +182,18 @@ each literal closure and checks the pinned bytes against the selected proof.
 Native source units outside the literal proof collect the paths selected by
 MSVC with a dependency report during preprocessing. Both passes use the
 exclusive stdout file, and final replay compares the producer digests and
-dependency reports after the driver pins those paths. Dependency reports
-omit existence-only queries, and read-sharing guards allow some metadata
-updates. During final replay the driver observes namespace changes in the
+dependency reports after the driver pins those paths. On supported x64 MSVC
+builds with multiple native workers, the final replay can run in groups of
+up to four children. Each child keeps its own exclusive stdout and diagnostic
+file. The driver authenticates those producer files, collects results in
+source order, and drains its widened directory watches between groups.
+Longer staging paths use serial replay. A cancelled replay or a capture with
+writers still running retires its Windows processes before releasing staging.
+Each source retains its initial capture, dependency comparison, and object
+cache key.
+
+Dependency reports omit existence-only queries, and read-sharing guards allow
+some metadata updates. During final replay the driver observes namespace changes in the
 configured include trees and the trees rooted at parents of reported inputs.
 It watches the first absent component of a missing include root from the
 nearest existing ancestor and rejects changes to that component. Updates to
@@ -319,6 +328,8 @@ import library or PDB against its selected digest before replacing outputs.
 An unchanged executable can remain in place when it already has the selected
 digest. Shared links with user-supplied staged libraries require separate
 evidence for those inputs before they can use this protocol.
+An LLD debug PDB is replaced through the final image publication transaction,
+after the same validation that protects the executable.
 The driver releases the guards after attempting cache publication. This
 allows the final output rename when a guarded ancestor is the output
 directory. If a guard blocks publication inside the cache itself, the

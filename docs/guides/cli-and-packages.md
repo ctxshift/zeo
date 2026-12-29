@@ -371,6 +371,11 @@ a reused object must match its cached digest. Missing records, angle or
 macro includes, external header searches, long staging paths, C++ and
 unsupported toolchains use replay.
 
+On supported x64 MSVC builds, final replays for native sources can run in
+parallel while their dependencies are pinned. Each source keeps its own
+preprocessor output and object cache entry. `ZEO_NATIVE_JOBS=1` runs these
+replays serially.
+
 On Windows, when a full system link cache entry is valid, an executable or static library
 already present at the requested build path can remain in place after final
 validation if its digest matches. Missing or changed outputs are restored

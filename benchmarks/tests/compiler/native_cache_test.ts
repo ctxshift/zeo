@@ -714,7 +714,7 @@ async function generatedCompileRefill(root: string, compiler: string, msvc: stri
 
 async function main(): Promise<number> {
     const config = cli("tests/compiler/native_cache_test.ts --compiler PATH --output DIR [--timeout SECONDS] " +
-        "[--generated-compile-only | --small-generated-only | --link-publication-only | --staged-libraries-only | --input-guard-only | --link-guard-only [--link-transcript PATH]]", {
+        "[--native-replay-only | --native-replay-lld | --generated-compile-only | --small-generated-only | --link-publication-only | --staged-libraries-only | --input-guard-only | --link-guard-only [--link-transcript PATH]]", {
         compiler: { type: "string" }, output: { type: "string" }, timeout: { type: "string", default: "60" },
         "staged-libraries-only": { type: "boolean" },
         "link-publication-only": { type: "boolean" },
@@ -722,6 +722,8 @@ async function main(): Promise<number> {
         "link-guard-only": { type: "boolean" },
         "small-generated-only": { type: "boolean" },
         "generated-compile-only": { type: "boolean" },
+        "native-replay-only": { type: "boolean" },
+        "native-replay-lld": { type: "boolean" },
         "link-transcript": { type: "string" },
     });
     if (!config) return 0;
@@ -759,7 +761,9 @@ async function main(): Promise<number> {
         return 0;
     }
     const smallGeneratedOnly = config.flags.has("small-generated-only");
-    if (!smallGeneratedOnly) {
+    const replayLld = config.flags.has("native-replay-lld");
+    const nativeReplayOnly = config.flags.has("native-replay-only") || replayLld;
+    if (!smallGeneratedOnly && !nativeReplayOnly) {
         const transcript = config.values["link-transcript"];
         await linkGuardControl(join(root, "link-guard"), msvc, timeout, env, transcript ? resolve(transcript) : undefined);
         if (config.flags.has("link-guard-only")) return 0;
@@ -805,14 +809,14 @@ fn main() -> i32 { unsafe { return left() + right(); } }
     const executable = join(root, "program.exe");
     const build = async (label: string, expected: number, options: {
         flags?: string[]; env?: NodeJS.ProcessEnv; noCache?: boolean; cacheDir?: string | null; failure?: RegExp; image?: string;
-        manifestPath?: string; runtimeRoot?: string;
+        manifestPath?: string; runtimeRoot?: string; linker?: "system" | "lld";
     } = {}) => {
         console.error("Native cache regression " + label);
         const directory = join(root, label);
         newDirectory(directory);
         const image = options.image ?? (options.noCache ? join(directory, "clean.exe") : executable);
         const result = await capture([compiler, "build", options.manifestPath ?? manifest, "--target", "fixture",
-            "--profile", "iteration", "--linker", "system",
+            "--profile", "iteration", "--linker", options.linker ?? "system",
             "--runtime-root", options.runtimeRoot ?? runtime,
             ...(options.noCache ? ["--no-cache"] : options.cacheDir === null ? [] : ["--cache-dir", options.cacheDir ?? cache]),
             "--timings", ...(options.flags ?? []), "-o", image], directory, timeout, options.env ?? env, root);
@@ -844,6 +848,166 @@ fn main() -> i32 { unsafe { return left() + right(); } }
         .filter(path => basename(path).startsWith("msvc-generated-"));
     const sourceProofs = (directory: string) => files(join(directory, "object-closures"))
         .filter(path => /^msvc-[a-f0-9]{64}\.proof$/.test(basename(path)));
+
+    if (!smallGeneratedOnly) {
+        const tools = await isolatedTools(join(root, "native-replay-tools"), msvc, timeout, env);
+        const image = join(root, "native-replay.exe");
+        const options = { image, cacheDir: join(root, "native-replay-cache"),
+            flags: ["--runtime-checks", "on", "--float-mode", "strict"],
+            env: { ...tools.env, ZEO_NATIVE_JOBS: "2" } };
+        const originalLeft = readFileSync(leftSource, "utf8");
+        const originalRight = readFileSync(rightSource, "utf8");
+        const writeLeft = (value: number) => writeFileSync(leftSource, `#include <stdint.h>\nint left(void) { return (int32_t)${value}; }\n`);
+        writeLeft(20);
+        const ready = join(root, "native-replay-ready");
+        const cold = await build("native-replay-overlap", 42, {
+            ...options, env: { ...options.env, ZEO_TEST_MUTATION: "native-replay-overlap", ZEO_TEST_HEADER: ready },
+        });
+        assert.equal(readFileSync(ready, "utf8"), "R");
+        assert.equal(nativePreprocessed(cold), 4);
+        const originalImage = digest(image);
+        for (const label of ["native-replay-first", "native-replay-steady"]) {
+            const warm = await build(label, 42, options);
+            assert.equal(nativePreprocessed(warm), 4);
+            assert.equal(warm.object_misses, 0);
+            assert.deepEqual(linked(warm), [1, 0]);
+            assert.equal(digest(image), originalImage);
+        }
+        writeLeft(21);
+        const edit = await build("native-replay-private-edit", 43, options);
+        assert.equal(nativePreprocessed(edit), 4);
+        assert.equal(edit.object_misses, 1);
+        await build("native-replay-clean-oracle", 43, { noCache: true, flags: options.flags });
+
+        const prior = digest(image);
+        const peer = join(root, "native-replay-error-peer");
+        const cancelledWriter = join(root, "native-replay-cancelled-writer");
+        const assertWriterRetired = (marker: string) => {
+            const pid = Number(readFileSync(marker, "utf8").trim());
+            assert.ok(Number.isSafeInteger(pid) && pid > 0);
+            assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+            assert.ok(!readdirSync(root).some(entry => entry.startsWith(".zeo-build-")));
+        };
+        const failure = await build("native-replay-ordered-diagnostic", 43, {
+            ...options, failure: /FIRST_NATIVE_REPLAY_ERROR/,
+            env: { ...options.env, ZEO_TEST_MUTATION: "native-replay-ordered-error", ZEO_TEST_HEADER: peer,
+                ZEO_TEST_NATIVE_DESCENDANT: cancelledWriter },
+        });
+        assert.equal(readFileSync(peer, "utf8"), "R");
+        assert.equal(nativePreprocessed(failure), 4);
+        assert.doesNotMatch(readFileSync(join(root, "native-replay-ordered-diagnostic/stderr.log"), "utf8"), /SECOND_NATIVE_REPLAY_ERROR/);
+        assert.equal(digest(image), prior);
+        assertWriterRetired(cancelledWriter);
+        const timedOutWriter = join(root, "native-replay-timed-out-writer");
+        const timeoutResult = await build("native-replay-writer-timeout", 43, {
+            ...options, failure: changedInputs,
+            env: { ...options.env, ZEO_TEST_MUTATION: "native-replay-writer-timeout", ZEO_TEST_NATIVE_DESCENDANT: timedOutWriter },
+        });
+        assert.equal(nativePreprocessed(timeoutResult), 4);
+        assert.equal(digest(image), prior);
+        assertWriterRetired(timedOutWriter);
+        const serialWriter = join(root, "native-serial-failed-writer");
+        const serialFailure = await build("native-serial-writer-error", 43, {
+            ...options, failure: /SERIAL_NATIVE_REPLAY_ERROR/,
+            env: { ...options.env, ZEO_NATIVE_JOBS: "1", ZEO_TEST_MUTATION: "native-serial-writer-error",
+                ZEO_TEST_NATIVE_DESCENDANT: serialWriter },
+        });
+        assert.equal(nativePreprocessed(serialFailure), 4);
+        assert.equal(digest(image), prior);
+        assertWriterRetired(serialWriter);
+
+        writeFileSync(rightSource, '#include "missing-native-header.h"\n' + originalRight);
+        for (const noCache of [false, true]) {
+            const missing = await build(`native-replay-missing-header-${noCache ? "clean" : "cached"}`, 43, {
+                ...options, noCache, failure: /fatal error C1083:.*missing-native-header\.h/,
+            });
+            assert.equal(nativePreprocessed(missing), 2);
+            assert.equal(digest(image), prior);
+        }
+        writeFileSync(rightSource, originalRight);
+
+        const originalManifest = readFileSync(manifest, "utf8");
+        writeFileSync(manifest, originalManifest.replace('"native/right/value.c"',
+            '"native/right/value.c", "native/left/extra_left.c", "native/right/extra_right.c", "native/left/later_left.c", "native/right/later_right.c"'));
+        for (const side of ["left", "right"]) {
+            writeFileSync(join(root, `native/${side}/extra_${side}.c`),
+                `#include <stdint.h>\nint extra_${side}(void) { return (int32_t)0; }\n`);
+        }
+        const namespace = join(root, "native/include/optional.h");
+        const backup = namespace + ".off";
+        const stamp = join(root, "native/include/stamp.h");
+        const monday = new Date(2024, 0, 1, 12);
+        writeFileSync(backup, "\n");
+        writeFileSync(stamp, "static const char stamp[] = __TIMESTAMP__;\n#define VALUE (stamp[0] == 'M' ? 20 : 21)\n");
+        utimesSync(stamp, monday, monday);
+        const longOutput = join(root, "native/include", "long-replay-stage");
+        newDirectory(longOutput);
+        const replayCases = [
+            { label: "namespace", linker: "system", header: namespace,
+                preamble: '#if __has_include(<optional.h>)\n#define VALUE 21\n#else\n#define VALUE 20\n#endif\n' },
+            { label: "timestamp", linker: "system", header: stamp, preamble: '#include <stamp.h>\n' },
+        ] as const;
+        const cases = replayLld ? [...replayCases, { ...replayCases[0], linker: "lld" as const }] : replayCases;
+        for (const scenario of cases) {
+            const id = `${scenario.linker}-${scenario.label}`;
+            for (const side of ["left", "right"]) {
+                writeFileSync(join(root, `native/${side}/later_${side}.c`),
+                    `${scenario.preamble}int later_${side}(void) { return VALUE; }\n`);
+            }
+            const output = join(scenario.linker === "lld" ? root : longOutput, `${id}.exe`);
+            const cacheDir = join(root, `native-replay-${id}-cache`);
+            const next = { ...options, image: output, cacheDir, linker: scenario.linker,
+                env: { ...options.env, ZEO_NATIVE_JOBS: "4" } };
+            const main = join(root, "src/app/main.zeo");
+            const helper = join(root, "src/app/publication.zeo");
+            const originalMain = readFileSync(main, "utf8");
+            if (scenario.linker === "lld") {
+                writeFileSync(main, originalMain.replace("left() + right()", "left() + right() + publication_value()"));
+                writeFileSync(helper, "pub fn publication_value() -> i32 { return 0; }\n");
+            }
+            const control = await build(`native-replay-${id}-control`, 43, next);
+            assert.equal(nativePreprocessed(control), 12);
+            if (scenario.linker === "lld") {
+                const warm = await build(`native-replay-${id}-warm`, 43, next);
+                assert.equal(warm.msvc_generated_proof_hits, 2);
+                assert.equal(warm.msvc_generated_preprocesses, 0);
+                assert.equal(warm.object_misses, 0);
+                assert.deepEqual(linked(warm), [0, 1]);
+            }
+            const priorOutput = digest(output);
+            const pdbs = files(join(cacheDir, "links")).filter(path => /^lld-[a-f0-9]{64}\.pdb$/.test(basename(path)));
+            assert.equal(pdbs.length, scenario.linker === "lld" ? 1 : 0);
+            const priorPdbs = pdbs.map(path => {
+                // A deterministic relink can produce the same bytes, so also watch the file time.
+                utimesSync(path, monday, monday);
+                return { path, digest: digest(path), mtime: statSync(path).mtimeMs };
+            });
+            const marker = join(root, `native-replay-${id}-ready`);
+            const rejected = await build(`native-replay-${id}-rejected`, 43, {
+                ...next, failure: changedInputs,
+                env: { ...next.env, ZEO_TEST_MUTATION: `native-replay-${scenario.label}-aba`,
+                    ZEO_TEST_HEADER: scenario.header, ZEO_TEST_FLAG_BACKUP: backup, ZEO_TEST_NATIVE_READY: marker },
+            });
+            assert.equal(readFileSync(marker, "utf8"), "R");
+            assert.equal(nativePreprocessed(rejected), 12);
+            assert.equal(digest(output), priorOutput);
+            assert.equal(existsSync(namespace), false);
+            assert.equal(statSync(stamp).mtimeMs, monday.getTime());
+            for (const pdb of priorPdbs) {
+                assert.equal(digest(pdb.path), pdb.digest);
+                assert.equal(statSync(pdb.path).mtimeMs, pdb.mtime);
+            }
+            if (scenario.linker === "lld") {
+                assert.equal(rejected.msvc_generated_proof_hits, 2);
+                writeFileSync(main, originalMain);
+                unlinkSync(helper);
+            }
+        }
+        writeFileSync(manifest, originalManifest);
+        writeFileSync(leftSource, originalLeft);
+        writeFileSync(rightSource, originalRight);
+        if (nativeReplayOnly) return 0;
+    }
 
     {
         const fixture = join(root, "small");
@@ -1348,10 +1512,11 @@ int right(void) { return 22; }
         assert.equal((await build(placement + "-presence-warm", 40, { env: isolatedEnv, cacheDir: stable })).object_misses, 0);
         const imageBeforeRace = digest(executable);
         const race = join(root, placement + "-presence-race-cache");
-        await build(placement + "-presence-aba-rejected", 40, {
-            env: { ...isolatedEnv, ZEO_TEST_HEADER: optionalHeader, ZEO_TEST_FLAG_BACKUP: absentHeader, ZEO_TEST_MUTATION: "presence-aba" },
+        const rejected = await build(placement + "-presence-aba-rejected", 40, {
+            env: { ...isolatedEnv, ZEO_NATIVE_JOBS: "1", ZEO_TEST_HEADER: optionalHeader, ZEO_TEST_FLAG_BACKUP: absentHeader, ZEO_TEST_MUTATION: "presence-aba" },
             cacheDir: race, failure: changedInputs,
         });
+        assert.equal(nativePreprocessed(rejected), 4);
         assert.equal(digest(executable), imageBeforeRace);
         assert.equal(existsSync(optionalHeader), false);
         unlinkSync(shared);
@@ -1373,9 +1538,10 @@ int right(void) { return 22; }
     assert.equal((await build("shared-timestamp-warm", 40, { env: isolatedEnv, cacheDir: stableTimestamp })).object_misses, 0);
     const priorTimestamp = digest(executable);
     const raceTimestamp = join(root, "race-timestamp-cache");
-    await build("shared-timestamp-aba-rejected", 40, {
-        env: { ...isolatedEnv, ZEO_TEST_MUTATION: "timestamp-aba" }, cacheDir: raceTimestamp, failure: changedInputs,
+    const rejectedTimestamp = await build("shared-timestamp-aba-rejected", 40, {
+        env: { ...isolatedEnv, ZEO_NATIVE_JOBS: "1", ZEO_TEST_MUTATION: "timestamp-aba" }, cacheDir: raceTimestamp, failure: changedInputs,
     });
+    assert.equal(nativePreprocessed(rejectedTimestamp), 4);
     assert.equal(digest(executable), priorTimestamp);
     assert.equal(statSync(nested).mtimeMs, mondaySeconds * 1000);
     assert.equal(managedCacheFiles(raceTimestamp).filter(path => /\.(?:obj|proof|img)$/.test(path)).length, 0);

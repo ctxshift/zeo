@@ -498,6 +498,16 @@ transitive quoted include chain, macro-include replay, a new header shadow,
 proof corruption, toolchain environment and compiler selection changes,
 build flags, and recovery from missing or modified output.
 
+Add `--native-replay-only` to test parallel final replay for native sources.
+The fixture checks exclusive stdout and diagnostics while two replay children
+overlap, then checks ordered failures, retained output, warm reuse, and a
+private C edit against a clean build. Additional controls restore an absent
+header and a header timestamp during the second replay group, and check that
+a descendant holding captures is retired on cancellation and writer timeout.
+With LLVM LLD installed, `--native-replay-lld` also checks warm debug
+publication with an active generated proof and preservation of the prior
+debug PDB on a rejected build.
+
 The native input guard control creates file symlinks on the output volume.
 Use a volume that supports file symlinks and enable Windows Developer Mode
 or run with the Create symbolic links privilege. Pass `--input-guard-only`

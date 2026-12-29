@@ -380,7 +380,7 @@ typedef struct MsvcDirectoryWatch {
     HANDLE directory;
     OVERLAPPED read;
     DWORD changes[2048];
-    DWORD *generated_changes;
+    DWORD *wide_changes;
     wchar_t *missing;
     size_t generated_checked_candidates;
     wchar_t path[];
@@ -391,6 +391,7 @@ typedef struct {
     MsvcInputHandle **generated_buckets;
     MsvcDirectoryWatch *watches;
     unsigned watch_count;
+    int wide_watches;
     GeneratedTokenSet *generated;
 } MsvcInputGuard;
 
@@ -399,15 +400,15 @@ static int pin_msvc_input_path(MsvcInputGuard *guard, wchar_t *path, int directo
 
 enum {
     GENERATED_HANDLE_BUCKETS = 2048,
-    GENERATED_NOTIFICATION_BYTES = 64 * 1024,
+    MSVC_WIDE_NOTIFICATION_BYTES = 64 * 1024,
     GENERATED_INPUT_NEW = 1,
     GENERATED_INPUT_PINNED = 2
 };
 
 static int read_msvc_directory_changes(MsvcDirectoryWatch *watch) {
     if (!ResetEvent(watch->read.hEvent)) return 0;
-    return ReadDirectoryChangesW(watch->directory, watch->generated_changes ? watch->generated_changes : watch->changes,
-        watch->generated_changes ? GENERATED_NOTIFICATION_BYTES : sizeof(watch->changes), !watch->missing,
+    return ReadDirectoryChangesW(watch->directory, watch->wide_changes ? watch->wide_changes : watch->changes,
+        watch->wide_changes ? MSVC_WIDE_NOTIFICATION_BYTES : sizeof(watch->changes), !watch->missing,
         FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_ATTRIBUTES |
         FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_CREATION | FILE_NOTIFY_CHANGE_SECURITY,
         NULL, &watch->read, NULL);
@@ -490,7 +491,7 @@ static int msvc_changes_admitted(MsvcDirectoryWatch *watch, const MsvcInputGuard
     else if (wcslen(stage) > length && stage[length] == L'\\' &&
         CompareStringOrdinal(stage, length, directory, length, TRUE) == CSTR_EQUAL)
         stage_entry = stage + length + 1;
-    const uint8_t *records = (const uint8_t *)(watch->generated_changes ? watch->generated_changes : watch->changes);
+    const uint8_t *records = (const uint8_t *)(watch->wide_changes ? watch->wide_changes : watch->changes);
     const DWORD prefix = FIELD_OFFSET(FILE_NOTIFY_INFORMATION, FileName);
     for (DWORD offset = 0; count - offset >= prefix;) {
         const FILE_NOTIFY_INFORMATION *event = (const FILE_NOTIFY_INFORMATION *)(records + offset);
@@ -542,7 +543,7 @@ static void close_msvc_directory_watch(MsvcDirectoryWatch *watch) {
         CloseHandle(watch->read.hEvent);
     }
     CloseHandle(watch->directory);
-    free(watch->generated_changes);
+    free(watch->wide_changes);
     free(watch);
 }
 
@@ -877,9 +878,9 @@ uint32_t zdev_msvc_watch_directory(uintptr_t token, const uint8_t *path, uintptr
         free(watch);
         return 0;
     }
-    if (guard->generated) {
-        watch->generated_changes = malloc(GENERATED_NOTIFICATION_BYTES);
-        if (!watch->generated_changes) {
+    if (guard->generated || guard->wide_watches) {
+        watch->wide_changes = malloc(MSVC_WIDE_NOTIFICATION_BYTES);
+        if (!watch->wide_changes) {
             close_msvc_directory_watch(watch);
             return 0;
         }
@@ -888,7 +889,7 @@ uint32_t zdev_msvc_watch_directory(uintptr_t token, const uint8_t *path, uintptr
     if (!watch->read.hEvent || !read_msvc_directory_changes(watch)) {
         if (watch->read.hEvent) CloseHandle(watch->read.hEvent);
         CloseHandle(watch->directory);
-        free(watch->generated_changes);
+        free(watch->wide_changes);
         free(watch);
         return 0;
     }
@@ -961,6 +962,18 @@ uint32_t zdev_msvc_enable_generated_observations(uintptr_t token) {
     guard->generated_buckets = NULL;
     guard->generated = NULL;
     return 0;
+#else
+    (void)token;
+    return 0;
+#endif
+}
+
+uint32_t zdev_msvc_enable_replay_observations(uintptr_t token) {
+#ifdef _WIN32
+    MsvcInputGuard *guard = (MsvcInputGuard *)token;
+    if (!guard || guard->watches) return 0;
+    guard->wide_watches = 1;
+    return 1;
 #else
     (void)token;
     return 0;
@@ -2839,6 +2852,42 @@ static int wait_preprocess_writers(HANDLE group) {
     } while (GetTickCount64() < deadline);
     return 0;
 }
+
+static void retire_compile_group(HANDLE group) {
+    union {
+        JOBOBJECT_BASIC_PROCESS_ID_LIST list;
+        uint8_t storage[sizeof(JOBOBJECT_BASIC_PROCESS_ID_LIST) + compile_slots * sizeof(ULONG_PTR)];
+    } pids;
+    for (;;) {
+        pids.list.NumberOfProcessIdsInList = 0;
+        if (QueryInformationJobObject(group, JobObjectBasicProcessIdList, &pids, sizeof(pids), NULL)) {
+            if (!pids.list.NumberOfProcessIdsInList) return;
+        } else if (GetLastError() != ERROR_MORE_DATA || !pids.list.NumberOfProcessIdsInList) {
+            // Keep ownership of the job and staged files until retirement is observable.
+            TerminateJobObject(group, 1);
+            Sleep(1);
+            continue;
+        }
+        for (DWORD i = 0; i < pids.list.NumberOfProcessIdsInList; ++i) {
+            HANDLE child = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE,
+                                       FALSE, (DWORD)pids.list.ProcessIdList[i]);
+            if (!child) {
+                if (GetLastError() != ERROR_INVALID_PARAMETER) TerminateJobObject(group, 1);
+                continue;
+            }
+            BOOL member = FALSE;
+            if (IsProcessInJob(child, group, &member) && member) {
+                // Retain each process handle through exit, including cancellation of its I/O.
+                if (!TerminateProcess(child, 1) && WaitForSingleObject(child, 0) == WAIT_TIMEOUT)
+                    TerminateJobObject(group, 1);
+                WaitForSingleObject(child, INFINITE);
+            }
+            CloseHandle(child);
+        }
+        // A member could have spawned another child before termination.
+        Sleep(1);
+    }
+}
 #endif
 
 int32_t zdev_compile_reap(uint8_t *handle, uint32_t cancel, uint8_t *cpu_bytes, uint8_t *resident_bytes,
@@ -2848,7 +2897,11 @@ int32_t zdev_compile_reap(uint8_t *handle, uint32_t cancel, uint8_t *cpu_bytes, 
     uint64_t resident = UINT64_MAX;
     int32_t code = -1;
 #ifdef _WIN32
-    if (cancel) TerminateJobObject(job->group, 1);
+    if (cancel) {
+        TerminateProcess(job->process, 1);
+        WaitForSingleObject(job->process, INFINITE);
+        retire_compile_group(job->group);
+    }
     DWORD status;
     if (WaitForSingleObject(job->process, INFINITE) == WAIT_OBJECT_0 && GetExitCodeProcess(job->process, &status))
         code = (int32_t)status;
@@ -2862,19 +2915,17 @@ int32_t zdev_compile_reap(uint8_t *handle, uint32_t cancel, uint8_t *cpu_bytes, 
         PROCESS_MEMORY_COUNTERS memory;
         if (K32GetProcessMemoryInfo(job->process, &memory, sizeof(memory))) resident = memory.PeakWorkingSetSize;
     }
-    if (job->preprocessed) {
-        // Use the same exclusive file object that stdout wrote. The path is
-        // rechecked against this digest under the later compile input guard.
-        if (code == 0 && !cancel &&
-            (!wait_preprocess_writers(job->group) ||
-             !preprocessed_digest || !hash_preprocess_stdout(job->preprocessed, preprocessed_digest))) code = -1;
-        CloseHandle(job->preprocessed);
+    if (!cancel && (job->diagnostics || job->preprocessed)) {
+        const int quiet = wait_preprocess_writers(job->group);
+        if (!quiet) retire_compile_group(job->group);
+        // Authenticate the still-open producer files, including diagnostics on failure.
+        if (job->preprocessed && code == 0 &&
+            (!quiet || !preprocessed_digest || !hash_preprocess_stdout(job->preprocessed, preprocessed_digest))) code = -1;
+        if (job->diagnostics &&
+            (!quiet || !diagnostics_digest || !hash_preprocess_stdout(job->diagnostics, diagnostics_digest))) code = -1;
     }
-    if (job->diagnostics) {
-        if (code == 0 && !cancel &&
-            (!diagnostics_digest || !hash_preprocess_stdout(job->diagnostics, diagnostics_digest))) code = -1;
-        CloseHandle(job->diagnostics);
-    }
+    if (job->preprocessed) CloseHandle(job->preprocessed);
+    if (job->diagnostics) CloseHandle(job->diagnostics);
     CloseHandle(job->group);
     CloseHandle(job->process);
 #else

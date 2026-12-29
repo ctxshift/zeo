@@ -3,6 +3,7 @@ use core;
 use core.buffer as buffers;
 use core.json;
 use core.string_builder as strings;
+use core.vector as vectors;
 use resolver;
 use std;
 use std.file;
@@ -29,6 +30,183 @@ struct MsvcSourceProof {
     key: [u8; 64],
     preprocessed: [u8; 64],
     captured: bool,
+}
+
+fn native_msvc_replay_output<'a>(scratch: &'a mut strings.StringBuilder, index: usize) -> Result<Text<'a>, NativeError> {
+    return native_index(scratch, "", index, ".verify.i");
+}
+
+fn native_msvc_replay_report<'a>(scratch: &'a mut strings.StringBuilder, index: usize) -> Result<Text<'a>, NativeError> {
+    return native_index(scratch, "", index, ".verify-deps.json");
+}
+
+fn native_msvc_replay_log<'a>(
+    stage: Text,
+    index: usize,
+    name: &mut strings.StringBuilder,
+    path: &'a mut strings.StringBuilder,
+) -> Result<Text<'a>, NativeError> {
+    return native_join::<comptime 3>(path, [stage, "/", try native_index(name, "", index, ".verify.log")]);
+}
+
+fn native_msvc_check_replay(
+    stage: Text,
+    replay: MsvcReplaySource,
+    digest: &[u8; 64],
+    report: Text,
+    scratch: &mut strings.StringBuilder,
+    bytes: &mut Buffer,
+) -> Result<void, NativeError> {
+    const scope = trace.enter("cache_validate");
+    defer trace.leave(scope);
+    const expected = match replay.dependencies {
+        Option.Some(value) => value,
+        Option.None => return Result.Err(NativeError.ChangedInputs),
+    };
+    const path = try native_join::<comptime 3>(scratch, [stage, "/", report]);
+    const observed = try native_digest(path, bytes);
+    if !native_msvc_same_digest(&expected, &observed) || !native_msvc_same_digest(&replay.preprocessed, digest) {
+        return Result.Err(NativeError.ChangedInputs);
+    }
+    return Result.Ok();
+}
+
+fn native_msvc_parallel_replay(build: NativeBuild, state: &NativeLinkState) -> bool {
+    // A notification may contain the entire stage-relative path when an
+    // ancestor is watched. Keep four workers within the widened watch budget.
+    if build.request.native_jobs < 2 || native_length(build.stage) > 512 || vectors.len::<MsvcReplaySource>(&(*state).replay_sources) < 2 { return false; }
+    return match build.msvc_closure_context {
+        Option.Some(_) => true,
+        Option.None => false,
+    };
+}
+
+fn native_msvc_replay_source_groups(
+    heap: &HeapAllocator,
+    build: NativeBuild,
+    assets: &resolver.NativeInputs,
+    input_guard: &MsvcInputGuard,
+    generated_guard: Option<&MsvcInputGuard>,
+    state: &mut NativeLinkState,
+) -> Result<void, NativeError> {
+    const first = (*state).replay_source_next;
+    // Match the recorded units in manifest order before scheduling any work.
+    for index in 0..assets.count() {
+        if assets.kind(index) == resolver.NativeKind.Source {
+            _ = try native_next_msvc_replay_source(state, index);
+        }
+    }
+    const count = (*state).replay_source_next;
+    // Keep watched staging writes bounded even with a higher compile job limit.
+    const limit = if build.request.native_jobs < NATIVE_DEFAULT_JOBS { build.request.native_jobs } else { NATIVE_DEFAULT_JOBS };
+    var start = first;
+    try native_msvc_drain_replay_observations(input_guard, generated_guard, build.stage);
+    while start < count {
+        const end = if count - start < limit { count } else { start + limit };
+        try native_msvc_replay_source_group(heap, build, assets, &(*state).replay_sources, start, end);
+        try native_msvc_drain_replay_observations(input_guard, generated_guard, build.stage);
+        start = end;
+    }
+    return Result.Ok();
+}
+
+fn native_msvc_drain_replay_observations(
+    input_guard: &MsvcInputGuard,
+    generated_guard: Option<&MsvcInputGuard>,
+    stage: Text,
+) -> Result<void, NativeError> {
+    const scope = trace.enter("cache_validate");
+    defer trace.leave(scope);
+    try MsvcInputGuard.check_observations(input_guard, stage);
+    return native_validate_generated_publication(generated_guard, stage);
+}
+
+fn native_msvc_replay_source_group(
+    heap: &HeapAllocator,
+    build: NativeBuild,
+    assets: &resolver.NativeInputs,
+    replays: &vectors.Vec<MsvcReplaySource>,
+    start: usize,
+    end: usize,
+) -> Result<void, NativeError> {
+    const scope = trace.enter("preprocess");
+    defer trace.leave(scope);
+    var queue = try native_compile_queue(heap);
+    defer native_compile_cancel_queue(move queue);
+    var launched = start;
+    var launch_error: Option<NativeError> = Option.None();
+    while launched < end {
+        const replay = *vectors.get::<MsvcReplaySource>(replays, launched);
+        const started = native_msvc_start_replay(heap, build, assets, replay);
+        match move started {
+            Result.Ok(job) => try native_compile_push(&mut queue, move job),
+            Result.Err(problem) => {
+                launch_error = Option.Some(problem);
+                break;
+            },
+        }
+        launched += 1;
+    }
+    try native_compile_prepare_collection(&mut queue);
+    var name = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move name);
+    var path = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move path);
+    var diagnostics = try buffers.heap(heap, 0).map_err(native_alloc);
+    defer buffers.release(move diagnostics);
+    var bytes = try native_buffer(heap);
+    defer core.mem.release(move bytes);
+    for i in start..launched {
+        const replay = *vectors.get::<MsvcReplaySource>(replays, i);
+        var digest: [u8; 64] = [0; 64];
+        {
+            const log = try native_msvc_replay_log(build.stage, replay.stage_index, &mut name, &mut path);
+            defer { _ = file.remove_file(log); }
+            var diagnostic_digest: [u8; 64] = [0; 64];
+            const job = try native_compile_next(&mut queue);
+            const code = NativeCompileJob.reap_captured(move job, trace.CompileEnd.Collected, Option.Some(&mut digest), Option.Some(&mut diagnostic_digest));
+            buffers.clear(&mut diagnostics);
+            try native_read_text_file(heap, log, &mut diagnostics);
+            const data = buffers.view(&diagnostics);
+            const observed = resolver.native_bytes_digest(data);
+            if !native_msvc_same_digest(&observed, &diagnostic_digest) { return Result.Err(NativeError.ChangedInputs); }
+            const skip = native_compile_progress(data, native_basename(assets.path(replay.asset_index)));
+            try native_tool_stderr(core.mem.subslice(data, skip, core.mem.len(data) - skip));
+            if code != 0 { return Result.Err(NativeError.Preprocess); }
+        }
+        const report = try native_msvc_replay_report(&mut name, replay.stage_index);
+        try native_msvc_check_replay(build.stage, replay, &digest, report, &mut path, &mut bytes);
+    }
+    return match launch_error {
+        Option.Some(problem) => Result.Err(problem),
+        Option.None => Result.Ok(),
+    };
+}
+
+fn native_msvc_start_replay(
+    heap: &HeapAllocator,
+    build: NativeBuild,
+    assets: &resolver.NativeInputs,
+    replay: MsvcReplaySource,
+) -> Result<NativeCompileJob, NativeError> {
+    var name = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move name);
+    var log_path = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move log_path);
+    const log = try native_msvc_replay_log(build.stage, replay.stage_index, &mut name, &mut log_path);
+    var output_path = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move output_path);
+    const output = try native_msvc_replay_output(&mut name, replay.stage_index);
+    const capture = try native_join::<comptime 3>(&mut output_path, [build.stage, "/", output]);
+    var report_name = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move report_name);
+    const report = try native_msvc_replay_report(&mut report_name, replay.stage_index);
+    const asset = replay.asset_index;
+    const owner = Option.Some(assets.owner(asset));
+    var args = try native_compile_args(heap);
+    defer native_compile_args_release(move args);
+    try native_fill_preprocess_args(heap, &mut args, build, assets.path(asset), output, owner, assets.cpp_standard(owner), assets.c_standard(asset), NativePreprocessMode.Observed(report), log);
+    return native_tool_start_captured(&args, "", NativeToolKind.Preprocess, Option.None(), capture, NativeDiagnosticsCapture.Authenticate);
 }
 
 fn native_msvc_pin_dependency_report(
@@ -194,6 +372,7 @@ extern C fn zdev_msvc_input_guard_close(guard: usize) -> void;
 extern C fn zdev_msvc_watch_directory(guard: usize, path: RawPointer, length: usize) -> u32;
 extern C fn zdev_msvc_check_observations(guard: usize, stage: RawPointer, length: usize) -> u32;
 extern C fn zdev_msvc_enable_generated_observations(guard: usize) -> u32;
+extern C fn zdev_msvc_enable_replay_observations(guard: usize) -> u32;
 extern C fn zdev_msvc_observe_generated_input(guard: usize, path: RawPointer, length: usize) -> u32;
 extern C fn zdev_msvc_generated_inputs_observable(guard: usize) -> u32;
 extern C fn zdev_msvc_generated_digest(guard: usize, path: RawPointer, length: usize, output: RawPointer) -> u32;
@@ -213,6 +392,13 @@ local resource struct MsvcInputGuard {
 }
 
 impl MsvcInputGuard {
+    fn enable_replay_observations(guard: &Self) -> Result<void, NativeError> {
+        const accepted: bool;
+        // SAFETY: The borrowed guard owns its future directory watches.
+        unsafe { accepted = zdev_msvc_enable_replay_observations((*guard).handle) != 0; }
+        return if accepted { Result.Ok() } else { Result.Err(NativeError.ChangedInputs) };
+    }
+
     fn enable_generated(guard: &Self) -> bool {
         const accepted: bool;
         // SAFETY: The borrowed guard owns the generated observation state.
