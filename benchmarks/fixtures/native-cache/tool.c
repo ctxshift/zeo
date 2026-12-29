@@ -148,6 +148,7 @@ int wmain(int argc, wchar_t **argv) {
     const wchar_t *compile_input = NULL;
     const wchar_t *preprocess_output = NULL;
     const wchar_t *generated_marker = NULL;
+    size_t c_sources = 0;
     for (int i = 1; i < argc; ++i) {
         if (wcscmp(argv[i], L"/P") == 0 || wcscmp(argv[i], L"/EP") == 0) preprocess = 1;
         if (wcscmp(argv[i], L"/c") == 0) compile = 1;
@@ -162,11 +163,13 @@ int wmain(int argc, wchar_t **argv) {
         if (wcscmp(argv[i], L"/X") == 0) frozen = 1;
         if (wcsncmp(argv[i], L"/Tp", 3) == 0 && wcsstr(argv[i], L"value.cpp")) cpp_source = 1;
         if (wcsncmp(argv[i], L"/Tc", 3) == 0) {
+            ++c_sources;
             compile_input = argv[i] + 3;
             if (wcsstr(compile_input, L"left_probe.c")) left_source = 1;
             if (wcsstr(compile_input, L"value.c")) right_source = 1;
         }
     }
+    if (preprocess && (generated_marker || c_sources > 1) && wcscmp(mode, L"reject-generated-batches") == 0) return 125;
     const int restore = preprocess && left_source && wcscmp(mode, L"header-aba") == 0;
     if (restore || (linking && wcscmp(mode, L"link-edit") == 0)) {
         if (!header || !write_header(header, 21)) return 125;

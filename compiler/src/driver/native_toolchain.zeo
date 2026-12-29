@@ -451,7 +451,7 @@ struct NativeWinWork {
     slot: NativeWinSlot,
 }
 
-struct NativeGeneratedHit {
+struct NativeGeneratedDigest {
     index: usize,
     digest: [u8; 64],
 }
@@ -474,14 +474,14 @@ struct NativeLinkState {
     extra_link_args: strings.StringBuilder,
     source_proofs: vectors.Vec<MsvcSourceProof>,
     replay_sources: vectors.Vec<MsvcReplaySource>,
-    generated_hits: vectors.Vec<NativeGeneratedHit>,
+    generated_digests: vectors.Vec<NativeGeneratedDigest>,
     pending_objects: vectors.Vec<NativePendingObject>,
     compiles: vectors.Vec<NativeWinWork>,
     compile_queue: NativeCompileQueue,
     jobs: usize,
     source_proof_next: usize,
     replay_source_next: usize,
-    generated_hit_next: usize,
+    generated_digest_next: usize,
     generated_observed_batches: vectors.Vec<usize>,
     generated_observation_failed: bool,
     generated_proof: MsvcGeneratedProof,
@@ -532,8 +532,8 @@ fn native_new_link_state(heap: &HeapAllocator) -> Result<NativeLinkState, Native
     errdefer vectors.release::<MsvcSourceProof>(move source_proofs);
     const replay_sources = try vectors.heap::<MsvcReplaySource>(heap, 0).map_err(native_alloc);
     errdefer vectors.release::<MsvcReplaySource>(move replay_sources);
-    const generated_hits = try vectors.heap::<NativeGeneratedHit>(heap, 0).map_err(native_alloc);
-    errdefer vectors.release::<NativeGeneratedHit>(move generated_hits);
+    const generated_digests = try vectors.heap::<NativeGeneratedDigest>(heap, 0).map_err(native_alloc);
+    errdefer vectors.release::<NativeGeneratedDigest>(move generated_digests);
     const generated_observed_batches = try vectors.heap::<usize>(heap, 0).map_err(native_alloc);
     errdefer vectors.release::<usize>(move generated_observed_batches);
     const pending_objects = try vectors.heap::<NativePendingObject>(heap, 0).map_err(native_alloc);
@@ -550,14 +550,14 @@ fn native_new_link_state(heap: &HeapAllocator) -> Result<NativeLinkState, Native
         extra_link_args: move extra_link_buf,
         source_proofs: move source_proofs,
         replay_sources: move replay_sources,
-        generated_hits: move generated_hits,
+        generated_digests: move generated_digests,
         pending_objects: move pending_objects,
         compiles: move compiles,
         compile_queue: move compile_queue,
         jobs: 1,
         source_proof_next: 0,
         replay_source_next: 0,
-        generated_hit_next: 0,
+        generated_digest_next: 0,
         generated_observed_batches: move generated_observed_batches,
         generated_observation_failed: false,
         generated_proof: move generated_proof,
@@ -2313,14 +2313,19 @@ fn native_link(
     defer strings.release(move link_state.extra_link_args);
     defer vectors.release::<MsvcSourceProof>(move link_state.source_proofs);
     defer vectors.release::<MsvcReplaySource>(move link_state.replay_sources);
-    defer vectors.release::<NativeGeneratedHit>(move link_state.generated_hits);
+    defer vectors.release::<NativeGeneratedDigest>(move link_state.generated_digests);
     defer vectors.release::<usize>(move link_state.generated_observed_batches);
     defer native_release_generated_proof(move link_state.generated_proof);
     defer vectors.release::<NativePendingObject>(move link_state.pending_objects);
     defer vectors.release::<NativeWinWork>(move link_state.compiles);
     defer native_compile_cancel_queue(move link_state.compile_queue);
-    const guard_batches = build.batch_generated_c && build.had_prior && !uses_incremental_slot &&
-        unit_list_count(units) > MSVC_PREPROCESS_BATCH && match build.msvc_closure_context {
+    const generated_count = unit_list_count(units);
+    const guard_batches = build.batch_generated_c && !uses_incremental_slot &&
+        (if generated_count <= MSVC_PREPROCESS_BATCH {
+            generated_count > 1 && native_batch_names(units, 0, generated_count)
+        } else {
+            build.had_prior
+        }) && match build.msvc_closure_context {
             Option.Some(_) => true,
             Option.None => false,
         };
@@ -2662,15 +2667,15 @@ fn native_link(
         const input_guard = try MsvcInputGuard.open();
         defer MsvcInputGuard.close(move input_guard);
         try native_pin_msvc_sources(heap, build, &link_state, &input_guard);
-        const skip_generated = match observe_generated {
-            Option.Some(value) if vectors.len::<usize>(&link_state.generated_observed_batches) != 0 => match MsvcInputGuard.check_observations(value, stage) {
+        publication_guard = match observe_generated {
+            Option.Some(value) if link_state.generated_proof.witnessed != 0 => match MsvcInputGuard.check_observations(value, stage) {
                 Result.Ok => Option.Some(value),
                 Result.Err(error) if link_state.generated_proof.used != 0 => return Result.Err(error),
                 Result.Err(_) => Option.None(),
             },
             _ => Option.None(),
         };
-        try native_units(heap, build, units, &mut link, NativePass.Verify, skip_generated, &mut link_state);
+        try native_units(heap, build, units, &mut link, NativePass.Verify, publication_guard, &mut link_state);
         try native_libraries(heap, build, &mut link, NativePass.Verify, &mut link_state);
         try native_verify_msvc_replay_sources(build, &link_state, &mut bytes);
         if link_reused && !archive {
@@ -2698,17 +2703,13 @@ fn native_link(
             }
         }
         const proof_count = vectors.len::<MsvcSourceProof>(&link_state.source_proofs);
-        if link_state.source_proof_next != proof_count || link_state.replay_source_next != vectors.len::<MsvcReplaySource>(&link_state.replay_sources) || link_state.generated_hit_next != vectors.len::<NativeGeneratedHit>(&link_state.generated_hits) {
+        if link_state.source_proof_next != proof_count || link_state.replay_source_next != vectors.len::<MsvcReplaySource>(&link_state.replay_sources) || link_state.generated_digest_next != vectors.len::<NativeGeneratedDigest>(&link_state.generated_digests) {
             return Result.Err(NativeError.ChangedInputs);
         }
         if build.is_cl && link_state.replay_source_next != 0 {
             try MsvcInputGuard.check_observations(&input_guard, stage);
         }
-        match skip_generated {
-            Option.Some(value) => try MsvcInputGuard.check_observations(value, stage),
-            Option.None => {},
-        }
-        publication_guard = skip_generated;
+        try native_validate_generated_publication(publication_guard, stage);
         try native_install_objects(heap, build, &link_state, &mut bytes);
         match observe_generated {
             Option.Some(value) => match generated_key {
@@ -3120,14 +3121,14 @@ fn native_units(
         }
         if skip {
             for i in first..end {
-                match native_generated_hit_digest(i, link_state) {
+                match native_next_generated_digest(i, link_state) {
                     Option.Some(_) => {},
                     Option.None => return Result.Err(NativeError.ChangedInputs),
                 }
             }
         } else if !use_batch || !try native_generated_batch(heap, build, units, first, end, &mut *link, pass, observe_generated, link_state) {
             for i in first..end {
-                try native_unit_labeled(heap, build, unit_list_filename(units, i), unit_list_label(units, i), i, Option.None(), &mut *link, pass, link_state);
+                try native_unit_labeled(heap, build, unit_list_filename(units, i), unit_list_label(units, i), i, Option.None(), &mut *link, pass, build.is_cl, link_state);
             }
         }
         first = end;
@@ -3234,11 +3235,12 @@ fn native_generated_batch(
         HostDigestPath.Native
     };
     try native_windows_flush(heap, build, state);
-    var transcript = try buffers.heap(heap, 0).map_err(native_alloc);
-    defer buffers.release(move transcript);
+    var transcript = try core.mem.allocate_heap(heap, 0, 0).map_err(native_alloc);
+    defer core.mem.release(move transcript);
     var spans: [MsvcGeneratedSpan; MSVC_PREPROCESS_BATCH] = [MsvcGeneratedSpan { start: 0, length: 0, digest: [0; 64] }; MSVC_PREPROCESS_BATCH];
+    const capture_misses = unit_list_count(units) <= MSVC_PREPROCESS_BATCH;
     const capture = match observe_generated {
-        Option.Some(guard) if pass == NativePass.Compile && !(*state).generated_observation_failed => match native_observe_generated_batch(heap, build, units, first, end, stage, guard, &mut transcript, &mut spans, &mut(*state).generated_proof.includes) {
+        Option.Some(guard) if pass == NativePass.Compile && !(*state).generated_observation_failed => match native_observe_generated_batch(heap, build, units, first, end, stage, guard, capture_misses, &mut transcript, &mut spans, &mut(*state).generated_proof.includes) {
             Result.Ok(pinned) => Option.Some(pinned),
             Result.Err(_) => {
                 (*state).generated_observation_failed = true;
@@ -3262,16 +3264,20 @@ fn native_generated_batch(
     const compiled_before = (*state).compiled;
     for i in first..end {
         const source = unit_list_filename(units, i);
-        const stem = native_part(source, 0, native_length(source) - 2);
-        const observed = try native_join::<comptime 4>(&mut probe_buf, [directory, separator, stem, ".i"]);
+        const observed = if captured {
+            ""
+        } else {
+            const stem = native_part(source, 0, native_length(source) - 2);
+            try native_join::<comptime 4>(&mut probe_buf, [directory, separator, stem, ".i"])
+        };
         const preprocessed = try native_index(&mut name_buf, "", i, ".i");
         if pass == NativePass.Verify {
-            const retained = native_generated_hit_digest(i, state);
+            const retained = native_next_generated_digest(i, state);
             try native_verify_snapshot(build.stage, preprocessed, observed, spelling, retained, &mut scratch, &mut bytes);
         } else {
             const input = if captured {
                 const span = spans[i - first];
-                NativeGeneratedInput.Captured(core.mem.subslice(buffers.view(&transcript), span.start, span.length), span.digest)
+                NativeGeneratedInput.Captured(core.mem.subslice(core.mem.slice(&transcript), span.start, span.length), span.digest)
             } else {
                 NativeGeneratedInput.Batch(observed, spelling)
             };
@@ -3291,7 +3297,7 @@ fn native_generated_batch(
         }
     }
     match capture {
-        Option.Some(pinned) if (*state).compiled == compiled_before => {
+        Option.Some(pinned) if capture_misses || (*state).compiled == compiled_before => {
             (*state).generated_proof.witnessed += end - first;
             if pinned { try native_record_guarded_batch(state, first); }
         },
@@ -3341,7 +3347,7 @@ fn native_preprocess_batch(
     defer buffers.release(move diagnostics);
     // Fall back to individual invocations when this driver rejects batching,
     // the packed command is too long, or an input needs normal diagnostics.
-    match native_preprocess_job(heap, &command, transcript, &mut diagnostics) {
+    match native_preprocess_job_capture(heap, &command, transcript, &mut diagnostics, "", Option.None(), NativeToolKind.MsvcGeneratedPreprocess) {
         Result.Ok(status) => {
             if status != 0 {
                 return Result.Ok(false);
@@ -3359,7 +3365,7 @@ fn native_preprocess_batch(
         }
         if trace.active() { transcript_bytes += native_file_size(observed); }
     }
-    trace.msvc_generated_preprocess(transcript_bytes);
+    trace.msvc_generated_transcript(transcript_bytes);
     const data = buffers.view(&diagnostics);
     var start: usize = 0;
     for i in 0..core.mem.len(data) {
@@ -3531,7 +3537,7 @@ fn native_unit(
     var label_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move label_buf);
     const label = try native_join::<comptime 2>(&mut label_buf, ["/", source]);
-    return native_unit_labeled(heap, build, source, label, index, owner, link, pass, link_state);
+    return native_unit_labeled(heap, build, source, label, index, owner, link, pass, false, link_state);
 }
 
 fn native_unit_labeled(
@@ -3543,6 +3549,7 @@ fn native_unit_labeled(
     owner: Option<usize>,
     link: &mut process.Command,
     pass: NativePass,
+    trace_generated: bool,
     link_state: &mut NativeLinkState,
 ) -> Result<void, NativeError> {
     var name = try strings.heap(heap, 0).map_err(native_alloc);
@@ -3554,12 +3561,18 @@ fn native_unit_labeled(
     const preprocessed = try native_index(&mut name, "", index, ".i");
     const standard = native_standard_for(build.inputs, owner);
     if pass == NativePass.Verify {
-        try native_preprocess(heap, build, source, "verify.i", owner, standard, link_state);
-        const retained = native_generated_hit_digest(index, link_state);
+        try native_preprocess(heap, build, source, "verify.i", owner, standard, trace_generated, link_state);
+        if trace_generated && trace.active() {
+            trace.msvc_generated_transcript(native_file_size(try native_join::<comptime 2>(&mut scratch, [build.stage, "/verify.i"])));
+        }
+        const retained = native_next_generated_digest(index, link_state);
         return native_verify_preprocessed(heap, build.stage, preprocessed, retained, &mut scratch, &mut bytes);
     }
-    try native_preprocess(heap, build, source, preprocessed, owner, standard, link_state);
+    try native_preprocess(heap, build, source, preprocessed, owner, standard, trace_generated, link_state);
     const snapshot = try native_join::<comptime 3>(&mut scratch, [build.stage, "/", preprocessed]);
+    if trace_generated && trace.active() {
+        trace.msvc_generated_transcript(native_file_size(snapshot));
+    }
     return native_compile_generated(heap, build, source, label, preprocessed, index, NativeGeneratedInput.InStage(snapshot), standard, &mut bytes, link, link_state);
 }
 
@@ -3709,7 +3722,7 @@ fn native_restore_generated_batch(
         }
         const object = try native_index(&mut name, "", i, ".obj");
         try link.arg(object).map_err(native_process_error);
-        try native_record_generated_hit(state, i, &entry.preprocessed);
+        try native_record_generated_digest(state, i, &entry.preprocessed);
         try native_accept_generated_object(heap, build, NativeGeneratedReuse {
             object, label: unit_list_label(units, i), bucket, key: try native_digest_text(&entry.key),
             integrity_ns: entry.integrity_ns, object_digest: entry.digest,
@@ -3790,6 +3803,10 @@ fn native_object(
         NativeObjectBucket.GeneratedC
     };
     const bucket = object_bucket.directory();
+    match stream_snapshot {
+        Option.Some(_) => try native_record_generated_digest(link_state, index, digest),
+        Option.None => {},
+    }
     if build.request.cache && !build.reuse_disabled {
         const int_start = time.now().ticks_ns;
         match native_read_object_record(heap, build.cache.directory, bucket, key, Option.Some(absolute), &mut *bytes) {
@@ -3797,11 +3814,8 @@ fn native_object(
                 Option.Some(obj_sum) => {
                     const integrity_ns = time.now().ticks_ns - int_start;
                     match batch_snapshot {
-                        Option.Some(_) => try native_record_generated_hit(link_state, index, digest),
-                        Option.None => match stream_snapshot {
-                            Option.Some(_) => try native_record_generated_hit(link_state, index, digest),
-                            Option.None => {},
-                        },
+                        Option.Some(_) => try native_record_generated_digest(link_state, index, digest),
+                        Option.None => {},
                     }
                     return native_accept_generated_object(heap, build, NativeGeneratedReuse {
                         object, label, bucket, key, integrity_ns, object_digest: obj_sum,
@@ -4588,11 +4602,11 @@ fn native_source_unit(
                     var deps_buf = try strings.heap(heap, 0).map_err(native_alloc);
                     defer strings.release(move deps_buf);
                     const dependencies = try native_index(&mut deps_buf, "", stage_idx, ".deps.json");
-                    try native_preprocess_ext(heap, build, source, preprocessed, Option.Some(owner), cpp_std, c_std, NativePreprocessMode.Observed(dependencies), Option.Some(&mut prep_sum), link_state);
+                    try native_preprocess_ext(heap, build, source, preprocessed, Option.Some(owner), cpp_std, c_std, NativePreprocessMode.Observed(dependencies), Option.Some(&mut prep_sum), NativeToolKind.Preprocess, link_state);
                     const path = try native_join::<comptime 3>(&mut scratch, [build.stage, "/", dependencies]);
                     dependency_sum = Option.Some(try native_digest(path, &mut bytes));
                 } else {
-                    try native_preprocess_ext(heap, build, source, preprocessed, Option.Some(owner), cpp_std, c_std, NativePreprocessMode.Live, Option.None(), link_state);
+                    try native_preprocess_ext(heap, build, source, preprocessed, Option.Some(owner), cpp_std, c_std, NativePreprocessMode.Live, Option.None(), NativeToolKind.Preprocess, link_state);
                     const snapshot = try native_join::<comptime 3>(&mut scratch, [build.stage, "/", preprocessed]);
                     prep_sum = try native_digest(snapshot, &mut bytes);
                 }
@@ -4838,6 +4852,7 @@ fn native_verify_msvc_source(
         assets.c_standard(asset_index),
         mode,
         move capture,
+        NativeToolKind.Preprocess,
         state,
     );
     match replay.dependencies {
@@ -4993,7 +5008,7 @@ fn native_preprocess_frozen_source(
     }
     const source = try native_join::<comptime 3>(&mut parent_buf, [directory, "/", native_basename(assets.path(asset_index))]);
     const owner = Option.Some(assets.owner(asset_index));
-    return native_preprocess_ext(heap, build, source, preprocessed, owner, assets.cpp_standard(owner), assets.c_standard(asset_index), NativePreprocessMode.FrozenClosure, Option.Some(move digest), state);
+    return native_preprocess_ext(heap, build, source, preprocessed, owner, assets.cpp_standard(owner), assets.c_standard(asset_index), NativePreprocessMode.FrozenClosure, Option.Some(move digest), NativeToolKind.Preprocess, state);
 }
 
 fn native_gnu_cpp_flag(standard: resolver.NativeCppStandard) -> Text<'static> {
@@ -5067,24 +5082,24 @@ fn native_command_flags_ext<T: NativeArguments>(
     });
 }
 
-fn native_record_generated_hit(
+fn native_record_generated_digest(
     state: &mut NativeLinkState,
     index: usize,
     digest: &[u8; 64],
 ) -> Result<void, NativeError> {
-    try vectors.reserve::<NativeGeneratedHit>(&mut(*state).generated_hits, 1).map_err(native_alloc);
-    return match vectors.push::<NativeGeneratedHit>(&mut(*state).generated_hits, NativeGeneratedHit { index, digest: *digest }) {
+    try vectors.reserve::<NativeGeneratedDigest>(&mut(*state).generated_digests, 1).map_err(native_alloc);
+    return match vectors.push::<NativeGeneratedDigest>(&mut(*state).generated_digests, NativeGeneratedDigest { index, digest: *digest }) {
         Result.Ok => Result.Ok(),
         Result.Err(_) => Result.Err(NativeError.Storage),
     };
 }
 
-fn native_generated_hit_digest(index: usize, state: &mut NativeLinkState) -> Option<[u8; 64]> {
-    const next = (*state).generated_hit_next;
-    if next < vectors.len::<NativeGeneratedHit>(&(*state).generated_hits) {
-        const hit = *vectors.get::<NativeGeneratedHit>(&(*state).generated_hits, next);
+fn native_next_generated_digest(index: usize, state: &mut NativeLinkState) -> Option<[u8; 64]> {
+    const next = (*state).generated_digest_next;
+    if next < vectors.len::<NativeGeneratedDigest>(&(*state).generated_digests) {
+        const hit = *vectors.get::<NativeGeneratedDigest>(&(*state).generated_digests, next);
         if hit.index == index {
-            (*state).generated_hit_next += 1;
+            (*state).generated_digest_next += 1;
             return Option.Some(hit.digest);
         }
     }
@@ -5137,9 +5152,11 @@ fn native_preprocess(
     preprocessed: Text,
     owner: Option<usize>,
     standard: resolver.NativeCppStandard,
+    trace_generated: bool,
     state: &mut NativeLinkState,
 ) -> Result<void, NativeError> {
-    return native_preprocess_ext(heap, build, source, preprocessed, owner, standard, resolver.NativeCStandard.C17, NativePreprocessMode.Live, Option.None(), state);
+    const kind = if trace_generated { NativeToolKind.MsvcGeneratedPreprocess } else { NativeToolKind.Preprocess };
+    return native_preprocess_ext(heap, build, source, preprocessed, owner, standard, resolver.NativeCStandard.C17, NativePreprocessMode.Live, Option.None(), kind, state);
 }
 
 fn native_preprocess_ext(
@@ -5152,11 +5169,12 @@ fn native_preprocess_ext(
     c_standard: resolver.NativeCStandard,
     mode: NativePreprocessMode,
     digest: Option<&mut [u8; 64]>,
+    kind: NativeToolKind,
     state: &mut NativeLinkState,
 ) -> Result<void, NativeError> {
     var diagnostics = try buffers.heap(heap, 0).map_err(native_alloc);
     defer buffers.release(move diagnostics);
-    const result = native_capture_preprocess(heap, build, source, preprocessed, owner, standard, c_standard, mode, move digest, &mut diagnostics);
+    const result = native_capture_preprocess(heap, build, source, preprocessed, owner, standard, c_standard, mode, move digest, kind, &mut diagnostics);
     const bytes = buffers.view(&diagnostics);
     const skip = native_compile_progress(bytes, native_basename(source));
     const remaining = core.mem.len(bytes) - skip;
@@ -5181,6 +5199,7 @@ fn native_capture_preprocess(
     c_standard: resolver.NativeCStandard,
     mode: NativePreprocessMode,
     digest: Option<&mut [u8; 64]>,
+    kind: NativeToolKind,
     diagnostics: &mut buffers.ByteBuffer,
 ) -> Result<i32, NativeError> {
     const trace_scope = trace.enter("preprocess");
@@ -5245,7 +5264,7 @@ fn native_capture_preprocess(
         Option.Some(_) => try native_join::<comptime 3>(&mut scratch, [build.stage, "/", preprocessed]),
         Option.None => "",
     };
-    return native_preprocess_job_capture(heap, &command, transcript, diagnostics, capture_path, move digest);
+    return native_preprocess_job_capture(heap, &command, transcript, diagnostics, capture_path, move digest, kind);
 }
 
 fn native_msvc_preprocess_roots<T: NativeArguments>(

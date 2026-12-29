@@ -18,13 +18,14 @@ export function summarizeNativeCacheCycle(receipt: string) {
             assert.equal(timed.length, data.samples);
             const measured = matching.find(record => record.repetition === "bytes");
             assert(measured);
-            const [generated, generatedBytes] = measured.byte_samples[0];
-            assert.equal(generated, 2);
+            // Only the generated batch contains two units. A proof hit can leave only native samples.
+            const generated = measured.byte_samples.find(([units]) => units === 2);
+            assert(generated || scenario === "warm" || scenario === "private-edit", `${compiler} ${scenario} must preprocess generated C`);
             assert(timed.every(record => record.preprocess.child_samples === measured.preprocess.child_samples));
             const elapsed = timed.map(record => record.seconds * 1000);
             summaries.push({
                 scenario, compiler, unit_passes: measured.pass_units, preprocess_processes: measured.preprocess.child_samples,
-                transcript_bytes: measured.bytes, generated_first_pass_bytes: generatedBytes,
+                transcript_bytes: measured.bytes, generated_first_pass_bytes: generated?.[1] ?? 0,
                 c_compiles: measured.compile.child_samples, linker_processes: measured.link.child_samples,
                 total_ms: +median(elapsed).toFixed(2),
                 min_ms: +Math.min(...elapsed).toFixed(2),

@@ -31,6 +31,14 @@ function batchHeader(include: string, offset: number) {
     return include + `static inline int32_t batch_fixture_offset(void) { return ${offset}; }\n`;
 }
 
+function assertMsvcPreprocess(trace: Awaited<ReturnType<typeof readTrace>>, count: number, label: string) {
+    assert.ok(trace, label);
+    assert.equal(trace.phases.preprocess.calls, count, label);
+    assert.equal(trace.phases.preprocess.child_samples, count, label);
+    assert.equal(trace.msvc_generated_preprocesses, count, label);
+    assert.equal(trace.msvc_generated_proof_hits ?? 0, 0, label);
+}
+
 async function collect(compiler: string, source: string, manifest: string, work: string, output: string, timeout: number, msvcParent?: string) {
     newDirectory(work);
     newDirectory(output);
@@ -97,8 +105,8 @@ async function collect(compiler: string, source: string, manifest: string, work:
         const { trace } = await run(revision, [...build, "--cache-dir", cache, "-o", binary]);
         if (revision === "unchanged") warmValidationCpuNs = trace?.phases.cache_validate.compiler_cpu_ns ?? 0;
         if (msvcParent) {
-            assert.equal(trace?.phases.preprocess.calls, 2, revision);
-            assert.equal(trace?.phases.preprocess.child_samples, 2, revision);
+            // The absolute SDK include declines guarded capture, so both batch passes must replay.
+            assertMsvcPreprocess(trace, 3, revision);
             assert.equal(trace?.object_hits, 9 - compiled, revision);
             assert.equal(trace?.link_hits, compiled ? 0 : 1, revision);
         }
@@ -122,7 +130,7 @@ async function collect(compiler: string, source: string, manifest: string, work:
     if (msvcParent && header) {
         const replayBinary = join(msvcParent, "replay" + suffix);
         const replay = await run("per-unit-control", [...build, "--no-cache", "-o", replayBinary]);
-        assert.equal(replay.trace?.phases.preprocess.child_samples, 18);
+        assertMsvcPreprocess(replay.trace, 18, "per-unit control");
         assert.equal(replay.trace?.object_misses, 9);
         await run("execute-per-unit-control", [replayBinary], 42);
 
@@ -130,7 +138,7 @@ async function collect(compiler: string, source: string, manifest: string, work:
         await run("execute-stale-native-header-control", [replayBinary], 42);
         const changed = await run("native-header-edited", [...build, "--cache-dir", cache, "-o", binary]);
         assert.equal(changed.trace?.frontend_cache_hits, 1);
-        assert.equal(changed.trace?.phases.preprocess.child_samples, 2);
+        assertMsvcPreprocess(changed.trace, 3, "native header edit");
         assert.equal(changed.trace?.object_misses, 9);
         assert.equal(changed.trace?.link_misses, 1);
         assert.deepEqual(unitDigests(cache, originalIndex), units.original);
@@ -140,7 +148,7 @@ async function collect(compiler: string, source: string, manifest: string, work:
         const freshBinary = join(msvcParent, "header-fresh" + suffix);
         const fresh = await run("native-header-edited-oracle", [...build, "--cache-dir", freshCache, "-o", freshBinary]);
         assert.equal(fresh.trace?.frontend_cache_misses, 1);
-        assert.equal(fresh.trace?.phases.preprocess.child_samples, 2);
+        assertMsvcPreprocess(fresh.trace, 3, "clean native header edit oracle");
         assert.equal(fresh.trace?.object_misses, 9);
         assert.equal(fresh.trace?.link_misses, 1);
         assert.deepEqual(unitDigests(freshCache, coldIndex(freshCache)), units.original);
@@ -150,8 +158,8 @@ async function collect(compiler: string, source: string, manifest: string, work:
         writeFileSync(header, `#error ${message}\n`);
         const previous = digest(binary);
         const failed = await run("preprocess-failure", [...build, "--cache-dir", cache, "-o", binary], 1);
-        // The failed batch is followed by one individual invocation, which reports the error.
-        assert.equal(failed.trace?.phases.preprocess.child_samples, 2);
+        // Guarded capture and the ordinary batch fail before the individual invocation reports the error.
+        assertMsvcPreprocess(failed.trace, 3, "preprocess failure");
         assert.equal(failed.trace?.phases.compile_c.child_samples, 0);
         assert.equal(failed.stderr.split(message).length - 1, 1, failed.stderr);
         assert.match(failed.stderr, /stdint\.h\(1\).*error C1189/);

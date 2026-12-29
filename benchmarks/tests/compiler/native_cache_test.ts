@@ -638,12 +638,13 @@ async function cachedLinkPublication(root: string, compiler: string, msvc: strin
 
 async function main(): Promise<number> {
     const config = cli("tests/compiler/native_cache_test.ts --compiler PATH --output DIR [--timeout SECONDS] " +
-        "[--link-publication-only | --staged-libraries-only | --input-guard-only | --link-guard-only [--link-transcript PATH]]", {
+        "[--small-generated-only | --link-publication-only | --staged-libraries-only | --input-guard-only | --link-guard-only [--link-transcript PATH]]", {
         compiler: { type: "string" }, output: { type: "string" }, timeout: { type: "string", default: "60" },
         "staged-libraries-only": { type: "boolean" },
         "link-publication-only": { type: "boolean" },
         "input-guard-only": { type: "boolean" },
         "link-guard-only": { type: "boolean" },
+        "small-generated-only": { type: "boolean" },
         "link-transcript": { type: "string" },
     });
     if (!config) return 0;
@@ -676,13 +677,16 @@ async function main(): Promise<number> {
         await inputGuardControl(join(root, "input-guard"), msvc, timeout, env);
         return 0;
     }
-    const transcript = config.values["link-transcript"];
-    await linkGuardControl(join(root, "link-guard"), msvc, timeout, env, transcript ? resolve(transcript) : undefined);
-    if (config.flags.has("link-guard-only")) return 0;
-    await inputGuardControl(join(root, "input-guard"), msvc, timeout, env);
-    await stagedLibraries(join(root, "staged-libraries"), compiler, msvc, timeout, env);
-    if (config.flags.has("staged-libraries-only")) return 0;
-    await cachedLinkPublication(join(root, "link-publication"), compiler, msvc, timeout, env);
+    const smallGeneratedOnly = config.flags.has("small-generated-only");
+    if (!smallGeneratedOnly) {
+        const transcript = config.values["link-transcript"];
+        await linkGuardControl(join(root, "link-guard"), msvc, timeout, env, transcript ? resolve(transcript) : undefined);
+        if (config.flags.has("link-guard-only")) return 0;
+        await inputGuardControl(join(root, "input-guard"), msvc, timeout, env);
+        await stagedLibraries(join(root, "staged-libraries"), compiler, msvc, timeout, env);
+        if (config.flags.has("staged-libraries-only")) return 0;
+        await cachedLinkPublication(join(root, "link-publication"), compiler, msvc, timeout, env);
+    }
     for (const dir of ["src/app", "native/left", "native/right", "native/include", "extra-include", "extra-lib"]) {
         newDirectory(join(root, dir));
     }
@@ -748,21 +752,218 @@ fn main() -> i32 { unsafe { return left() + right(); } }
         assert.equal(observed.exit, expected, observed.stderr);
         return trace;
     };
-    const preprocessed = (trace: Awaited<ReturnType<typeof build>>) => trace.phases.preprocess.child_samples;
+    const preprocessed = (trace: Awaited<ReturnType<typeof build>>) =>
+        trace.phases.preprocess.child_samples + trace.phases.preprocess.child_missing;
+    const nativePreprocessed = (trace: Awaited<ReturnType<typeof build>>) =>
+        preprocessed(trace) - (trace.msvc_generated_preprocesses ?? 0);
     const linked = (trace: Awaited<ReturnType<typeof build>>) => [trace.link_hits, trace.link_misses];
-    const proofDirectory = join(cache, "object-closures");
+    const changedInputs = /native C inputs changed during the build/;
+    const generatedProofs = (directory: string) => files(join(directory, "object-closures"))
+        .filter(path => basename(path).startsWith("msvc-generated-"));
+    const sourceProofs = (directory: string) => files(join(directory, "object-closures"))
+        .filter(path => /^msvc-[a-f0-9]{64}\.proof$/.test(basename(path)));
+
+    {
+        const fixture = join(root, "small");
+        const source = join(fixture, "src");
+        const runtimeRoot = join(fixture, "runtime");
+        const runtimeNative = join(runtimeRoot, "compiler/src/native");
+        const cacheDir = join(fixture, "cache");
+        const image = join(fixture, "app.exe");
+        const manifestPath = join(fixture, "package.toml");
+        newDirectory(source);
+        for (const directory of ["compiler/src/native", "src/codegen/runtime"]) {
+            cpSync(join(runtime, directory), join(runtimeRoot, directory), { recursive: true });
+        }
+        appendFileSync(join(runtimeNative, "bootstrap_runtime.h"), "\n#include \"small_value.h\"\n");
+        const header = join(runtimeRoot, "src/codegen/runtime/small_value.h");
+        const shadow = join(runtimeNative, "small_value.h");
+        const value = (n: number) => `#pragma once\nstatic inline int32_t small_value(void) { return ${n}; }\n`;
+        writeFileSync(header, value(0));
+        writeFileSync(manifestPath, `manifest-version = 1
+[package]
+name = "small-generated"
+version = "0.1.0"
+source-root = "src"
+[targets.fixture]
+kind = "executable"
+root-module = ""
+`);
+        const singleSource = `extern C fn small_value() -> i32;
+fn main() -> i32 { unsafe { return 42 + small_value(); } }
+`;
+        const main = join(source, "main.zeo");
+        writeFileSync(main, singleSource);
+        const tools = await isolatedTools(fixture, msvc, timeout, env);
+        const app = { manifestPath, runtimeRoot, image, cacheDir, env: tools.env };
+        const clean = (name: string, expected: number) => build(name, expected,
+            { ...app, noCache: true, image: join(fixture, "clean.exe") });
+        const coldSingle = await build("small-single-cold", 42, app);
+        assert.equal(preprocessed(coldSingle), 2);
+        assert.equal(coldSingle.object_misses, 1);
+        const firstSingle = await build("small-single-first-unchanged", 42, app);
+        assert.equal(preprocessed(firstSingle), 2);
+        assert.equal(firstSingle.msvc_generated_proof_hits ?? 0, 0);
+        assert.deepEqual(linked(firstSingle), [1, 0]);
+        assert.deepEqual(generatedProofs(cacheDir), []);
+        const [singleObject] = files(join(cacheDir, "objects")).filter(path => path.endsWith(".obj"));
+        assert.ok(singleObject);
+        writeFileSync(singleObject, "corrupt generated object\n");
+        const corruptObject = await build("small-single-corrupt-object", 42, app);
+        assert.equal(corruptObject.msvc_generated_proof_hits ?? 0, 0);
+        assert.equal(preprocessed(corruptObject), 2);
+        assert.equal(corruptObject.object_misses, 1);
+        const repairedObject = await build("small-single-repaired-object", 42, app);
+        assert.equal(preprocessed(repairedObject), 2);
+        assert.equal(repairedObject.msvc_generated_proof_hits ?? 0, 0);
+        assert.deepEqual(linked(repairedObject), [1, 0]);
+
+        writeFileSync(main, singleSource.replace("42 +", "answer(0) +"));
+        const helper = join(source, "helper.zeo");
+        const adjustment = (body: number, parameter = "u8") => `private fn calibration() -> i32 { return ${body}; }
+pub fn answer(input: ${parameter}) -> i32 { _ = input; return calibration(); }
+`;
+        writeFileSync(helper, adjustment(42));
+        const multi = { ...app, cacheDir: join(fixture, "multi-cache") };
+        const coldMulti = await build("small-multi-cold", 42, multi);
+        assert.equal(preprocessed(coldMulti), 2);
+        assert.equal(coldMulti.object_misses, 2);
+        const [record] = generatedProofs(multi.cacheDir);
+        assert.ok(record, "cold build must publish a generated proof");
+        const warm = async (name: string, expected: number) => {
+            const trace = await build(name, expected, multi);
+            assert.equal(preprocessed(trace), 0);
+            assert.equal(trace.msvc_generated_proof_hits, 2);
+            assert.deepEqual(linked(trace), [1, 0]);
+        };
+        await warm("small-multi-first-unchanged", 42);
+        await warm("small-multi-steady", 42);
+        writeFileSync(helper, adjustment(43));
+        const privateEdit = await build("small-private-edit", 43, multi);
+        assert.equal(preprocessed(privateEdit), 1);
+        assert.equal(privateEdit.object_misses, 1);
+        assert.deepEqual(linked(privateEdit), [0, 1]);
+        await clean("small-private-clean", 43);
+        writeFileSync(helper, adjustment(44, "u16"));
+        assert.equal(preprocessed(await build("small-public-edit", 44, multi)), 1);
+        await clean("small-public-clean", 44);
+        writeFileSync(helper, adjustment(42));
+        const revert = await build("small-revert", 42, multi);
+        assert.equal(preprocessed(revert), 1);
+        assert.equal(revert.object_misses, 0);
+        assert.deepEqual(linked(revert), [1, 0]);
+        await clean("small-revert-clean", 42);
+
+        writeFileSync(record, "corrupt generated proof\n");
+        const corrupt = await build("small-corrupt-proof", 42, multi);
+        assert.equal(corrupt.msvc_generated_proof_hits ?? 0, 0);
+        assert.equal(preprocessed(corrupt), 2);
+        assert.equal(corrupt.object_misses, 0);
+        await warm("small-repaired-proof", 42);
+
+        writeFileSync(header, value(1));
+        const editedHeader = await build("small-header-edit", 43, multi);
+        assert.equal(editedHeader.msvc_generated_proof_hits ?? 0, 0);
+        assert.equal(preprocessed(editedHeader), 2);
+        await clean("small-header-clean", 43);
+        await warm("small-header-warm", 43);
+
+        const priorImage = digest(image);
+        const cachedImage = files(join(multi.cacheDir, "links")).find(path => path.endsWith(".img") && digest(path) === priorImage);
+        assert.ok(cachedImage);
+        const meta = cachedImage.replace(/\.img$/, ".meta");
+        const savedMeta = readFileSync(meta, "utf8");
+        const originalSize = statSync(cachedImage).size;
+        // Observe the staged copy after replay while retaining a valid link record.
+        const paddedSize = originalSize + 96 * 1024 * 1024;
+        truncateSync(cachedImage, paddedSize);
+        const fields = savedMeta.split("\n");
+        fields[1] = digest(cachedImage);
+        writeFileSync(meta, fields.join("\n"));
+        unlinkSync(record);
+        let copyObserved = false;
+        const imageWatcher = watch(fixture, { recursive: true }, (_, name) => {
+            if (copyObserved || !name || !/^\.zeo-build-[^\\/]+[\\/]image\.exe$/i.test(name)) return;
+            const staged = statSync(join(fixture, name), { throwIfNoEntry: false });
+            if (!staged || staged.size >= paddedSize) return;
+            copyObserved = true;
+            writeFileSync(shadow, value(2));
+        });
+        try {
+            const copyRace = await build("small-shadow-during-delayed-copy", 43, { ...multi, failure: changedInputs });
+            assert.equal(copyRace.msvc_generated_proof_hits ?? 0, 0);
+            assert.equal(preprocessed(copyRace), 2);
+            assert.deepEqual(linked(copyRace), [1, 0]);
+            assert.equal(digest(image), priorImage);
+        } finally {
+            imageWatcher.close();
+            truncateSync(cachedImage, originalSize);
+            writeFileSync(meta, savedMeta);
+            if (existsSync(shadow)) unlinkSync(shadow);
+            assert.ok(copyObserved, "the shadow must be written during the delayed copy");
+        }
+        await warm("small-delayed-copy-recovery", 43);
+        const heldImage = join(fixture, "held.img");
+        renameSync(cachedImage, heldImage);
+        const shadowRace = await build("small-shadow-during-link", 43, {
+            ...multi, env: { ...tools.env, ZEO_TEST_MUTATION: "link-edit", ZEO_TEST_HEADER: shadow }, failure: changedInputs,
+        });
+        assert.equal(shadowRace.msvc_generated_proof_hits, 2);
+        assert.equal(preprocessed(shadowRace), 0);
+        assert.equal(digest(image), priorImage);
+        assert.ok(existsSync(shadow));
+        renameSync(heldImage, cachedImage);
+
+        writeFileSync(shadow, value(2));
+        const shadowed = await build("small-header-shadow", 44, multi);
+        assert.equal(shadowed.msvc_generated_proof_hits ?? 0, 0);
+        assert.equal(preprocessed(shadowed), 2);
+        await clean("small-shadow-clean", 44);
+        await warm("small-shadow-warm", 44);
+
+        unlinkSync(record);
+        const failedBatches = await build("small-failed-preprocess-fallbacks", 44, {
+            ...multi, env: { ...tools.env, ZEO_TEST_MUTATION: "reject-generated-batches" },
+        });
+        assert.equal(preprocessed(failedBatches), 7);
+        assert.equal(nativePreprocessed(failedBatches), 0);
+        assert.equal(failedBatches.object_misses, 0);
+        assert.deepEqual(linked(failedBatches), [1, 0]);
+        const unsafeCache = { ...multi, cacheDir: join(fixture, "unsafe-cache") };
+        const flag = join(runtimeNative, "small_flag.h");
+        writeFileSync(shadow, `#if __has_include("small_flag.h")\n${value(3)}#else\n${value(2)}#endif\n`);
+        const unsafe = await build("small-unsafe-cold", 44, unsafeCache);
+        assert.equal(unsafe.msvc_generated_proof_hits ?? 0, 0);
+        assert.deepEqual(generatedProofs(unsafeCache.cacheDir), []);
+        writeFileSync(flag, "\n");
+        const presence = await build("small-unsafe-presence", 45, unsafeCache);
+        assert.equal(presence.msvc_generated_proof_hits ?? 0, 0);
+        assert.ok(preprocessed(presence) >= 2);
+        assert.deepEqual(generatedProofs(unsafeCache.cacheDir), []);
+        await clean("small-unsafe-clean", 45);
+
+        unlinkSync(helper);
+        writeFileSync(main, singleSource);
+        appendFileSync(shadow, "#error deliberate preprocessing failure\n");
+        const failedSingle = await build("small-failed-single-preprocess", 45, {
+            ...app, failure: /deliberate preprocessing failure/,
+        });
+        assert.equal(preprocessed(failedSingle), 1);
+        assert.equal(nativePreprocessed(failedSingle), 0);
+    }
+    if (smallGeneratedOnly) return 0;
 
     const cold = await build("cold", 42);
-    assert.equal(preprocessed(cold), 5);
+    assert.equal(nativePreprocessed(cold), 3);
     assert.deepEqual(linked(cold), [0, 1]);
-    const proofs = readdirSync(proofDirectory).filter(name => name.startsWith("msvc-") && name.endsWith(".proof"));
+    const proofs = sourceProofs(cache);
     assert.equal(proofs.length, 1, "Only the closed quoted include chain should yield a proof");
-    const proof = join(proofDirectory, proofs[0]);
+    const [proof] = proofs;
     const coldDigest = digest(executable);
     utimesSync(executable, 1_700_000_000, 1_700_000_000);
     const preserved = statSync(executable).mtimeMs;
     const warm = await build("warm", 42);
-    assert.equal(preprocessed(warm), 4);
+    assert.equal(nativePreprocessed(warm), 2);
     assert.equal(warm.object_misses, 0);
     assert.deepEqual(linked(warm), [1, 0]);
     assert.equal(statSync(executable).mtimeMs, preserved);
@@ -770,7 +971,7 @@ fn main() -> i32 { unsafe { return left() + right(); } }
 
     writeFileSync(proof, Buffer.alloc(statSync(proof).size, 0x30));
     const damagedProof = await build("damaged-proof", 42);
-    assert.equal(preprocessed(damagedProof), 5);
+    assert.equal(nativePreprocessed(damagedProof), 3);
     assert.equal(damagedProof.object_misses, 0);
     assert.notEqual(readFileSync(proof, "utf8"), "0".repeat(statSync(proof).size));
     writeFileSync(executable, "incorrect output\n");
@@ -783,10 +984,10 @@ fn main() -> i32 { unsafe { return left() + right(); } }
 
     const toolEnv = { ...env, INCLUDE: env.INCLUDE + ";" + join(root, "extra-include") };
     const changedEnvironment = await build("changed-toolchain-environment", 42, { env: toolEnv });
-    assert.equal(preprocessed(changedEnvironment), 5);
+    assert.equal(nativePreprocessed(changedEnvironment), 3);
     assert.ok(changedEnvironment.object_misses > 0);
-    assert.equal(preprocessed(await build("warm-toolchain-environment", 42, { env: toolEnv })), 4);
-    assert.equal(preprocessed(await build("explicit-compiler-replays", 42, { env: { ...env, CC: msvc } })), 6);
+    assert.equal(nativePreprocessed(await build("warm-toolchain-environment", 42, { env: toolEnv })), 2);
+    assert.equal(nativePreprocessed(await build("explicit-compiler-replays", 42, { env: { ...env, CC: msvc } })), 4);
 
     const missingInclude = join(root, "future", "include");
     const missingIncludeEnv = { ...env, INCLUDE: env.INCLUDE + ";" + missingInclude };
@@ -810,51 +1011,53 @@ int right(void) { return 22; }
 
     writeFileSync(nested, "#define NESTED 21\n");
     const header = await build("edited-transitive-header", 43);
-    assert.equal(preprocessed(header), 5);
+    assert.equal(nativePreprocessed(header), 3);
     assert.equal(header.object_misses, 1);
-    assert.equal(preprocessed(await build("warm-edited-header", 43)), 4);
+    assert.equal(nativePreprocessed(await build("warm-edited-header", 43)), 2);
     await build("clean-edited-transitive-header", 43, { noCache: true });
     const nativeObjects = join(cache, "native-objects");
     const currentMeta = readdirSync(nativeObjects).filter(name => name.endsWith(".meta"));
-    const currentProofs = readdirSync(proofDirectory).filter(name => name.startsWith("msvc-") && name.endsWith(".proof"));
-    const provenDigests = new Set(currentProofs.map(name => readFileSync(join(proofDirectory, name), "utf8").split("\n")[1]));
+    const provenDigests = new Set(sourceProofs(cache).map(path => readFileSync(path, "utf8").split("\n")[1]));
+    let damagedObjects = 0;
     for (const name of currentMeta) {
         if (provenDigests.has(readFileSync(join(nativeObjects, name), "utf8").split("\n")[0])) {
             writeFileSync(join(nativeObjects, name.replace(/\.meta$/, ".obj")), "incorrect object\n");
+            ++damagedObjects;
         }
     }
+    assert.ok(damagedObjects > 0, "the fixture must damage a proven native object");
     const repairedObject = await build("damaged-object", 43);
-    assert.equal(preprocessed(repairedObject), 5);
+    assert.equal(nativePreprocessed(repairedObject), 3);
     assert.equal(repairedObject.object_misses, 1);
     writeFileSync(shadow, "#define RIGHT 23\n");
     const shadowed = await build("new-quoted-shadow", 44);
-    assert.equal(preprocessed(shadowed), 4);
+    assert.equal(nativePreprocessed(shadowed), 2);
     assert.equal(shadowed.object_misses, 1);
     await build("clean-shadowed-control", 44, { noCache: true });
 
     const flags = ["--runtime-checks", "off"];
     const changedFlags = await build("changed-flags", 44, { flags });
-    assert.equal(preprocessed(changedFlags), 5);
+    assert.equal(nativePreprocessed(changedFlags), 3);
     assert.ok(changedFlags.object_misses > 0);
     assert.deepEqual(linked(changedFlags), [0, 1]);
-    assert.equal(preprocessed(await build("warm-new-flags", 44, { flags })), 4);
+    assert.equal(nativePreprocessed(await build("warm-new-flags", 44, { flags })), 2);
     await build("clean-new-flags-control", 44, { flags, noCache: true });
 
     writeFileSync(join(root, "native/include/nested_value.h"), "#define NESTED 24\n");
     unlinkSync(nested);
-    assert.equal(preprocessed(await build("removed-local-sibling", 47)), 6);
+    assert.equal(nativePreprocessed(await build("removed-local-sibling", 47)), 4);
     await build("clean-external-sibling", 47, { noCache: true });
     writeFileSync(nested, "#define NESTED 21\n");
-    assert.equal(preprocessed(await build("local-sibling-reappears", 44)), 5);
-    assert.equal(preprocessed(await build("warm-returned-sibling", 44)), 4);
+    assert.equal(nativePreprocessed(await build("local-sibling-reappears", 44)), 3);
+    assert.equal(nativePreprocessed(await build("warm-returned-sibling", 44)), 2);
     await build("clean-returned-sibling", 44, { noCache: true });
 
     writeFileSync(leftSource, '#include "local_value.h"\nint left(void) { return LEFT + 1; }\n');
     const sourceEdit = await build("proof-eligible-source-edit", 45);
     assert.equal(sourceEdit.object_misses, 1);
-    assert.equal(preprocessed(sourceEdit), 5);
+    assert.equal(nativePreprocessed(sourceEdit), 3);
     assert.deepEqual(linked(sourceEdit), [0, 1]);
-    assert.equal(preprocessed(await build("warm-source-edit", 45)), 4);
+    assert.equal(nativePreprocessed(await build("warm-source-edit", 45)), 2);
     await build("clean-source-edit", 45, { noCache: true });
     const originalManifest = readFileSync(manifest, "utf8");
     writeFileSync(leftSource, '#include "local_value.h"\n#ifndef BIAS\n#define BIAS 0\n#endif\nint left(void) { return LEFT + BIAS; }\n');
@@ -922,7 +1125,7 @@ int right(void) { return 22; }
     for (const trace of [forwardedCold, forwardedWarm]) {
         assert.equal(trace.object_hits, 0);
         assert.equal(trace.object_misses, 3);
-        assert.equal(preprocessed(trace), 6);
+        assert.equal(nativePreprocessed(trace), 4);
         assert.deepEqual(linked(trace), [0, 1]);
     }
     assert.equal(forwardedWarm.frontend_cache_hits, 1);
@@ -932,19 +1135,18 @@ int right(void) { return 22; }
     await build("standalone-compiler-clean", 44, { env: forwarderEnv, noCache: true });
     const isolatedEnv = { ...isolated.env, ZEO_TEST_HEADER: nested };
     const isolatedCache = join(root, "isolated-cache");
-    const changedInputs = /native C inputs changed during the build/;
     writeFileSync(nested, "#define NESTED 20\n");
     utimesSync(nested, 1_700_000_000, 1_700_000_000);
     const nestedMtime = statSync(nested).mtimeMs;
     const aba = await build("header-aba-during-frozen-preprocessing", 43, {
         env: { ...isolatedEnv, ZEO_TEST_MUTATION: "header-aba" }, cacheDir: isolatedCache,
     });
-    assert.equal(preprocessed(aba), 5);
+    assert.equal(nativePreprocessed(aba), 3);
     assert.match(readFileSync(nested, "utf8"), /20/);
     assert.notEqual(statSync(nested).mtimeMs, nestedMtime);
     const isolatedWarm = await build("warm-after-header-aba", 43, { env: isolatedEnv, cacheDir: isolatedCache });
     assert.equal(isolatedWarm.object_misses, 0);
-    assert.equal(preprocessed(isolatedWarm), 4);
+    assert.equal(nativePreprocessed(isolatedWarm), 2);
     await build("clean-header-aba-control", 43, { env: isolatedEnv, noCache: true });
     const postCaptureCache = join(root, "post-capture-cache");
     const beforePostCapture = digest(executable);
@@ -1435,7 +1637,7 @@ root-module = ""
     assert.equal(digest(executable), beforeFinalEdit);
     assert.match(readFileSync(nested, "utf8"), /21/);
     writeFileSync(nested, "#define NESTED 20\n");
-    assert.equal(preprocessed(await build("restored-after-final-rejection", 43, { env: isolatedEnv, cacheDir: isolatedCache })), 4);
+    assert.equal(nativePreprocessed(await build("restored-after-final-rejection", 43, { env: isolatedEnv, cacheDir: isolatedCache })), 2);
     const beforeRemoval = digest(executable);
     await build("header-removed-after-object-selection", 43, {
         env: { ...isolatedEnv, ZEO_TEST_MUTATION: "link-remove" }, cacheDir: isolatedCache,
@@ -1463,7 +1665,7 @@ root-module = ""
     assert.notEqual(digest(isolated.compiler), previousTool);
     const changedTool = await build("changed-resolved-compiler", 43, { env: isolatedEnv, cacheDir: backendCache });
     assert.equal(changedTool.object_misses, 3);
-    assert.equal(preprocessed(await build("warm-changed-resolved-compiler", 43, { env: isolatedEnv, cacheDir: backendCache })), 4);
+    assert.equal(nativePreprocessed(await build("warm-changed-resolved-compiler", 43, { env: isolatedEnv, cacheDir: backendCache })), 2);
     await build("clean-changed-resolved-compiler", 43, { env: isolatedEnv, noCache: true });
 
     const frontendCache = join(root, "frontend-cache");
@@ -1473,7 +1675,7 @@ root-module = ""
     await build("cpp-frontend-control", 43, { env: isolatedEnv, cacheDir: frontendCache });
     const warmCpp = await build("warm-cpp-frontend", 43, { env: isolatedEnv, cacheDir: frontendCache });
     assert.equal(warmCpp.object_misses, 0);
-    assert.equal(preprocessed(warmCpp), 4);
+    assert.equal(nativePreprocessed(warmCpp), 2);
     const frontendA = readFileSync(isolated.frontend);
     appendFileSync(isolated.frontend, "fixture frontend revision");
     assert.equal((await build("changed-cpp-frontend", 43, { env: isolatedEnv, cacheDir: frontendCache })).object_misses, 3);
@@ -1505,16 +1707,16 @@ root-module = ""
     writeFileSync(manifest, originalManifest.replace("left_probe.c", stem + ".c"));
     const longSourceCache = join(root, "long-source-cache");
     await build("long-source-replays", 43, { cacheDir: longSourceCache });
-    assert.equal(preprocessed(await build("warm-long-source-replays", 43, { cacheDir: longSourceCache })), 6);
-    assert.equal(files(join(longSourceCache, "object-closures")).length, 0);
+    assert.equal(nativePreprocessed(await build("warm-long-source-replays", 43, { cacheDir: longSourceCache })), 4);
+    assert.equal(sourceProofs(longSourceCache).length, 0);
     await build("clean-long-source-control", 43, { noCache: true });
     writeFileSync(manifest, originalManifest);
     writeFileSync(join(root, "native/left", stem + ".h"), "#define NESTED 20\n");
     writeFileSync(local, '#include "' + stem + '.h"\n#define LEFT NESTED\n');
     const longHeaderCache = join(root, "long-header-cache");
     await build("long-nested-header-replays", 43, { cacheDir: longHeaderCache });
-    assert.equal(preprocessed(await build("warm-long-nested-header-replays", 43, { cacheDir: longHeaderCache })), 6);
-    assert.equal(files(join(longHeaderCache, "object-closures")).length, 0);
+    assert.equal(nativePreprocessed(await build("warm-long-nested-header-replays", 43, { cacheDir: longHeaderCache })), 4);
+    assert.equal(sourceProofs(longHeaderCache).length, 0);
     await build("clean-long-nested-header-control", 43, { noCache: true });
     writeFileSync(local, '#include "nested_value.h"\n#define LEFT NESTED\n');
 
@@ -1524,13 +1726,13 @@ root-module = ""
     const monday = new Date(2024, 0, 1, 12);
     const tuesday = new Date(2024, 0, 2, 12);
     utimesSync(local, monday, monday);
-    assert.equal(preprocessed(await build("volatile-macro-cold", 44, { cacheDir: volatileCache })), 6);
-    assert.equal(preprocessed(await build("volatile-macro-warm", 44, { cacheDir: volatileCache })), 6);
-    assert.equal(files(join(volatileCache, "object-closures")).length, 0);
+    assert.equal(nativePreprocessed(await build("volatile-macro-cold", 44, { cacheDir: volatileCache })), 4);
+    assert.equal(nativePreprocessed(await build("volatile-macro-warm", 44, { cacheDir: volatileCache })), 4);
+    assert.equal(sourceProofs(volatileCache).length, 0);
     await build("clean-volatile-macro-control", 44, { noCache: true });
     utimesSync(local, tuesday, tuesday);
     const timestampEdit = await build("volatile-macro-new-timestamp", 45, { cacheDir: volatileCache });
-    assert.equal(preprocessed(timestampEdit), 6);
+    assert.equal(nativePreprocessed(timestampEdit), 4);
     assert.equal(timestampEdit.object_misses, 1);
     await build("clean-volatile-macro-new-timestamp-control", 45, { noCache: true });
     writeFileSync(leftSource, savedLeft);
@@ -1588,7 +1790,7 @@ root-module = ""
             else assert.ok(records.reduce((size, path) => size + statSync(path).size, 0) <= 1);
         }
     }
-    assert.ok(files(join(slotCache, "object-closures")).length > 0);
+    assert.ok(sourceProofs(slotCache).length > 0);
     const archivedImage = join(root, "archived-slot-output.exe");
     await build("archive-incremental-image", 44, { flags: incremental, cacheDir: slotCache, image: archivedImage });
     const slotPdbs = files(links).filter(path => /^slot-.*\.pdb$/i.test(basename(path)));

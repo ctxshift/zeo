@@ -162,8 +162,10 @@ The report retains compiler and native tool digests, exact arguments, sample
 times, and executable results in `receipt.json`. `summary.json` records the
 medians, ranges, process counts and transcript byte counts. The first generated
 batch's byte count measures its emitted files or its captured output stream.
-Streamed bytes include the translation-unit delimiters. Avoided reads of
-individual files on a warm object hit are inferred from the retained-digest path.
+Streamed bytes include the translation-unit delimiters. This field is zero
+when proofs let the build skip preprocessing for both generated units.
+Avoided reads of individual files on a warm object hit are inferred from the
+retained-digest path.
 The [Windows x64 observation](../evidence/observations/windows-msvc-native-cache-cycle.md)
 records a paired run.
 

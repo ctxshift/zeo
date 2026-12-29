@@ -77,7 +77,11 @@ clean controls and program executions sit outside the latency samples.
 - In `rows`, inspect per-view definition hits and checks, native timing
   counts, and trace counts for frontend snapshots, generated units, objects,
   links, validation calls and native tool work. Compare these alongside
-  the raw logs. Cache and output sizes are retained logical file bytes.
+  the raw logs. On Windows, generated C preprocessing and proof hits are
+  counted separately from the total preprocessor calls, which also include
+  replay of native sources such as the parser's timer. The generated count
+  includes failed subprocesses that trigger fallback. Cache and output sizes
+  are retained logical file bytes.
   Traces report compiler peak resident memory and sampled scratch and worker
   resources where the driver can measure them. Unavailable fields stay
   unmeasured. The sampled worker peak is separate from compiler peak memory.

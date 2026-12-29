@@ -97,13 +97,16 @@ const MSVC_GENERATED_BATCHES: u32 = 6;
 const MSVC_GENERATED_BYTES: u32 = 7;
 const MSVC_GENERATED_PROOF_HITS: u32 = 8;
 
-pub fn msvc_generated_preprocess(bytes: u64) -> void {
+pub fn msvc_generated_preprocess() -> void {
     if !active() { return; }
-    // SAFETY: These counters aggregate completed MSVC generated batches.
-    unsafe {
-        zdev_trace_counter(MSVC_GENERATED_BATCHES, 1);
-        zdev_trace_counter(MSVC_GENERATED_BYTES, bytes);
-    }
+    // SAFETY: The adapter receives one event for a reaped MSVC preprocessor.
+    unsafe { zdev_trace_counter(MSVC_GENERATED_BATCHES, 1); }
+}
+
+pub fn msvc_generated_transcript(bytes: u64) -> void {
+    if !active() { return; }
+    // SAFETY: The adapter receives a value copy of the measured transcript length.
+    unsafe { zdev_trace_counter(MSVC_GENERATED_BYTES, bytes); }
 }
 
 pub fn msvc_generated_proof_hit(units: usize) -> void {

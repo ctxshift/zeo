@@ -132,7 +132,7 @@ extern C fn zdev_compile_reap(
 extern C fn zdev_compile_interrupted() -> u32;
 extern C fn zdev_compile_poll(job: RawPointer) -> u32;
 
-derive(Eq) enum NativeToolKind { Compile, Preprocess }
+derive(Eq) enum NativeToolKind { Compile, Preprocess, MsvcGeneratedPreprocess }
 enum NativeDiagnosticsCapture { Transcript, Authenticate }
 
 local resource struct NativeCompileJob {
@@ -209,6 +209,9 @@ impl NativeCompileJob {
         }
         if trace.active() {
             trace.child_usage(cpu);
+            if kind == NativeToolKind.MsvcGeneratedPreprocess {
+                trace.msvc_generated_preprocess();
+            }
         }
         return code;
     }
@@ -286,7 +289,7 @@ fn native_preprocess_job(
     transcript: Text,
     diagnostics: &mut buffers.ByteBuffer,
 ) -> Result<i32, NativeError> {
-    return native_preprocess_job_capture(heap, args, transcript, diagnostics, "", Option.None());
+    return native_preprocess_job_capture(heap, args, transcript, diagnostics, "", Option.None(), NativeToolKind.Preprocess);
 }
 
 fn native_preprocess_job_capture(
@@ -296,11 +299,12 @@ fn native_preprocess_job_capture(
     diagnostics: &mut buffers.ByteBuffer,
     capture_path: Text,
     digest: Option<&mut [u8; 64]>,
+    kind: NativeToolKind,
 ) -> Result<i32, NativeError> {
     defer {
         _ = file.remove_file(transcript);
     }
-    const job = try native_tool_start(args, "", NativeToolKind.Preprocess, Option.None(), capture_path);
+    const job = try native_tool_start(args, "", kind, Option.None(), capture_path);
     const code = NativeCompileJob.reap_with_digest(move job, trace.CompileEnd.Collected, move digest);
     try native_read_text_file(heap, transcript, diagnostics);
     return Result.Ok(code);

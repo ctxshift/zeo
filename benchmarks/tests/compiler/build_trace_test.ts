@@ -123,7 +123,12 @@ root-module = ""
     assert.equal(warm.frontend_cache_hits, 1);
     assert.equal(warm.generated_files, 0);
     assert.equal(warm.phases.compile_c.calls, 0);
-    if (process.platform === "win32" && !process.env.CC) assert.equal(warm.phases.preprocess.child_samples, 2);
+    if (process.platform === "win32" && !process.env.CC) {
+        assert.equal(warm.msvc_generated_proof_hits, 2);
+        assert.equal(warm.msvc_generated_preprocesses, 0);
+        assert.equal(warm.phases.preprocess.calls, 0);
+        assert.equal(warm.phases.preprocess.child_samples, 0);
+    }
     assert.ok(warm.phases.cache_validate.calls);
     counts(warm, [2, 0, 1, 0]);
     assert.equal(existsSync(join(output, "control-cache")), false);

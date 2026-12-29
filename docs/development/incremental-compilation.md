@@ -84,6 +84,11 @@ mise run test:native-cache -- --compiler PATH --output artifacts/native-cache
 ```
 
 Pass `--link-publication-only` to run the cached link publication cases alone.
+Pass `--small-generated-only` to check generated C that fits in one MSVC
+batch and ordinary replay for a singleton. It exercises the first unchanged
+build, steady reuse, private and public edits, revert, corrupt records, failed
+preprocessor subprocesses, header search changes, unsafe presence probes, and
+shadows introduced during linking and delayed image publication.
 
 To isolate eviction cost, compare warm builds with the same cache contents
 under a limit that fits them and a limit that evicts a known number of old

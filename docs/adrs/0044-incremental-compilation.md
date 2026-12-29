@@ -157,14 +157,19 @@ Unsupported reports or paths fail closed. A private source or header change
 invalidates affected closure proofs, and a changed object invalidates its
 dependent link. A missing sibling, additional defines, a volatile builtin or
 a dependency outside the literal closure requires live replay.
-Generated C normally replays its broader include search. For batched object
-hits, the driver keeps the digest from the first pass and compares it to
-replay. On a warm x64 MSVC build that restored the checked manifest, it can
-skip replay for batches made up of verified object hits. MSVC writes the
+Generated C normally replays its broader include search. MSVC can write the
 batched transcript and include log to separate exclusive files owned by the
-driver. A private forced include delimits each translation unit. Admission
-requires the framed bytes to match existing object keys and one corresponding
-include-log boundary per unit in compilation order.
+driver. The driver hashes the producer's still-open file objects and checks
+the bytes it reads under pinned paths against those digests. A private forced
+include delimits each translation unit. Admission
+requires one corresponding include-log boundary per unit in compilation
+order. For a build with multiple generated units that fit in one batch, the
+driver can use the authenticated transcript on the cold build. A single unit
+uses ordinary preprocessing and replay to avoid the capture overhead. The
+driver hashes each captured span and verifies the staged copy before compiling a
+miss. For a larger build, capture starts after the cold build and replay can
+be skipped for batches made up of verified object hits. Each replayed unit is
+checked against the digest from its first pass.
 
 The driver watches the ordered include roots and generated staging namespace
 before invoking MSVC. It pins each generated source before preprocessing and
@@ -180,7 +185,9 @@ driver cannot establish those conditions. An ordinary private Zeo edit
 recompiles the object whose emitted C changes and rebuilds its dependent link.
 
 For eligible generated batches the driver also retains a bounded dependency
-record after a guarded build validates all its generated objects. The record
+record after a guarded build validates all its generated objects. A build
+with one batch can write the record after cold replay, so its first unchanged
+rebuild can reuse it. The record
 binds the ordered translation units and their raw and preprocessed digests
 to the compiler context, options, include arguments, and contents of the
 headers reported by MSVC. It records the observed search topology, including
@@ -204,7 +211,8 @@ the edited C and can reuse the other batches without preprocessing. Changes to
 header content or search topology invalidate the shared record. Unsupported
 inputs, uncertain searches, absent objects, and invalid records return to live
 preprocessing.
-The driver holds the observed inputs through publication. It checks for races
+The driver holds the observed inputs through publication, including captures
+whose newly discovered headers required replay. It checks for races
 after preparing a cached image for replacement and after validating an image
 that can remain in place. An include-root watch that contains the private
 staging directory applies the same stage-relative filtering as the direct

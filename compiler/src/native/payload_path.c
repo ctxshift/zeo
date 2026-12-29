@@ -929,6 +929,14 @@ static int generated_direct_candidates(const GeneratedTokenSet *tokens, const wc
     return 1;
 }
 
+static size_t generated_watch_root_index(const MsvcInputGuard *guard, const wchar_t *path) {
+    size_t index = 1;
+    for (const MsvcDirectoryWatch *watch = guard->watches; watch; watch = watch->next, ++index) {
+        if (!watch->missing && !wcscmp(watch->path, path)) return index;
+    }
+    return 0;
+}
+
 static void generated_release_unadmitted(MsvcInputGuard *guard, const MsvcInputHandle *previous) {
     while (guard->handles != previous) {
         MsvcInputHandle *entry = guard->handles;
@@ -991,7 +999,7 @@ uint32_t zdev_msvc_generated_inputs_observable(uintptr_t token) {
              !generated_direct_candidates(guard->generated, watch->path, &watch->generated_checked_candidates))) return 0;
     }
     for (MsvcInputHandle *parent = guard->handles; parent; parent = parent->next) {
-        if (parent->directory && parent->generated_scanned &&
+        if (parent->directory && parent->generated_scanned && !generated_watch_root_index(guard, parent->path) &&
             !generated_direct_candidates(guard->generated, parent->path, &parent->generated_checked_candidates)) return 0;
     }
     return 1;
@@ -1103,7 +1111,11 @@ uint32_t zdev_msvc_generated_search_digest(uintptr_t token, const uint8_t *stage
     }
     for (const MsvcInputHandle *input = guard->handles; input; input = input->next) {
         if (input->directory && input->generated_scanned) {
-            if (count == ROOT_LIMIT || !generated_search_root(&tokens, input->path, 0, name, roots[count])) return 0;
+            if (count == ROOT_LIMIT) return 0;
+            const size_t watched = generated_watch_root_index(guard, input->path);
+            // Keep the record format and multiplicity when both handles name the same search root.
+            if (watched) memcpy(roots[count], roots[watched], sizeof(roots[count]));
+            else if (!generated_search_root(&tokens, input->path, 0, name, roots[count])) return 0;
             ++count;
         }
     }
@@ -3231,9 +3243,38 @@ void zdev_sha256_bytes(uint8_t *input, uintptr_t length, uint8_t output[64]) {
 }
 
 #ifdef _WIN32
+static int hash_preprocess_cng(HANDLE file, unsigned char digest[32]) {
+    BCRYPT_ALG_HANDLE provider = NULL;
+    BCRYPT_HASH_HANDLE hash = NULL;
+    int ok = BCryptOpenAlgorithmProvider(&provider, BCRYPT_SHA256_ALGORITHM, NULL, 0) >= 0 &&
+        BCryptCreateHash(provider, &hash, NULL, 0, NULL, 0, 0) >= 0;
+    while (ok) {
+        unsigned char bytes[65536];
+        DWORD count;
+        ok = ReadFile(file, bytes, sizeof(bytes), &count, NULL) != 0;
+        if (!ok || !count) break;
+        ok = BCryptHashData(hash, bytes, count, 0) >= 0;
+    }
+    if (ok) ok = BCryptFinishHash(hash, digest, 32, 0) >= 0;
+    if (hash) BCryptDestroyHash(hash);
+    if (provider) BCryptCloseAlgorithmProvider(provider, 0);
+    return ok;
+}
+
 static int hash_preprocess_stdout(HANDLE file, uint8_t output[64]) {
     LARGE_INTEGER start = {0};
     if (!SetFilePointerEx(file, start, NULL, FILE_BEGIN)) return 0;
+    LARGE_INTEGER size;
+    unsigned char digest[32];
+    char hex[65];
+    if (GetFileSizeEx(file, &size) && size.QuadPart >= 32 * 1024) {
+        if (hash_preprocess_cng(file, digest)) {
+            lean_hex_digest(digest, hex);
+            memcpy(output, hex, 64);
+            return 1;
+        }
+        if (!SetFilePointerEx(file, start, NULL, FILE_BEGIN)) return 0;
+    }
     LeanSha256Ctx hash;
     lean_sha256_init(&hash);
     for (;;) {
@@ -3243,8 +3284,6 @@ static int hash_preprocess_stdout(HANDLE file, uint8_t output[64]) {
         if (!count) break;
         lean_sha256_update(&hash, bytes, count);
     }
-    unsigned char digest[32];
-    char hex[65];
     lean_sha256_final(&hash, digest);
     lean_hex_digest(digest, hex);
     memcpy(output, hex, 64);
