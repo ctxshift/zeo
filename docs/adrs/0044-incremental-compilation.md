@@ -156,6 +156,15 @@ The limit affects execution only. An ordinary private edit recompiles just
 the object whose observed C bytes changed, then selects or rebuilds its
 dependent link.
 
+Within a generated C preprocessing batch, checked iteration builds using
+MSVC can refill a worker slot as soon as its child finishes. One expensive
+unit can otherwise leave the other workers idle until the whole group ends.
+Each child still validates and holds its own staged preprocessed input
+through compilation. The driver buffers completion statuses and consumes
+diagnostics and object results in input order. It stops issuing work when
+it observes a failure and reports the first failure in that order. The
+preprocessing, object reuse and final publication boundaries still apply.
+
 On supported x64 MSVC toolchains, a native C unit with a bounded closure of
 literal quoted sibling includes can preprocess once on a cache miss. The
 driver hashes the source and headers from the buffers it copies to a private

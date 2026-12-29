@@ -110,6 +110,41 @@ each sweep. The list contains one path per line relative to the repository root
 or an absolute path. Select inputs that use the recorded iteration flags and
 include roots.
 
+### MSVC generated C compile replay
+
+On Windows x64, use the configured MSVC environment and a generated cache
+from a checked iteration build at the checkout's runtime revision.
+
+```powershell
+mise run bench:msvc-compile-replay -- --cache CACHE --index INDEX --output artifacts/compile-replay --work target/compile-replay --batches 1,2
+```
+
+The replay verifies the generated index checksum and retained C,
+preprocesses it once and compiles the same numbered snapshots in both
+schedules with identical flags, paths and worker limits. Fixed groups wait
+for every child before starting another group. The rolling schedule starts
+the next unit as soon as a slot is free. Both schedules drain at the end of
+each preprocessing batch. On a failed compile, the runner stops dispatch,
+terminates active children and reports the original error after they close.
+The runner alternates schedule order across samples and checks the per-unit
+COFF and diagnostic hashes after each run, ignoring only the COFF timestamp.
+
+Omit `--batches` to replay the whole generated index. Batch numbers are
+zero-based and follow the driver's 48-unit boundaries. Set `--jobs` to
+override the default of up to four workers and `--samples` to repeat the
+pair. The receipt records process spans, compile wall time and observed slot
+occupancy. Occupancy is child wall time divided by available worker time.
+Compile wall includes MSVC process startup and object writes. It excludes
+preprocessing, digest checks, and driver work such as cache validation.
+
+To exercise refill and ordered failure reporting through the actual
+compiler, run `mise run test:native-cache -- --compiler PATH --output artifacts/generated-compile --generated-compile-only`.
+The fixture also checks warm reuse and compares a private edit with a clean
+build that falls back to individual preprocessing calls.
+
+See the [retained Windows compilation observation](../evidence/observations/windows-msvc-generated-compilation.md)
+for the paired run and startup, batch, and declaration probes.
+
 ### Isolated MSVC cache operations
 
 Use any directory containing one complete 48-unit batch of retained

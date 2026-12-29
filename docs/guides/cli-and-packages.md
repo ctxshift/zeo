@@ -461,6 +461,11 @@ limit is separate from `zeo test --jobs`. A Zeo build launched by a native
 compiler wrapper uses one job within the wrapper's existing slot. Changing
 the limit preserves compatible cached objects and executable results.
 
+During checked iteration builds with MSVC, Zeo refills available workers
+within generated C batches. It reports C compiler diagnostics in source
+order. A private edit still recompiles only the generated units whose
+object inputs changed.
+
 All profiles run the same compile-time semantic checks. Optimizations alone do
 not disable runtime safety checks. Set `runtime-checks = false` in any profile,
 including debug, to explicitly omit implicit dynamic guards:

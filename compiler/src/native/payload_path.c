@@ -2807,6 +2807,24 @@ uint32_t zdev_compile_poll(uint8_t *handle) {
 #endif
 }
 
+uintptr_t zdev_compile_wait_any(uint8_t *handles_bytes, uintptr_t count, uint32_t sample) {
+#ifdef _WIN32
+    if (!count || count > compile_slots) return 0;
+    uint8_t *const *jobs = (uint8_t *const *)handles_bytes;
+    HANDLE processes[compile_slots];
+    for (uintptr_t i = 0; i < count; ++i) processes[i] = ((const NativeCompileJob *)jobs[i])->process;
+    const DWORD result = WaitForMultipleObjects((DWORD)count, processes, FALSE, sample ? 50 : INFINITE);
+    if (result == WAIT_TIMEOUT) return count;
+    if (result < WAIT_OBJECT_0 + count) return result - WAIT_OBJECT_0;
+#else
+    (void)handles_bytes;
+    (void)count;
+    (void)sample;
+#endif
+    // Reaping the oldest child still works if wait-any is unavailable.
+    return 0;
+}
+
 #ifdef _WIN32
 static int hash_preprocess_stdout(HANDLE file, uint8_t output[64]);
 

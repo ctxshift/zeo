@@ -131,6 +131,7 @@ extern C fn zdev_compile_reap(
 ) -> i32;
 extern C fn zdev_compile_interrupted() -> u32;
 extern C fn zdev_compile_poll(job: RawPointer) -> u32;
+extern C fn zdev_compile_wait_any(jobs: RawPointer, count: usize, sample: u32) -> usize;
 
 derive(Eq) enum NativeToolKind { Compile, Preprocess, MsvcGeneratedPreprocess }
 enum NativeDiagnosticsCapture { Transcript, Authenticate }
@@ -139,6 +140,7 @@ local resource struct NativeCompileJob {
     handle: RawPointer,
     trace_id: u32,
     kind: NativeToolKind,
+    position: usize,
 }
 
 impl NativeCompileJob {
@@ -170,13 +172,22 @@ impl NativeCompileJob {
         digest: Option<&mut [u8; 64]>,
         diagnostics: Option<&mut [u8; 64]>,
     ) -> i32 {
-        const kind = job.kind;
-        const scope = if kind == NativeToolKind.Compile {
+        const scope = if job.kind == NativeToolKind.Compile {
             trace.enter("compile_c")
         } else {
             0
         };
         defer trace.leave(scope);
+        return NativeCompileJob.reap_in_phase(move job, end, move digest, move diagnostics);
+    }
+
+    fn reap_in_phase(
+        job: Self,
+        end: trace.CompileEnd,
+        digest: Option<&mut [u8; 64]>,
+        diagnostics: Option<&mut [u8; 64]>,
+    ) -> i32 {
+        const kind = job.kind;
         var cpu: u64 = 0;
         var resident: u64 = 0;
         const id = job.trace_id;
@@ -280,7 +291,7 @@ fn native_tool_start_captured(
     } else {
         0
     };
-    return Result.Ok(NativeCompileJob { handle, trace_id: id, kind });
+    return Result.Ok(NativeCompileJob { handle, trace_id: id, kind, position: 0 });
 }
 
 fn native_preprocess_job(
@@ -315,13 +326,17 @@ fn native_compile_finish(
     transcript: Text,
     progress: Text,
 ) -> Result<i32, NativeError> {
+    const code = NativeCompileJob.reap(move job, trace.CompileEnd.Collected);
+    try native_compile_report(transcript, progress);
+    return Result.Ok(code);
+}
+
+fn native_compile_report(transcript: Text, progress: Text) -> Result<void, NativeError> {
     defer {
         _ = file.remove_file(transcript);
     }
     defer trace.scratch(trace.ScratchSample.Periodic);
-    const code = NativeCompileJob.reap(move job, trace.CompileEnd.Collected);
-    try native_compile_transcript(transcript, progress);
-    return Result.Ok(code);
+    return native_compile_transcript(transcript, progress);
 }
 
 struct NativeCompileQueue {
@@ -375,6 +390,46 @@ fn native_compile_next(queue: &mut NativeCompileQueue) -> Result<NativeCompileJo
         Option.Some(job) => Result.Ok(move job),
         Option.None => Result.Err(NativeError.Storage),
     };
+}
+
+fn native_compile_take_ready(queue: &mut NativeCompileQueue) -> Result<NativeCompileJob, NativeError> {
+    const count = vectors.len::<NativeCompileJob>(&(*queue).launched);
+    if count == 0 || count > NATIVE_MAX_JOBS { return Result.Err(NativeError.Storage); }
+    var handles: [RawPointer; NATIVE_MAX_JOBS] = [core.mem.raw_null(); NATIVE_MAX_JOBS];
+    for i in 0..count {
+        handles[i] = (*vectors.get::<NativeCompileJob>(&(*queue).launched, i)).handle;
+    }
+    const sampling = trace.worker_sampling();
+    var ready: usize = count;
+    while ready == count {
+        // SAFETY: Every handle in the initialized prefix belongs to the borrowed queue.
+        unsafe { ready = zdev_compile_wait_any(core.mem.raw_ref_mut(&mut handles), count, if sampling { 1 } else { 0 }); }
+        if ready == count { trace.sample_workers(); }
+    }
+
+    // Park the newer live children, take the selected job, and restore launch order.
+    try vectors.reserve::<NativeCompileJob>(&mut(*queue).collecting, count - ready).map_err(native_alloc);
+    for _ in ready + 1..count {
+        const entry = vectors.pop::<NativeCompileJob>(&mut(*queue).launched);
+        match move entry {
+            Option.Some(job) => try native_compile_push_job(&mut(*queue).collecting, move job),
+            Option.None => return Result.Err(NativeError.Storage),
+        }
+    }
+    const entry = vectors.pop::<NativeCompileJob>(&mut(*queue).launched);
+    const selected = match move entry {
+        Option.Some(job) => move job,
+        Option.None => return Result.Err(NativeError.Storage),
+    };
+    errdefer { _ = NativeCompileJob.reap(move selected, trace.CompileEnd.Cancelled); }
+    while vectors.len::<NativeCompileJob>(&(*queue).collecting) != 0 {
+        const entry = vectors.pop::<NativeCompileJob>(&mut(*queue).collecting);
+        match move entry {
+            Option.Some(job) => try native_compile_push_job(&mut(*queue).launched, move job),
+            Option.None => break,
+        }
+    }
+    return Result.Ok(move selected);
 }
 
 fn native_compile_cancel_stack(stack: vectors.Vec<NativeCompileJob>) -> void {

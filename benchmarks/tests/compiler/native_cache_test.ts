@@ -6,6 +6,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fixtureRoot, repositoryRoot } from "../../src/shared/paths.ts";
 import { capture, readTrace, traceEnvironment, validBuild } from "../../src/build/build_trace.ts";
 import { cli, digest, files, integer, newDirectory, runCli, sha256, UsageError } from "../../src/shared/harness.ts";
+import { writeMatchPackage, writeMatchRevision } from "../../fixtures/generators/incremental_match.ts";
 
 // These are the managed buckets scanned by the self-hosted cache pruner.
 const managedBuckets = ["parsed", "checked", "checked-units", "semantic-state", "semantic-units",
@@ -640,15 +641,87 @@ async function cachedLinkPublication(root: string, compiler: string, msvc: strin
     }
 }
 
+async function generatedCompileRefill(root: string, compiler: string, msvc: string, timeout: number, env: NodeJS.ProcessEnv) {
+    const fixture = join(root, "fixture");
+    newDirectory(fixture);
+    const manifest = writeMatchPackage(fixture);
+    const tools = await isolatedTools(root, msvc, timeout, env);
+    const image = join(root, "app.exe");
+    const cache = join(root, "cache");
+    async function build(name: string, target: string, store: string, mutation?: string, expected = 0) {
+        const log = join(root, name);
+        newDirectory(log);
+        const result = await capture([compiler, "build", manifest, "--target", "fixture", "--profile", "iteration",
+            "--runtime-checks", "on", "--linker", "system", "--float-mode", "strict", "--runtime-root", repositoryRoot,
+            "--cache-dir", store, "-o", target], log, timeout, {
+            ...tools.env, ZEO_NATIVE_JOBS: "2",
+            ...(mutation ? {
+                ZEO_TEST_MUTATION: mutation, ZEO_TEST_GENERATED_TICK: join(log, "compilation-started"),
+                ZEO_TEST_GENERATED_READY: join(log, "peer-observed"),
+            } : {}),
+        }, root);
+        assert.equal(result.exit, expected, result.stderr);
+        assert.ok(!result.timedOut && !result.interrupted && !result.launchError, result.stderr);
+        const trace = await readTrace(result.stderr);
+        assert.ok(trace?.complete, result.stderr);
+        return { log, trace, diagnostics: readFileSync(result.stderr, "utf8") };
+    }
+    async function verifyImage(target: string, code: number, log: string) {
+        const run = join(log, "run");
+        newDirectory(run);
+        const result = await capture([target], run, timeout, env, root);
+        assert.equal(result.exit, code, result.stderr);
+        assert.ok(!result.timedOut && !result.interrupted && !result.launchError, result.stderr);
+    }
+    const cold = await build("cold", image, cache, "generated-refill");
+    assert.ok(existsSync(join(cold.log, "compilation-started")));
+    assert.equal(cold.trace.object_misses, 9);
+    assert.equal(cold.trace.peak_native_compiles_in_flight, 2);
+    assert.equal(cold.trace.phases.compile_c.child_samples, 9);
+    await verifyImage(image, 42, cold.log);
+    const warm = await build("warm", image, cache);
+    assert.deepEqual([warm.trace.object_misses, warm.trace.object_hits, warm.trace.link_hits], [0, 9, 1]);
+    await verifyImage(image, 42, warm.log);
+
+    const preserved = digest(image);
+    for (const failure of ["ordered", "staging"]) {
+        const failedCache = join(root, `${failure}-cache`);
+        const failed = await build(`${failure}-failure`, image, failedCache, `generated-${failure}-failure`, 1);
+        assert.ok(existsSync(join(failed.log, "peer-observed")));
+        assert.equal(failed.diagnostics.match(/^FIRST_GENERATED_COMPILE_ERROR\r?$/gm)?.length, 1, failed.diagnostics);
+        assert.doesNotMatch(failed.diagnostics, /SECOND_GENERATED_COMPILE_ERROR/);
+        assert.match(failed.diagnostics, /error: native C compilation failed/);
+        assert.doesNotMatch(failed.diagnostics, /could not read, stage or publish/);
+        assert.equal(failed.trace.object_misses, 2);
+        assert.equal(failed.trace.native_compiles_cancelled, 0);
+        assert.equal(failed.trace.link_misses, 0);
+        assert.equal(files(join(failedCache, "objects")).length, 0);
+        assert.equal(digest(image), preserved);
+        await verifyImage(image, 42, failed.log);
+    }
+
+    writeMatchRevision(fixture, "private");
+    const edit = await build("private-edit", image, cache);
+    assert.deepEqual([edit.trace.object_misses, edit.trace.object_hits, edit.trace.link_misses], [1, 8, 1]);
+    const clean = join(root, "clean.exe");
+    const oracle = await build("oracle", clean, join(root, "clean-cache"), "reject-generated-batches");
+    assert.equal(oracle.trace.object_misses, 9);
+    assert.ok((oracle.trace.msvc_generated_preprocesses ?? 0) > 9, oracle.diagnostics);
+    await verifyImage(image, 43, edit.log);
+    await verifyImage(clean, 43, oracle.log);
+    assert.ok(!readdirSync(root).some(path => path.startsWith(".zeo-build-")));
+}
+
 async function main(): Promise<number> {
     const config = cli("tests/compiler/native_cache_test.ts --compiler PATH --output DIR [--timeout SECONDS] " +
-        "[--small-generated-only | --link-publication-only | --staged-libraries-only | --input-guard-only | --link-guard-only [--link-transcript PATH]]", {
+        "[--generated-compile-only | --small-generated-only | --link-publication-only | --staged-libraries-only | --input-guard-only | --link-guard-only [--link-transcript PATH]]", {
         compiler: { type: "string" }, output: { type: "string" }, timeout: { type: "string", default: "60" },
         "staged-libraries-only": { type: "boolean" },
         "link-publication-only": { type: "boolean" },
         "input-guard-only": { type: "boolean" },
         "link-guard-only": { type: "boolean" },
         "small-generated-only": { type: "boolean" },
+        "generated-compile-only": { type: "boolean" },
         "link-transcript": { type: "string" },
     });
     if (!config) return 0;
@@ -673,6 +746,10 @@ async function main(): Promise<number> {
     assert.ok(env.LIB, "Run with the configured MSVC LIB environment");
 
     newDirectory(root);
+    if (config.flags.has("generated-compile-only")) {
+        await generatedCompileRefill(join(root, "generated-compile"), compiler, msvc, timeout, env);
+        return 0;
+    }
     if (config.flags.has("link-publication-only")) {
         await cachedLinkPublication(join(root, "link-publication"), compiler, msvc, timeout, env);
         return 0;
@@ -690,6 +767,7 @@ async function main(): Promise<number> {
         await stagedLibraries(join(root, "staged-libraries"), compiler, msvc, timeout, env);
         if (config.flags.has("staged-libraries-only")) return 0;
         await cachedLinkPublication(join(root, "link-publication"), compiler, msvc, timeout, env);
+        await generatedCompileRefill(join(root, "generated-compile"), compiler, msvc, timeout, env);
     }
     for (const dir of ["src/app", "native/left", "native/right", "native/include", "extra-include", "extra-lib"]) {
         newDirectory(join(root, dir));

@@ -55,6 +55,87 @@ static int append_marker(const wchar_t *path, int marker) {
     return fclose(file) == 0 && written == marker;
 }
 
+static int wait_for_marker(const wchar_t *path) {
+    const ULONGLONG deadline = GetTickCount64() + 8000;
+    while (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) {
+        if (GetTickCount64() >= deadline) return 0;
+        Sleep(10);
+    }
+    return 1;
+}
+
+static int publish_generated_peer(const wchar_t *path, const wchar_t *ready) {
+    FILE *file = NULL;
+    const DWORD pid = GetCurrentProcessId();
+    if (_wfopen_s(&file, path, L"wb") != 0) return 0;
+    const size_t written = fwrite(&pid, sizeof(pid), 1, file);
+    return fclose(file) == 0 && written == 1 && wait_for_marker(ready);
+}
+
+static int wait_for_generated_peer(const wchar_t *path, const wchar_t *ready, DWORD expected) {
+    const ULONGLONG deadline = GetTickCount64() + 8000;
+    DWORD pid = 0;
+    while (!pid) {
+        FILE *file = NULL;
+        if (_wfopen_s(&file, path, L"rb") == 0) {
+            if (fread(&pid, sizeof(pid), 1, file) != 1) pid = 0;
+            fclose(file);
+        }
+        if (!pid) {
+            if (GetTickCount64() >= deadline) return 0;
+            Sleep(10);
+        }
+    }
+    const HANDLE peer = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!peer) return 0;
+    DWORD actual = 0;
+    const int success = append_marker(ready, '1') && WaitForSingleObject(peer, 8000) == WAIT_OBJECT_0 &&
+        GetExitCodeProcess(peer, &actual) && actual == expected;
+    CloseHandle(peer);
+    return success;
+}
+
+static int wait_for_generated_input_release(void) {
+    const ULONGLONG deadline = GetTickCount64() + 8000;
+    do {
+        // The driver's per-job snapshot guard denies write access until reap.
+        // Opening an existing file without writing leaves the snapshot intact.
+        HANDLE input = CreateFileW(L"1.i", GENERIC_WRITE,
+                                   FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                   NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (input != INVALID_HANDLE_VALUE) {
+            CloseHandle(input);
+            return 1;
+        }
+        if (GetLastError() != ERROR_SHARING_VIOLATION) return 0;
+        Sleep(10);
+    } while (GetTickCount64() < deadline);
+    return 0;
+}
+
+static int generated_batch_name(wchar_t name[MAX_PATH]) {
+    WIN32_FIND_DATAW entry;
+    HANDLE search = FindFirstFileW(L".zeo-build-*", &entry);
+    if (search == INVALID_HANDLE_VALUE) return 0;
+    const int found = (entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+        wcscpy_s(name, MAX_PATH, entry.cFileName) == 0 &&
+        !FindNextFileW(search, &entry) && GetLastError() == ERROR_NO_MORE_FILES;
+    FindClose(search);
+    return found;
+}
+
+static int wait_for_generated_batch_cleanup(const wchar_t *name) {
+    const ULONGLONG deadline = GetTickCount64() + 8000;
+    do {
+        if (GetFileAttributesW(name) == INVALID_FILE_ATTRIBUTES) {
+            const DWORD error = GetLastError();
+            return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
+        }
+        Sleep(10);
+    } while (GetTickCount64() < deadline);
+    return 0;
+}
+
 static int set_header_time(const wchar_t *path, const FILETIME *time, FILETIME *previous) {
     HANDLE file = CreateFileW(path, FILE_WRITE_ATTRIBUTES | FILE_READ_ATTRIBUTES,
                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
@@ -170,6 +251,55 @@ int wmain(int argc, wchar_t **argv) {
         }
     }
     if (preprocess && (generated_marker || c_sources > 1) && wcscmp(mode, L"reject-generated-batches") == 0) return 125;
+    const int refill = wcscmp(mode, L"generated-refill") == 0;
+    const int ordered_failure = wcscmp(mode, L"generated-ordered-failure") == 0;
+    const int staging_failure = wcscmp(mode, L"generated-staging-failure") == 0;
+    if (compile && compile_input && (refill || ordered_failure || staging_failure)) {
+        const wchar_t *tick = _wgetenv(L"ZEO_TEST_GENERATED_TICK");
+        const wchar_t *ready = _wgetenv(L"ZEO_TEST_GENERATED_READY");
+        if (!tick || !ready) return 125;
+        if (wcscmp(compile_input, refill ? L"2.i" : L"1.i") == 0) {
+            if (ordered_failure) {
+                if (!publish_generated_peer(tick, ready)) return 125;
+                fputs("SECOND_GENERATED_COMPILE_ERROR\n", stderr);
+                return 97;
+            }
+            if (staging_failure) {
+                const int result = run_real(real);
+                if (result != 0 || !CreateDirectoryW(L"2.i", NULL) || !publish_generated_peer(tick, ready)) return 125;
+                return 0;
+            }
+            if (!append_marker(tick, '1')) return 125;
+        }
+        if (wcscmp(compile_input, L"0.i") == 0) {
+            if (refill && !wait_for_marker(tick)) {
+                fputs("next generated compile never started\n", stderr);
+                return 125;
+            }
+            if (!refill) {
+                // Remember the batch directory before acknowledging the peer's exit.
+                wchar_t batch[MAX_PATH];
+                if (staging_failure && !generated_batch_name(batch)) {
+                    fputs("could not identify generated batch directory\n", stderr);
+                    return 125;
+                }
+                if (!wait_for_generated_peer(tick, ready, ordered_failure ? 97 : 0)) return 125;
+                if (staging_failure) {
+                    // Batch cleanup runs while unwinding the staging failure,
+                    // before the driver waits for this earlier compile.
+                    if (!wait_for_generated_batch_cleanup(batch) || !RemoveDirectoryW(L"2.i")) {
+                        fputs("could not release staging obstruction after batch cleanup\n", stderr);
+                        return 125;
+                    }
+                } else if (!wait_for_generated_input_release()) {
+                    fputs("peer compile did not release its guarded input\n", stderr);
+                    return 125;
+                }
+                fputs("FIRST_GENERATED_COMPILE_ERROR\n", stderr);
+                return 96;
+            }
+        }
+    }
     const int restore = preprocess && left_source && wcscmp(mode, L"header-aba") == 0;
     if (restore || (linking && wcscmp(mode, L"link-edit") == 0)) {
         if (!header || !write_header(header, 21)) return 125;

@@ -451,6 +451,11 @@ struct NativeWinWork {
     slot: NativeWinSlot,
 }
 
+struct NativeWinCompile {
+    work: NativeWinWork,
+    code: Option<i32>,
+}
+
 struct NativeGeneratedDigest {
     index: usize,
     digest: [u8; 64],
@@ -476,7 +481,9 @@ struct NativeLinkState {
     replay_sources: vectors.Vec<MsvcReplaySource>,
     generated_digests: vectors.Vec<NativeGeneratedDigest>,
     pending_objects: vectors.Vec<NativePendingObject>,
-    compiles: vectors.Vec<NativeWinWork>,
+    compiles: vectors.Vec<NativeWinCompile>,
+    compiles_reported: usize,
+    compile_collection_failed: bool,
     compile_queue: NativeCompileQueue,
     jobs: usize,
     source_proof_next: usize,
@@ -539,8 +546,8 @@ fn native_new_link_state(heap: &HeapAllocator) -> Result<NativeLinkState, Native
     errdefer vectors.release::<usize>(move generated_observed_batches);
     const pending_objects = try vectors.heap::<NativePendingObject>(heap, 0).map_err(native_alloc);
     errdefer vectors.release::<NativePendingObject>(move pending_objects);
-    const compiles = try vectors.heap::<NativeWinWork>(heap, 0).map_err(native_alloc);
-    errdefer vectors.release::<NativeWinWork>(move compiles);
+    const compiles = try vectors.heap::<NativeWinCompile>(heap, 0).map_err(native_alloc);
+    errdefer vectors.release::<NativeWinCompile>(move compiles);
     const generated_proof = try native_new_generated_proof(heap);
     errdefer native_release_generated_proof(move generated_proof);
     const compile_queue = try native_compile_queue(heap);
@@ -554,6 +561,8 @@ fn native_new_link_state(heap: &HeapAllocator) -> Result<NativeLinkState, Native
         generated_digests: move generated_digests,
         pending_objects: move pending_objects,
         compiles: move compiles,
+        compiles_reported: 0,
+        compile_collection_failed: false,
         compile_queue: move compile_queue,
         jobs: 1,
         source_proof_next: 0,
@@ -2319,7 +2328,7 @@ fn native_link(
     defer vectors.release::<usize>(move link_state.generated_observed_batches);
     defer native_release_generated_proof(move link_state.generated_proof);
     defer vectors.release::<NativePendingObject>(move link_state.pending_objects);
-    defer vectors.release::<NativeWinWork>(move link_state.compiles);
+    defer vectors.release::<NativeWinCompile>(move link_state.compiles);
     defer native_compile_cancel_queue(move link_state.compile_queue);
     const generated_count = unit_list_count(units);
     const guard_batches = build.batch_generated_c && !uses_incremental_slot &&
@@ -2351,7 +2360,16 @@ fn native_link(
         Option.None()
     };
     const compile_start = time.now().ticks_ns;
-    try native_units(heap, build, units, &mut link, NativePass.Compile, observe_generated, &mut link_state);
+    match native_units(heap, build, units, &mut link, NativePass.Compile, observe_generated, &mut link_state) {
+        Result.Ok => {},
+        Result.Err(problem) => {
+            // Preparation can fail while an earlier compile still owns its diagnostics.
+            if !link_state.compile_collection_failed {
+                try native_windows_flush(heap, build, &mut link_state);
+            }
+            return Result.Err(problem);
+        },
+    }
     try native_libraries(heap, build, &mut link, NativePass.Compile, &mut link_state);
     const compile_end = time.now().ticks_ns;
     (*timings).compile_ns = compile_end - compile_start;
@@ -3884,11 +3902,14 @@ fn native_object(
     } else {
         Option.None()
     };
+    const staged_batch = match batch_snapshot { Option.Some(_) => true, Option.None => false } ||
+        match stream_snapshot { Option.Some(_) => true, Option.None => false };
+    const refill = staged_batch && build.is_cl && build.request.profile == BuildProfile.Iteration && build.request.checks && (*link_state).jobs > 1;
     return native_windows_compile(heap, build, label, preprocessed, object, digest, native_cpp_unit(source), standard, resolver.NativeCStandard.C17, NativeWinWork {
         index,
         record,
         slot: NativeWinSlot.Generated(resolver.native_text_digest(label)),
-    }, link_state);
+    }, refill, link_state);
 }
 
 fn native_compile_lto_flag(
@@ -3921,6 +3942,7 @@ fn native_windows_compile(
     standard: resolver.NativeCppStandard,
     c_standard: resolver.NativeCStandard,
     work: NativeWinWork,
+    refill: bool,
     state: &mut NativeLinkState,
 ) -> Result<void, NativeError> {
     var scratch = try strings.heap(heap, 0).map_err(native_alloc);
@@ -3953,7 +3975,7 @@ fn native_windows_compile(
             "/Tc"
         }, preprocessed]));
     }
-    try vectors.reserve::<NativeWinWork>(&mut(*state).compiles, 1).map_err(native_alloc);
+    try vectors.reserve::<NativeWinCompile>(&mut(*state).compiles, 1).map_err(native_alloc);
     const input_guard: Option<MsvcInputGuard> = if build.is_cl {
         const input = try native_join::<comptime 3>(&mut scratch, [build.stage, "/", preprocessed]);
         const guard = try MsvcInputGuard.open();
@@ -3965,7 +3987,9 @@ fn native_windows_compile(
     };
     const launched = native_tool_start(&args, label, NativeToolKind.Compile, move input_guard, "");
     match move launched {
-        Result.Ok(job) => {
+        Result.Ok(started) => {
+            var job = move started;
+            job.position = vectors.len::<NativeWinCompile>(&(*state).compiles);
             try native_compile_push(&mut(*state).compile_queue, move job);
         },
         Result.Err(problem) => {
@@ -3973,15 +3997,37 @@ fn native_windows_compile(
             return Result.Err(problem);
         },
     }
-    match vectors.push::<NativeWinWork>(&mut(*state).compiles, work) {
+    match vectors.push::<NativeWinCompile>(&mut(*state).compiles, NativeWinCompile { work, code: Option.None() }) {
         Result.Ok => {
         },
-        Result.Err(_) => return Result.Err(NativeError.Storage),
+        Result.Err(_) => {
+            (*state).compile_collection_failed = true;
+            return Result.Err(NativeError.Storage);
+        },
     }
-    if vectors.len::<NativeWinWork>(&(*state).compiles) ==(*state).jobs {
+    if vectors.len::<NativeCompileJob>(&(*state).compile_queue.launched) ==(*state).jobs {
+        if refill {
+            const code = try native_windows_reap_ready(state);
+            if code == 0 {
+                return native_windows_report_compiles(heap, build, state);
+            }
+        }
         return native_windows_flush(heap, build, state);
     }
     return Result.Ok();
+}
+
+fn native_windows_reap_ready(state: &mut NativeLinkState) -> Result<i32, NativeError> {
+    errdefer { (*state).compile_collection_failed = true; }
+    const started = time.now().ticks_ns;
+    const scope = trace.enter("compile_c");
+    defer trace.leave(scope);
+    const job = try native_compile_take_ready(&mut(*state).compile_queue);
+    const position = job.position;
+    const code = NativeCompileJob.reap_in_phase(move job, trace.CompileEnd.Collected, Option.None(), Option.None());
+    (*vectors.get_mut::<NativeWinCompile>(&mut(*state).compiles, position)).code = Option.Some(code);
+    (*state).native_compile_ns += time.now().ticks_ns - started;
+    return Result.Ok(code);
 }
 
 fn native_windows_flush(
@@ -3989,23 +4035,52 @@ fn native_windows_flush(
     build: NativeBuild,
     state: &mut NativeLinkState,
 ) -> Result<void, NativeError> {
+    errdefer { (*state).compile_collection_failed = true; }
     try native_compile_prepare_collection(&mut(*state).compile_queue);
-    for i in 0..vectors.len::<NativeWinWork>(&(*state).compiles) {
-        const work = *vectors.get::<NativeWinWork>(&(*state).compiles, i);
+    while (*state).compiles_reported < vectors.len::<NativeWinCompile>(&(*state).compiles) {
+        const position = (*state).compiles_reported;
+        match (*vectors.get::<NativeWinCompile>(&(*state).compiles, position)).code {
+            Option.None => {
+                const job = try native_compile_next(&mut(*state).compile_queue);
+                const started = time.now().ticks_ns;
+                const code = NativeCompileJob.reap(move job, trace.CompileEnd.Collected);
+                (*vectors.get_mut::<NativeWinCompile>(&mut(*state).compiles, position)).code = Option.Some(code);
+                (*state).native_compile_ns += time.now().ticks_ns - started;
+            },
+            Option.Some(_) => {},
+        }
+        try native_windows_report_compiles(heap, build, state);
+    }
+    vectors.clear::<NativeWinCompile>(&mut(*state).compiles);
+    (*state).compiles_reported = 0;
+    return Result.Ok();
+}
+
+fn native_windows_report_compiles(heap: &HeapAllocator, build: NativeBuild, state: &mut NativeLinkState) -> Result<void, NativeError> {
+    errdefer { (*state).compile_collection_failed = true; }
+    // A freed worker slot may belong to a later unit. Only the ready prefix
+    // can emit diagnostics or append to the ordered link manifest.
+    while (*state).compiles_reported < vectors.len::<NativeWinCompile>(&(*state).compiles) {
+        const entry = *vectors.get::<NativeWinCompile>(&(*state).compiles, (*state).compiles_reported);
+        const code = match entry.code {
+            Option.None => return Result.Ok(),
+            Option.Some(status) => status,
+        };
         var scratch = try strings.heap(heap, 0).map_err(native_alloc);
         defer strings.release(move scratch);
         var path = try strings.heap(heap, 0).map_err(native_alloc);
         defer strings.release(move path);
         var progress = try strings.heap(heap, 0).map_err(native_alloc);
         defer strings.release(move progress);
-        const transcript = try native_compile_log(build.stage, work.index, &mut scratch, &mut path);
-        const preprocessed = try native_index(&mut progress, "", work.index, ".i");
-        const job = try native_compile_next(&mut(*state).compile_queue);
+        const transcript = try native_compile_log(build.stage, entry.work.index, &mut scratch, &mut path);
+        const preprocessed = try native_index(&mut progress, "", entry.work.index, ".i");
         const started = time.now().ticks_ns;
-        const code = try native_compile_finish(move job, transcript, preprocessed);
-        try native_windows_commit_compile(heap, build, work, started, code, state);
+        try native_compile_report(transcript, preprocessed);
+        if code != 0 { return Result.Err(NativeError.Compile); }
+        (*state).native_compile_ns += time.now().ticks_ns - started;
+        try native_windows_commit_compile(heap, build, entry.work, state);
+        (*state).compiles_reported += 1;
     }
-    vectors.clear::<NativeWinWork>(&mut(*state).compiles);
     return Result.Ok();
 }
 
@@ -4013,14 +4088,8 @@ fn native_windows_commit_compile(
     heap: &HeapAllocator,
     build: NativeBuild,
     work: NativeWinWork,
-    started: u64,
-    code: i32,
     state: &mut NativeLinkState,
 ) -> Result<void, NativeError> {
-    if code != 0 {
-        return Result.Err(NativeError.Compile);
-    }
-    (*state).native_compile_ns += time.now().ticks_ns - started;
     (*state).has_native_compile = true;
     match work.record {
         Option.Some(record) => {
@@ -4686,7 +4755,7 @@ fn native_source_unit(
                 index: stage_idx,
                 record,
                 slot: work_slot,
-            }, link_state);
+            }, false, link_state);
         },
     }
 }

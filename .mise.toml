@@ -207,6 +207,14 @@ run = "mise run toolchain -- node benchmarks/src/build/generated_cache_cycle.ts"
 description = "Replay retained generated C independently of the Zeo driver"
 run = "mise run toolchain -- node benchmarks/src/build/msvc_preprocess_replay.ts"
 
+[tasks."bench:msvc-compile-replay"]
+description = "Compare grouped and rolling MSVC compilation of retained generated C"
+run = "mise run toolchain -- node benchmarks/src/build/msvc_compile_replay.ts"
+
+[tasks."test:msvc-compile-replay"]
+description = "Check MSVC compile replay input authentication and cancellation"
+run = "node --test benchmarks/tests/harness/test_msvc_compile_replay.ts"
+
 [tasks."bench:msvc-cache-operations"]
 description = "Measure isolated validation and file operations on a retained MSVC batch"
 run = "mise run toolchain -- node benchmarks/src/build/msvc_cache_operations.ts"
