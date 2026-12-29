@@ -107,11 +107,17 @@ static void interrupt_compile_guard(int signal_number) {
     compile_guard_interrupted = 1;
 }
 
+static int compile_enter_group(void) {
+    // On macOS the parent can win the setpgid race and the child's call
+    // can return EPERM even though it already leads the requested group.
+    return setpgid(0, 0) == 0 || (errno == EPERM && getpgrp() == getpid());
+}
+
 static void compile_exec(char **args, const char *cwd, char **environment, int in, int out,
                          const CompileScope *scope, const sigset_t *prior) {
     sigaction(SIGINT, &compile_prior_int, NULL);
     sigaction(SIGTERM, &compile_prior_term, NULL);
-    if (setpgid(0, 0) || sigprocmask(SIG_SETMASK, prior, NULL) ||
+    if (!compile_enter_group() || sigprocmask(SIG_SETMASK, prior, NULL) ||
         fcntl(scope->life_read, F_SETFD, 0) || fcntl(scope->lease_read, F_SETFD, 0) ||
         dup2(in, STDIN_FILENO) < 0 || dup2(out, STDOUT_FILENO) < 0 ||
         dup2(out, STDERR_FILENO) < 0 || chdir(cwd)) _exit(127);
@@ -132,7 +138,7 @@ static void compile_guard(char **args, const char *cwd, char **environment, int 
     // Acquire the enclosing scope's lease before starting a new process group.
     // After retirement closes the lifetime pipe, a delayed guardian cannot
     // launch a child even if it obtains a lease before the file is reclaimed.
-    if (setpgid(0, 0) == 0 &&
+    if (compile_enter_group() &&
         sigaction(SIGINT, &action, NULL) == 0 && sigaction(SIGTERM, &action, NULL) == 0 &&
         sigprocmask(SIG_SETMASK, prior, NULL) == 0 &&
         compile_lock(parent.lease, F_RDLCK) && !compile_guard_interrupted &&

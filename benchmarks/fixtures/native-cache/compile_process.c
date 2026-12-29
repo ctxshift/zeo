@@ -1,3 +1,23 @@
+#ifndef _WIN32
+#ifdef __linux__
+#define _GNU_SOURCE
+#elif defined(__APPLE__)
+#define _DARWIN_C_SOURCE
+#else
+#define _XOPEN_SOURCE 700
+#endif
+#include <unistd.h>
+#include <errno.h>
+
+static int parent_first;
+static int simulate_parent_first(pid_t pid, pid_t group) {
+    if (!parent_first || pid != 0 || group != 0) return setpgid(pid, group);
+    (void)setpgid(0, 0);
+    errno = EPERM;
+    return -1;
+}
+#define setpgid simulate_parent_first
+#endif
 #include "payload_path.c"
 
 #ifdef _WIN32
@@ -90,6 +110,9 @@ static int outer_cancel(const char *exe, const char *mode, const char *ready) {
 
 int main(int argc, char **argv) {
     if (argc > 1) return nested(argv[1]);
+    parent_first = 1;
+    if (!witness("parent-first", "exit 0", 0, 0)) return 13;
+    parent_first = 0;
     if (!witness("normal", "(sleep .5; touch normal-late) & exit 0", 0, 0)) return 1;
     if (!witness("failure", "(sleep .5; touch failure-late) & exit 9", 0, 9)) return 2;
     uint8_t *job = start(argv[0], "outer", "ordinary", "nested");
