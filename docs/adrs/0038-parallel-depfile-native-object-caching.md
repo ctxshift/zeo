@@ -26,6 +26,20 @@ is selected. Allow explicit selection of `clang-cl` with the Windows SDK
 and MSVC libraries. Installing LLVM alone must not change the default.
 Treat the drivers as distinct cache identities. Never infer support for
 MSVC-specific preprocessing proofs from command-line compatibility.
+On Windows x64, explicit `clang-cl` selection can reuse generated C objects
+using a separate proof. Capture the driver's preprocessing and object
+compilation plans and use their resolved arguments for the observed jobs.
+Key the proof and objects by the resolved plans and compiler image. Observe
+the ordered include roots, including Clang's resource headers and the SDK
+paths. The include report must identify readable files whose contents and
+lookup candidates can be observed through publication. A first observation
+of a header requires matching preprocessing under its held handle. Literal
+include-next and include-existence probes can use the same observed search
+topology. Unknown plan or report formats, active driver configuration files,
+unobserved searches, pragmas with unobserved dependencies and preprocessing
+diagnostics use the live driver. A build whose effective Clang compile plan
+cannot be authenticated skips persistent object and link reuse.
+
 Without a proof that covers the selected driver's search behavior, compare
 the preprocessed input used for object selection with a fresh observation
 before publication. An object hit alone cannot establish that headers

@@ -906,11 +906,15 @@ fn native_write_object_record(
     stage_base: Text,
     key: Text,
     object: Text,
+    captured: Option<[u8; 64]>,
     bytes: &mut Buffer,
 ) -> Result<void, NativeError> {
     const trace_scope = trace.enter("cache_publish");
     defer trace.leave(trace_scope);
-    const hash = try native_digest(object, bytes);
+    const hash = match captured {
+        Option.Some(digest) => digest,
+        Option.None => try native_digest(object, bytes),
+    };
     const hash_text = try native_digest_text(&hash);
     var obj_path_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move obj_path_buf);

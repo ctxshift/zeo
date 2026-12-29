@@ -69,11 +69,7 @@ static int wait_for_marker(const wchar_t *path) {
     }
 }
 
-static int captured_file_locked(DWORD stream) {
-    wchar_t path[4096];
-    const DWORD length = GetFinalPathNameByHandleW(GetStdHandle(stream), path,
-                                                   sizeof(path) / sizeof(*path), FILE_NAME_NORMALIZED);
-    if (!length || length >= sizeof(path) / sizeof(*path)) return 0;
+static int file_write_locked(const wchar_t *path) {
     HANDLE edit = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                               NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     if (edit != INVALID_HANDLE_VALUE) {
@@ -81,6 +77,13 @@ static int captured_file_locked(DWORD stream) {
         return 0;
     }
     return GetLastError() == ERROR_SHARING_VIOLATION;
+}
+
+static int captured_file_locked(DWORD stream) {
+    wchar_t path[4096];
+    const DWORD length = GetFinalPathNameByHandleW(GetStdHandle(stream), path,
+                                                   sizeof(path) / sizeof(*path), FILE_NAME_NORMALIZED);
+    return length && length < sizeof(path) / sizeof(*path) && file_write_locked(path);
 }
 
 static int publish_generated_peer(const wchar_t *path, const wchar_t *ready) {
@@ -275,12 +278,13 @@ int wmain(int argc, wchar_t **argv) {
     const wchar_t *mode = _wgetenv(L"ZEO_TEST_MUTATION");
     if (!mode) return run_real(real);
     const wchar_t *header = _wgetenv(L"ZEO_TEST_HEADER");
-    int preprocess = 0, compile = 0, left_source = 0, right_source = 0, cpp_source = 0, live_replay = 0, frozen = 0;
+    int preprocess = 0, compile = 0, plan = 0, left_source = 0, right_source = 0, cpp_source = 0, live_replay = 0, frozen = 0;
     const wchar_t *compile_input = NULL;
     const wchar_t *preprocess_output = NULL;
     const wchar_t *generated_marker = NULL;
     size_t c_sources = 0;
     for (int i = 1; i < argc; ++i) {
+        if (wcscmp(argv[i], L"-###") == 0) plan = 1;
         if (wcscmp(argv[i], L"/P") == 0 || wcscmp(argv[i], L"/EP") == 0) preprocess = 1;
         if (wcscmp(argv[i], L"/c") == 0) compile = 1;
         if (wcscmp(argv[i], L"/Fiverify.i") == 0) live_replay = 1;
@@ -298,6 +302,26 @@ int wmain(int argc, wchar_t **argv) {
             compile_input = argv[i] + 3;
             if (wcsstr(compile_input, L"left_probe.c")) left_source = 1;
             if (wcsstr(compile_input, L"value.c")) right_source = 1;
+        }
+    }
+    if (!linking && !plan && wcscmp(mode, L"clang-fallback-locks") == 0) {
+        if (preprocess && (!header || !captured_file_locked(STD_OUTPUT_HANDLE) || !append_marker(header, 'P'))) {
+            fputs("clang fallback preprocessor output was writable\n", stderr);
+            return 125;
+        }
+        if (compile && (!header || !compile_input || !file_write_locked(compile_input) || !append_marker(header, 'C'))) {
+            fputs("clang fallback compile input was writable\n", stderr);
+            return 125;
+        }
+    }
+    if (linking && wcscmp(mode, L"clang-link-object-locks") == 0) {
+        for (int i = 1; i < argc; ++i) {
+            const size_t len = wcslen(argv[i]);
+            if (len >= 4 && _wcsicmp(argv[i] + len - 4, L".obj") == 0 &&
+                (!header || !file_write_locked(argv[i]) || !append_marker(header, 'O'))) {
+                fputs("staged Clang object was writable during the link\n", stderr);
+                return 125;
+            }
         }
     }
     if (preprocess && (generated_marker || c_sources > 1) && wcscmp(mode, L"reject-generated-batches") == 0) return 125;

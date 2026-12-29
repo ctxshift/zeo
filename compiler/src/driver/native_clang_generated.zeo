@@ -1,0 +1,512 @@
+use build_trace as trace;
+use core;
+use core.buffer as buffers;
+use core.string_builder as strings;
+use resolver;
+use std.file;
+use std.process;
+
+const CLANG_PLAN_INPUT: Text = "clang-proof.i";
+const CLANG_PLAN_OUTPUT: Text = "clang-proof.obj";
+const CLANG_PLAN_TRANSCRIPT: Text = "clang-proof.pp";
+const CLANG_OBJECT_FILE: Text = "-object-file-name=";
+const CLANG_PLAN_LIMIT: usize = 64 * 1024;
+
+struct ClangGeneratedPlans<'a> {
+    preprocess: Text<'a>,
+    compile: Text<'a>,
+    source: Text<'a>,
+    identity: [u8; 64],
+}
+
+derive(Eq) enum ClangPlanKind { Preprocess, Compile }
+
+fn native_clang_plan(
+    heap: &HeapAllocator,
+    build: NativeBuild,
+    source: Text,
+    kind: ClangPlanKind,
+    plan: &mut strings.StringBuilder,
+) -> Result<void, NativeError> {
+    const scope = trace.enter("toolchain");
+    defer trace.leave(scope);
+    var scratch = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move scratch);
+    var command = try process.Command.new(build.compiler).map_err(native_process_error);
+    defer process.Command.close(move command);
+    try command.working_directory(build.stage).map_err(native_process_error);
+    try command.arg("-###").map_err(native_process_error);
+    try native_command_flags_ext::<process.Command>(&mut command, build, false, resolver.NativeCppStandard.Cpp17, resolver.NativeCStandard.C17);
+    if kind == ClangPlanKind.Preprocess {
+        try command.arg("/EP").map_err(native_process_error);
+        try command.arg("/P").map_err(native_process_error);
+        try command.arg("/Ficlang-proof.pp").map_err(native_process_error);
+        try command.arg("/showIncludes").map_err(native_process_error);
+        try native_msvc_preprocess_roots::<process.Command>(build, &mut command, &mut scratch, false, Option.None());
+        try command.arg(try native_join::<comptime 2>(&mut scratch, ["/Tc", source])).map_err(native_process_error);
+    } else {
+        const input = try native_join::<comptime 3>(&mut scratch, [build.stage, "/", CLANG_PLAN_INPUT]);
+        const probe = try file.open(input, file.Mode.Write).map_err(native_file_error);
+        try file.close(move probe).map_err(native_file_error);
+        try native_fill_windows_compile_args::<process.Command>(&mut command, build, CLANG_PLAN_INPUT, CLANG_PLAN_OUTPUT, false, resolver.NativeCppStandard.Cpp17, resolver.NativeCStandard.C17, &mut scratch);
+    }
+    var captured = try buffers.heap(heap, 0).map_err(native_alloc);
+    defer buffers.release(move captured);
+    if try native_link_wait(&command, &mut captured, NativeCaptureStream.Stderr) != 0 {
+        return Result.Err(NativeError.ChangedInputs);
+    }
+    const bytes = buffers.view(&captured);
+    if core.mem.len(bytes) > CLANG_PLAN_LIMIT {
+        return Result.Err(NativeError.ChangedInputs);
+    }
+    const log = try core.text.validate(bytes).map_err(native_text);
+    try native_clang_parse_plan(log, plan);
+    const args = try strings.view(&*plan).map_err(native_text);
+    var first: usize = 0;
+    const executable = try native_clang_plan_arg(args, &mut first);
+    const prefix = "-cc1\0-triple\0x86_64-pc-windows-msvc";
+    if !native_msvc_same_path(executable, build.compiler) || !core.bytes.starts_with(core.text.bytes(native_part(args, first, native_length(args))), core.text.bytes(prefix)) {
+        return Result.Err(NativeError.ChangedInputs);
+    }
+    return Result.Ok();
+}
+
+fn native_clang_parse_plan(
+    log: Text,
+    plan: &mut strings.StringBuilder,
+) -> Result<void, NativeError> {
+    const bytes = core.text.bytes(log);
+    var cursor: usize = 0;
+    var command = false;
+    while cursor < core.mem.len(bytes) {
+        const line = native_trim_ascii(try native_generated_proof_line(log, &mut cursor));
+        const data = core.text.bytes(line);
+        if core.bytes.starts_with(data, b"\"") && !command {
+            command = true;
+            var offset: usize = 0;
+            while offset < core.mem.len(data) {
+                if data[offset] != b'"' {
+                    return Result.Err(NativeError.ChangedInputs);
+                }
+                offset += 1;
+                var start = offset;
+                while offset < core.mem.len(data) && data[offset] != b'"' {
+                    if data[offset] == b'\\' {
+                        if offset + 1 == core.mem.len(data) ||(data[offset + 1] != b'\\' && data[offset + 1] != b'"') {
+                            return Result.Err(NativeError.ChangedInputs);
+                        }
+                        try strings.append(plan, native_part(line, start, offset)).map_err(native_alloc);
+                        offset += 1;
+                        start = offset;
+                    }
+                    offset += 1;
+                }
+                if offset == core.mem.len(data) {
+                    return Result.Err(NativeError.ChangedInputs);
+                }
+                try strings.append(plan, native_part(line, start, offset)).map_err(native_alloc);
+                try strings.append(plan, "\0").map_err(native_alloc);
+                offset += 1;
+                while offset < core.mem.len(data) && data[offset] == b' ' {
+                    offset += 1;
+                }
+            }
+        } else if command || !(core.bytes.starts_with(data, b"clang version ") || core.bytes.starts_with(data, b"Target: ") || core.bytes.starts_with(data, b"Thread model: ") || core.bytes.starts_with(data, b"InstalledDir: ") || core.bytes.starts_with(data, b"Build config: ") || equals(line, "(in-process)")) {
+            // Config selections, driver warnings and extra commands must go through the live driver.
+            return Result.Err(NativeError.ChangedInputs);
+        }
+    }
+    if !command {
+        return Result.Err(NativeError.ChangedInputs);
+    }
+    return Result.Ok();
+}
+
+fn native_clang_plan_arg<'a>(plan: Text<'a>, cursor: &mut usize) -> Result<Text<'a>, NativeError> {
+    const bytes = core.text.bytes(plan);
+    const rest = core.mem.subslice(bytes, *cursor, core.mem.len(bytes) - *cursor);
+    const end = match core.mem.find_byte(rest, 0) {
+        Option.Some(value) => value,
+        Option.None => return Result.Err(NativeError.ChangedInputs),
+    };
+    const start = *cursor;
+    *cursor += end + 1;
+    return Result.Ok(native_part(plan, start, start + end));
+}
+
+fn native_clang_plan_include(argument: Text) -> bool {
+    return equals(argument, "-I") || equals(argument, "-iquote") || equals(argument, "-isystem") || equals(argument, "-c-isystem") || equals(argument, "-idirafter") || equals(argument, "-internal-isystem") || equals(argument, "-internal-externc-isystem");
+}
+
+fn native_clang_plan_key(
+    args: &mut NativeCompileArgs,
+    plan: Text,
+) -> Result<void, NativeError> {
+    var cursor: usize = 0;
+    while cursor < native_length(plan) {
+        const arg = try native_clang_plan_arg(plan, &mut cursor);
+        const bytes = core.text.bytes(arg);
+        if core.bytes.starts_with(bytes, b"-fdebug-compilation-dir=") || core.bytes.starts_with(bytes, b"-fcoverage-compilation-dir=") || core.bytes.starts_with(bytes, core.text.bytes(CLANG_OBJECT_FILE)) {
+            // These options carry the private working directory into the plan.
+            // It is supplied live when starting a job.
+            try args.add(native_part(arg, 0, match core.mem.find_byte(bytes, b'=') {
+                Option.Some(index) => index + 1,
+                Option.None => return Result.Err(NativeError.ChangedInputs),
+            }));
+        } else {
+            try args.add(arg);
+        }
+    }
+    return Result.Ok();
+}
+
+fn native_clang_watch_plan(plan: Text, guard: &MsvcInputGuard) -> Result<void, NativeError> {
+    var cursor: usize = 0;
+    while cursor < native_length(plan) {
+        const arg = try native_clang_plan_arg(plan, &mut cursor);
+        if native_clang_plan_include(arg) {
+            try MsvcInputGuard.watch_directory(guard, try native_clang_plan_arg(plan, &mut cursor));
+        } else if core.bytes.starts_with(core.text.bytes(arg), b"-I") {
+            // The driver passes CPATH entries to cc1 with the path joined to -I.
+            try MsvcInputGuard.watch_directory(guard, native_part(arg, 2, native_length(arg)));
+        } else if core.bytes.starts_with(core.text.bytes(arg), b"-D") {
+            const define = if equals(arg, "-D") {
+                try native_clang_plan_arg(plan, &mut cursor)
+            } else {
+                native_part(arg, 2, native_length(arg))
+            };
+            if !native_clang_scalar_define(define) {
+                return Result.Err(NativeError.ChangedInputs);
+            }
+        }
+    }
+    return Result.Ok();
+}
+
+fn native_clang_scalar_define(define: Text) -> bool {
+    const bytes = core.text.bytes(define);
+    const end = match core.mem.find_byte(bytes, b'=') {
+        Option.Some(index) => index,
+        Option.None => core.mem.len(bytes),
+    };
+    if end == 0 || equals(native_part(define, 0, end), "__STDC_HOSTED__") {
+        return false;
+    }
+    for i in 0..end {
+        const byte = bytes[i];
+        if !(byte == b'_' ||(byte >= b'a' && byte <= b'z') ||(byte >= b'A' && byte <= b'Z') ||(i != 0 && byte >= b'0' && byte <= b'9')) {
+            return false;
+        }
+    }
+    if end == core.mem.len(bytes) {
+        return true;
+    }
+    // Command definitions are outside the scanned files. A token sequence can
+    // introduce a wrapper or an existence probe, so admit only scalar values.
+    if end + 1 == core.mem.len(bytes) {
+        return false;
+    }
+    for i in end + 1..core.mem.len(bytes) {
+        if bytes[i] < b'0' || bytes[i] > b'9' {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn native_has_clang_generated(build: NativeBuild) -> bool {
+    return match build.clang_generated { Option.Some(_) => true, Option.None => false };
+}
+
+fn native_try_clang_generated_plans<'a>(
+    heap: &HeapAllocator,
+    build: NativeBuild<'a>,
+    units: &'a NativeUnitList,
+    guard: &MsvcInputGuard,
+    preprocess: &'a mut strings.StringBuilder,
+    compile: &'a mut strings.StringBuilder,
+) -> Option<ClangGeneratedPlans<'a>> {
+    return match native_clang_generated_plans(heap, build, units, guard, preprocess, compile) {
+        Result.Ok(plans) => Option.Some(plans),
+        Result.Err(_) => Option.None(),
+    };
+}
+
+fn native_clang_generated_plans<'a>(
+    heap: &HeapAllocator,
+    build: NativeBuild<'a>,
+    units: &'a NativeUnitList,
+    guard: &MsvcInputGuard,
+    preprocess: &'a mut strings.StringBuilder,
+    compile: &'a mut strings.StringBuilder,
+) -> Result<ClangGeneratedPlans<'a>, NativeError> {
+    for index in 0..unit_list_count(units) {
+        if !native_batch_names(units, index, index + 1) {
+            return Result.Err(NativeError.ChangedInputs);
+        }
+        match unit_list_observed(units, index) {
+            Option.Some(_) => {
+            },
+            Option.None => return Result.Err(NativeError.ChangedInputs),
+        }
+    }
+    var env = try native_buffer(heap);
+    defer core.mem.release(move env);
+    try native_clean_environment(&mut env, "CCC_OVERRIDE_OPTIONS", NativeError.ChangedInputs);
+    try MsvcInputGuard.hold(guard, build.compiler, MsvcInputSpelling.Requested);
+    const source = unit_list_filename(units, 0);
+    try native_clang_plan(heap, build, source, ClangPlanKind.Preprocess, preprocess);
+    try native_clang_plan(heap, build, source, ClangPlanKind.Compile, compile);
+    const pp = try strings.view(&*preprocess).map_err(native_text);
+    const cc = try strings.view(&*compile).map_err(native_text);
+    var scratch = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move scratch);
+    var args = try native_compile_args(heap);
+    defer native_compile_args_release(move args);
+    try native_clang_apply_plan(&mut args, pp, source, source, CLANG_PLAN_TRANSCRIPT, "-", &mut scratch);
+    try native_clang_apply_plan(&mut args, cc, CLANG_PLAN_INPUT, CLANG_PLAN_INPUT, CLANG_PLAN_OUTPUT, CLANG_PLAN_OUTPUT, &mut scratch);
+    var key = try native_compile_args(heap);
+    defer native_compile_args_release(move key);
+    try key.add("clang-cl-generated-v1");
+    try key.add(build.compiler);
+    try native_clang_plan_key(&mut key, pp);
+    try key.add("");
+    try native_clang_plan_key(&mut key, cc);
+    const identity = resolver.native_text_digest(try strings.view(&key.packed).map_err(native_text));
+    return Result.Ok(ClangGeneratedPlans { preprocess: pp, compile: cc, source, identity });
+}
+
+fn native_verify_clang_generated_plans(
+    heap: &HeapAllocator,
+    build: NativeBuild,
+    expected: ClangGeneratedPlans,
+) -> Result<void, NativeError> {
+    var preprocess = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move preprocess);
+    var compile = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move compile);
+    try native_clang_plan(heap, build, expected.source, ClangPlanKind.Preprocess, &mut preprocess);
+    try native_clang_plan(heap, build, expected.source, ClangPlanKind.Compile, &mut compile);
+    if !equals(expected.preprocess, try strings.view(&preprocess).map_err(native_text)) || !equals(expected.compile, try strings.view(&compile).map_err(native_text)) {
+        return Result.Err(NativeError.ChangedInputs);
+    }
+    return Result.Ok();
+}
+
+fn native_clang_apply_plan(
+    args: &mut NativeCompileArgs,
+    plan: Text,
+    source: Text,
+    input: Text,
+    probe_output: Text,
+    output: Text,
+    scratch: &mut strings.StringBuilder,
+) -> Result<void, NativeError> {
+    var cursor: usize = 0;
+    _ = try native_clang_plan_arg(plan, &mut cursor);
+    var saw_input = false;
+    var saw_output = false;
+    while cursor < native_length(plan) {
+        const arg = try native_clang_plan_arg(plan, &mut cursor);
+        if equals(arg, "-main-file-name") || equals(arg, "-o") {
+            const name = try native_clang_plan_arg(plan, &mut cursor);
+            const is_output = equals(arg, "-o");
+            if !equals(name, if is_output {
+                probe_output
+            } else {
+                source
+            }) {
+                return Result.Err(NativeError.ChangedInputs);
+            }
+            try args.add(arg);
+            try args.add(if is_output {
+                output
+            } else {
+                input
+            });
+            if is_output {
+                saw_output = true;
+            }
+        } else if cursor == native_length(plan) && equals(arg, source) {
+            try args.add(input);
+            saw_input = true;
+        } else if core.bytes.starts_with(core.text.bytes(arg), core.text.bytes(CLANG_OBJECT_FILE)) && !equals(output, "-") {
+            if !core.bytes.ends_with(core.text.bytes(arg), core.text.bytes(probe_output)) {
+                return Result.Err(NativeError.ChangedInputs);
+            }
+            const directory = native_part(arg, 0, native_length(arg) - native_length(probe_output));
+            try args.add(try native_join::<comptime 2>(scratch, [directory, output]));
+        } else {
+            try args.add(arg);
+        }
+    }
+    if !saw_input || !saw_output {
+        return Result.Err(NativeError.ChangedInputs);
+    }
+    return Result.Ok();
+}
+
+fn native_clang_generated_capture(
+    heap: &HeapAllocator,
+    build: NativeBuild,
+    plans: ClangGeneratedPlans,
+    source: Text,
+    guard: &MsvcInputGuard,
+    transcript: &mut Buffer,
+    includes: &mut strings.StringBuilder,
+) -> Result<ClangGeneratedCapture, NativeError> {
+    var scratch = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move scratch);
+    var output_path = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move output_path);
+    const output = try native_join::<comptime 2>(&mut output_path, [build.stage, "/clang-proof.pp"]);
+    var log_path = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move log_path);
+    const log = try native_join::<comptime 2>(&mut log_path, [build.stage, "/clang-proof.log"]);
+    defer {
+        _ = file.remove_file(output);
+        _ = file.remove_file(log);
+    }
+    var args = try native_compile_args(heap);
+    defer native_compile_args_release(move args);
+    try native_compile_setup(&mut args, build.compiler, build.stage, log);
+    try native_clang_apply_plan(&mut args, plans.preprocess, plans.source, source, CLANG_PLAN_TRANSCRIPT, "-", &mut scratch);
+    var digest: [u8; 64] = [0; 64];
+    var log_digest: [u8; 64] = [0; 64];
+    {
+        const scope = trace.enter("preprocess");
+        defer trace.leave(scope);
+        const job = try native_tool_start_captured(&args, "", NativeToolKind.MsvcGeneratedPreprocess, Option.None(), output, NativeDiagnosticsCapture.Authenticate);
+        if NativeCompileJob.reap_captured(move job, trace.CompileEnd.Collected, Option.Some(&mut digest), Option.Some(&mut log_digest)) != 0 {
+            return Result.Err(NativeError.ChangedInputs);
+        }
+    }
+    const output_size = native_file_size(output);
+    const log_size = native_file_size(log);
+    trace.msvc_generated_transcript(output_size);
+    if output_size > MSVC_GENERATED_TRANSCRIPT_LIMIT || log_size > MSVC_GENERATED_INCLUDE_LOG_LIMIT {
+        return Result.Err(NativeError.ChangedInputs);
+    }
+    const capture_guard = try MsvcInputGuard.open();
+    defer MsvcInputGuard.close(move capture_guard);
+    try MsvcInputGuard.hold(&capture_guard, output, MsvcInputSpelling.Requested);
+    try MsvcInputGuard.hold(&capture_guard, log, MsvcInputSpelling.Requested);
+    try native_read_generated_snapshot(output, output_size, &digest, transcript);
+    var diagnostic = try core.mem.allocate_heap(heap, 0, 0).map_err(native_alloc);
+    defer core.mem.release(move diagnostic);
+    try native_read_generated_snapshot(log, log_size, &log_digest, &mut diagnostic);
+    const text = try core.text.validate(core.mem.slice(&diagnostic)).map_err(native_text);
+    const prefix = "Note: including file:";
+    var pinned = true;
+    var cursor: usize = 0;
+    while cursor < native_length(text) {
+        const line = try native_generated_proof_line(text, &mut cursor);
+        if !core.bytes.starts_with(core.text.bytes(line), core.text.bytes(prefix)) {
+            return Result.Err(NativeError.ChangedInputs);
+        }
+        const path = native_trim_ascii(native_part(line, native_length(prefix), native_length(line)));
+        if !try MsvcInputGuard.observe_generated(guard, path) {
+            try native_append_generated_header(guard, path, includes);
+            pinned = false;
+        }
+    }
+    if !MsvcInputGuard.generated_observable(guard) {
+        return Result.Err(NativeError.ChangedInputs);
+    }
+    return Result.Ok(ClangGeneratedCapture { digest, log_digest, pinned });
+}
+
+struct ClangGeneratedCapture {
+    digest: [u8; 64],
+    log_digest: [u8; 64],
+    pinned: bool,
+}
+
+fn native_clang_capture_checked(
+    heap: &HeapAllocator,
+    build: NativeBuild,
+    plans: ClangGeneratedPlans,
+    source: Text,
+    guard: &MsvcInputGuard,
+    transcript: &mut Buffer,
+    includes: &mut strings.StringBuilder,
+) -> Result<[u8; 64], NativeError> {
+    const first = try native_clang_generated_capture(heap, build, plans, source, guard, transcript, includes);
+    if !first.pinned {
+        try MsvcInputGuard.check_observations(guard, build.stage);
+        const replay = try native_clang_generated_capture(heap, build, plans, source, guard, transcript, includes);
+        if !replay.pinned || !native_msvc_same_digest(&first.digest, &replay.digest) || !native_msvc_same_digest(&first.log_digest, &replay.log_digest) {
+            return Result.Err(NativeError.ChangedInputs);
+        }
+        try MsvcInputGuard.check_observations(guard, build.stage);
+    }
+    return Result.Ok(first.digest);
+}
+
+fn native_clang_generated_unit(
+    heap: &HeapAllocator,
+    build: NativeBuild,
+    units: &NativeUnitList,
+    index: usize,
+    link: &mut process.Command,
+    observed: Option<&MsvcInputGuard>,
+    state: &mut NativeLinkState,
+) -> Result<bool, NativeError> {
+    const plans = match build.clang_generated {
+        Option.Some(value) => value,
+        Option.None => return Result.Ok(false),
+    };
+    const guard = match observed {
+        Option.Some(value) => value,
+        Option.None => return Result.Ok(false),
+    };
+    if (*state).generated_observation_failed {
+        return Result.Ok(false);
+    }
+    const source = unit_list_filename(units, index);
+    var input = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move input);
+    const path = try native_join::<comptime 3>(&mut input, [build.stage, "/", source]);
+    match MsvcInputGuard.observe_generated(guard, path) {
+        Result.Ok(_) => {
+        },
+        Result.Err(_) => return Result.Ok(false),
+    }
+    const observed_digest = try MsvcInputGuard.generated_digest(guard, path);
+    try native_clang_verify_unit(units, index, &observed_digest);
+    var transcript = try core.mem.allocate_heap(heap, 0, 0).map_err(native_alloc);
+    defer core.mem.release(move transcript);
+    const digest = match native_clang_capture_checked(heap, build, plans, source, guard, &mut transcript, &mut(*state).generated_proof.includes) {
+        Result.Ok(value) => value,
+        Result.Err(_) => {
+            (*state).generated_observation_failed = true;
+            return Result.Ok(false);
+        },
+    };
+    var name = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move name);
+    var bytes = try core.mem.allocate_heap(heap, 32 * 1024, 0).map_err(native_alloc);
+    defer core.mem.release(move bytes);
+    const preprocessed = try native_index(&mut name, "", index, ".i");
+    const standard = native_standard_for(build.inputs, Option.None());
+    try native_compile_generated(heap, build, source, unit_list_label(units, index), preprocessed, index, NativeGeneratedInput.Captured(core.mem.slice(&transcript), digest), standard, &mut bytes, link, state);
+    try native_record_guarded_batch(state, index);
+    (*state).generated_guard_required = true;
+    (*state).generated_proof.witnessed += 1;
+    return Result.Ok(true);
+}
+
+fn native_clang_verify_unit(
+    units: &NativeUnitList,
+    index: usize,
+    actual: &[u8; 64],
+) -> Result<void, NativeError> {
+    const expected = match unit_list_observed(units, index) {
+        Option.Some(value) => value,
+        Option.None => return Result.Err(NativeError.ChangedInputs),
+    };
+    if !native_msvc_same_digest(&expected, actual) {
+        return Result.Err(NativeError.ChangedInputs);
+    }
+    return Result.Ok();
+}

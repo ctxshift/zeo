@@ -283,6 +283,40 @@ can trigger the same notifications as a header change. The generated record
 shares normal cache limits and atomic
 publication. A build with live validation can repopulate an evicted record.
 
+Explicit `clang-cl` on Windows x64 uses the same held-file and directory
+observations with a separate generated dependency record. Its proof binds
+each staged unit to the content digest from the checked generated index.
+It uses the actual Clang frontend arguments for preprocessing and
+compilation, including the effective target and resource and system search
+paths. The tool stays pinned during these jobs, and the driver resolves
+both plans again before publication. The preprocessor's stdout and include
+report come from separate authenticated producer files. A newly discovered
+header is pinned before repeating and comparing the transcript and report.
+The driver uses live preprocessing for any unit whose observation cannot
+establish the proof. Before fallback, it pins generated C and validates the
+held bytes against the generated index when an index digest is available.
+Clang proves existence checks only when a literal probe occupies a direct
+preprocessor condition. The recognized SDK forms use an explicit
+`defined` guard or the hosted-mode builtin. Macro-wrapped and synthesized
+probes require live preprocessing.
+Fallback captures the original and replayed preprocessor output into
+exclusive files and compares their producer digests. A compile job holds
+its staged transcript after verifying it against the producer digest.
+An unverified compile plan prevents persistent object and link reuse.
+The proof currently applies to cache-enabled builds without link-time
+optimization.
+
+An unchanged unit can skip both preprocessing passes when its index digest,
+search topology, header contents and cached object integrity match. An
+ordinary private edit preprocesses and compiles the changed unit and relinks
+if its object changes. A change to the shared header or lookup evidence
+requires renewed observation. Changing compiler options or its image selects
+separate proofs and objects.
+When the linker needs staged Clang objects, the driver verifies and pins
+restored files. It pins and hashes new objects when collecting completed
+compile jobs. The handles remain live through linking and cache installation,
+and the cache record uses the digest recorded at completion.
+
 On POSIX, a cacheable miss compiles a private preprocessed snapshot. The
 driver replays preprocessing against the live inputs, compares the
 preprocessed bytes and the depfile, and revalidates the captured dependency

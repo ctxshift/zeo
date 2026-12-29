@@ -58,7 +58,13 @@ fn native_generated_proof_key(heap: &HeapAllocator, build: NativeBuild, units: &
     defer native_compile_args_release(move args);
     var scratch = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move scratch);
-    try args.add("msvc-generated-proof-v1");
+    match build.clang_generated {
+        Option.Some(plans) => {
+            try args.add("clang-cl-generated-proof-v1");
+            try args.add(try native_digest_text(&plans.identity));
+        },
+        Option.None => try args.add("msvc-generated-proof-v1"),
+    }
     try args.add(build.cache.identity);
     try args.add(build.compiler);
     try args.add(if build.archive { "archive" } else { "image" });
@@ -73,7 +79,8 @@ fn native_generated_proof_key(heap: &HeapAllocator, build: NativeBuild, units: &
 }
 
 fn native_generated_proof_path<'a>(build: NativeBuild, key: &[u8; 64], scratch: &'a mut strings.StringBuilder) -> Result<Text<'a>, NativeError> {
-    return native_join::<comptime 4>(scratch, [build.cache.directory, "/object-closures/msvc-generated-", try native_digest_text(key), ".proof"]);
+    const bucket = if build.clang_cl { "/object-closures/clang-cl-generated-" } else { "/object-closures/msvc-generated-" };
+    return native_join::<comptime 4>(scratch, [build.cache.directory, bucket, try native_digest_text(key), ".proof"]);
 }
 
 fn native_generated_proof_line<'a>(record: Text<'a>, cursor: &mut usize) -> Result<Text<'a>, NativeError> {
@@ -149,6 +156,7 @@ fn native_load_generated_proof(
         const input = try native_join::<comptime 3>(&mut input_path, [build.stage, "/", unit_list_filename(units, i)]);
         _ = try MsvcInputGuard.observe_generated(guard, input);
         const actual = try MsvcInputGuard.generated_digest(guard, input);
+        if build.clang_cl { try native_clang_verify_unit(units, i, &actual); }
         const saved = if native_msvc_same_digest(&source, &actual) { Option.Some(preprocessed) } else { Option.None() };
         match vectors.push::<Option<[u8; 64]>>(&mut(*proof).saved, saved) {
             Result.Ok => {},
@@ -229,11 +237,19 @@ fn native_open_generated_guard(
 ) -> Result<MsvcInputGuard, NativeError> {
     const guard = try MsvcInputGuard.open();
     errdefer MsvcInputGuard.close(move guard);
-    if !MsvcInputGuard.enable_generated(&guard) {
+    const mode = if build.clang_cl { GeneratedInputDriver.ClangCl } else { GeneratedInputDriver.Msvc };
+    if !MsvcInputGuard.enable_generated(&guard, mode) {
         return Result.Err(NativeError.Storage);
     }
     try MsvcInputGuard.watch_directory(&guard, build.stage);
-    try native_msvc_watch_search_roots(heap, build, build.inputs, &guard);
+    match build.clang_generated {
+        Option.Some(plans) => {
+            try MsvcInputGuard.hold(&guard, build.compiler, MsvcInputSpelling.Requested);
+            try native_clang_watch_plan(plans.preprocess, &guard);
+            try native_clang_watch_plan(plans.compile, &guard);
+        },
+        Option.None => try native_msvc_watch_search_roots(heap, build, build.inputs, &guard),
+    }
     const cache = core.text.bytes(build.cache.directory);
     // SAFETY: The guard and cache path remain live for this synchronous query.
     unsafe {
@@ -445,11 +461,7 @@ fn native_msvc_observe_include_log(
                 }
                 const pinned = try MsvcInputGuard.observe_generated(guard, path);
                 if !pinned {
-                    const digest = try MsvcInputGuard.generated_digest(guard, path);
-                    try strings.append(includes, try native_digest_text(&digest)).map_err(native_alloc);
-                    try strings.append(includes, " ").map_err(native_alloc);
-                    try strings.append(includes, path).map_err(native_alloc);
-                    try strings.append(includes, "\n").map_err(native_alloc);
+                    try native_append_generated_header(guard, path, includes);
                 }
                 previously_pinned = previously_pinned && pinned;
             }
@@ -465,6 +477,14 @@ fn native_msvc_observe_include_log(
     } else {
         Result.Err(NativeError.ChangedInputs)
     };
+}
+
+fn native_append_generated_header(guard: &MsvcInputGuard, path: Text, includes: &mut strings.StringBuilder) -> Result<void, NativeError> {
+    const digest = try MsvcInputGuard.generated_digest(guard, path);
+    try strings.append(includes, try native_digest_text(&digest)).map_err(native_alloc);
+    try strings.append(includes, " ").map_err(native_alloc);
+    try strings.append(includes, path).map_err(native_alloc);
+    return strings.append(includes, "\n").map_err(native_alloc);
 }
 
 fn native_msvc_same_path(left: Text, right: Text) -> bool {

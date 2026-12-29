@@ -105,6 +105,23 @@ requires zero generated preprocessing and full object and link reuse on both
 unchanged builds. The receipt records cold validation costs separately from
 the first and second unchanged builds.
 
+With `clang-cl.exe` on `PATH`, run the Windows x64 generated C reuse
+control against the supplied self-hosted compiler.
+
+```sh
+mise run test:clang-cl-cache -- --compiler PATH --output artifacts/clang-cl-cache
+```
+
+The control exercises cold capture, first and steady reuse, a private edit,
+flag and compiler changes, corrupt records, changed and shadowed headers,
+direct and macro-wrapped include probes, include-next precedence, missing
+pragma dependencies, and a search change during linking. The linker control
+checks that both fresh and restored objects are read-only during linking.
+Fallback controls check staged source replacement, preprocessor transcript
+locks and ambient packing options. The control
+compares successful outputs with uncached builds and checks that rejection
+leaves the prior image in place.
+
 To isolate eviction cost, compare warm builds with the same cache contents
 under a limit that fits them and a limit that evicts a known number of old
 entries. Record entry and byte counts alongside evictions. Check that both

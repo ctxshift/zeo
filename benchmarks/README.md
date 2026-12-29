@@ -17,6 +17,7 @@ for setup, comparison rules and report handling. Each suite guide lists required
 | [Linux running-image digests](docs/build-trace.md#regression-controls) | `mise run bench:running-image-digest -- …` | Checkout digest adapter built by the supplied self-hosted Zeo |
 | [MSVC native cache edit cycle](docs/build-trace.md#msvc-native-cache-edit-cycle) | `mise run bench:native-cache-cycle -- …` | Two supplied self-hosted Zeo compilers |
 | [MSVC generated C edit cycle](docs/build-trace.md#msvc-generated-c-edit-cycle) | `mise run bench:generated-cache-cycle -- …` | Supplied self-hosted Zeo |
+| [clang-cl generated C reuse controls](../docs/development/incremental-compilation.md) | `mise run test:clang-cl-cache -- …` | Supplied self-hosted Zeo |
 | [MSVC generated C compile replay](docs/build-trace.md#msvc-generated-c-compile-replay) | `mise run bench:msvc-compile-replay -- …` | Host MSVC on retained generated C |
 | [Paired warm Windows self-build](docs/build-trace.md#paired-unchanged-self-builds) | `mise run bench:msvc-warm-self-build -- …` | Two supplied self-hosted Zeo compilers |
 | [Isolated MSVC cache operations](docs/build-trace.md#isolated-msvc-cache-operations) | `mise run bench:msvc-cache-operations -- …` | Supplied self-hosted Zeo and checkout digest adapters |

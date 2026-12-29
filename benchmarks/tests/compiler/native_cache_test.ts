@@ -714,13 +714,14 @@ async function generatedCompileRefill(root: string, compiler: string, msvc: stri
 
 async function main(): Promise<number> {
     const config = cli("tests/compiler/native_cache_test.ts --compiler PATH --output DIR [--timeout SECONDS] " +
-        "[--native-replay-only | --native-replay-lld | --generated-compile-only | --small-generated-only | --link-publication-only | --staged-libraries-only | --input-guard-only | --link-guard-only [--link-transcript PATH]]", {
+        "[--native-replay-only | --native-replay-lld | --generated-compile-only | --small-generated-only | --clang-generated-only | --link-publication-only | --staged-libraries-only | --input-guard-only | --link-guard-only [--link-transcript PATH]]", {
         compiler: { type: "string" }, output: { type: "string" }, timeout: { type: "string", default: "60" },
         "staged-libraries-only": { type: "boolean" },
         "link-publication-only": { type: "boolean" },
         "input-guard-only": { type: "boolean" },
         "link-guard-only": { type: "boolean" },
         "small-generated-only": { type: "boolean" },
+        "clang-generated-only": { type: "boolean" },
         "generated-compile-only": { type: "boolean" },
         "native-replay-only": { type: "boolean" },
         "native-replay-lld": { type: "boolean" },
@@ -761,9 +762,10 @@ async function main(): Promise<number> {
         return 0;
     }
     const smallGeneratedOnly = config.flags.has("small-generated-only");
+    const clangGeneratedOnly = config.flags.has("clang-generated-only");
     const replayLld = config.flags.has("native-replay-lld");
     const nativeReplayOnly = config.flags.has("native-replay-only") || replayLld;
-    if (!smallGeneratedOnly && !nativeReplayOnly) {
+    if (!smallGeneratedOnly && !clangGeneratedOnly && !nativeReplayOnly) {
         const transcript = config.values["link-transcript"];
         await linkGuardControl(join(root, "link-guard"), msvc, timeout, env, transcript ? resolve(transcript) : undefined);
         if (config.flags.has("link-guard-only")) return 0;
@@ -848,6 +850,310 @@ fn main() -> i32 { unsafe { return left() + right(); } }
         .filter(path => basename(path).startsWith("msvc-generated-"));
     const sourceProofs = (directory: string) => files(join(directory, "object-closures"))
         .filter(path => /^msvc-[a-f0-9]{64}\.proof$/.test(basename(path)));
+
+    if (clangGeneratedOnly) {
+        const found = spawnSync("where.exe", ["clang-cl.exe"], { encoding: "utf8", windowsHide: true });
+        assert.equal(found.status, 0, "Put clang-cl.exe on PATH for this check");
+        const clang = found.stdout.split(/\r?\n/)[0];
+        const fixture = join(root, "clang");
+        const source = join(fixture, "src");
+        const runtimeRoot = join(fixture, "runtime");
+        const early = join(runtimeRoot, "compiler/src/native");
+        const late = join(runtimeRoot, "src/codegen/runtime");
+        const manifestPath = join(fixture, "package.toml");
+        const image = join(fixture, "program.exe");
+        const cacheDir = join(fixture, "cache");
+        const headerName = "clang_cache_value.h";
+        const header = join(late, headerName);
+        const shadow = join(early, headerName);
+        newDirectory(source);
+        for (const directory of ["compiler/src/native", "src/codegen/runtime"]) {
+            cpSync(join(runtime, directory), join(runtimeRoot, directory), { recursive: true });
+        }
+        appendFileSync(join(early, "bootstrap_runtime.h"), '\n#include "' + headerName + '"\n');
+        const headerText = (value: number) => `static inline int32_t clang_cache_value(void) { return ${value}; }\n`;
+        writeFileSync(header, headerText(0));
+        writeFileSync(manifestPath, `manifest-version = 1
+[package]
+name = "clang-cache"
+version = "0.1.0"
+source-root = "src"
+[targets.fixture]
+kind = "executable"
+root-module = ""
+`);
+        writeFileSync(join(source, "main.zeo"), `extern C fn clang_cache_value() -> i32;
+fn main() -> i32 { unsafe { return answer() + adjustment() + clang_cache_value(); } }
+`);
+        const answer = (value: number) => writeFileSync(join(source, "answer.zeo"),
+            `private fn value() -> i32 { return ${value}; }
+pub fn answer() -> i32 { return value(); }
+`);
+        answer(42);
+        writeFileSync(join(source, "adjustment.zeo"), "pub fn adjustment() -> i32 { return 0; }\n");
+        const tools = await isolatedTools(fixture, msvc, timeout, env);
+        const options = { manifestPath, runtimeRoot, cacheDir, image,
+            flags: ["--runtime-checks", "on", "--float-mode", "strict"],
+            env: { ...tools.env, CC: "clang-cl.exe" } };
+        const proofs = () => files(join(cacheDir, "object-closures"))
+            .filter(path => /^clang-cl-generated-[a-f0-9]{64}\.proof$/.test(basename(path)));
+        const counts = (trace: Awaited<ReturnType<typeof build>>) => [trace.msvc_generated_proof_hits ?? 0,
+            trace.msvc_generated_preprocesses ?? 0, trace.object_hits, trace.object_misses];
+        const lockedLink = async (name: string, result: number) => {
+            const marker = join(fixture, name + ".txt");
+            const trace = await build(name, result, { ...options,
+                env: { ...options.env, ZEO_TEST_MUTATION: "clang-link-object-locks", ZEO_TEST_HEADER: marker } });
+            assert.equal(readFileSync(marker, "utf8"), "OOO");
+            return trace;
+        };
+        const lockedRelink = async (name: string, result: number) => {
+            const previous = digest(image);
+            const cachedLink = files(join(cacheDir, "links")).find(path => path.endsWith(".img") && digest(path) === previous);
+            assert.ok(cachedLink);
+            renameSync(cachedLink, cachedLink + ".held");
+            try {
+                const trace = await lockedLink(name, result);
+                assert.deepEqual(linked(trace), [0, 1]);
+                return trace;
+            } finally {
+                if (existsSync(cachedLink)) unlinkSync(cachedLink + ".held");
+                else renameSync(cachedLink + ".held", cachedLink);
+            }
+        };
+        const cold = await lockedLink("clang-cold", 42);
+        assert.equal(cold.object_misses, 3);
+        assert.equal(cold.msvc_generated_proof_hits ?? 0, 0);
+        assert.equal(cold.msvc_generated_preprocesses, 4);
+        assert.equal(preprocessed(cold), 4);
+        const [record] = proofs();
+        assert.ok(record, "the cold build must publish a clang-cl proof");
+        const warm = async (name: string, value: number, settings = options, expectedImage = digest(image)) => {
+            const trace = await build(name, value, settings);
+            assert.deepEqual(counts(trace), [3, 0, 3, 0]);
+            assert.deepEqual(linked(trace), [1, 0]);
+            assert.equal(digest(image), expectedImage);
+        };
+        await warm("clang-first-unchanged", 42);
+        await warm("clang-steady", 42);
+        const refreshed = await lockedRelink("clang-locked-restored-objects", 42);
+        assert.deepEqual(counts(refreshed), [3, 0, 3, 0]);
+        answer(43);
+        const edit = await build("clang-private-edit", 43, options);
+        assert.deepEqual(counts(edit), [2, 1, 2, 1]);
+        const clean = async (name: string, value: number, settings = options) => {
+            const cleanImage = join(fixture, "clean.exe");
+            await build(name, value, { ...settings, noCache: true, image: cleanImage });
+        };
+        await clean("clang-edit-clean", 43);
+
+        const beforeRawRace = digest(image);
+        for (const cold of [true, false]) {
+            let replaced = false;
+            const stageWatcher = watch(fixture, { recursive: true }, (_, name) => {
+                if (replaced || !name || !/^\.zeo-build-[^\\/]+[\\/]clang-proof\.i$/i.test(name)) return;
+                const stage = dirname(join(fixture, name));
+                for (const unit of readdirSync(stage).filter(file => file.endsWith(".c"))) {
+                    const path = join(stage, unit);
+                    const text = readFileSync(path, "utf8");
+                    if (!text.includes("UINT64_C(43)")) continue;
+                    writeFileSync(path, text.replace("UINT64_C(43)", "UINT64_C(99)") +
+                        "\n#if 0\n#include UNOBSERVED_HEADER\n#endif\n");
+                    replaced = true;
+                    break;
+                }
+            });
+            try {
+                await build(cold ? "clang-raw-cold-replacement" : "clang-raw-warm-replacement", 43,
+                    { ...options, cacheDir: cold ? join(fixture, "raw-cold-cache") : cacheDir, failure: changedInputs });
+                assert.ok(replaced, "the staged source must be replaced during Clang plan discovery");
+                assert.equal(digest(image), beforeRawRace);
+            } finally {
+                stageWatcher.close();
+            }
+        }
+
+        appendFileSync(record, "corrupt\n");
+        const corrupt = await lockedRelink("clang-corrupt-proof", 43);
+        assert.equal(corrupt.msvc_generated_proof_hits ?? 0, 0);
+        assert.equal(corrupt.object_hits, 3);
+        await warm("clang-repaired-proof", 43);
+        const sidecars = files(join(cacheDir, "objects")).filter(path => path.endsWith(".sha256"));
+        assert.ok(sidecars.length >= 3);
+        for (const path of sidecars) unlinkSync(path);
+        const repair = await build("clang-corrupt-objects", 43, options);
+        assert.equal(repair.object_misses, 3);
+        await warm("clang-repaired-objects", 43);
+
+        const strictImage = digest(image);
+        const fast = { ...options, flags: ["--runtime-checks", "on", "--float-mode", "fast"] };
+        assert.equal((await build("clang-flags", 43, fast)).msvc_generated_proof_hits ?? 0, 0);
+        await clean("clang-flags-clean", 43, fast);
+        await warm("clang-flags-warm", 43, fast);
+        await warm("clang-strict-restored", 43, options, strictImage);
+
+        writeFileSync(header, headerText(1));
+        assert.equal((await build("clang-header-edit", 44, options)).msvc_generated_proof_hits ?? 0, 0);
+        await clean("clang-header-clean", 44);
+        await warm("clang-header-warm", 44);
+
+        const prior = digest(image);
+        const cached = files(join(cacheDir, "links")).find(path => path.endsWith(".img") && digest(path) === prior);
+        assert.ok(cached);
+        renameSync(cached, cached + ".held");
+        try {
+            const race = await build("clang-shadow-during-link", 44, { ...options, failure: changedInputs,
+                env: { ...options.env, ZEO_TEST_MUTATION: "link-edit", ZEO_TEST_HEADER: shadow } });
+            assert.equal(race.msvc_generated_proof_hits, 3);
+            assert.deepEqual(linked(race), [0, 1]);
+            assert.ok(existsSync(shadow));
+            assert.equal(digest(image), prior);
+        } finally {
+            renameSync(cached + ".held", cached);
+        }
+        writeFileSync(shadow, headerText(2));
+        assert.equal((await build("clang-shadow", 45, options)).msvc_generated_proof_hits ?? 0, 0);
+        await clean("clang-shadow-clean", 45);
+        await warm("clang-shadow-warm", 45);
+
+        const pragmaDependency = join(early, "clang_pragma_dependency.h");
+        writeFileSync(pragmaDependency, "/* Required by the pragma. */\n");
+        writeFileSync(shadow, '#pragma GCC dependency "clang_pragma_dependency.h"\n' + headerText(2));
+        for (const label of ["clang-pragma-cold", "clang-pragma-warm"]) {
+            const trace = await build(label, 45, options);
+            assert.equal(trace.msvc_generated_proof_hits ?? 0, 0);
+            assert.ok(preprocessed(trace) > 0);
+        }
+        unlinkSync(pragmaDependency);
+        const beforePragmaMissing = digest(image);
+        for (const noCache of [false, true]) {
+            await build(noCache ? "clang-pragma-missing-clean" : "clang-pragma-missing", 45,
+                { ...options, noCache, failure: /clang_pragma_dependency\.h.*file not found/ });
+            assert.equal(digest(image), beforePragmaMissing);
+        }
+
+        const extraIncludes = join(fixture, "extra-includes");
+        newDirectory(extraIncludes);
+        writeFileSync(shadow, `#if __has_include(<clang_option.h>)
+${headerText(4)}#else
+${headerText(2)}#endif
+`);
+        const extra = { ...options, env: { ...options.env, CPATH: extraIncludes } };
+        await build("clang-absent-probe", 45, extra);
+        await warm("clang-absent-probe-warm", 45, extra);
+        writeFileSync(join(extraIncludes, "clang_option.h"), "/* Presence only. */\n");
+        assert.equal((await build("clang-appeared-probe", 47, extra)).msvc_generated_proof_hits ?? 0, 0);
+        await clean("clang-appeared-probe-clean", 47, extra);
+        await warm("clang-appeared-probe-warm", 47, extra);
+        const probeFile = join(extraIncludes, "clang_option.h");
+        unlinkSync(probeFile);
+        const probes = [
+            ["wrapped", `#define ZEO_PROBE(x) x
+#define ZEO_PROBE_FILE clang_option
+#if ZEO_PROBE(__has_include(<ZEO_PROBE_FILE.h>))`],
+            ["indirect", `#define ZEO_PROBE(x) x
+#define ZEO_INDIRECT ZEO_PROBE
+#define ZEO_PROBE_FILE clang_option
+#if ZEO_INDIRECT(__has_include(<ZEO_PROBE_FILE.h>))`],
+            ["pasted", `#define ZEO_GLUE_IMPL(a, b) a ## b
+#define ZEO_GLUE(a, b) ZEO_GLUE_IMPL(a, b)
+#if ZEO_GLUE(__has_, include)(<clang_option.h>)`],
+        ];
+        for (const [kind, condition] of probes) {
+            writeFileSync(shadow, condition + "\n" + headerText(4) + "#else\n" + headerText(2) + "#endif\n");
+            const absent = await build(`clang-${kind}-probe-absent`, 45, extra);
+            assert.equal(absent.msvc_generated_proof_hits ?? 0, 0);
+            writeFileSync(probeFile, "/* Presence only. */\n");
+            const present = await build(`clang-${kind}-probe-appeared`, 47, extra);
+            assert.equal(present.msvc_generated_proof_hits ?? 0, 0);
+            await clean(`clang-${kind}-probe-appeared-clean`, 47, extra);
+            unlinkSync(probeFile);
+            const removed = await build(`clang-${kind}-probe-removed`, 45, extra);
+            assert.equal(removed.msvc_generated_proof_hits ?? 0, 0);
+            await clean(`clang-${kind}-probe-removed-clean`, 45, extra);
+        }
+
+        const bootstrap = join(early, "bootstrap_runtime.h");
+        const bootstrapText = readFileSync(bootstrap, "utf8");
+        writeFileSync(bootstrap, bootstrapText.replace('#include "' + headerName + '"',
+            '#include <clang_next_probe.h>\n#include "' + headerName + '"'));
+        const nextRoot = join(fixture, "next-includes");
+        newDirectory(nextRoot);
+        const nextHeader = join(nextRoot, "clang_next_probe.h");
+        writeFileSync(join(extraIncludes, "clang_next_probe.h"), `#if __has_include_next(<clang_next_probe.h>)
+#include_next <clang_next_probe.h>
+#else
+#define CLANG_NEXT_VALUE 2
+#endif
+`);
+        writeFileSync(shadow, headerText(0).replace("return 0", "return CLANG_NEXT_VALUE"));
+        const next = { ...options, env: { ...options.env, CPATH: extraIncludes + ";" + nextRoot } };
+        await build("clang-include-next-absent", 45, next);
+        await warm("clang-include-next-absent-warm", 45, next);
+        writeFileSync(nextHeader, "#define CLANG_NEXT_VALUE 4\n");
+        assert.equal((await build("clang-include-next-appeared", 47, next)).msvc_generated_proof_hits ?? 0, 0);
+        await clean("clang-include-next-appeared-clean", 47, next);
+        await warm("clang-include-next-appeared-warm", 47, next);
+        unlinkSync(nextHeader);
+        assert.equal((await build("clang-include-next-removed", 45, next)).msvc_generated_proof_hits ?? 0, 0);
+        await clean("clang-include-next-removed-clean", 45, next);
+        writeFileSync(bootstrap, bootstrapText);
+
+        unlinkSync(shadow);
+        unlinkSync(header);
+        const beforeMissing = digest(image);
+        const missing = new RegExp("fatal error.*" + headerName + ".*file not found");
+        for (const noCache of [false, true]) {
+            const label = noCache ? "clang-missing-clean" : "clang-missing";
+            await build(label, 45, { ...options, noCache, failure: missing });
+            assert.equal(digest(image), beforeMissing);
+        }
+        writeFileSync(header, headerText(3));
+        const override = { ...options, env: { ...options.env, CCC_OVERRIDE_OPTIONS: "#" } };
+        const fallback = await build("clang-ambient-fallback", 46, override);
+        assert.deepEqual(counts(fallback).slice(0, 2), [0, 6]);
+        await clean("clang-fallback-clean", 46, override);
+
+        writeFileSync(header, `static inline int32_t clang_cache_value(void) {
+    struct { char lead; int value; } pair;
+    return (int32_t)sizeof(pair);
+}
+`);
+        await build("clang-unverified-default-packing", 51, override);
+        const packed = { ...options, env: { ...options.env, CCC_OVERRIDE_OPTIONS: "# +/Zp1" } };
+        const otherPacking = await build("clang-unverified-packed", 48, packed);
+        assert.equal(otherPacking.object_hits, 0);
+        assert.deepEqual(linked(otherPacking), [0, 1]);
+        await clean("clang-unverified-packed-clean", 48, packed);
+        writeFileSync(header, headerText(3));
+
+        const fallbackDriver = join(dirname(tools.compiler), "clang-cl.exe");
+        copyFileSync(tools.helper, fallbackDriver);
+        const locks = join(fixture, "clang-fallback-locks.txt");
+        const guardedFallback = await build("clang-fallback-transcript-locks", 46, {
+            ...options, env: { ...options.env, CC: fallbackDriver, ZEO_TEST_REAL_CL: clang, ZEO_NATIVE_JOBS: "1",
+                ZEO_TEST_MUTATION: "clang-fallback-locks", ZEO_TEST_HEADER: locks },
+        });
+        assert.deepEqual(counts(guardedFallback), [0, 6, 0, 3]);
+        assert.equal(readFileSync(locks, "utf8"), "PCPCPCPPP");
+
+        const resource = spawnSync(clang, ["-print-resource-dir"], { encoding: "utf8", windowsHide: true });
+        assert.equal(resource.status, 0, resource.stderr);
+        const llvm = join(fixture, "llvm");
+        const otherClang = join(llvm, "bin", "clang-cl.exe");
+        newDirectory(dirname(otherClang));
+        copyFileSync(clang, otherClang);
+        const resourceDir = resource.stdout.trim();
+        cpSync(resourceDir, join(llvm, "lib", "clang", basename(resourceDir)), { recursive: true });
+        const other = { ...options, env: { ...options.env, CC: otherClang } };
+        await build("clang-relocated", 46, other);
+        await warm("clang-relocated-warm", 46, other);
+        appendFileSync(otherClang, "\0clang-cache-test");
+        const different = await build("clang-image-changed", 46, other);
+        assert.deepEqual([different.msvc_generated_proof_hits ?? 0, different.object_misses], [0, 3]);
+        await clean("clang-image-clean", 46, other);
+        await warm("clang-image-warm", 46, other);
+        return 0;
+    }
 
     if (!smallGeneratedOnly) {
         const tools = await isolatedTools(join(root, "native-replay-tools"), msvc, timeout, env);

@@ -950,20 +950,23 @@ uint32_t zdev_msvc_check_observations(uintptr_t token, const uint8_t *stage, uin
 #endif
 }
 
-uint32_t zdev_msvc_enable_generated_observations(uintptr_t token) {
+uint32_t zdev_msvc_enable_generated_observations(uintptr_t token, uint32_t clang_cl) {
 #ifdef _WIN32
     MsvcInputGuard *guard = (MsvcInputGuard *)token;
     if (!guard || guard->generated || guard->watches || guard->handles) return 0;
     guard->generated = calloc(1, sizeof(*guard->generated));
     guard->generated_buckets = calloc(GENERATED_HANDLE_BUCKETS, sizeof(*guard->generated_buckets));
-    if (guard->generated && guard->generated_buckets) return 1;
+    if (guard->generated && guard->generated_buckets) {
+        guard->generated->clang_cl = clang_cl != 0;
+        return 1;
+    }
     free(guard->generated_buckets);
     free(guard->generated);
     guard->generated_buckets = NULL;
     guard->generated = NULL;
     return 0;
 #else
-    (void)token;
+    (void)token; (void)clang_cl;
     return 0;
 #endif
 }
@@ -3131,16 +3134,20 @@ uint32_t zdev_proof_file_hash(const uint8_t *path, uintptr_t length, uint8_t *ou
 #endif
 }
 
-uint32_t zdev_msvc_verify_snapshot(uintptr_t guard, const uint8_t *path, uintptr_t length, const uint8_t *expected) {
+uint32_t zdev_msvc_capture_snapshot(uintptr_t guard, const uint8_t *path, uintptr_t length, uint8_t output[64]) {
 #ifdef _WIN32
-    uint8_t observed[64];
     return zdev_msvc_input_guard_hold(guard, path, length, 0) &&
-           zdev_proof_file_hash(path, length, observed, 0) == 1 &&
-           !memcmp(observed, expected, sizeof(observed));
+           zdev_proof_file_hash(path, length, output, 0) == 1;
 #else
-    (void)guard; (void)path; (void)length; (void)expected;
+    (void)guard; (void)path; (void)length; (void)output;
     return 0;
 #endif
+}
+
+uint32_t zdev_msvc_verify_snapshot(uintptr_t guard, const uint8_t *path, uintptr_t length, const uint8_t *expected) {
+    uint8_t observed[64];
+    return zdev_msvc_capture_snapshot(guard, path, length, observed) &&
+           !memcmp(observed, expected, sizeof(observed));
 }
 
 // Query the entry itself. A dangling link is present and must not be treated as

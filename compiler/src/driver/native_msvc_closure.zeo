@@ -371,7 +371,7 @@ extern C fn zdev_msvc_input_guard_hold(
 extern C fn zdev_msvc_input_guard_close(guard: usize) -> void;
 extern C fn zdev_msvc_watch_directory(guard: usize, path: RawPointer, length: usize) -> u32;
 extern C fn zdev_msvc_check_observations(guard: usize, stage: RawPointer, length: usize) -> u32;
-extern C fn zdev_msvc_enable_generated_observations(guard: usize) -> u32;
+extern C fn zdev_msvc_enable_generated_observations(guard: usize, clang_cl: u32) -> u32;
 extern C fn zdev_msvc_enable_replay_observations(guard: usize) -> u32;
 extern C fn zdev_msvc_observe_generated_input(guard: usize, path: RawPointer, length: usize) -> u32;
 extern C fn zdev_msvc_generated_inputs_observable(guard: usize) -> u32;
@@ -383,9 +383,11 @@ extern C fn zdev_msvc_verify_snapshot(
     length: usize,
     expected: RawPointer,
 ) -> u32;
+extern C fn zdev_msvc_capture_snapshot(guard: usize, path: RawPointer, length: usize, output: RawPointer) -> u32;
 extern C fn zdev_compile_hold_input(job: RawPointer, guard: usize) -> void;
 
 enum MsvcInputSpelling { Requested, Reported }
+enum GeneratedInputDriver { Msvc, ClangCl }
 
 local resource struct MsvcInputGuard {
     handle: usize,
@@ -399,11 +401,12 @@ impl MsvcInputGuard {
         return if accepted { Result.Ok() } else { Result.Err(NativeError.ChangedInputs) };
     }
 
-    fn enable_generated(guard: &Self) -> bool {
+    fn enable_generated(guard: &Self, driver: GeneratedInputDriver) -> bool {
+        const clang_cl: u32 = match driver { GeneratedInputDriver.Msvc => 0, GeneratedInputDriver.ClangCl => 1 };
         const accepted: bool;
         // SAFETY: The borrowed guard owns the generated observation state.
         unsafe {
-            accepted = zdev_msvc_enable_generated_observations((*guard).handle) != 0;
+            accepted = zdev_msvc_enable_generated_observations((*guard).handle, clang_cl) != 0;
         }
         return accepted;
     }
@@ -504,6 +507,18 @@ impl MsvcInputGuard {
         } else {
             Result.Err(NativeError.ChangedInputs)
         };
+    }
+    fn capture_snapshot(guard: &Self, path: Text) -> Result<[u8; 64], NativeError> {
+        const bytes = core.text.bytes(path);
+        var digest: [u8; 64] = [0; 64];
+        const captured: u32;
+        // SAFETY: The adapter borrows the path, writes one digest and retains the file in the guard.
+        unsafe {
+            captured = zdev_msvc_capture_snapshot((*guard).handle, core.mem.raw_slice(bytes), core.mem.len(bytes),
+                core.mem.raw_ref_mut(&mut digest));
+        }
+        if captured == 0 { return Result.Err(NativeError.ChangedInputs); }
+        return Result.Ok(digest);
     }
     fn open() -> Result<Self,
     NativeError> {

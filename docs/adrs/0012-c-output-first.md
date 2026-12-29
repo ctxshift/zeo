@@ -38,5 +38,7 @@ linking and edit latency separately. A faster C compiler still pays for C
 parsing and preprocessing.
 
 Keep reusable artifacts specific to the emitter, target, toolchain and
-options that produced them. See [native object reuse](0038-parallel-depfile-native-object-caching.md)
+options that produced them. The Windows generated C dependency proof uses
+the selected driver's own frontend plan and dependency observations. It
+applies after C emission. See [native object reuse](0038-parallel-depfile-native-object-caching.md)
 and [toolchain internals](../architecture/toolchain-internals.md).

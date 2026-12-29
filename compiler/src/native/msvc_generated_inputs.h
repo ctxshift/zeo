@@ -1,6 +1,6 @@
 /* Used by the MSVC generated C input guard after pinning each selected file. */
 static const char *const generated_unobserved_tokens[] = {
-    "__DATE__", "__TIME__", "__TIMESTAMP__", "__has_include", "__has_include_next", "include_alias", "_Pragma",
+    "__has_embed", "__DATE__", "__TIME__", "__TIMESTAMP__", "__has_include", "__has_include_next", "include_alias", "_Pragma",
 };
 
 enum { GENERATED_TOKEN_LIMIT = 18, GENERATED_INPUT_LIMIT = 32 * 1024 * 1024, GENERATED_CANDIDATE_LIMIT = 128, GENERATED_CANDIDATE_LENGTH = 128 };
@@ -10,6 +10,7 @@ typedef struct {
     char candidates[GENERATED_CANDIDATE_LIMIT][GENERATED_CANDIDATE_LENGTH];
     size_t candidate_count;
     int invalid;
+    int clang_cl;
 } GeneratedTokenSet;
 
 static int generated_identifier(unsigned char byte) {
@@ -23,7 +24,8 @@ static int generated_token_is(const unsigned char *start, size_t length, const c
 
 static void generated_note_token(GeneratedTokenSet *set, const unsigned char *start, size_t length) {
     if (length > GENERATED_TOKEN_LIMIT) return;
-    for (size_t i = 0; i < sizeof(generated_unobserved_tokens) / sizeof(*generated_unobserved_tokens); ++i) {
+    // Only Clang recognizes the first builtin in the restricted C mode.
+    for (size_t i = set->clang_cl ? 0 : 1; i < sizeof(generated_unobserved_tokens) / sizeof(*generated_unobserved_tokens); ++i) {
         const char *word = generated_unobserved_tokens[i];
         for (size_t offset = 0, end = strlen(word); offset + length <= end; ++offset) {
             if (!memcmp(word + offset, start, length)) set->suffixes[i][offset] |= 1u << (offset + length);
@@ -95,6 +97,52 @@ static int generated_literal_include(const unsigned char **cursor, const unsigne
     return 1;
 }
 
+static const unsigned char *generated_skip_space(const unsigned char *p, const unsigned char *end) {
+    while (p < end && (*p == ' ' || *p == '\t')) ++p;
+    return p;
+}
+
+static const unsigned char *generated_identifier_end(const unsigned char *p, const unsigned char *end) {
+    while (p < end && generated_identifier(*p)) ++p;
+    return p;
+}
+
+static int generated_clang_include_probe(const unsigned char **cursor, const unsigned char *end, GeneratedTokenSet *tokens) {
+    // An angle header inside a macro argument is expanded before Clang sees
+    // the probe. Admit only complete direct conditions and the SDK guards.
+    const unsigned char *p = generated_skip_space(*cursor, end);
+    const unsigned char *name_end = generated_identifier_end(p, end);
+    if (generated_token_is(p, name_end - p, "defined") ||
+        generated_token_is(p, name_end - p, "__STDC_HOSTED__")) {
+        const int defined = generated_token_is(p, name_end - p, "defined");
+        p = generated_skip_space(name_end, end);
+        if (defined) {
+            if (p == end || *p++ != '(') return 0;
+            p = generated_skip_space(p, end);
+            name_end = generated_identifier_end(p, end);
+            if (name_end == p) return 0;
+            p = generated_skip_space(name_end, end);
+            if (p == end || *p++ != ')') return 0;
+            p = generated_skip_space(p, end);
+        }
+        if (end - p < 2 || p[0] != '&' || p[1] != '&') return 0;
+        p = generated_skip_space(p + 2, end);
+    }
+    if (p < end && *p == '!') p = generated_skip_space(p + 1, end);
+    name_end = generated_identifier_end(p, end);
+    if (!generated_token_is(p, name_end - p, "__has_include") &&
+        !generated_token_is(p, name_end - p, "__has_include_next")) return 0;
+    p = generated_skip_space(name_end, end);
+    if (p == end || *p++ != '(' || !generated_literal_include(&p, end, tokens)) return 0;
+    p = generated_skip_space(p, end);
+    if (p == end || *p++ != ')') return 0;
+    p = generated_skip_space(p, end);
+    if (p < end && *p == '\r') ++p;
+    if (p < end && *p != '\n') return 0;
+    *cursor = p;
+    return 1;
+}
+
 static int generated_clang_diagnostic(const unsigned char **cursor, const unsigned char *end) {
     static const char push[] = "(\"clang diagnostic push\")";
     static const char pop[] = "(\"clang diagnostic pop\")";
@@ -117,6 +165,25 @@ static int generated_clang_diagnostic(const unsigned char **cursor, const unsign
     return 1;
 }
 
+static int generated_clang_pragma(const unsigned char *p, const unsigned char *end) {
+    static const char *const allowed[] = {
+        "comment", "detect_mismatch", "endregion", "fenv_access", "float_control", "fp_contract",
+        "managed", "once", "pack", "pop_macro", "push_macro", "region", "warning",
+    };
+    while (p < end && (*p == ' ' || *p == '\t')) ++p;
+    const unsigned char *name = p;
+    while (p < end && generated_identifier(*p)) ++p;
+    for (size_t i = 0; i < sizeof(allowed) / sizeof(*allowed); ++i) {
+        if (generated_token_is(name, p - name, allowed[i])) return 1;
+    }
+    if (!generated_token_is(name, p - name, "clang") && !generated_token_is(name, p - name, "GCC")) return 0;
+    while (p < end && (*p == ' ' || *p == '\t')) ++p;
+    const unsigned char *subcommand = p;
+    while (p < end && generated_identifier(*p)) ++p;
+    return generated_token_is(subcommand, p - subcommand, "diagnostic") ||
+           generated_token_is(subcommand, p - subcommand, "system_header");
+}
+
 static int generated_scan_inputs(unsigned char *data, size_t size, GeneratedTokenSet *tokens) {
     size_t source = size >= 3 && !memcmp(data, "\xef\xbb\xbf", 3) ? 3 : 0;
     size_t used = 0;
@@ -128,6 +195,11 @@ static int generated_scan_inputs(unsigned char *data, size_t size, GeneratedToke
                 if (source + 1 == size || data[source + 1] != '\n') return 0;
                 source += 2;
                 continue;
+            }
+            if (tokens->clang_cl && (data[source] == ' ' || data[source] == '\t')) {
+                size_t next = source;
+                while (next < size && (data[next] == ' ' || data[next] == '\t')) ++next;
+                if (next < size && (data[next] == '\r' || data[next] == '\n')) return 0;
             }
         }
         if (!ch || (ch == '\r' && (source == size || data[source] != '\n'))) return 0;
@@ -160,7 +232,18 @@ static int generated_scan_inputs(unsigned char *data, size_t size, GeneratedToke
             const unsigned char *directive = p;
             while (p < end && generated_identifier(*p)) ++p;
             const size_t length = (size_t)(p - directive);
-            if (generated_token_is(directive, length, "include")) {
+            if (tokens->clang_cl && generated_token_is(directive, length, "pragma") &&
+                !generated_clang_pragma(p, end)) return 0;
+            if (tokens->clang_cl) {
+                if (generated_token_is(directive, length, "if") || generated_token_is(directive, length, "elif"))
+                    (void)generated_clang_include_probe(&p, end, tokens);
+                if (generated_token_is(directive, length, "define") || generated_token_is(directive, length, "undef")) {
+                    const unsigned char *name = generated_skip_space(p, end);
+                    if (generated_token_is(name, generated_identifier_end(name, end) - name, "__STDC_HOSTED__")) return 0;
+                }
+            }
+            if (generated_token_is(directive, length, "include") ||
+                (tokens->clang_cl && generated_token_is(directive, length, "include_next"))) {
                 if (!generated_literal_include(&p, end, tokens)) return 0;
             } else if (!(generated_token_is(directive, length, "define") || generated_token_is(directive, length, "undef") ||
                          generated_token_is(directive, length, "if") || generated_token_is(directive, length, "ifdef") ||

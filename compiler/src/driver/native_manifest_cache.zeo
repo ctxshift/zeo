@@ -17,6 +17,7 @@ struct CachedUnitSpan {
     name_len: usize,
     label_off: usize,
     label_len: usize,
+    observed: Option<[u8; 64]>,
 }
 
 resource struct NativeUnitList {
@@ -50,11 +51,24 @@ fn unit_list_push(list: &mut NativeUnitList, filename: Text, label: Text) -> Res
     try buffers.append(&mut (*list).pool, label_bytes).map_err(native_alloc);
     try vectors.reserve::<CachedUnitSpan>(&mut (*list).items, 1).map_err(native_alloc);
     return match vectors.push::<CachedUnitSpan>(&mut (*list).items, CachedUnitSpan {
-        name_off, name_len: core.mem.len(name_bytes), label_off, label_len: core.mem.len(label_bytes),
+        name_off, name_len: core.mem.len(name_bytes), label_off, label_len: core.mem.len(label_bytes), observed: Option.None(),
     }) {
         Result.Ok => Result.Ok(),
         Result.Err(_) => Result.Err(NativeError.Storage),
     };
+}
+
+fn unit_list_observe(list: &mut NativeUnitList, index: usize, digest: [u8; 64]) -> void {
+    unit_spans_observe(&mut(*list).items, index, digest);
+}
+
+fn unit_spans_observe(items: &mut vectors.Vec<CachedUnitSpan>, index: usize, digest: [u8; 64]) -> void {
+    const entry = vectors.get_mut::<CachedUnitSpan>(items, index);
+    (*entry).observed = Option.Some(digest);
+}
+
+fn unit_list_observed(list: &NativeUnitList, index: usize) -> Option<[u8; 64]> {
+    return (*vectors.get::<CachedUnitSpan>(&(*list).items, index)).observed;
 }
 
 fn unit_list_count(list: &NativeUnitList) -> usize {
@@ -957,7 +971,11 @@ fn manifest_record_restored_entry(
         if entry.unit { (*timings).generated_c_probes += 1; }
         return Result.Ok(false);
     }
-    if entry.unit { try unit_list_push(units, entry.name, entry.label); }
+    if entry.unit {
+        const index = unit_list_count(&*units);
+        try unit_list_push(units, entry.name, entry.label);
+        unit_list_observe(units, index, try native_generated_proof_digest(entry.sha));
+    }
     return Result.Ok(true);
 }
 
@@ -1183,7 +1201,7 @@ fn manifest_flush_generated_pack(
 }
 
 fn manifest_save_codegen_index(
-    heap: &HeapAllocator, cache: Text, codegen_key: Text, source_digest: Text, captured: Text, stage: Text, units: &NativeUnitList,
+    heap: &HeapAllocator, cache: Text, codegen_key: Text, source_digest: Text, captured: Text, stage: Text, units: &mut NativeUnitList,
     timings: &mut NativeTimings,
 ) -> Result<void, NativeError> {
     const trace_scope = trace.enter("cache_publish");
@@ -1226,7 +1244,7 @@ fn manifest_save_codegen_index(
         try strings.append(&mut cg_body, h_sha).map_err(native_alloc);
         try strings.append(&mut cg_body, "\n").map_err(native_alloc);
     }
-    const ucount = unit_list_count(units);
+    const ucount = unit_list_count(&*units);
     const packed = core.comptime.is_windows() && ucount >= 128;
     var pack = try buffers.heap(heap, 0).map_err(native_alloc);
     defer buffers.release(move pack);
@@ -1236,8 +1254,9 @@ fn manifest_save_codegen_index(
     defer buffers.release(move unit_bytes);
     var pack_count: usize = 0;
     for i in 0..ucount {
-        const uname = unit_list_filename(units, i);
-        const ulabel = unit_list_label(units, i);
+        const unit = *vectors.get::<CachedUnitSpan>(&(*units).items, i);
+        const uname = manifest_span_text(&(*units).pool, NameSpan { off: unit.name_off, len: unit.name_len });
+        const ulabel = manifest_span_text(&(*units).pool, NameSpan { off: unit.label_off, len: unit.label_len });
         const src_path = try native_join::<comptime 3>(&mut src_path_buf, [stage, "/", uname]);
         if packed && native_file_size(src_path) <= core.num.assert_exact(u64, GENERATED_PACK_BYTES - 10) {
             buffers.clear(&mut unit_bytes);
@@ -1249,6 +1268,7 @@ fn manifest_save_codegen_index(
                 const digest = resolver.resolver_bytes_digest(raw);
                 try codec_write_slice(&mut pack, raw);
                 try manifest_append_codegen_unit(&mut pack_rows, uname, ulabel, try native_digest_text(&digest));
+                unit_spans_observe(&mut(*units).items, i, digest);
                 pack_count += 1;
                 continue;
             }
@@ -1274,6 +1294,7 @@ fn manifest_save_codegen_index(
             (*timings).c_units_emitted += 1;
         }
         try manifest_append_codegen_unit(&mut cg_body, uname, ulabel, c_sha);
+        unit_spans_observe(&mut(*units).items, i, c_sum);
     }
     try manifest_flush_generated_pack(heap, cache, stage_base, &mut pack, &mut pack_rows, &mut pack_count, &mut cg_body, timings);
     const spec_src = try native_join::<comptime 2>(&mut src_path_buf, [stage, "/.spec-units"]);
@@ -1722,7 +1743,7 @@ fn manifest_process_header_imports(
 fn manifest_save_success(
     heap: &HeapAllocator, cwd: Text, cache: Text, prior_key: Text, snapshot_key: Text, codegen_key: Text, exe_digest: Text,
     request: BuildRequest, format: diagnostic.Format, program: Option<&resolver.Program>, captured: Text,
-    checked_source: Option<[u8; 64]>, stage: Text, units: &NativeUnitList,
+    checked_source: Option<[u8; 64]>, stage: Text, units: &mut NativeUnitList,
     observation_out: &mut strings.StringBuilder, timings: &mut NativeTimings,
 ) -> Result<void, NativeError> {
     const trace_scope = trace.enter("cache_publish");

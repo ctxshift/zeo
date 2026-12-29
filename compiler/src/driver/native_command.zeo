@@ -1979,7 +1979,7 @@ fn native_output_inner(
             try manifest_revalidate_inputs(heap, captured);
             _ = manifest_record_cpp_import_cache(heap, cwd, cache, exe_digest, inputs, stage, timings);
             const prior_key = try strings.view(&prior_key_buf).map_err(native_text);
-            match manifest_save_success(heap, cwd, cache, prior_key, snapshot_key, codegen_key, exe_digest, request, format, program, captured, mstatus.checked_source, stage, &units, &mut observation_buf, timings) {
+            match manifest_save_success(heap, cwd, cache, prior_key, snapshot_key, codegen_key, exe_digest, request, format, program, captured, mstatus.checked_source, stage, &mut units, &mut observation_buf, timings) {
                 Result.Err(problem) => match problem {
                     NativeError.ChangedZeoInputs => return Result.Err(problem),
                     _ => {
