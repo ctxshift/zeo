@@ -122,13 +122,13 @@ fn wasm_problem_with_span(problem: Problem) -> bool {
 fn emit_build_output(
     input: CheckInput,
     tree: &parser.Tree,
-    state: &State,
+    state: &mut State,
     heap: &HeapAllocator,
     output: COutput,
 ) -> Result<void, Problem> {
-    try validate_library_exports(input, tree, state, output.wasm);
+    try validate_library_exports(input, tree, &*state, output.wasm);
     if output.wasm == WasmOutput.NativeImports {
-        return wasm_output_native_imports(input, tree, state, heap, output.directory);
+        return wasm_output_native_imports(input, tree, &*state, heap, output.directory);
     }
     if wasm_direct_output(output.wasm) {
         var primary = output;
@@ -142,10 +142,10 @@ fn emit_build_output(
                 primary.wasm = WasmOutput.DirectObject;
                 companion.wasm = WasmOutput.DirectModule;
             },
-            _ => return emit_checked_wasm(input, tree, state, heap, output, "/image.wasm"),
+            _ => return emit_checked_wasm(input, tree, &*state, heap, output, "/image.wasm"),
         }
-        try emit_checked_wasm(input, tree, state, heap, primary, "/image.wasm");
-        _ = emit_checked_wasm(input, tree, state, heap, companion, "/companion.wasm");
+        try emit_checked_wasm(input, tree, &*state, heap, primary, "/image.wasm");
+        _ = emit_checked_wasm(input, tree, &*state, heap, companion, "/companion.wasm");
         return Result.Ok();
     }
     return emit_checked_c(input, tree, state, heap, output);

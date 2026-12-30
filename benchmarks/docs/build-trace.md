@@ -391,10 +391,16 @@ and linking. Unattributed setup, cache serialization, filesystem publication and
 process overhead remain part of total wall time. Absent counters indicate
 no observed events. Cached comptime work yields no execution events.
 `emit_frames` and the accumulated `emit_unit` phase are nested within `emit_c`.
-For the self-hosted compiler, `c_units_emitted` counts newly written generated
-C cache entries. `c_units_reused` counts verified C cache entries, including
-identical results found after regeneration. Use `generated_files` to count
-the actual emission writes.
+For cache-enabled self-hosted builds, `c_units_emitted` counts units written
+to the generated C cache, including all units in each new pack.
+`c_units_reused` includes units whose cached bytes match after regeneration.
+Use `generated_files` to count emission writes and `emit_c` to measure time
+spent generating them.
+On a checked-build snapshot miss, `semantic_units_rechecked` and
+`semantic_units_reused` classify the completed semantic results against the
+last valid snapshot. A private edit can affect one reported unit while the
+checker processes the full input. Use `checker_invocations` and the `check`
+trace phase to observe that work.
 During reuse, `toolchain_identity` measures driver discovery, persistent probe
 validation, and shared context creation or revalidation.
 `native_dependency_validation` separately measures compile and link closure

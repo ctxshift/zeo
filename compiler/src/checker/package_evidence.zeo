@@ -196,6 +196,66 @@ fn render_integer_value(
     return add(buffer, try result.map_err(package_text_storage));
 }
 
+struct EvidenceBucket {
+    first: usize,
+    last: usize,
+}
+
+resource struct ClosureEvidence {
+    buckets: vectors.Vec<EvidenceBucket>,
+    next: vectors.Vec<usize>,
+}
+
+fn closure_evidence(heap: &HeapAllocator, count: usize) -> Result<ClosureEvidence, Problem> {
+    var capacity: usize = 1;
+    while capacity < count { capacity *= 2; }
+    var buckets = try vectors.heap::<EvidenceBucket>(heap, capacity).map_err(storage);
+    errdefer vectors.release::<EvidenceBucket>(move buckets);
+    for _ in 0..capacity {
+        try push::<EvidenceBucket>(&mut buckets, EvidenceBucket { first: 0, last: 0 });
+    }
+    const next = try vectors.heap::<usize>(heap, count).map_err(storage);
+    return Result.Ok(ClosureEvidence { buckets: move buckets, next: move next });
+}
+
+fn release_closure_evidence(index: ClosureEvidence) -> void {
+    vectors.release::<EvidenceBucket>(move index.buckets);
+    vectors.release::<usize>(move index.next);
+}
+
+impl ClosureEvidence {
+    fn bucket(self: &Self, owner: usize, arguments: usize) -> usize {
+        const mask = vectors.len::<EvidenceBucket>(&(*self).buckets) - 1;
+        return (core.num.wrapping_mul(owner, 31) ^ arguments) & mask;
+    }
+
+    fn first(self: &Self, owner: usize, arguments: usize) -> usize {
+        const bucket = self.bucket(owner, arguments);
+        return (*vectors.get::<EvidenceBucket>(&(*self).buckets, bucket)).first;
+    }
+}
+
+fn extend_closure_evidence(index: &mut ClosureEvidence, state: &State) -> Result<void, Problem> {
+    // Preserve evidence order within each bucket, including instances checked during the walk.
+    const start = vectors.len::<usize>(&(*index).next);
+    for i in start..vectors.len::<Row>(&(*state).evidence) {
+        const callable = match try package_evidence(state, i) {
+            PackageEvidence.Instance(owner, arguments, _) => (owner, arguments),
+            PackageEvidence.Call(owner, arguments, _, _, _, _) => (owner, arguments),
+        };
+        const slot = index.bucket(callable.0, callable.1);
+        try push::<usize>(&mut (*index).next, 0);
+        const bucket = vectors.get_mut::<EvidenceBucket>(&mut (*index).buckets, slot);
+        if (*bucket).last == 0 {
+            (*bucket).first = i + 1;
+        } else {
+            *vectors.get_mut::<usize>(&mut (*index).next, (*bucket).last - 1) = i + 1;
+        }
+        (*bucket).last = i + 1;
+    }
+    return Result.Ok();
+}
+
 fn check_package_closure(
     input: CheckInput,
     tree: &parser.Tree,
@@ -235,6 +295,8 @@ fn check_package_closure(
     if wasm_callbacks {
         try wasm_static_callback_closure(s, tree, &*state, &mut pending);
     }
+    var evidence = try closure_evidence(heap, vectors.len::<Row>(&(*state).evidence));
+    defer release_closure_evidence(move evidence);
     while vectors.len::<Row>(&pending) != 0 {
         const callable = match vectors.pop::<Row>(&mut pending) {
             Option.Some(value) => value,
@@ -244,8 +306,13 @@ fn check_package_closure(
             continue;
         }
         try push::<Row>(&mut visited, callable);
+        try extend_closure_evidence(&mut evidence, &*state);
         var checked = false;
-        for index in 0..vectors.len::<Row>(&(*state).evidence) {
+        const first = evidence.first(callable.node, callable.ty);
+        var link = first;
+        while link != 0 {
+            const index = link - 1;
+            link = *vectors.get::<usize>(&evidence.next, index);
             match try package_evidence(&*state, index) {
                 PackageEvidence.Instance(node, arguments, problem) => {
                     if node != callable.node || arguments != callable.ty {
@@ -266,7 +333,7 @@ fn check_package_closure(
                         const tcontainer = method_container_fast(&*state, target);
                         if !has_type_parameters(s, tree, target) && node_kind(s, tree, tcontainer) != parser.Kind.Interface && !(node_kind(s, tree, tcontainer) == parser.Kind.Implementation && impl_has_generics(s, tree, tcontainer)) {
                             try closure_push(target, END, &mut pending);
-                        } else if !try has_instance_edge(&*state, owner, arguments, site, target) {
+                        } else if !try has_instance_edge(&*state, &evidence, first, owner, arguments, site, target) {
                             return Result.Ok(Option.Some(at_node(s, tree, site, ProblemKind.Unsupported)));
                         } else {}
                     } else {}
@@ -277,7 +344,7 @@ fn check_package_closure(
             const ccontainer = method_container_fast(&*state, callable.node);
             if has_type_parameters(s, tree, callable.node) || node_kind(s, tree, ccontainer) == parser.Kind.Interface || (node_kind(s, tree, ccontainer) == parser.Kind.Implementation && impl_has_generics(s, tree, ccontainer)) {
                 const ev_before = vectors.len::<Row>(&(*state).evidence);
-                match check_package_instance(s, tree, callable.node, callable.ty, state) {
+                match check_package_instance(s, tree, callable.node, callable.ty, &mut *state) {
                     Result.Ok => {
                         checked = true;
                         var ev_idx = ev_before;
@@ -354,12 +421,17 @@ fn closure_contains(visited: &vectors.Vec<Row>, callable: Row) -> bool {
 
 fn has_instance_edge(
     state: &State,
+    evidence: &ClosureEvidence,
+    first: usize,
     owner: usize,
     arguments: usize,
     site: usize,
     target: usize,
 ) -> Result<bool, Problem> {
-    for index in 0..vectors.len::<Row>(&(*state).evidence) {
+    var link = first;
+    while link != 0 {
+        const index = link - 1;
+        link = *vectors.get::<usize>(&(*evidence).next, index);
         match try package_evidence(state, index) {
             PackageEvidence.Call(caller, types, kind, node, callee, _) => {
                 if caller == owner && types == arguments && kind == RowKind.Instantiation && node == site && callee == target {

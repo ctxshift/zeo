@@ -2629,6 +2629,8 @@ resource struct CheckedProgram {
     // arena has a single payload kind, and target links siblings in nodes.
     nodes: vectors.Vec<Row>,
     functions: vectors.Vec<Row>,
+    c_file_first: vectors.Vec<usize>,
+    c_file_next: vectors.Vec<usize>,
     statics: vectors.Vec<Row>,
     layouts: vectors.Vec<Row>,
     contracts: vectors.Vec<Row>,

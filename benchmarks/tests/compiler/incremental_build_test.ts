@@ -18,11 +18,13 @@ pub fn payload() -> Payload { return Payload { value: 4 }; }
 `;
 const independent = `use intrinsic.task as task;
 
+private fn inc(value: i32) -> i32 { return value + 1; }
+
 pub fn steady(value: i32) -> i32 {
     var result = value;
     for unused in 0..2 {
         _ = unused;
-        result += 1;
+        result = inc(result);
         if result < 0 { break; }
     }
     return result;
@@ -89,6 +91,33 @@ function generatedUnits(cache: string, path: string, requireAll = true) {
     }
     if (requireAll) assert.equal(Object.keys(units).length, 4);
     return units;
+}
+
+function watchStage(parent: string, observe: (file: string | null) => void, recursive = true) {
+    if (process.platform === "win32") return watch(parent, { recursive }, (_, file) => observe(file));
+
+    // Unix notifications can miss short-lived staging files before publication.
+    const existing = new Set(readdirSync(parent));
+    const probe = setInterval(() => {
+        for (const stage of readdirSync(parent)) {
+            if (existing.has(stage)) continue;
+            if (!recursive) {
+                observe(stage);
+                return;
+            }
+            if (!stage.startsWith(".zeo-build-")) continue;
+            observe(stage);
+            let entries: string[];
+            try {
+                entries = readdirSync(join(parent, stage));
+            } catch (error) {
+                if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+                throw error;
+            }
+            for (const entry of entries) observe(join(stage, entry));
+        }
+    }, 1);
+    return { close: () => clearInterval(probe) };
 }
 
 async function main() {
@@ -172,12 +201,13 @@ root-module = ""
         parent: string; file: string; contents: string; after: RegExp;
     }, environment = env, cwd = work) => {
         let changed = false;
-        const watcher = watch(mutation.parent, { recursive: true }, (_, file) => {
+        const observe = (file: string | null) => {
             if (!changed && file && mutation.after.test(file)) {
                 writeFileSync(mutation.file, mutation.contents);
                 changed = true;
             }
-        });
+        };
+        const watcher = watchStage(mutation.parent, observe);
         try {
             const rejected = await invoke(join(output, name), args, 1, environment, cwd);
             assert.ok(changed, "the input changed after consumption");
@@ -544,7 +574,7 @@ export C fn answer() -> i32 {
     writeFileSync(independentPath, independent + Array.from({ length: 200 }, (_, i) =>
         `fn padding_${i}(value: i32) -> i32 { const next = value + ${i}; return next; }\n`).join(""));
     let changed = false;
-    const watcher = watch(work, { recursive: true }, (_, file) => {
+    const watcher = watchStage(work, file => {
         if (!changed && file && /(?:^|[/\\])\.zeo-build-[^/\\]+[/\\]zeo_.*\.c$/.test(file)) {
             writeFileSync(implPath, implementations);
             changed = true;
@@ -566,7 +596,7 @@ export C fn answer() -> i32 {
     const warmPriorObservation = digest(lastObservation);
     writeFileSync(implPath, implementations);
     let changedOnRestore = false;
-    const warmWatcher = watch(work, { recursive: true }, (_, file) => {
+    const warmWatcher = watchStage(work, file => {
         if (!changedOnRestore && file && /(?:^|[/\\])\.zeo-build-[^/\\]+[/\\]zeo_.*\.c$/.test(file)) {
             writeFileSync(implPath, body);
             changedOnRestore = true;
@@ -737,7 +767,7 @@ root-module = "app"
         `fn padding_${i}(value: i32) -> i32 { const next = value + ${i}; return next; }\n`).join(""));
     const macroBuild = [compiler, "build", macroManifest, "--runtime-root", repositoryRoot, "--timings"];
     let headerChanged = false;
-    const macroWatcher = watch(macroRoot, { recursive: true }, (_, path) => {
+    const macroWatcher = watchStage(macroRoot, path => {
         if (!headerChanged && path && /(?:^|[/\\])\.zeo-build-[^/\\]+[/\\]zeo_.*\.c$/.test(path)) {
             writeFileSync(macroHeader, "#define VALUE 43\n");
             headerChanged = true;
@@ -868,7 +898,7 @@ fn main() -> i32 {
         let replaced = false;
         const parsed = join(edgeCache, "parsed");
         newDirectory(parsed);
-        const observer = field ? watch(parsed, () => {
+        const observer = field ? watchStage(parsed, () => {
             if (replaced) return;
             const stage = readdirSync(edgeRoot).find(entry => entry.startsWith(".zeo-build-"));
             if (!stage) return;
@@ -882,7 +912,7 @@ fn main() -> i32 {
             writeFileSync(meta, original.replace(edge, columns.join("\t")));
             writeFileSync(join(evidence, "mutation.txt"), edge + "\n" + columns.join("\t") + "\n");
             replaced = true;
-        }) : undefined;
+        }, false) : undefined;
         try {
             await invoke(join(evidence, "emit"), [compiler, "emit-c", edgeManifest, "-o", edgeOutput, "--target", "fixture",
                 "--cache-dir", edgeCache], 0, { ...env, ZEO_CACHE_MAX_ENTRIES: "65536" }, repositoryRoot);

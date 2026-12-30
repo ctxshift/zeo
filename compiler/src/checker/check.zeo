@@ -591,7 +591,7 @@ fn run_check_body(
                 }
                 match input.output {
                     Option.Some(output) => {
-                        const emitted = emit_build_output(input, tree, &*state, heap, output);
+                        const emitted = emit_build_output(input, tree, &mut *state, heap, output);
                         match emitted {
                             Result.Ok => {},
                             Result.Err(issue) => {

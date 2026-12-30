@@ -278,13 +278,12 @@ fn c_unique_public_symbol(
     arguments: usize,
 ) -> Result<bool, Problem> {
     var matches: usize = 0;
-    for i in 0..(*state).checked.function_count() {
+    var link = *vectors.get::<usize>(&(*state).checked.c_file_first, file_idx);
+    while link != 0 {
+        const i = link - 1;
+        link = *vectors.get::<usize>(&(*state).checked.c_file_next, i);
         const other = try c_function(input, tree, state, i);
-        const other_file = match tree.file_of_node(other.declaration) {
-            Option.Some(idx) => idx,
-            Option.None => 0,
-        };
-        if other_file == file_idx && other.arguments == arguments && node_kind(input.text(), tree, other.declaration) == parser.Kind.Function {
+        if other.arguments == arguments && node_kind(input.text(), tree, other.declaration) == parser.Kind.Function {
             if same(node_text(input.text(), tree, name_node(input.text(), tree, other.declaration)), fname) {
                 matches += 1;
             }
@@ -517,12 +516,41 @@ fn new_c_writer(
 fn emit_checked_c(
     input: CheckInput,
     tree: &parser.Tree,
-    state: &State,
+    state: &mut State,
     heap: &HeapAllocator,
     output: COutput,
 ) -> Result<void, Problem> {
     const trace_scope = trace.enter("emit_c");
     defer trace.leave(trace_scope);
+    if output.layout == CLayout.PublicUnits {
+        const files: usize = if tree.file_count() == 0 { 1 } else { tree.file_count() };
+        const count = (*state).checked.function_count();
+        for _ in 0..files { try push::<usize>(&mut (*state).checked.c_file_first, 0); }
+        for _ in 0..count { try push::<usize>(&mut (*state).checked.c_file_next, 0); }
+        // Prepend in reverse to keep each file's original checked function order.
+        var i = count;
+        while i != 0 {
+            i -= 1;
+            const item = try c_function(input, tree, &*state, i);
+            const file = match tree.file_of_node(item.declaration) {
+                Option.Some(idx) => idx,
+                Option.None => 0,
+            };
+            const first = vectors.get_mut::<usize>(&mut (*state).checked.c_file_first, file);
+            *vectors.get_mut::<usize>(&mut (*state).checked.c_file_next, i) = *first;
+            *first = i + 1;
+        }
+    }
+    return write_checked_c(input, tree, &*state, heap, output);
+}
+
+fn write_checked_c(
+    input: CheckInput,
+    tree: &parser.Tree,
+    state: &State,
+    heap: &HeapAllocator,
+    output: COutput,
+) -> Result<void, Problem> {
     const floating = (*state).checked.floating;
     const wasm = output.wasm != WasmOutput.None;
     var has_header_functions = false;
@@ -1277,23 +1305,18 @@ fn c_emit_public_unit(
     static_count: usize,
 ) -> Result<void, Problem> {
     const spec_mode = spec_only_idx != NO_NODE;
+    const unit_first = if spec_mode { spec_only_idx + 1 } else { *vectors.get::<usize>(&(*state).checked.c_file_first, file_idx) };
     strings.clear(&mut (*w).line_prefix);
     (*w).at_line_start = true;
     (*w).current_file = file_idx;
     (*w).current_inlined_fn = NO_NODE;
     vectors.clear::<usize>(&mut (*w).inlined_callees);
-    for i in 0..count {
+    var owned = unit_first;
+    while owned != 0 {
+        const i = owned - 1;
+        owned = if spec_mode { 0 } else { *vectors.get::<usize>(&(*state).checked.c_file_next, i) };
         const item = try c_function(input, tree, state, i);
-        const owned = if spec_mode {
-            i == spec_only_idx
-        } else {
-            const item_file = match tree.file_of_node(item.declaration) {
-                Option.Some(idx) => idx,
-                Option.None => 0,
-            };
-            item_file == file_idx && !c_is_specialization_unit(input.text(), tree, item)
-        };
-        if !owned {
+        if !spec_mode && c_is_specialization_unit(input.text(), tree, item) {
             continue;
         }
         const body = match item.body {
@@ -1333,18 +1356,12 @@ fn c_emit_public_unit(
     var unit_statics = try core.mem.allocate_heap(heap, if static_count == 0 { 1 } else { static_count }, 0).map_err(storage);
     defer core.mem.release(move unit_statics);
     var flags = UnitScanFlags { spawns: false, workers: false, views: false };
-    for i in 0..count {
+    owned = unit_first;
+    while owned != 0 {
+        const i = owned - 1;
+        owned = if spec_mode { 0 } else { *vectors.get::<usize>(&(*state).checked.c_file_next, i) };
         const item = try c_function(input, tree, state, i);
-        const owned = if spec_mode {
-            i == spec_only_idx
-        } else {
-            const item_file = match tree.file_of_node(item.declaration) {
-                Option.Some(idx) => idx,
-                Option.None => 0,
-            };
-            item_file == file_idx && !c_is_specialization_unit(input.text(), tree, item)
-        };
-        if !owned {
+        if !spec_mode && c_is_specialization_unit(input.text(), tree, item) {
             continue;
         }
         core.mem.slice_mut(&mut unit_fns)[i] = 1;
@@ -1537,16 +1554,12 @@ fn c_emit_public_unit(
     }
     try (*w).put("#endif\n");
     if !spec_mode {
-        for i in 0..count {
+        owned = unit_first;
+        while owned != 0 {
+            const i = owned - 1;
+            owned = *vectors.get::<usize>(&(*state).checked.c_file_next, i);
             const item = try c_function(input, tree, state, i);
             if !item.private_fn || c_is_specialization_unit(input.text(), tree, item) {
-                continue;
-            }
-            const item_file = match tree.file_of_node(item.declaration) {
-                Option.Some(idx) => idx,
-                Option.None => 0,
-            };
-            if item_file != file_idx {
                 continue;
             }
             try c_signature(CSignature.Prototype, w, input, tree, state, item);
@@ -1621,7 +1634,10 @@ fn c_emit_public_unit(
             try (*w).put("(); }\n");
         } else {}
     } else {}
-    for i in 0..count {
+    owned = unit_first;
+    while owned != 0 {
+        const i = owned - 1;
+        owned = if spec_mode { 0 } else { *vectors.get::<usize>(&(*state).checked.c_file_next, i) };
         const item = try c_function(input, tree, state, i);
         const body = match item.body {
             CheckedBody.Zeo(node) => node,
@@ -1631,16 +1647,7 @@ fn c_emit_public_unit(
         if body == NO_NODE {
             continue;
         } else {}
-        const owned = if spec_mode {
-            i == spec_only_idx
-        } else {
-            const item_file = match tree.file_of_node(item.declaration) {
-                Option.Some(idx) => idx,
-                Option.None => 0,
-            };
-            item_file == file_idx && !c_is_specialization_unit(input.text(), tree, item)
-        };
-        if !owned {
+        if !spec_mode && c_is_specialization_unit(input.text(), tree, item) {
             continue;
         } else {}
         w.enter_function(tree, item);
