@@ -45,8 +45,12 @@ mise run test:incremental-build -- --compiler PATH --output artifacts/incrementa
 
 The runner records separate fresh-process check and native build times and
 keeps stderr traces for each control. It compares incremental and fresh
-diagnostics, executable behavior and generated C digests. It checks recovery
-when an index from another source snapshot, profile or emission mode appears
+diagnostics, executable behavior and generated C digests. Body edits that
+move same-name methods and a static in the parser's node array must preserve
+the native objects for unchanged source files, including the caller.
+Adding an unrelated private function must also preserve those objects.
+The runner checks recovery when an index from another source snapshot,
+profile or emission mode appears
 at the current cache path. It also exercises source edits during cold and
 warm publication, warm builds and C emission with a header import, comptime
 file and limit changes, template and comptime input races, exact build-step

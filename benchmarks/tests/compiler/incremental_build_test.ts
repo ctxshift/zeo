@@ -20,6 +20,16 @@ const independent = `use intrinsic.task as task;
 
 private fn inc(value: i32) -> i32 { return value + 1; }
 
+struct First { value: i32 }
+impl First {
+    pub fn amount(self: &Self) -> i32 { return self.value + OFFSET - 6; }
+}
+struct Second { value: i32 }
+impl Second {
+    pub fn amount(self: &Self) -> i32 { return self.value + 2; }
+}
+pub static OFFSET: i32 = 7;
+
 pub fn steady(value: i32) -> i32 {
     var result = value;
     for unused in 0..2 {
@@ -47,8 +57,11 @@ fn main() -> i32 {
     var storage = task.storage(worker);
     const running = task.start(&mut storage, move future);
     const argument: i32 = 2;
+    const first = First { value: 3 };
+    const second = Second { value: 3 };
     return adjust(20) + steady(6) + pick::<i32>(&argument) + inline_value()
-        + intrinsic.comptime.eval(constant()) + payload().value + task.run(move running);
+        + intrinsic.comptime.eval(constant()) + payload().value + task.run(move running)
+        + 2 * first.amount() + second.amount() + OFFSET - 20;
 }
 `;
 
@@ -380,6 +393,28 @@ export C fn answer() -> i32 {
     assert.equal(recovered.counts.checker_invocations, 1);
 
     await reset("private-revert");
+
+    writeFileSync(independentPath, independent.replace("return value + 1;", "const offset = 2; return value + offset;"));
+    const sameFile = await compare("private-body-before-symbols", 44);
+    assert.deepEqual(counts(sameFile), [3, 1, 0, 1]);
+    changedUnits(cold, sameFile, ["z.zeo"]);
+    await reset("private-body-before-symbols-revert");
+
+    const distinctHelper = "private fn distinct_helper() -> i32 { return 0; }";
+    writeFileSync(independentPath, independent + distinctHelper + "\n");
+    const appended = await compare("append-unrelated-private-function", 42);
+    assert.equal(appended.counts.checker_invocations, 1);
+    assert.deepEqual(counts(appended), [4, 0, 1, 0]);
+    changedUnits(cold, appended, []);
+    await reset("append-unrelated-private-function-revert");
+
+    // Keep source line locations while moving the methods to later parser nodes.
+    writeFileSync(independentPath, independent.replace("struct First", distinctHelper + " struct First"));
+    const inserted = await compare("insert-unrelated-private-function", 42);
+    assert.equal(inserted.counts.checker_invocations, 1);
+    assert.deepEqual(counts(inserted), [4, 0, 1, 0]);
+    changedUnits(cold, inserted, []);
+    await reset("insert-unrelated-private-function-revert");
 
     writeFileSync(implPath, implementations.replace("adjust(value: i32)", "adjust(value: i64)"));
     const exported = await compare("exported-signature", 42);
@@ -740,6 +775,33 @@ root-module = "app"
         }
         assert.equal(readdirSync(join(interopCache, "codegen")).filter(name => name.endsWith(".index")).length, 0);
     }
+
+    const records = join(work, "header-records");
+    newDirectory(records);
+    const recordsManifest = join(records, "package.toml");
+    writeFileSync(recordsManifest, `manifest-version = 1
+[package]
+name = "header-records"
+version = "0.1.0"
+source-root = "."
+[c]
+include-dirs = ["."]
+[targets.fixture]
+kind = "executable"
+root-module = ""
+`);
+    writeFileSync(join(records, "records.h"), "#include <stdint.h>\n" +
+        "struct Small { int32_t value; };\nstruct Wide { int64_t value; };\n");
+    writeFileSync(join(records, "main.zeo"), `use intrinsic;
+c import small from "records.h" { value Small as Token; }
+c import wide from "records.h" { value Wide as Token; }
+fn bytes<T>() -> i32 { return intrinsic.num.assert_exact(i32, intrinsic.mem.size_of(T)); }
+fn main() -> i32 { return bytes::<small.Token>() * 10 + bytes::<wide.Token>(); }
+`);
+    const recordsImage = join(work, "header-records-program" + suffix);
+    await invoke(join(output, "header-records-build"), [compiler, "build", recordsManifest,
+        "--cache-dir", join(work, "header-records-cache"), "--runtime-root", repositoryRoot, "-o", recordsImage], 0);
+    await invoke(join(output, "header-records-run"), [recordsImage], 48);
 
     const macroRoot = join(work, "macro");
     const macroProject = join(macroRoot, "project");

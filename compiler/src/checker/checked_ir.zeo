@@ -59,6 +59,8 @@ fn checked_program(heap: &HeapAllocator) -> Result<CheckedProgram, Problem> {
     errdefer vectors.release::<usize>(move c_file_first);
     const c_file_next = try vectors.heap::<usize>(heap, 0).map_err(storage);
     errdefer vectors.release::<usize>(move c_file_next);
+    const c_declaration_symbols = try vectors.heap::<CDeclarationSymbol>(heap, 0).map_err(storage);
+    errdefer vectors.release::<CDeclarationSymbol>(move c_declaration_symbols);
     const statics = try vectors.heap::<Row>(heap, 0).map_err(storage);
     errdefer vectors.release::<Row>(move statics);
     const contracts = try vectors.heap::<Row>(heap, 0).map_err(storage);
@@ -71,6 +73,7 @@ fn checked_program(heap: &HeapAllocator) -> Result<CheckedProgram, Problem> {
         functions: move functions,
         c_file_first: move c_file_first,
         c_file_next: move c_file_next,
+        c_declaration_symbols: move c_declaration_symbols,
         statics: move statics,
         layouts: move layouts,
         contracts: move contracts,
@@ -81,6 +84,7 @@ fn release_checked_program(program: CheckedProgram) -> void {
     vectors.release::<Row>(move program.functions);
     vectors.release::<usize>(move program.c_file_first);
     vectors.release::<usize>(move program.c_file_next);
+    vectors.release::<CDeclarationSymbol>(move program.c_declaration_symbols);
     vectors.release::<Row>(move program.statics);
     vectors.release::<Row>(move program.layouts);
     vectors.release::<Row>(move program.contracts);

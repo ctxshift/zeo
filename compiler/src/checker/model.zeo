@@ -2631,6 +2631,7 @@ resource struct CheckedProgram {
     functions: vectors.Vec<Row>,
     c_file_first: vectors.Vec<usize>,
     c_file_next: vectors.Vec<usize>,
+    c_declaration_symbols: vectors.Vec<CDeclarationSymbol>,
     statics: vectors.Vec<Row>,
     layouts: vectors.Vec<Row>,
     contracts: vectors.Vec<Row>,

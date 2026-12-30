@@ -36,6 +36,14 @@ const cases = new Map<string, { native: boolean; verify: Case }>([
         run("native-build", [zeo, "build", "main.zeo", "-o", executable, ...runtimeArgs], cwd, 0);
         run("native-exec", [executable], cwd, 42);
     } }],
+    ["native-static-export", { native: true, verify(zeo, cwd, run) {
+        writeFileSync(join(cwd, "main.zeo"), "static X: i32 = 42;\n" +
+            "export C fn zs_f0_n1_d0_X() -> i32 { return X; }\n" +
+            "fn main() -> i32 { return X; }\n");
+        const executable = join(cwd, "program" + suffix);
+        run("static-export-build", [zeo, "build", "main.zeo", "-o", executable, ...runtimeArgs], cwd, 0);
+        run("static-export-exec", [executable], cwd, 42);
+    } }],
     ["package-tests", { native: true, verify(zeo, cwd, run) {
         cpSync(join(layout, "package.toml"), join(cwd, "package.toml"));
         cpSync(join(layout, "src"), join(cwd, "src"), { recursive: true });

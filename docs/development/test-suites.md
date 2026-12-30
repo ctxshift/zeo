@@ -31,6 +31,7 @@ On Windows, use the candidate's `.exe` path. The default runs these cases.
 | `check` | A loose source with a generic call typechecks cleanly. |
 | `diagnostics` | A wrong return type exits with status 1 and reports the expected JSON diagnostic at the expression. |
 | `native` | The compiler builds the loose source and the resulting native program exits with status 42. |
+| `native-static-export` | A generated static and a C export build together and the native program exits with status 42. |
 | `package-tests` | The compiler discovers, builds and passes exactly the selected paired unit test in the test-layout fixture. |
 | `loose-tests` | A loose source runs two test cases without an inherited harness index and reports an error from the selected failing case. |
 

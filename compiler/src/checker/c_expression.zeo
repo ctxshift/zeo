@@ -751,7 +751,11 @@ fn c_place(
                 try w.ids("uint8_t *zp@ = (uint8_t *)(void *)&zl@;\n", result, name, 0, 0);
             }
         },
-        CheckedOperation.Static(declaration) => try w.ids("uint8_t *zp@ = (uint8_t *)(void *)&zs@;\n", result, declaration, 0, 0),
+        CheckedOperation.Static(declaration) => {
+            try w.ids("uint8_t *zp@ = (uint8_t *)(void *)&", result, 0, 0, 0);
+            try c_static_symbol(w, input.text(), state, declaration);
+            try w.put(";\n");
+        },
         CheckedOperation.Dereference(value) => {
             const ptr = match try c_operand(w, input, tree, state, value) {
                 Option.Some(temporary) => temporary,
@@ -1223,6 +1227,13 @@ fn c_map_error(
     return Result.Ok(CExpression.Value(result));
 }
 
+fn c_static_symbol(w: &mut CWriter, s: Text, state: &State, declaration: usize) -> Result<void, Problem> {
+    if (*w).stable_symbols {
+        return c_declaration_symbol(w, s, state, declaration, "zeo_static_f@_n@_d@_");
+    }
+    return w.ids("zs@", declaration, 0, 0, 0);
+}
+
 fn c_statics(
     w: &mut CWriter,
     input: CheckInput,
@@ -1246,7 +1257,8 @@ fn c_statics(
             try w.put("const ");
         }
         try c_type(w, input, tree, state, item.ty);
-        try w.ids(" zs@", item.declaration, 0, 0, 0);
+        try w.put(" ");
+        try c_static_symbol(w, input.text(), state, item.declaration);
         if definition {
             try w.put(" = ");
             try c_initializer(w, input, tree, state, item.initializer);
@@ -1283,7 +1295,8 @@ fn c_statics_filtered(
             try w.put("const ");
         }
         try c_type(w, input, tree, state, item.ty);
-        try w.ids(" zs@", item.declaration, 0, 0, 0);
+        try w.put(" ");
+        try c_static_symbol(w, input.text(), state, item.declaration);
         if definition {
             try w.put(" = ");
             try c_initializer(w, input, tree, state, item.initializer);

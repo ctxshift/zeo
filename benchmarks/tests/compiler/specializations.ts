@@ -141,6 +141,41 @@ await runCli(import.meta.main, async () => {
         "--runtime-root", repositoryRoot, "--timings", "--explain"];
     const build = (name: string, root: string, cache: string, image: string) => invoke(name,
         [compiler, "build", ...buildInfo(root), ...nativeFlags, "--cache-dir", cache, "-o", image], 0, env, root);
+
+    const privateTypes = join(work, "private-types");
+    newDirectory(privateTypes);
+    writeFileSync(join(privateTypes, "package.toml"), manifest("private-types"));
+    for (const [name, field, result] of [["left", "i32", 1], ["right", "i64", 2]]) {
+        writeFileSync(join(privateTypes, `${name}.zeo`), `private struct Token { value: ${field} }
+private async fn worker() -> i32 { return ${result}; }
+private fn action(value: i32) -> i32 { return value + ${result}; }
+private interface Read { fn read(value: &Self) -> i32; }
+pub fn ${name}() -> i32 {
+    return pick::<Token>() + pick::<[Token; 2]>() + tag::<Task<worker>>()
+        + tag::<Closure<action, 1>>() + tag::<View<Read>>() + tag::<OwnedView<Read>>();
+}
+`);
+    }
+    writeFileSync(join(privateTypes, "main.zeo"), `use intrinsic;
+pub fn pick<T>() -> i32 { return intrinsic.num.assert_exact(i32, intrinsic.mem.size_of(T)); }
+pub fn tag<T>() -> i32 { return 7; }
+fn main() -> i32 { return left() + right(); }
+`);
+    const privateImage = join(work, "private-types-app" + suffix);
+    const privateCache = join(work, "private-cache");
+    const privateCold = await build("private-types-cold", privateTypes, privateCache, privateImage);
+    await invoke("private-types-run", [privateImage], 92);
+    const { census: privateCensus } = readSnapshot(privateCache);
+    assertOwners(privateCensus);
+    assert.equal(privateCensus.instances.length, 12);
+    assert.equal(new Set(privateCensus.instances.map(item => item.label)).size, 12);
+    const privateWarm = await build("private-types-warm", privateTypes, privateCache, privateImage);
+    assert.deepEqual(privateWarm.diagnostics, privateCold.diagnostics);
+    assert.equal(privateWarm.trace?.object_hits, privateCold.trace?.object_misses);
+    assert.equal(privateWarm.trace?.object_misses, 0);
+    assert.equal(privateWarm.trace?.link_hits, 1);
+    await invoke("private-types-warm-run", [privateImage], 92);
+
     const checkOptions = [compiler, "check", ...buildInfo(work), "--explain"];
     const pairedCheck = async (name: string, exit = 0) => {
         const run = async (label: string, options: string[]) => {

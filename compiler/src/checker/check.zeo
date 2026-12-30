@@ -3198,6 +3198,47 @@ derive(Eq) enum TypeText {
     Inventory,
     Diagnostic,
     Identity,
+    NativeSpecialization,
+}
+
+fn render_qualified_declaration(s: Text, tree: &parser.Tree, state: &State, declaration: usize,
+    qualify_file: bool, buffer: &mut strings.StringBuilder) -> Result<void, Problem> {
+    match (*state).program {
+        Option.Some(program) => match tree.file_of_node(declaration) {
+            Option.Some(index) => {
+                const file = program.source_file(index);
+                try add(buffer, file.package_id);
+                try add(buffer, ":");
+                try add(buffer, file.module_name);
+                if qualify_file {
+                    try add(buffer, ":file#");
+                    try number(buffer, length(file.logical_path));
+                    try add(buffer, ":");
+                    try add(buffer, file.logical_path);
+                }
+            },
+            Option.None => {},
+        },
+        Option.None => {},
+    }
+    try add(buffer, "::");
+    return add(buffer, node_text(s, tree, name_node(s, tree, declaration)));
+}
+
+fn render_native_callable(s: Text, tree: &parser.Tree, state: &State, declaration: usize,
+    buffer: &mut strings.StringBuilder) -> Result<void, Problem> {
+    const symbol = try c_lookup_declaration_symbol(state, declaration);
+    try render_qualified_declaration(s, tree, state, declaration, true, buffer);
+    try add(buffer, "#");
+    return number(buffer, symbol.ordinal);
+}
+
+fn render_function_type(s: Text, tree: &parser.Tree, state: &State, parameters: usize, returns: usize,
+    form: TypeText, buffer: &mut strings.StringBuilder) -> Result<void, Problem> {
+    try add(buffer, "fn(");
+    try render_list(s, tree, state, parameters, form, buffer);
+    try add(buffer, ") -> ");
+    return render_type(s, tree, state, returns, form, buffer);
 }
 
 fn render_type(
@@ -3209,7 +3250,17 @@ fn render_type(
     buffer: &mut strings.StringBuilder,
 ) -> Result<void, Problem> {
     match header_record_of(ty, state) {
-        Option.Some(record) => return add(buffer, try header_text(&(*state).headers, record.name)),
+        Option.Some(record) => {
+            const name = try header_text(&(*state).headers, record.name);
+            if form != TypeText.NativeSpecialization { return add(buffer, name); }
+            try add(buffer, "CRecord<");
+            try render_qualified_declaration(s, tree, state, record.import_alias, true, buffer);
+            try add(buffer, "; ");
+            try add(buffer, try header_text(&(*state).headers, record.c_name));
+            try add(buffer, "; ");
+            try add(buffer, name);
+            return add(buffer, ">");
+        },
         Option.None => {},
     }
     match cpp_class_for_type(state, ty) {
@@ -3320,12 +3371,17 @@ fn render_type(
         },
         Shape.Lease => add(buffer, "Lease"),
         Shape.LeaseMut => add(buffer, "LeaseMut"),
-        Shape.Variable(param) => add(buffer, node_text(s, tree, name_node(s, tree, param))),
+        Shape.Variable(param) => {
+            if form == TypeText.NativeSpecialization { return Result.Err(checked_invariant()); }
+            add(buffer, node_text(s, tree, name_node(s, tree, param)))
+        },
         Shape.TaskOutput(param) => {
+            if form == TypeText.NativeSpecialization { return Result.Err(checked_invariant()); }
             try add(buffer, node_text(s, tree, name_node(s, tree, param)));
             add(buffer, ".Output")
         },
         Shape.AssociatedType(owner, req) => {
+            if form == TypeText.NativeSpecialization { return Result.Err(checked_invariant()); }
             if node_kind(s, tree, owner) == parser.Kind.Interface {
                 try add(buffer, "Self");
             } else {
@@ -3336,7 +3392,11 @@ fn render_type(
         },
         Shape.View(mutable, contract, assoc) => {
             try add(buffer, if mutable { "ViewMut<" } else { "View<" });
-            try add(buffer, node_text(s, tree, name_node(s, tree, contract)));
+            if form == TypeText.NativeSpecialization {
+                try render_qualified_declaration(s, tree, state, contract, private_declaration(s, tree, contract), buffer);
+            } else {
+                try add(buffer, node_text(s, tree, name_node(s, tree, contract)));
+            }
             if assoc != END {
                 try add(buffer, ", ");
                 try render_list(s, tree, state, assoc, form, buffer);
@@ -3345,6 +3405,10 @@ fn render_type(
         },
         Shape.OwnedView(view_ty) => {
             try add(buffer, "OwnedView<");
+            if form == TypeText.NativeSpecialization {
+                try render_type(s, tree, state, view_ty, form, buffer);
+                return add(buffer, ">");
+            }
             match state.shape(view_ty) {
                 Shape.View(_, contract, assoc) => {
                     try add(buffer, node_text(s, tree, name_node(s, tree, contract)));
@@ -3358,27 +3422,13 @@ fn render_type(
             add(buffer, ">")
         },
         Shape.Nominal(declaration, args) => {
-            if form != TypeText.Inventory {
-                match (*state).program {
-                    Option.Some(program) => match tree.file_of_node(declaration) {
-                        Option.Some(index) => {
-                            const file = program.source_file(index);
-                            try add(buffer, file.package_id);
-                            try add(buffer, ":");
-                            try add(buffer, file.module_name);
-                        },
-                        Option.None => {
-                        },
-                    },
-                    Option.None => {
-                    },
-                }
-                try add(buffer, "::");
-                if form == TypeText.Diagnostic {
-                    return add(buffer, node_text(s, tree, name_node(s, tree, declaration)));
-                }
+            if form == TypeText.Inventory {
+                try add(buffer, node_text(s, tree, name_node(s, tree, declaration)));
+            } else {
+                const qualify_file = form == TypeText.NativeSpecialization && private_declaration(s, tree, declaration);
+                try render_qualified_declaration(s, tree, state, declaration, qualify_file, buffer);
+                if form == TypeText.Diagnostic { return Result.Ok(); }
             }
-            try add(buffer, node_text(s, tree, name_node(s, tree, declaration)));
             if args != END {
                 try add(buffer, "<");
                 try render_list(s, tree, state, args, form, buffer);
@@ -3410,12 +3460,18 @@ fn render_type(
             if form == TypeText.Diagnostic {
                 return add(buffer, "C callback");
             } else {}
-            try add(buffer, "fn(");
-            try render_list(s, tree, state, parameters, form, buffer);
-            try add(buffer, ") -> ");
-            render_type(s, tree, state, returns, form, buffer)
+            render_function_type(s, tree, state, parameters, returns, form, buffer)
         },
-        Shape.Closure(fn_decl, captures, _, _) => {
+        Shape.Closure(fn_decl, captures, parameters, returns) => {
+            try add(buffer, "Closure<");
+            if form == TypeText.NativeSpecialization {
+                try render_native_callable(s, tree, state, fn_decl, buffer);
+                try add(buffer, ", [");
+                try render_list(s, tree, state, captures, form, buffer);
+                try add(buffer, "], ");
+                try render_function_type(s, tree, state, parameters, returns, form, buffer);
+                return add(buffer, ">");
+            }
             var cap_list = captures;
             var cap_count: usize = 0;
             while cap_list != END {
@@ -3425,17 +3481,24 @@ fn render_type(
                 };
                 cap_count += 1;
             }
-            try add(buffer, "Closure<");
             try add(buffer, node_text(s, tree, name_node(s, tree, fn_decl)));
             try add(buffer, ", ");
             try number(buffer, cap_count);
             add(buffer, ">")
         },
         Shape.Cancel(kind) => add(buffer, kind.name()),
-        Shape.Task(kind, fn_decl, _, _, _) => {
+        Shape.Task(kind, fn_decl, arguments, parameters, returns) => {
             try add(buffer, kind.name());
             try add(buffer, "<");
-            try add(buffer, node_text(s, tree, name_node(s, tree, fn_decl)));
+            if form == TypeText.NativeSpecialization {
+                try render_native_callable(s, tree, state, fn_decl, buffer);
+                try add(buffer, "<");
+                try render_list(s, tree, state, arguments, form, buffer);
+                try add(buffer, ">, ");
+                try render_function_type(s, tree, state, parameters, returns, form, buffer);
+            } else {
+                try add(buffer, node_text(s, tree, name_node(s, tree, fn_decl)));
+            }
             add(buffer, ">")
         },
         Shape.Tuple(items) => {
@@ -3447,7 +3510,7 @@ fn render_type(
             add(buffer, ")")
         },
         Shape.Value(value, magnitude, negative) => {
-            if form != TypeText.Identity {
+            if form != TypeText.Identity && form != TypeText.NativeSpecialization {
                 return Result.Err(storage(AllocError.OutOfMemory));
             }
             try render_type(s, tree, state, value, form, buffer);

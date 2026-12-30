@@ -146,6 +146,17 @@ require a complete record of the header bytes the checker observed and any
 generated adapters before the driver can restore them through the
 generated-unit index.
 
+In native C emission by source unit, identify internal functions and statics
+by source file, name, and order among declarations with that name. Traverse
+declarations and their methods without counting nodes in bodies or
+initializers. Keep the name lookup scoped to each file so identical names in
+other files do not add lookup work. A specialization qualifies file-private
+types with their declaring source and identifies the declarations backing
+views, closures and tasks. Its identity includes nested types, captures,
+signatures and task arguments. Imported C records include the declaring
+import and the native spelling. Private body edits and newly added unrelated
+private functions preserve the emitted names used by unchanged callers.
+
 After cache lookup, the driver can compile independent native object misses in
 bounded groups. Each compile owns its staged inputs, object, dependency output
 and diagnostic transcript. The driver collects results and reports diagnostics

@@ -39,6 +39,7 @@ resource struct CWriter {
     sym_scratch: strings.StringBuilder,
     at_line_start: bool,
     public_units: bool,
+    stable_symbols: bool,
     current_file: usize,
     inlined_callees: vectors.Vec<usize>,
     inlined_helper_protos: vectors.Vec<usize>,
@@ -292,6 +293,133 @@ fn c_unique_public_symbol(
     return Result.Ok(matches == 1);
 }
 
+struct CDeclarationSymbol {
+    node: usize,
+    file: usize,
+    name: lexer.Span,
+    ordinal: usize,
+}
+
+fn c_collect_declaration_symbols(s: Text, tree: &parser.Tree, symbols: &mut vectors.Vec<CDeclarationSymbol>) -> Result<usize, Problem> {
+    var max_declarations: usize = 0;
+    var file: usize = if tree.file_count() == 0 { 1 } else { tree.file_count() };
+    while file != 0 {
+        file -= 1;
+        const previous_count = vectors.len::<CDeclarationSymbol>(&*symbols);
+        const first: usize = if tree.file_count() == 0 { 0 } else { tree.file_region(file).first_node };
+        var end = if tree.file_count() == 0 { tree.len() - 1 } else { tree.file_region(file).after_node };
+        // Walk declarations in reverse postorder, skipping bodies and initializers.
+        while end > first {
+            const index = end - 1;
+            const node = tree.node(index);
+            end = node.first;
+            const kind = node.kind;
+            if kind == parser.Kind.Function || kind == parser.Kind.Static || kind == parser.Kind.Test || kind == parser.Kind.Law {
+                const name = if kind == parser.Kind.Function || kind == parser.Kind.Static {
+                    tree.node(name_node(s, tree, index)).span
+                } else {
+                    lexer.Span { start: 0, end: 0 }
+                };
+                try push::<CDeclarationSymbol>(symbols, CDeclarationSymbol { node: index, file, name, ordinal: 0 });
+            } else if kind == parser.Kind.Implementation || kind == parser.Kind.Interface {
+                var member_end = index;
+                while member_end > node.first {
+                    const member = member_end - 1;
+                    const parsed = tree.node(member);
+                    member_end = parsed.first;
+                    if parsed.kind == parser.Kind.Function {
+                        const name = tree.node(name_node(s, tree, member)).span;
+                        try push::<CDeclarationSymbol>(symbols, CDeclarationSymbol { node: member, file, name, ordinal: 0 });
+                    }
+                }
+            }
+        }
+        const count = vectors.len::<CDeclarationSymbol>(&*symbols) - previous_count;
+        if count > max_declarations { max_declarations = count; }
+    }
+    return Result.Ok(max_declarations);
+}
+
+fn c_number_declaration_symbols(s: Text, heap: &HeapAllocator, symbols: &mut vectors.Vec<CDeclarationSymbol>, max_declarations: usize) -> Result<void, Problem> {
+    var index = vectors.len::<CDeclarationSymbol>(&*symbols);
+    var capacity: usize = 1;
+    while capacity <= max_declarations * 2 { capacity *= 2; }
+    var names = try vectors.heap::<usize>(heap, capacity).map_err(storage);
+    defer vectors.release::<usize>(move names);
+    for _ in 0..capacity { try push::<usize>(&mut names, 0); }
+    const mask = core.num.assert_exact(u64, capacity - 1);
+    // Number same-name declarations in source order, independently of which
+    // declarations and specializations happened to be lowered.
+    while index != 0 {
+        index -= 1;
+        const symbol = *vectors.get::<CDeclarationSymbol>(&*symbols, index);
+        const name = fragment(s, symbol.name.start, symbol.name.end);
+        var slot = core.num.assert_exact(usize, decl_text_hash(name) & mask);
+        while true {
+            const previous = vectors.get_mut::<usize>(&mut names, slot);
+            if *previous == 0 {
+                *previous = index + 1;
+                break;
+            }
+            const other = *vectors.get::<CDeclarationSymbol>(&*symbols, *previous - 1);
+            // Files are visited in order, so a slot from another file is vacant.
+            if other.file != symbol.file {
+                *previous = index + 1;
+                break;
+            }
+            if same(fragment(s, other.name.start, other.name.end), name) {
+                (*vectors.get_mut::<CDeclarationSymbol>(symbols, index)).ordinal = other.ordinal + 1;
+                *previous = index + 1;
+                break;
+            }
+            slot = (slot + 1) & (capacity - 1);
+        }
+    }
+    return Result.Ok();
+}
+
+fn c_lookup_declaration_symbol(state: &State, declaration: usize) -> Result<CDeclarationSymbol, Problem> {
+    const symbols = &(*state).checked.c_declaration_symbols;
+    var first: usize = 0;
+    var end = vectors.len::<CDeclarationSymbol>(symbols);
+    while first < end {
+        const middle = first + (end - first) / 2;
+        const symbol = *vectors.get::<CDeclarationSymbol>(symbols, middle);
+        if symbol.node == declaration {
+            return Result.Ok(symbol);
+        }
+        if symbol.node > declaration { first = middle + 1; } else { end = middle; }
+    }
+    return Result.Err(checked_invariant());
+}
+
+fn c_declaration_symbol(w: &mut CWriter, s: Text, state: &State, declaration: usize, form: Text) -> Result<void, Problem> {
+    const symbol = try c_lookup_declaration_symbol(state, declaration);
+    const name = fragment(s, symbol.name.start, symbol.name.end);
+    // Separate source names from the suffixes added to generated helpers.
+    try w.ids(form, symbol.file, symbol.name.end - symbol.name.start, symbol.ordinal, 0);
+    return w.put(name);
+}
+
+fn c_specialization_type_text(w: &CWriter) -> TypeText {
+    return if (*w).stable_symbols { TypeText.NativeSpecialization } else { TypeText.Identity };
+}
+
+fn c_specialization_suffix(w: &mut CWriter, input: CheckInput, tree: &parser.Tree, state: &State, arguments: usize) -> Result<void, Problem> {
+    if arguments == END { return Result.Ok(); }
+    strings.clear(&mut (*w).sym_scratch);
+    const form = c_specialization_type_text(&*w);
+    try render_list(input.text(), tree, state, arguments, form, &mut (*w).sym_scratch);
+    const args_text = try strings.view(&(*w).sym_scratch).map_err(package_text_storage);
+    const digest = resolver.native_text_digest(args_text);
+    const short_hex = match core.text.validate(core.mem.subslice(core.mem.slice_from_array(&digest), 0, 16)) {
+        Result.Ok(v) => v,
+        Result.Err(_) => return Result.Err(checked_invariant()),
+    };
+    try w.put("_g");
+    return w.put(short_hex);
+}
+
 fn c_symbol(
     w: &mut CWriter,
     input: CheckInput,
@@ -314,6 +442,10 @@ fn c_symbol(
         try w.put("zdev_wit_export_");
         return w.put(node_text(input.text(), tree, name_node(input.text(), tree, item.declaration)));
     }
+    if (*w).stable_symbols {
+        try c_declaration_symbol(w, input.text(), state, item.declaration, "zeo_fn_f@_n@_d@_");
+        return c_specialization_suffix(w, input, tree, state, item.arguments);
+    }
     if (*w).public_units && node_kind(input.text(), tree, item.declaration) == parser.Kind.Function {
         const file_idx = match tree.file_of_node(item.declaration) {
             Option.Some(idx) => idx,
@@ -323,19 +455,7 @@ fn c_symbol(
         if try c_unique_public_symbol(input, tree, state, file_idx, fname, item.arguments) {
             try w.ids("zeo_fn_f@_", file_idx, 0, 0, 0);
             try w.put(fname);
-            if item.arguments != END {
-                strings.clear(&mut (*w).sym_scratch);
-                try render_list(input.text(), tree, state, item.arguments, TypeText.Identity, &mut (*w).sym_scratch);
-                const args_text = try strings.view(&(*w).sym_scratch).map_err(package_text_storage);
-                const digest = resolver.native_text_digest(args_text);
-                const short_hex = match core.text.validate(core.mem.subslice(core.mem.slice_from_array(&digest), 0, 16)) {
-                    Result.Ok(v) => v,
-                    Result.Err(_) => return Result.Err(checked_invariant()),
-                };
-                try w.put("_g");
-                try w.put(short_hex);
-            }
-            return Result.Ok();
+            return c_specialization_suffix(w, input, tree, state, item.arguments);
         }
     }
     return w.ids("zeo_fn_@_@", item.declaration, item.arguments, 0, 0);
@@ -497,6 +617,7 @@ fn new_c_writer(
         sym_scratch: move sym_scratch,
         at_line_start: true,
         public_units,
+        stable_symbols: false,
         current_file: 0,
         inlined_callees: move inlined_callees,
         inlined_helper_protos: move inlined_helper_protos,
@@ -523,6 +644,10 @@ fn emit_checked_c(
     const trace_scope = trace.enter("emit_c");
     defer trace.leave(trace_scope);
     if output.layout == CLayout.PublicUnits {
+        if output.wasm == WasmOutput.None {
+            const max_declarations = try c_collect_declaration_symbols(input.text(), tree, &mut (*state).checked.c_declaration_symbols);
+            try c_number_declaration_symbols(input.text(), heap, &mut (*state).checked.c_declaration_symbols, max_declarations);
+        }
         const files: usize = if tree.file_count() == 0 { 1 } else { tree.file_count() };
         const count = (*state).checked.function_count();
         for _ in 0..files { try push::<usize>(&mut (*state).checked.c_file_first, 0); }
@@ -563,6 +688,7 @@ fn write_checked_c(
     }
     const is_public_units = output.layout == CLayout.PublicUnits && !has_header_functions;
     var w = try new_c_writer(heap, is_public_units, output.fast_float, floating && !output.fast_float, output.checks);
+    w.stable_symbols = is_public_units && !wasm;
     defer strings.release(move w.text);
     defer strings.release(move w.line_prefix);
     defer strings.release(move w.sym_scratch);
@@ -904,6 +1030,7 @@ fn write_checked_c(
         defer vectors.release::<usize>(move spec_w.inlined_helper_protos);
         defer vectors.release::<usize>(move spec_w.await_nodes);
         var sym_w = try new_c_writer(heap, true, output.fast_float, floating && !output.fast_float, output.checks);
+        sym_w.stable_symbols = w.stable_symbols;
         defer strings.release(move sym_w.text);
         defer strings.release(move sym_w.line_prefix);
         defer strings.release(move sym_w.sym_scratch);
@@ -947,7 +1074,7 @@ fn write_checked_c(
             try spec_w.put(fname);
             if spec_item.arguments != END {
                 strings.clear(&mut spec_args_buf);
-                try render_list(input.text(), tree, state, spec_item.arguments, TypeText.Identity, &mut spec_args_buf);
+                try render_list(input.text(), tree, state, spec_item.arguments, c_specialization_type_text(&sym_w), &mut spec_args_buf);
                 try spec_w.put("::<");
                 try spec_w.put(try strings.view(&spec_args_buf).map_err(package_text_storage));
                 try spec_w.put(">");
