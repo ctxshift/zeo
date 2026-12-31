@@ -142,9 +142,8 @@ async function smoke(step: typeof STAGES[number], active: string, expected: Reco
     const cli = join(active, cliName);
     const lsp = join(active, lspName);
     const version = rust ? RUST_TAG.slice(1) : candidateVersion;
-    if (rust) require(run(directory, "version", [cli, "--version"]).toString().trim() === "zeo " + version,
-        "unexpected published Rust CLI version");
-    else require(run(directory, "version", [cli, "--help"]).includes("zeo-dev"), "unexpected candidate CLI help");
+    require(run(directory, "version", [cli, "--version"]).toString().trim() === "zeo " + version,
+        step + ": unexpected CLI version");
     await probeLsp(directory, [lsp], version);
     writeFileSync(join(directory, "app.zeo"), SOURCE);
     run(directory, "check", [cli, "check", "app.zeo"]);

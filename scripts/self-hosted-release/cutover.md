@@ -75,8 +75,8 @@ The command verifies the installed receipt and binary digests, then copies
 the installation into a fresh disposable prefix. It switches that prefix
 to the published Rust archive and back. Each image must pass the CLI
 check, native build, fixture exit 42, and LSP initialize and shutdown.
-It checks the published Rust CLI version and inventories all files in the
-candidate and restored installs. LSP initialization and shutdown each
+At each step it checks the CLI and LSP versions against the expected release
+and verifies the installed file inventory. LSP initialization and shutdown each
 receive a reply while stdin is open. Keep the whole `evidence` directory
 from a format 3 rehearsal, including the interactive transcript, original
 JSON-RPC frames, command outputs, and the compiled witness image and its

@@ -310,14 +310,16 @@ test("rejects failed rollback and fabricated command evidence", t => {
     const original = readFileSync(path, "utf8");
     fixture.changeJson(host, "rollback/result.json", "rollback_sha256", report => { report.passed = false; });
     assertHold(fixture, host, "rollback");
-    for (const [label, ext, data] of [
-        ["check", "json", '{"argv":["unrelated"],"exit":0}'], ["version", "stdout", "wrong version"],
-        ["lsp", "stdout", ""], ["image", "json", '{"argv":["unrelated"],"exit":0}'],
-    ]) {
-        const evidence = join(fixture.root, host, "rollback/rust", label + "." + ext);
-        const old = readFileSync(evidence);
+    for (const [index, label, ext, data] of [
+        [1, "check", "json", '{"argv":["unrelated"],"exit":0}'], [1, "version", "stdout", "wrong version"],
+        [1, "lsp", "stdout", ""], [1, "image", "json", '{"argv":["unrelated"],"exit":0}'],
+        [0, "version", "stdout", "usage: zeo-dev source"], [2, "version", "stdout", "zeo 0.0.0"],
+    ] as const) {
         const result = JSON.parse(original);
-        result.stages[1].commands_sha256[label][ext] = write(evidence, data);
+        const stage = result.stages[index];
+        const evidence = join(fixture.root, host, "rollback", stage.step, label + "." + ext);
+        const old = readFileSync(evidence);
+        stage.commands_sha256[label][ext] = write(evidence, data);
         fixture.hosts[host]!.rollback_sha256 = document(path, result);
         assertHold(fixture, host, "rollback");
         write(evidence, old);

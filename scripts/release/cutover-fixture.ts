@@ -305,7 +305,7 @@ export class CutoverFixture {
             const image = paths.join(root, "evidence", step, "example" + suffix);
             const { events, stdout } = lspFixture();
             const commands = Object.fromEntries([
-                ["version", [compiler, rust ? "--version" : "--help"], rust ? "zeo " + VERSION : "usage: zeo-dev source"],
+                ["version", [compiler, "--version"], "zeo " + VERSION],
                 ["check", [compiler, "check", "app.zeo"], ""], ["build", [compiler, "build", "app.zeo", "-o", image], ""],
                 ["lsp", [lsp], stdout], ["image", [image], ""],
             ].map(([label, argv, output]) => [

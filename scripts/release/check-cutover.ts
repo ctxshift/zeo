@@ -509,9 +509,8 @@ function checkRollbackCommands(directory: string, stage: any, cli: string, suffi
         step + ": CLI must come from the disposable active prefix");
     const active = compiler.parent.parent;
     const originalImage = active.parent.join("evidence", step, image);
-    const flag = step === "rust" ? "--version" : "--help";
     for (const [label, expected] of [
-        ["version", [flag]], ["check", ["check", "app.zeo"]], ["build", ["build", "app.zeo", "-o", originalImage.toString()]],
+        ["version", ["--version"]], ["check", ["check", "app.zeo"]], ["build", ["build", "app.zeo", "-o", originalImage.toString()]],
     ] as const) {
         const argv = commands[label];
         require(paths(argv[0]).equals(compiler) && equal(argv.slice(1), expected), step + "/" + label + ": unexpected CLI argv");
@@ -520,8 +519,8 @@ function checkRollbackCommands(directory: string, stage: any, cli: string, suffi
         && paths(commands.image[0]).equals(originalImage) && paths(commands.lsp[0]).equals(active.join("bin", "zeo-lsp" + suffix)),
         step + ": LSP or native image argv mismatch");
     const output = readFileSync(join(directory, "version.stdout"));
-    require(step === "rust" ? output.toString("latin1").replace(/^[ \t\r\n\v\f]+|[ \t\r\n\v\f]+$/g, "") === "zeo " + version
-        : output.includes("usage: zeo-dev source"), step + ": CLI version or help result mismatch");
+    require(output.toString("latin1").replace(/^[ \t\r\n\v\f]+|[ \t\r\n\v\f]+$/g, "") === "zeo " + version,
+        step + ": CLI version mismatch");
     checkTranscript(directory, stage.transcript_sha256, version);
     return active;
 }
