@@ -177,7 +177,7 @@ export class CutoverFixture {
         log("install", [cmake, "-P", at("support/release/install.cmake")], at("workspace"));
         log("executable", [at("workspace", "offline-probe" + suffix)], at("workspace"));
         log("lean-version", [at("proof-tool", host, "bin", "lean" + suffix), "--version"], at("workspace"));
-        write(join(offline, "install.stdout"), ["stage0", "stage1", "stage2"].map(stage =>
+        write(join(offline, "install.stdout"), ["stage0", "stage-bridge", "stage1", "stage2"].map(stage =>
             `-- ${cmake};-S;source;-B;${stage};-DCMAKE_C_COMPILER:FILEPATH=${compiler};-DCMAKE_MAKE_PROGRAM:FILEPATH=${ninja}\n`
             + `-- The C compiler identification is ${compilerId}\n-- Check for working C compiler: ${compiler} - skipped\n`).join(""));
         for (const [name, witnessPath] of Object.entries(expectedWitnesses(new EvidencePath(root, windows), suffix))) {

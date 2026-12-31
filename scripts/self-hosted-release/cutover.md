@@ -4,13 +4,6 @@
 independent reference. Keep its sources, release path and historical seed
 available through acceptance.
 
-At `fc0220cd4984eaf052541dcc690f38ef060629a1`, all five hosts passed
-offline installation, fixed-point qualification, and rollback to the
-published Rust release followed by candidate reactivation. These results
-cover Linux and Windows on x64 and Arm64, and macOS on Arm64. The gate
-still lacked independent parity approval. Qualify the final revision
-against every gate below before changing the default.
-
 ## Prepare and qualify a candidate
 
 1. Record the full candidate commit and prepare one authenticated archive
@@ -127,7 +120,8 @@ Run the checker from a repository with the candidate Git commit and its
 fixture blobs available locally.
 
 Keep `offline/install.stdout` with the CMake configure command, compiler
-identification, and detected compiler path for each stage. Those stages
+identification, and detected compiler path for `stage0`, `stage-bridge`,
+`stage1` and `stage2`. All four stages
 must agree on the resolved compiler and Ninja. Record the configured and
 executed compiler paths in the native tool inventory. If the configured
 path is an alias, its inventoried digest must match the resolved compiler.
@@ -236,20 +230,18 @@ Independent trust requires a separately verified source-to-binary chain.
 
 ### Recorded qualification
 
-The following source archive digests identify the retained offline and
-fixed-point runs for `91a971440a3353b1df87e717a76def1220267be4`.
-The Windows evidence comes from Native compiler tests run
-[51084655267](https://github.com/ctxshift/zeo/actions/runs/51084655267).
-Disposable published Rust rollback and candidate reactivation also passed
-on Linux x64 and macOS Arm64 against this revision. At the time of this
-record, the hosted Windows and Linux Arm64 rollback jobs still need a run,
-and independent parity approval is pending. Future candidates require
-their own archive and qualification receipts.
+Candidate `218e2c1bb4d86b5702a44760839a20aa76eca682` passed offline installation,
+fixed-point qualification and published Rust rollback with reactivation on
+all five hosts. Both Windows architectures and Linux Arm64 ran in
+[hosted qualification](https://github.com/ctxshift/zeo/actions/runs/53015750524).
+Linux x64 ran in WSL2 and macOS Arm64 ran natively. Each rebuilt stage
+passed 52 observations per host. The independent Rust comparison remains
+open. A new candidate requires fresh receipts.
 
 | Host | Source archive SHA-256 |
 | --- | --- |
-| Linux Arm64 | `cccf2f7be385f877f2e547f38cbd252db622bf71421b5b424fd68744317429f5` |
-| Linux x64 | `f83b9684a84763bea0dc1b0682099bbcba93e3e7490b0a408afb75609811dcc0` |
-| macOS Arm64 | `c193e697700b2ad8b4260a7685c431faa9010a93000d09af3d36ef92f18c3a3c` |
-| Windows Arm64 | `097855812371cbd1e6d48cd11a6fe33aff0f91b78cdc196b9e3fac4686792eae` |
-| Windows x64 | `d6259e86b1e54a3482603ab95d854d51237b7d688bd5cea5b9ba729919c98b3f` |
+| Linux Arm64 | `b5736cee333216e278d99a1f30bf90e34378872efaf68e80cfb456e9d83d1257` |
+| Linux x64 | `6318ccf2e95f319d30fdc5bd1f2558b2cfa33e3c6874e1cf0ef1e0989b2bafce` |
+| macOS Arm64 | `8de8ad66975648984c61c38155a33c25955c05afed1d6262d59c1ce833d0ffba` |
+| Windows Arm64 | `881ad7bf702d8e072a1f364e26aaffe620293cf89d0dcc03d259ef496cd9ef00` |
+| Windows x64 | `9a6b2787c8495e3b603e2f50108e5506d025e287aaa2a0407699fc49886d4157` |

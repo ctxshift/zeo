@@ -3,7 +3,7 @@ import { equal, escapeRegex, fullMatch, lines, lspReply, numeric, own, parseJson
     subset, type Host } from "./evidence.ts";
 
 export const LINUX_AUDIT_EVENTS = ["execve", "execveat", "clone", "clone3", "fork", "vfork", "openat"];
-const NATIVE_STAGES = ["stage0", "stage1", "stage2"];
+const NATIVE_STAGES = ["stage0", "stage-bridge", "stage1", "stage2"];
 
 // Audit evidence keeps its original paths even when read on another host. Preserve
 // parent traversal components so the validators can reject them before reconciliation.

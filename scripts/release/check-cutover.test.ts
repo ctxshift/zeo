@@ -268,6 +268,19 @@ test("requires logged commands and language witnesses", t => {
     }
 });
 
+test("requires the bootstrap bridge to use the inventoried native tools", t => {
+    const fixture = new CutoverFixture(scratch(t));
+    const host = "linux-x64";
+    const log = join(fixture.root, host, "offline", "install.stdout");
+    const original = readFileSync(log, "utf8");
+    const bridge = original.match(/^-- .*;-B;stage-bridge;.*\n.*\n.*\n/m)?.[0];
+    assert.ok(bridge);
+    for (const replacement of ["", bridge.repeat(2), bridge.replace(/FILEPATH=[^;]+/, "FILEPATH=/other/gcc")]) {
+        write(log, original.replace(bridge, replacement));
+        assertHold(fixture, host, "offline");
+    }
+});
+
 test("rejects native tools from the other Windows architecture", t => {
     const fixture = new CutoverFixture(scratch(t));
     const host = "windows-arm64";
