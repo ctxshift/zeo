@@ -191,7 +191,7 @@ fn check_input_with_definition_cache(
                     const accepted = try run_check_body(input, tree, heap, mode, format, &mut state, inspection, graph);
                     (*reuse).stats = state.definition_reuse.stats;
                     if !accepted { return Result.Ok(false); }
-                    publish_definition_records(&state.definition_reuse, reuse);
+                    publish_definition_records(&state.definition_reuse, move reuse);
                     return Result.Ok(true);
                 },
                 Option.None => {},
