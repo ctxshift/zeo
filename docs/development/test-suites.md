@@ -289,8 +289,10 @@ dependencies through `mise run deps:bootstrap` when needed. The live Lean
 check's example suites use the checkout Rust binary by default. Pass
 `--zeo PATH` to exercise a self-hosted compiler on those examples. The
 reference CLI suite and reference model generators use Cargo. Use
-`--self-hosted-models` with `--zeo PATH --only witnesses,laws` to test the
+`mise run verify:lean -- --zeo PATH --self-hosted-models` to run all five
+suites without Cargo, including the live CLI and the
 [self-hosted model exporters](../../verification/lean/README.md#check-generated-models).
+Add `--only witnesses,laws` to limit the run to model checks.
 
 Use the pinned Lean installation and an existing self-hosted compiler to run
 the live CLI suite without Cargo. List cases, run all of them, or repeat

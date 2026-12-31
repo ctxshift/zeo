@@ -501,6 +501,14 @@ function identifySelfHosted(path: string, env: NodeJS.ProcessEnv, version: strin
     console.log(`Self-hosted Zeo SHA-256 ${digest}, Lean ${version}`);
 }
 
+function selfHostedLeanEnv(binDir: string) {
+    const env = prependPath(process.env, binDir, process.platform);
+    if (envValue(env, "ZEO_VERIFY_SEMANTICS", process.platform) === undefined) {
+        env.ZEO_VERIFY_SEMANTICS = join(root, "verification/lean");
+    }
+    return env;
+}
+
 function prepareSelectedLeanCli(names: string[], zeo: string, identify?: IdentifyLeanCompiler) {
     const selected = selectCases(liveCases, names.map(name => nonempty(name, "--case")), "self-hosted Lean CLI case");
     const path = requireFile(resolve(nonempty(zeo, "--zeo")));
@@ -508,12 +516,9 @@ function prepareSelectedLeanCli(names: string[], zeo: string, identify?: Identif
     const { binDir, leanPath } = resolveLeanBin();
     const native = selected.some(name => nativeLiveCases.has(name));
     if (native) configureNativeTools();
-    const env = prependPath(process.env, binDir, process.platform);
+    const env = selfHostedLeanEnv(binDir);
     for (const key of Object.keys(env)) {
         if ((process.platform === "win32" ? key.toUpperCase() : key) === "ZEO_VERIFY_TIMEOUT_MS") delete env[key];
-    }
-    if (envValue(env, "ZEO_VERIFY_SEMANTICS", process.platform) === undefined) {
-        env.ZEO_VERIFY_SEMANTICS = join(root, "verification/lean");
     }
     identifySelfHosted(path, env, pin.version, native, identify);
     return () => runCases(path, liveCases, selected, { env, commit: pin.commit, version: pin.version, executable: leanPath });
@@ -554,9 +559,8 @@ export function prepareLeanVerify(args: string[], identify?: IdentifyLeanCompile
     if (values.only && values.only.length > 1) throw Error("Use --only once with a comma-separated list of Lean suites");
     const suites = selectSuites(values.only?.[0]);
     const selfHostedModels = values["self-hosted-models"];
-    if (selfHostedModels && (!zeo || values.crlf || values.case !== undefined ||
-        suites.some(suite => suite !== "witnesses" && suite !== "laws"))) {
-        throw Error("Use --self-hosted-models with --zeo PATH and --only witnesses,laws or one of those suites");
+    if (selfHostedModels && (!zeo || values.case !== undefined)) {
+        throw Error("Use --self-hosted-models with --zeo PATH and without --case");
     }
     if (values.case !== undefined) {
         if (zeo === undefined || values.only?.[0] !== "cli" || values.crlf) {
@@ -568,8 +572,10 @@ export function prepareLeanVerify(args: string[], identify?: IdentifyLeanCompile
     const needsCompiler = suites.some(suite => suite === "integers" || suite === "parity" || suite === "witnesses");
     const zeoPath = zeo !== undefined ? requireFile(resolve(zeo)) : needsCompiler ? requireFile(compiler()) : undefined;
     configureNativeTools();
-    const env = prependPath(process.env, binDir, process.platform);
-    if (selfHostedModels) identifySelfHosted(zeoPath!, env, readLeanPin().version, true, identify);
+    const env = selfHostedModels ? selfHostedLeanEnv(binDir) : prependPath(process.env, binDir, process.platform);
+    const selectedCli = selfHostedModels && suites.includes("cli")
+        ? prepareSelectedLeanCli([], zeoPath!, identify) : undefined;
+    if (selfHostedModels && !selectedCli) identifySelfHosted(zeoPath!, env, readLeanPin().version, true, identify);
     const lakeProject = join(root, "verification/lean");
     async function step(command: string, args: string[], cwd = root, stepEnv = env) {
         const cargo = command === "cargo";
@@ -581,7 +587,13 @@ export function prepareLeanVerify(args: string[], identify?: IdentifyLeanCompile
         if (cargo && !result.counts) throw Error(`${invocation} did not report test counts`);
     }
     const steps: Record<Suite, () => Promise<void>> = {
-        cli: () => step("cargo", ["test", "--locked", "--test", "verify_cli", "--", "--ignored"], root, leanCliTestEnv(env, process.platform)),
+        cli: async () => {
+            if (!selectedCli) {
+                return step("cargo", ["test", "--locked", "--test", "verify_cli", "--", "--ignored"], root, leanCliTestEnv(env, process.platform));
+            }
+            const { counts } = await selectedCli();
+            if (!counts.passed || counts.failed || counts.skipped) throw Error("Incomplete self-hosted Lean CLI suite");
+        },
         integers: () => step(process.execPath, ["examples/verified-integers/check.ts", "--zeo", zeoPath!]),
         parity: () => step(process.execPath, ["examples/verified-parity/qualify.ts", "--zeo", zeoPath!,
             "--out", join(root, "target", `verified-parity-${Date.now()}-${process.pid}`),

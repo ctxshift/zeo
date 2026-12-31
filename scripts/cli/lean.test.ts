@@ -372,7 +372,8 @@ test("Lean CLI validates options before resolving Lean", () => {
         [["verify", "--case=unknown", "--zeo=zeo"], /Use --case with --zeo PATH and --only cli/],
         [["verify", "--only=cli", "--case=unknown", "--zeo=zeo"], /Unknown self-hosted Lean CLI case/],
         [["verify", "--only=laws", "--self-hosted-models"], /Use --self-hosted-models with --zeo/],
-        [["verify", "--only=cli,laws", "--zeo=zeo", "--self-hosted-models"], /Use --self-hosted-models with --zeo/],
+        [["verify", "--only=cli", "--case=unknown", "--zeo=zeo", "--self-hosted-models"], /Use --self-hosted-models with --zeo/],
+        [["verify", "--only=cli,laws", "--self-hosted-models"], /Use --self-hosted-models with --zeo/],
         [["verify", "--bad"], /Unknown option/],
         [["exec", "--"], /Expected a command/],
     ] as const) {
@@ -430,6 +431,35 @@ function fakeLean(dir: string) {
     `);
     return { leanBin, mockProbes };
 }
+
+test("self-hosted Lean verification propagates live CLI case failures without Cargo", t => {
+    if (!nativeHost) return t.skip("Lean release does not support this host");
+    const dir = scratch(t);
+    const { leanBin, mockProbes } = fakeLean(dir);
+    const preload = write(join(dir, "live-cli.mjs"), `
+        import ${JSON.stringify(pathToFileURL(mockProbes).href)};
+        import { liveCases } from ${JSON.stringify(pathToFileURL(join(root, "tests/verify-cli/live.ts")).href)};
+        import cp from "node:child_process";
+        import { readFileSync } from "node:fs";
+        import { syncBuiltinESMExports } from "node:module";
+        const original = cp.spawnSync;
+        cp.spawnSync = (command, args, options) => args[0] === "source"
+            ? { status: 0, stdout: readFileSync(args[1]), stderr: Buffer.alloc(0) }
+            : original(command, args, options);
+        cp.spawn = () => { throw Error("unexpected external test runner"); };
+        syncBuiltinESMExports();
+        for (const name of Object.keys(liveCases)) delete liveCases[name];
+        liveCases.control = () => {};
+        liveCases.mutation = () => { if (process.env.ZEO_FIXTURE_FAIL === "1") throw Error("mutation"); };
+    `);
+    for (const status of [0, 1]) {
+        const result = cli(["lean", "verify", "--only", "cli", "--zeo", process.execPath, "--self-hosted-models"],
+            { ...process.env, ZEO_LEAN_BIN: leanBin, ZEO_FIXTURE_FAIL: String(status) }, preload);
+        assert.equal(result.status, status, result.stderr);
+        assert.ok(result.stdout.includes(`${2 - status}/2 passed, 2 executed`), result.stdout);
+        assert.ok(result.stdout.includes(`Lean suites passed (${1 - status}/1)`));
+    }
+});
 
 test("Lean verification refuses empty Cargo steps before checking proofs", t => {
     if (!nativeHost) return t.skip("Lean release does not support this host");

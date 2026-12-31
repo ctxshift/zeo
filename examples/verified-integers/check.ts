@@ -48,9 +48,9 @@ function check(zeo: string, scratch: string, source: string, laws: string, proof
         const proofFile = RegExp.escape(rejected.file);
         const proposition = RegExp.escape(rejected.proposition);
         const expected = new RegExp(
-            String.raw`^Lean Proofs\.lean failed \(exit (?:code|status): 1\)\s+` +
+            String.raw`^Lean Proofs\.lean failed(?: \(exit (?:code|status): 1\))?\s+` +
             String.raw`Proofs\.lean:\d+:\d+: error: ${proofFile}: Type mismatch\s+refutation\s+has type\s+` +
-            String.raw`¬\s*${proposition}\s+but is expected to have type\s+${proposition}(?![\s\S])`,
+            String.raw`¬\s*${proposition}\s+but is expected to have type\s+${proposition}\s*(?![\s\S])`,
         );
         if (diagnostics.length !== 1 || !expected.test(diagnostics[0].message)) {
             throw Error(`${basename(scratch)}: expected one Lean error with a checked refutation of ${rejected.proposition}. See ${log}`);

@@ -42,6 +42,11 @@ self-hosted compiler and the pinned Lean toolchain.
 mise run verify:lean -- --zeo PATH --only witnesses,laws --self-hosted-models
 ```
 
+Omit `--only witnesses,laws` to include the live CLI, integer and parity
+suites with the same compiler. Keep `--self-hosted-models` to run without
+Cargo. The checkout supplies the Lean semantics unless you override
+`ZEO_VERIFY_SEMANTICS`.
+
 The witness suite selects each root with an external law and takes the exported
 definitions and names from the model and manifest. It checks the generated
 numeric witnesses against native execution and exercises records, variants,

@@ -67,7 +67,7 @@ export const catalog = [
         "Verification CLI and diagnostics changes.", native, 300),
     suite("test:verify-lean", both, "Run the Rust reference CLI suite or the live CLI cases with --zeo PATH. Use --list and --case NAME to select cases.",
         "Lean discovery, invocation and theorem checking changes.", "Pinned Lean and host C SDK for native cases. Supply an existing self-hosted Zeo or pinned Rust for reference", 3600),
-    suite("verify:lean", both, "Live CLI, integer, parity, witness and law suites. Select a migrated CLI case with --only cli --zeo PATH --case NAME or select self-hosted model exports with --zeo PATH --only witnesses,laws --self-hosted-models.",
+    suite("verify:lean", both, "Live CLI, integer, parity, witness and law suites. Run all without Cargo with --zeo PATH --self-hosted-models or select one CLI case with --only cli --zeo PATH --case NAME.",
         "Qualify proof pipeline changes end to end.", lean + ". Supply --zeo for a self-hosted example or migrated CLI case", 1800),
     suite("test:hosted-quickstart", rust, "Fresh hosted init, published std fetch, named test, and greeting.",
         "After publishing template dependencies and before a release.", native + ", Git, HTTPS access to the published packages", 900),
