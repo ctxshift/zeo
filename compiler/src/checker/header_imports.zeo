@@ -374,7 +374,8 @@ fn header_origin(header: &ParsedHeader, scratch: &mut Buffer, headers: &mut Head
 }
 
 fn describe_header_library(heap: &HeapAllocator, out: &mut strings.StringBuilder) -> Result<void, Problem> {
-    try add(out, ProblemKind.HeaderLibrary.message());
+    const kind = ProblemKind.HeaderLibrary;
+    try add(out, kind.message());
     var buffer = try core.mem.allocate_heap(heap, HEADER_PATH_CAPACITY, 0).map_err(storage);
     defer core.mem.release(move buffer);
     match process.environment("LIBCLANG_PATH", &mut buffer) {
@@ -405,7 +406,8 @@ fn describe_header_library(heap: &HeapAllocator, out: &mut strings.StringBuilder
 }
 
 fn describe_header_target(target: Target, out: &mut strings.StringBuilder) -> Result<void, Problem> {
-    try add(out, ProblemKind.HeaderTarget.message());
+    const kind = ProblemKind.HeaderTarget;
+    try add(out, kind.message());
     try add(out, " ");
     try add(out, match target.architecture {
         Architecture.X64 => "x86_64",

@@ -1917,6 +1917,10 @@ struct FlowMatchPath {
     entry: FlowValue,
 }
 
+fn flow_match_entry(paths: &vectors.Vec<FlowMatchPath>, index: usize) -> FlowValue {
+    return vectors.get::<FlowMatchPath>(paths, index).entry;
+}
+
 fn flow_match_selector(
     s: Text, tree: &parser.Tree, pattern: usize, ty: usize, state: &mut State,
 ) -> Result<FlowMatchSelector, Problem> {
@@ -2044,7 +2048,7 @@ fn flow_match(
             else { 0 };
         const end = if catch_all { count } else { first + 1 };
         for index in first..end {
-            const entry = vectors.get::<FlowMatchPath>(&paths, if index == count { 0 } else { index }).entry;
+            const entry = flow_match_entry(&paths, if index == count { 0 } else { index });
             if entry.stop != FlowStop.None {
                 continue;
             }

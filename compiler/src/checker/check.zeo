@@ -178,8 +178,7 @@ fn check_input_with_definition_cache(
     var state = try state(heap, input.program, target, limits, move inputs);
     defer release(move state);
     match move cache {
-        Option.Some(owner) => {
-            var reuse = move owner;
+        Option.Some(reuse) => {
             match input.program {
                 Option.Some(program) => {
                     match prepare_definition_reuse(&mut state.definition_reuse, program, input.text(), tree, target, heap, (*reuse).previous) {
@@ -192,10 +191,7 @@ fn check_input_with_definition_cache(
                     const accepted = try run_check_body(input, tree, heap, mode, format, &mut state, inspection, graph);
                     (*reuse).stats = state.definition_reuse.stats;
                     if !accepted { return Result.Ok(false); }
-                    match write_definition_records(&state.definition_reuse, &mut (*reuse).next) {
-                        Result.Ok => {},
-                        Result.Err(_) => strings.clear(&mut (*reuse).next),
-                    }
+                    publish_definition_records(&state.definition_reuse, reuse);
                     return Result.Ok(true);
                 },
                 Option.None => {},

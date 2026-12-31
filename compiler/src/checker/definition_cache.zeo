@@ -312,6 +312,13 @@ fn load_definition_records(cache: &mut DefinitionReuse, previous: Text) -> void 
     }
 }
 
+fn publish_definition_records(cache: &DefinitionReuse, output: &mut DefinitionCache) -> void {
+    match write_definition_records(cache, &mut (*output).next) {
+        Result.Ok => {},
+        Result.Err(_) => strings.clear(&mut (*output).next),
+    }
+}
+
 fn write_definition_records(cache: &DefinitionReuse, next: &mut strings.StringBuilder) -> Result<void, Problem> {
     if vectors.len::<DefinitionRecord>(&(*cache).records) == 0 { return Result.Ok(); }
     try add(next, try definition_digest_text(&(*cache).environment));
