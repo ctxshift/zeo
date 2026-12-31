@@ -405,10 +405,11 @@ fn native_library_selection(
         }
         const candidate_bytes = core.text.bytes(path);
         const recorded_bytes = core.text.bytes(recorded);
+        var same_file: u32 = 0;
         // SAFETY: Both slices remain live during the identity comparison.
-        const same_file = unsafe {
-            zdev_msvc_link_same_file(core.mem.raw_slice(candidate_bytes), core.mem.len(candidate_bytes), core.mem.raw_slice(recorded_bytes), core.mem.len(recorded_bytes))
-        };
+        unsafe {
+            same_file = zdev_msvc_link_same_file(core.mem.raw_slice(candidate_bytes), core.mem.len(candidate_bytes), core.mem.raw_slice(recorded_bytes), core.mem.len(recorded_bytes));
+        }
         return Result.Ok(same_file != 0);
     }
     return Result.Ok(false);
@@ -433,10 +434,11 @@ fn native_msvc_link_guard(environment: &mut Buffer) -> MsvcLinkGuard {
         Result.Err(_) => return MsvcLinkGuard { handle: 0 },
     };
     const data = core.text.bytes(roots);
+    var handle: usize = 0;
     // SAFETY: The adapter reads the live LIB bytes during this call.
-    const handle = unsafe {
-        zdev_msvc_link_guard_open(core.mem.raw_slice(data), core.mem.len(data))
-    };
+    unsafe {
+        handle = zdev_msvc_link_guard_open(core.mem.raw_slice(data), core.mem.len(data));
+    }
     return MsvcLinkGuard { handle };
 }
 
@@ -460,11 +462,12 @@ fn native_close_msvc_link_guard(guard: &mut MsvcLinkGuard) -> void {
 
 fn native_msvc_link_guard_covers(guard: &MsvcLinkGuard, path: Text) -> bool {
     const data = core.text.bytes(path);
+    var covered: u32 = 0;
     // SAFETY: The borrowed guard and path remain live during the identity check.
-    return unsafe {
-        zdev_msvc_link_guard_covers((*guard).handle, core.mem.raw_slice(data), core.mem.len(data))
+    unsafe {
+        covered = zdev_msvc_link_guard_covers((*guard).handle, core.mem.raw_slice(data), core.mem.len(data));
     }
-    != 0;
+    return covered != 0;
 }
 
 fn native_staged_link_library(manifest: Text, name: Text) -> bool {
