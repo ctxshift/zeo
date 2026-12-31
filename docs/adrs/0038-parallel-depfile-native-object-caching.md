@@ -57,6 +57,23 @@ the preprocessed input used for object selection with a fresh observation
 before publication. An object hit alone cannot establish that headers
 remained unchanged while the build ran.
 
+On POSIX, express package include roots under the editable checkout relative
+to that checkout, preserving search order. A C object built by a qualified
+system driver without LTO can reuse a transcript across checkouts when only
+the checkout prefix in compiler line markers changes. Qualify GCC's selected
+assembler as part of its driver check, including lookup on `PATH` when GCC
+reports a bare tool name. Keep the checkout in the identity for unverified
+tools, since a wrapper can change object bytes without changing the transcript.
+Leave expanded tokens and external paths in the proof. Keep checkout paths
+for local filename macros, macro-based
+includes and preprocessed code that can still observe its physical filename.
+Skip persistent object reuse if inline assembly exceeds a simple symbol alias,
+since the preprocessor depfile cannot prove its filesystem inputs. The Apple
+SDK transcript fallback revalidates rebased checkout files and installed
+headers before replay. A private C source edit or a newly selected header
+invalidates the affected translation units and their link. An independent unit
+can reuse its object when its inputs and preprocessing still match.
+
 ## Consequences
 
 Object reuse can avoid recompilation across processes. Linking is a separate

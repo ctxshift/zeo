@@ -1911,7 +1911,7 @@ fn apple_scan_ident_char(b: u8) -> bool {
     return (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9') || b == b'_';
 }
 
-fn apple_scan_file(heap: &HeapAllocator, path: Text, result: &mut AppleScanResult) -> Result<void, NativeError> {
+fn apple_scan_file(heap: &HeapAllocator, path: Text, checkout_local: bool, result: &mut AppleScanResult) -> Result<void, NativeError> {
     if apple_path_has_framework_component(path) {
         (*result).needs_replay = true;
         return Result.Ok();
@@ -1948,7 +1948,7 @@ fn apple_scan_file(heap: &HeapAllocator, path: Text, result: &mut AppleScanResul
     if native_text_contains(full_text, ".incbin") {
         (*result).uncacheable = true;
     }
-    if native_text_contains(full_text, "__FILE__") || native_text_contains(full_text, "__BASE_FILE__") || native_text_contains(full_text, "__builtin_FILE") {
+    if checkout_local && (native_text_contains(full_text, "__FILE__") || native_text_contains(full_text, "__BASE_FILE__") || native_text_contains(full_text, "__builtin_FILE")) {
         (*result).checkout_specific = true;
     }
     const origin_parent = native_parent_dir(path);
@@ -2026,7 +2026,7 @@ fn apple_scan_file(heap: &HeapAllocator, path: Text, result: &mut AppleScanResul
                     continue;
                 } else {
                     (*result).needs_replay = true;
-                    (*result).checkout_specific = true;
+                    if checkout_local { (*result).checkout_specific = true; }
                     return Result.Ok();
                 }
             }
@@ -2145,6 +2145,7 @@ fn apple_topo_measure(
     lookups_rel: &AppleTextSet,
     lookups_quoted: &AppleTextSet,
     editable_root: Text,
+    lexical_root: Text,
     canon_buf: &mut Buffer,
     digest_out: &mut [u8; 64],
 ) -> Result<bool, NativeError> {
@@ -2152,6 +2153,8 @@ fn apple_topo_measure(
     defer strings.release(move cache_key);
     try strings.append(&mut cache_key, if native_length(editable_root) != 0 { "E:" } else { "A:" }).map_err(native_alloc);
     try strings.append(&mut cache_key, editable_root).map_err(native_alloc);
+    try strings.append(&mut cache_key, "\n").map_err(native_alloc);
+    try strings.append(&mut cache_key, lexical_root).map_err(native_alloc);
     try strings.append(&mut cache_key, "\nR:").map_err(native_alloc);
     const rcount = vectors.len::<ApplePoolSpan>(&(*roots).items);
     for ri in 0..rcount {
@@ -2214,7 +2217,7 @@ fn apple_topo_measure(
             try strings.append(&mut payload, "apple-editable-v1\n").map_err(native_alloc);
             for ri in 0..rcount {
                 const root = apple_pool_span_text(&(*roots).pool, *vectors.get::<ApplePoolSpan>(&(*roots).items, ri));
-                const disp = match posix_strip_prefix(root, editable_root) {
+                const disp = match posix_checkout_relative(root, lexical_root, editable_root) {
                     Option.Some(r) => r,
                     Option.None => root,
                 };
@@ -2233,7 +2236,7 @@ fn apple_topo_measure(
                 const e = try apple_topo_entry(snap, cand, canon_buf);
                 if e.kind < 0 { ok = false; break; }
                 const key_p = if editable {
-                    match posix_strip_prefix(cand, editable_root) {
+                    match posix_checkout_relative(cand, lexical_root, editable_root) {
                         Option.Some(r) => r,
                         Option.None => cand,
                     }
@@ -2416,6 +2419,7 @@ fn apple_closure_to_json(heap: &HeapAllocator, data: &AppleClosureData, out: &mu
     try strings.append(out, ",\"digest\":").map_err(native_alloc);
     try apple_append_json_str(out, try native_digest_text(&(*data).source_digest));
     try strings.append(out, "}").map_err(native_alloc);
+    try strings.append(out, if (*data).editable { ",\"editable\":\"1\"" } else { ",\"editable\":\"0\"" }).map_err(native_alloc);
     if (*data).is_apple {
         try strings.append(out, ",\"dev\":\"").map_err(native_alloc);
         try strings.append_u64(out, (*data).source_dev).map_err(native_format_error);
@@ -2423,9 +2427,7 @@ fn apple_closure_to_json(heap: &HeapAllocator, data: &AppleClosureData, out: &mu
         try strings.append_u64(out, (*data).source_ino).map_err(native_format_error);
         try strings.append(out, "\",\"mode\":\"").map_err(native_alloc);
         try strings.append_u64(out, (*data).source_mode).map_err(native_format_error);
-        try strings.append(out, "\",\"editable\":").map_err(native_alloc);
-        try strings.append(out, if (*data).editable { "\"1\"" } else { "\"0\"" }).map_err(native_alloc);
-        try strings.append(out, ",\"rel\":[").map_err(native_alloc);
+        try strings.append(out, "\",\"rel\":[").map_err(native_alloc);
         for ri in 0..vectors.len::<ApplePoolSpan>(&(*data).lookups_rel.items) {
             if ri > 0 { try strings.append(out, ",").map_err(native_alloc); }
             try apple_append_json_str(out, apple_pool_span_text(&(*data).lookups_rel.pool, *vectors.get::<ApplePoolSpan>(&(*data).lookups_rel.items, ri)));
@@ -2492,12 +2494,12 @@ fn apple_load_closure_node(val: &json.Value, closure_obj: usize, out: &mut Apple
         Option.Some(co) => { (*out).checkout_root = match apple_pool_push(&mut (*out).pool, co) { Result.Ok(v) => v, Result.Err(_) => return false }; },
         Option.None => {},
     }
+    const ed_s = match apple_json_field_str(val, pnode, "editable") { Option.Some(v) => v, Option.None => return false };
+    (*out).editable = equals(ed_s, "1");
     if (*out).is_apple {
         (*out).source_dev = match apple_json_field_u64(val, pnode, "dev") { Option.Some(v) => v, Option.None => return false };
         (*out).source_ino = match apple_json_field_u64(val, pnode, "ino") { Option.Some(v) => v, Option.None => return false };
         (*out).source_mode = match apple_json_field_u64(val, pnode, "mode") { Option.Some(v) => v, Option.None => return false };
-        const ed_s = match apple_json_field_str(val, pnode, "editable") { Option.Some(v) => v, Option.None => return false };
-        (*out).editable = equals(ed_s, "1");
         const rel_arr = match apple_json_field(val, pnode, "rel") { Option.Some(v) => v, Option.None => return false };
         var rcur = json.first(val, rel_arr);
         while true {
@@ -2567,12 +2569,7 @@ fn apple_validate_closure_files(
         const cur_sum = match apple_digest_cached(digest_cache, cur_canon, io_buf) { Option.Some(v) => v, Option.None => return false };
         if !apple_digest_hex_eq(&cur_sum, &(*cl).source_digest) { return false; }
     } else {
-        // Editable native source: relocatable checkout path.
-        const co_saved = apple_pool_span_text(&(*cl).pool, (*cl).checkout_root);
-        const eff_src = match posix_strip_prefix(src_path, co_saved) {
-            Option.Some(rel) => match native_join::<comptime 3>(&mut jbuf, [checkout_root, "/", rel]) { Result.Ok(v) => v, Result.Err(_) => return false },
-            Option.None => src_path,
-        };
+        const eff_src = match native_join::<comptime 3>(&mut jbuf, [checkout_root, "/", src_path]) { Result.Ok(v) => v, Result.Err(_) => return false };
         const cur_canon = match apple_canonical_path(eff_src, canon_buf) { Option.Some(v) => v, Option.None => return false };
         const cur_sum = match apple_digest_cached(digest_cache, cur_canon, io_buf) { Option.Some(v) => v, Option.None => return false };
         if !apple_digest_hex_eq(&cur_sum, &(*cl).source_digest) { return false; }
@@ -2603,6 +2600,7 @@ fn apple_validate_topology_only(
     cl: &AppleClosureData,
     roots: &AppleTextSet,
     checkout_root: Text,
+    lexical_root: Text,
     snap: &mut AppleTopologySnapshot,
     canon_buf: &mut Buffer,
 ) -> Result<bool, NativeError> {
@@ -2618,7 +2616,7 @@ fn apple_validate_topology_only(
     }
     var cur_digest: [u8; 64] = [0; 64];
     const eroot = if (*cl).editable { checkout_root } else { "" };
-    if !(try apple_topo_measure(heap, snap, roots, &(*cl).lookups_rel, &(*cl).lookups_quoted, eroot, canon_buf, &mut cur_digest)) {
+    if !(try apple_topo_measure(heap, snap, roots, &(*cl).lookups_rel, &(*cl).lookups_quoted, eroot, lexical_root, canon_buf, &mut cur_digest)) {
         return Result.Ok(false);
     }
     return Result.Ok(apple_digest_hex_eq(&cur_digest, &(*cl).proof_digest));
@@ -3266,6 +3264,7 @@ fn apple_capture_closure(
     raw_depfile: Text,
     base_dir: Text,
     checkout_root: Text,
+    lexical_root: Text,
     stage: Text,
     canon_stage: Text,
     roots: &AppleTextSet,
@@ -3313,7 +3312,11 @@ fn apple_capture_closure(
         apple_release_text_set(move scan.rel);
         apple_release_text_set(move scan.quoted);
     }
-    try apple_scan_file(heap, src_abs, &mut scan);
+    const source_relative = match posix_checkout_relative(src_abs, lexical_root, checkout_root) {
+        Option.Some(rel) => rel,
+        Option.None => "",
+    };
+    try apple_scan_file(heap, src_abs, native_length(source_relative) != 0, &mut scan);
     if scan.uncacheable { *uncacheable_out = true; return Result.Ok(false); }
     var target_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move target_buf);
@@ -3347,47 +3350,35 @@ fn apple_capture_closure(
         };
         // Skip SDKSettings.json for scanning (still stored in closure.files!).
         const is_sdk_settings = bytes.ends_with(core.text.bytes(dp), b"/SDKSettings.json");
+        const relative = match posix_checkout_relative(dp, lexical_root, checkout_root) {
+            Option.Some(rel) => rel,
+            Option.None => "",
+        };
         if !is_sdk_settings {
-            try apple_scan_file(heap, dp, &mut scan);
+            try apple_scan_file(heap, dp, native_length(relative) != 0, &mut scan);
             if scan.uncacheable { *uncacheable_out = true; return Result.Ok(false); }
         }
         const psp = try apple_pool_push(&mut (*out).pool, dp);
         const tsp = try apple_pool_push(&mut (*out).pool, dc_t);
-        var rsp = ApplePoolSpan { off: 0, len: 0 };
-        match posix_strip_prefix(dc_t, checkout_root) {
-            Option.Some(rel) => { rsp = try apple_pool_push(&mut (*out).pool, rel); },
-            Option.None => {
-                match posix_strip_prefix(dp, checkout_root) {
-                    Option.Some(rel) => { rsp = try apple_pool_push(&mut (*out).pool, rel); },
-                    Option.None => {},
-                }
-            },
-        }
+        const rsp = try apple_pool_push(&mut (*out).pool, relative);
         match vectors.push::<AppleFileDep>(&mut (*out).files, AppleFileDep {
             path_off: psp.off, path_len: psp.len, target_off: tsp.off, target_len: tsp.len, rel_off: rsp.off, rel_len: rsp.len, digest: dsum,
         }) { Result.Ok => {}, Result.Err(_) => return Result.Err(NativeError.Storage) }
     }
-    (*out).source_path = try apple_pool_push(&mut (*out).pool, src_abs);
+    const editable = is_native_source && !scan.checkout_specific && native_length(source_relative) != 0;
+    (*out).editable = editable;
+    (*out).source_path = try apple_pool_push(&mut (*out).pool, if editable { source_relative } else { src_abs });
     (*out).source_target = try apple_pool_push(&mut (*out).pool, src_canon_t);
     (*out).source_digest = src_digest;
-    const src_in_co = match posix_strip_prefix(src_canon_t, checkout_root) {
-        Option.Some(_) => true,
-        Option.None => match posix_strip_prefix(src_abs, checkout_root) {
-            Option.Some(_) => true,
-            Option.None => false,
-        },
-    };
-    const editable = is_native_source && !scan.checkout_specific && src_in_co;
+    if scan.checkout_specific {
+        (*out).checkout_root = try apple_pool_push(&mut (*out).pool, checkout_root);
+    }
     if !scan.needs_replay {
         const src_entry = try apple_topo_entry(snap, src_abs, canon_buf);
         if src_entry.kind == APPLE_STAT_FILE {
             (*out).source_dev = src_entry.dev;
             (*out).source_ino = src_entry.ino;
             (*out).source_mode = src_entry.mode;
-            (*out).editable = editable;
-            if editable || scan.checkout_specific {
-                (*out).checkout_root = try apple_pool_push(&mut (*out).pool, checkout_root);
-            }
             apple_text_set_sort(&mut scan.rel);
             apple_text_set_sort(&mut scan.quoted);
             for ri in 0..vectors.len::<ApplePoolSpan>(&scan.rel.items) {
@@ -3396,7 +3387,7 @@ fn apple_capture_closure(
             for qi in 0..vectors.len::<ApplePoolSpan>(&scan.quoted.items) {
                 const qp = apple_pool_span_text(&scan.quoted.pool, *vectors.get::<ApplePoolSpan>(&scan.quoted.items, qi));
                 if editable {
-                    const norm_q = match posix_strip_prefix(qp, checkout_root) { Option.Some(r) => r, Option.None => qp };
+                    const norm_q = match posix_checkout_relative(qp, lexical_root, checkout_root) { Option.Some(r) => r, Option.None => qp };
                     try apple_text_set_add_unique(&mut (*out).lookups_quoted, norm_q);
                 } else {
                     try apple_text_set_push_raw(&mut (*out).lookups_quoted, qp);
@@ -3405,7 +3396,7 @@ fn apple_capture_closure(
             apple_text_set_sort(&mut (*out).lookups_quoted);
             const eroot = if editable { checkout_root } else { "" };
             var tdig: [u8; 64] = [0; 64];
-            if try apple_topo_measure(heap, snap, roots, &(*out).lookups_rel, &(*out).lookups_quoted, eroot, canon_buf, &mut tdig) {
+            if try apple_topo_measure(heap, snap, roots, &(*out).lookups_rel, &(*out).lookups_quoted, eroot, lexical_root, canon_buf, &mut tdig) {
                 (*out).is_apple = true;
                 (*out).proof_digest = tdig;
                 (*out).valid = true;
@@ -3415,10 +3406,6 @@ fn apple_capture_closure(
         }
     }
     (*out).is_preprocessor = true;
-    (*out).editable = false;
-    if scan.checkout_specific {
-        (*out).checkout_root = try apple_pool_push(&mut (*out).pool, checkout_root);
-    }
     (*out).proof_digest = *consumed_transcript;
     (*out).valid = true;
     *is_transcript_out = true;
