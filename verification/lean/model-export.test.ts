@@ -4,8 +4,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { checkLeanVersion, packageDir, requireExit, run, runChecked } from "./check.ts";
 import { checkLawModel, demoLawCase } from "./check-laws.ts";
-import { exportExitControl, exportWitnesses } from "./export-comparison.ts";
-import { modelWorkspace } from "./model-export.ts";
+import { exportExitControl, exportWitnesses, stress } from "./export-comparison.ts";
+import { invokeVerifier, modelWorkspace, stageLawInputs } from "./model-export.ts";
 import "./unit-enum.test.ts";
 
 const zeo = process.env.ZEO_TEST_COMPILER;
@@ -33,6 +33,114 @@ fn failure() -> i128 { return divide(0); }
     const failure = runChecked(compiler, directory, fixture, "failure", runtimeRoot, "_ = failure(); return 0;");
     requireExit(failure.result, 101, failure.log);
     assert.equal(failure.result.stderr.split(/\r?\n/, 1)[0], "Zeo panic: division by zero");
+});
+
+test("the original stress program exports and agrees with native execution", () => {
+    const directory = modelWorkspace("lean-model-test-");
+    const source = stress();
+    const started = performance.now();
+    exportExitControl(compiler, directory, "Stress", source);
+    const exportMs = Math.round(performance.now() - started);
+    const model = readFileSync(join(directory, "stress", "export", "Model.lean"));
+    console.log(`Original stress exported ${model.length} model bytes in ${exportMs} ms`);
+    const leanLog = join(directory, "stress-lean.log");
+    requireExit(run(["lean", join(directory, "Stress.lean")], packageDir, leanLog), 0, leanLog);
+    const native = runChecked(compiler, directory, source, "stress", join(packageDir, "../.."));
+    requireExit(native.result, 0, native.log);
+});
+
+test("repeated checked updates keep model size bounded and preserve the first failure", () => {
+    const nearOverflow = (1n << 127n) - 1n - 500n;
+    const models = [20, 1000].map(count => {
+        const directory = modelWorkspace("lean-model-test-");
+        // An enum parameter exercises the renderer used when linear lowering is unavailable.
+        const fixture = `enum Mode { First, Second }
+fn update(x: i128, d: i128, mode: Mode) -> i128 {
+    var n = x;
+    ${"n += 1;\n    ".repeat(count)}n -= 1;
+    return match mode {
+        Mode.First => { n / d },
+        Mode.Second => { n / d + 1 },
+    };
+}
+fn value() -> i128 { return update(42, 1, Mode.First); }
+fn overflow() -> i128 { return update(${nearOverflow}, 0, Mode.Second); }
+fn division() -> i128 { return update(42, 0, Mode.First); }
+`;
+        const started = performance.now();
+        exportWitnesses(compiler, directory, fixture);
+        const exportMs = Math.round(performance.now() - started);
+        const leanLog = join(directory, "updates-lean.log");
+        const observed = run(["lean", "--run", join(directory, "Witnesses.lean")], packageDir, leanLog);
+        requireExit(observed, 0, leanLog);
+        assert.equal(observed.stdout.trim().replaceAll("\r\n", "\n"),
+            `value\t${41 + count}\noverflow\t${count === 20 ? "division by zero" : "integer overflow"}\ndivision\tdivision by zero`);
+        if (count === 1000) {
+            const native = runChecked(compiler, directory, fixture, "overflow", join(packageDir, "../.."),
+                "_ = overflow(); return 0;");
+            requireExit(native.result, 101, native.log);
+            assert.equal(native.result.stderr.split(/\r?\n/, 1)[0], "Zeo panic: integer overflow");
+        }
+        const model = readFileSync(join(directory, "witnesses", "export", "Model.lean"));
+        console.log(`${count} checked updates exported ${model.length} model bytes in ${exportMs} ms`);
+        return model.length;
+    });
+    assert.ok(models[1] <= models[0] + 1024, `Model size grew from ${models[0]} to ${models[1]} bytes`);
+});
+
+test("linear models share checked updates inside a shadowing block", () => {
+    const nearOverflow = (1n << 127n) - 1n - 500n;
+    const sizes = [20, 1000].map(count => {
+        const directory = modelWorkspace("lean-model-test-");
+        const fixture = `fn update(x: i128, d: i128, early: bool) -> i128 {
+    const n = x;
+    {
+        var n = x;
+        ${"n += 1;\n        ".repeat(count)}if early { return n; }
+    }
+    return n / d;
+}
+fn outer() -> i128 { return update(42, 1, false); }
+fn early() -> i128 { return update(42, 0, true); }
+fn overflow() -> i128 { return update(${nearOverflow}, 0, false); }
+fn division() -> i128 { return update(42, 0, false); }
+`;
+        exportWitnesses(compiler, directory, fixture);
+        const model = readFileSync(join(directory, "witnesses", "export", "Model.lean"), "utf8");
+        // The linear renderer puts the fold in a separate continuation definition.
+        const fold = /private def ZeoGenerated\.[^\n]+__step\d+[^\n]*\n  Zeo\.Outcome\.bind \(Nat\.foldM \(m := Zeo\.Outcome\) (\d+) /;
+        assert.equal(model.match(fold)?.[1], String(count), "Expected a linear continuation with the full update count");
+        const leanLog = join(directory, "linear-updates-lean.log");
+        const observed = run(["lean", "--run", join(directory, "Witnesses.lean")], packageDir, leanLog);
+        requireExit(observed, 0, leanLog);
+        const firstFailure = count === 20 ? "division by zero" : "integer overflow";
+        assert.equal(observed.stdout.trim().replaceAll("\r\n", "\n"),
+            `outer\t42\nearly\t${42 + count}\noverflow\t${firstFailure}\ndivision\tdivision by zero`);
+        const bytes = Buffer.byteLength(model);
+        console.log(`${count} checked updates exported ${bytes} linear model bytes`);
+        return bytes;
+    });
+    assert.ok(sizes[1] <= sizes[0] + 1024, `Linear model size grew from ${sizes[0]} to ${sizes[1]} bytes`);
+});
+
+test("the self-hosted export still rejects model expansion past its limit", () => {
+    const directory = modelWorkspace("lean-model-test-");
+    const input = "input.zeo";
+    const source = `fn main() -> i32 { var n: i32 = 1; ${"n ^= n; ".repeat(24)} return n; }`;
+    stageLawInputs(join(directory, "limit"), input, source, `schema = 1
+[[law]]
+id = "expansion"
+source = "${input}"
+function = "main"
+parameters = []
+result = "i32"
+mode = "conditional"
+requires = "True"
+ensures = "True"
+`);
+    const rejected = invokeVerifier(compiler, join(directory, "limit"), input, "export", 1);
+    assert.match(rejected.result.stderr, /checked scalar model exceeds expansion limit \[E9000\]/);
+    assert.ok(!existsSync(join(rejected.out, "Model.lean")));
 });
 
 test("a match guard can write locals, fall through on the original scrutinee, or return", () => {

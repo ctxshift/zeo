@@ -28,6 +28,14 @@ path rejects enum signatures with payloads. The
 [enum signature fixtures](../../verification/lean/tests/enum-signature/)
 exercise the identity proof and the rejected payload signature.
 
+In straight-line statement blocks, the self-hosted exporter shares sufficiently
+long runs of identical checked compound updates to the same scalar local when
+the right-hand operand is a same-typed integer literal. Lean evaluates the
+shared operation once per source update, in order, and propagates the first
+failure. Integer patterns with boolean literals or local boolean guards can
+share the same fallback for a mismatch and a false guard. The exporter bounds
+model expansion and rejects inputs that exceed its limits.
+
 ## Checked program and dependency closure
 
 Resolve the source file or package target using the normal project loader and

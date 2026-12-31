@@ -807,8 +807,8 @@ fn lin_block_node(
     }
     const outer_start = try lin_store_bindings(ctx, store);
     const outer_len = store.len;
-    var stmts = try vectors.heap::<usize>(heap, 0).map_err(proof_alloc);
-    defer vectors.release::<usize>(move stmts);
+    var stmts = try vectors.heap::<LinStatement>(heap, 0).map_err(proof_alloc);
+    defer vectors.release::<LinStatement>(move stmts);
     var tail_expr = PROOF_NONE;
     var cur = node.child(0);
     while cur != PROOF_NONE {
@@ -817,24 +817,43 @@ fn lin_block_node(
             tail_expr = sn.child(0);
             break;
         }
-        try proof_push::<usize>(&mut stmts, cur);
+        cur = try lin_push_statement(program, &mut stmts, sn);
         if equals(sn.op, "return") { break; }
-        cur = sn.next;
     }
     const tail_k = try lin_push_cont(ctx, LinNext.BlockTail(tail_expr, outer_start, outer_len, next));
     return lin_statements(ctx, program, model, heap, store, &stmts, tail_k, out, depth + 1);
 }
 
+struct LinStatement {
+    node: usize,
+    count: usize,
+}
+
+fn lin_push_statement(program: &ProofProgram, stmts: &mut vectors.Vec<LinStatement>, node: ProofNode) -> Result<usize, ProofError> {
+    match try model_checked_update(program, node) {
+        Option.Some(update) => {
+            const run = try model_update_run(program, node, update);
+            if run.count >= MODEL_UPDATE_RUN_MIN {
+                try proof_push::<LinStatement>(stmts, LinStatement { node: node.id, count: run.count });
+                return Result.Ok(run.after);
+            }
+        },
+        Option.None => {},
+    }
+    try proof_push::<LinStatement>(stmts, LinStatement { node: node.id, count: 1 });
+    return Result.Ok(node.next);
+}
+
 fn lin_statements(
     ctx: &mut LinCtx, program: &ProofProgram, model: &ProofModel, heap: &HeapAllocator,
-    store: LinStore, stmts: &vectors.Vec<usize>, next: usize, out: &mut strings.StringBuilder, depth: usize,
+    store: LinStore, stmts: &vectors.Vec<LinStatement>, next: usize, out: &mut strings.StringBuilder, depth: usize,
 ) -> Result<void, ProofError> {
-    const count = vectors.len::<usize>(stmts);
+    const count = vectors.len::<LinStatement>(stmts);
     if count == 0 {
         return lin_continue(ctx, program, model, heap, store, "()", next, out, depth + 1);
     }
     if count == 1 {
-        return lin_stmt(ctx, program, model, heap, store, *vectors.get::<usize>(stmts, 0), next, out, depth + 1);
+        return lin_stmt(ctx, program, model, heap, store, *vectors.get::<LinStatement>(stmts, 0), next, out, depth + 1);
     }
     var pids = try vectors.heap::<usize>(heap, 0).map_err(proof_alloc);
     defer vectors.release::<usize>(move pids);
@@ -903,7 +922,7 @@ fn lin_statements(
             const saved_e = vectors.len::<LinEdge>(&(*ctx).edges);
             var sbuf = try strings.heap(heap, 0).map_err(proof_alloc);
             defer strings.release(move sbuf);
-            try lin_stmt(ctx, program, model, heap, LinStore { start: sp.slots_start, len: sp.slots_len }, *vectors.get::<usize>(stmts, i), after_k, &mut sbuf, depth + 1);
+            try lin_stmt(ctx, program, model, heap, LinStore { start: sp.slots_start, len: sp.slots_len }, *vectors.get::<LinStatement>(stmts, i), after_k, &mut sbuf, depth + 1);
             const edge_count = vectors.len::<LinEdge>(&(*ctx).edges) - saved_e;
             try lin_define_step(ctx, heap, sp, try proof_view(&sbuf), saved_e, edge_count);
         } else {
@@ -911,7 +930,7 @@ fn lin_statements(
             const saved_e = vectors.len::<LinEdge>(&(*ctx).edges);
             var sbuf = try strings.heap(heap, 0).map_err(proof_alloc);
             defer strings.release(move sbuf);
-            try lin_stmt(ctx, program, model, heap, LinStore { start: p.slots_start, len: p.slots_len }, *vectors.get::<usize>(stmts, i), after_k, &mut sbuf, depth + 1);
+            try lin_stmt(ctx, program, model, heap, LinStore { start: p.slots_start, len: p.slots_len }, *vectors.get::<LinStatement>(stmts, i), after_k, &mut sbuf, depth + 1);
             const edge_count = vectors.len::<LinEdge>(&(*ctx).edges) - saved_e;
             try lin_define_step(ctx, heap, p, try proof_view(&sbuf), saved_e, edge_count);
         }
@@ -921,9 +940,24 @@ fn lin_statements(
 
 fn lin_stmt(
     ctx: &mut LinCtx, program: &ProofProgram, model: &ProofModel, heap: &HeapAllocator,
-    store: LinStore, stmt_id: usize, next: usize, out: &mut strings.StringBuilder, depth: usize,
+    store: LinStore, statement: LinStatement, next: usize, out: &mut strings.StringBuilder, depth: usize,
 ) -> Result<void, ProofError> {
-    const node = try proof_node(program, stmt_id);
+    const node = try proof_node(program, statement.node);
+    if statement.count > 1 {
+        const update = match try model_checked_update(program, node) {
+            Option.Some(value) => value,
+            Option.None => return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage),
+        };
+        const slot = match lin_store_find(&*ctx, store, update.binding) {
+            Option.Some(value) if value.ready => value,
+            _ => return Result.Err(ProofError.ReadBeforeInitializationInCheckedScalarModel),
+        };
+        var expr = try strings.heap(heap, 0).map_err(proof_alloc);
+        defer strings.release(move expr);
+        try model_emit_update_run(&mut expr, program, update, statement.count, (*ctx).pool.get(slot.term));
+        const k = try lin_push_cont(ctx, LinNext.Assign(update.binding, next));
+        return lin_fallible(ctx, program, model, heap, store, try proof_view(&expr), k, out, depth);
+    }
     const op = node.op;
     if equals(op, "declare") {
         const binding = node.child(0);
@@ -949,11 +983,11 @@ fn lin_stmt(
     }
     if equals(op, "block") {
         const k = try lin_push_cont(ctx, LinNext.Discard(next));
-        return lin_block_node(ctx, program, model, heap, store, stmt_id, k, out, depth + 1);
+        return lin_block_node(ctx, program, model, heap, store, statement.node, k, out, depth + 1);
     }
     if equals(op, "if") || equals(op, "match") || equals(op, "assign") || equals(op, "compound-assign") {
         const k = try lin_push_cont(ctx, LinNext.Discard(next));
-        return lin_expr(ctx, program, model, heap, store, stmt_id, k, out, depth + 1);
+        return lin_expr(ctx, program, model, heap, store, statement.node, k, out, depth + 1);
     }
     return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
 }
@@ -1113,14 +1147,13 @@ fn proof_linear_cfg_model(
         p_idx += 1;
         p = pn.next;
     }
-    var stmts = try vectors.heap::<usize>(heap, 0).map_err(proof_alloc);
-    defer vectors.release::<usize>(move stmts);
+    var stmts = try vectors.heap::<LinStatement>(heap, 0).map_err(proof_alloc);
+    defer vectors.release::<LinStatement>(move stmts);
     var cur = block.child(0);
     while cur != PROOF_NONE {
         const sn = try proof_node(program, cur);
-        try proof_push::<usize>(&mut stmts, cur);
+        cur = try lin_push_statement(program, &mut stmts, sn);
         if equals(sn.op, "return") { break; }
-        cur = sn.next;
     }
     const ret_k = try lin_push_cont(&mut ctx, LinNext.Return());
     var entry_body = try strings.heap(heap, 0).map_err(proof_alloc);

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { entryPoint, exportModel, fixtureDir, stageLawInputs } from "./model-export.ts";
 
-const stress = () => {
+export const stress = () => {
     const arms = Array.from({ length: 20 }, (_, index) => {
         const value = index + 1;
         return `${value} if b => { ${value} }`;

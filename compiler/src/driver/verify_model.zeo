@@ -413,6 +413,18 @@ const MODEL_TEMPORARY_LIMIT: usize = 20000;
 const MODEL_DEPTH_LIMIT: usize = 1024;
 const MODEL_WORK_LIMIT: usize = 1048576;
 const MODEL_VALUE_STORAGE_LIMIT: usize = 16777216;
+const MODEL_UPDATE_RUN_MIN: usize = 16;
+
+struct ModelCheckedUpdate<'a> {
+    binding: usize,
+    operation: Text<'static>,
+    literal: ProofNode<'a>,
+}
+
+struct ModelUpdateRun {
+    count: usize,
+    after: usize,
+}
 
 struct ModelSlot {
     binding: usize,
@@ -1564,9 +1576,66 @@ fn model_node(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocat
     return model_node(model, program, heap, state, child, env, continuation, depth + 1);
 }
 
+fn model_checked_update<'a>(program: &'a ProofProgram, statement: ProofNode<'a>) -> Result<Option<ModelCheckedUpdate<'a>>, ProofError> {
+    const node = if equals(statement.op, "evaluate") { try proof_node(program, statement.child(0)) } else { statement };
+    if !equals(node.op, "compound-assign") || !equals(node.ty, "void") { return Result.Ok(Option.None()); }
+    const operation = model_checked_operator(node.arg(0));
+    if equals(operation, "") { return Result.Ok(Option.None()); }
+    const place = try proof_node(program, node.child(1));
+    if !equals(place.op, "local") { return Result.Ok(Option.None()); }
+    const literal = try proof_node(program, node.child(2));
+    if !equals(literal.op, "integer") || !equals(literal.ty, place.ty) { return Result.Ok(Option.None()); }
+    return Result.Ok(Option.Some(ModelCheckedUpdate { binding: place.child(0), operation, literal }));
+}
+
+fn model_update_run(program: &ProofProgram, first: ProofNode, update: ModelCheckedUpdate) -> Result<ModelUpdateRun, ProofError> {
+    var count: usize = 1;
+    var after = first.next;
+    while after != PROOF_NONE {
+        const node = try proof_node(program, after);
+        match try model_checked_update(program, node) {
+            Option.Some(candidate) if candidate.binding == update.binding && equals(candidate.operation, update.operation) &&
+                equals(candidate.literal.ty, update.literal.ty) && equals(candidate.literal.arg(0), update.literal.arg(0)) => {
+                if count >= MODEL_TEMPORARY_LIMIT { return Result.Err(ProofError.CheckedScalarModelExceedsExpansionLimit); }
+                count += 1;
+                after = node.next;
+            },
+            _ => { break; },
+        }
+    }
+    return Result.Ok(ModelUpdateRun { count, after });
+}
+
+fn model_emit_update_run(out: &mut strings.StringBuilder, program: &ProofProgram, update: ModelCheckedUpdate, count: usize, initial: Text) -> Result<void, ProofError> {
+    // Share the operation and literal while checking every intermediate result in source order.
+    try proof_write::<comptime 1>(out, ["Nat.foldM (m := Zeo.Outcome) "]);
+    try proof_nat(out, count);
+    try proof_write::<comptime 3>(out, [" (fun _ _ previous => Zeo.", update.operation, "previous (Zeo.Word.ofInt (Zeo."]);
+    try proof_int_type(out, program, update.literal.ty);
+    return proof_write::<comptime 4>(out, [") (", update.literal.arg(0), "))) ", initial]);
+}
+
 fn model_sequence(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocator, state: &mut ModelBody, id: usize, env: usize, next: usize, depth: usize) -> Result<void, ProofError> {
     if id == PROOF_NONE { return model_simple(model, program, heap, state, "()", env, next, depth); }
     const node = try proof_node(program, id);
+    match try model_checked_update(program, node) {
+        Option.Some(update) => {
+            const run = try model_update_run(program, node, update);
+            if run.count >= MODEL_UPDATE_RUN_MIN {
+                if run.count > MODEL_WORK_LIMIT - (*state).work { return Result.Err(ProofError.CheckedScalarModelExceedsExpansionLimit); }
+                (*state).work += run.count;
+                const initial = try model_local(&*state, update.binding, env);
+                var expr = try strings.heap(heap, 0).map_err(proof_alloc);
+                defer strings.release(move expr);
+                try model_emit_update_run(&mut expr, program, update, run.count, (*state).values.get(initial));
+                try model_bind_start(state, try proof_view(&expr), empty_proof_text(), "");
+                const after = try model_step(state, ModelStep.Sequence(run.after, next));
+                const store = try model_step(state, ModelStep.Store(update.binding, after));
+                return model_bind_end(model, program, heap, state, env, store, depth);
+            }
+        },
+        Option.None => {},
+    }
     const step = if node.next == PROOF_NONE && equals(node.op, "tail") { next } else { try model_step(state, ModelStep.Sequence(node.next, next)) };
     return model_node(model, program, heap, state, id, env, step, depth);
 }
@@ -2007,12 +2076,31 @@ fn model_match_arm(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAl
         var lit = try strings.heap(heap, 0).map_err(proof_alloc);
         defer strings.release(move lit);
         try proof_write::<comptime 5>(&mut lit, ["(Word.eq ", (*state).values.get(subject), " (Word.ofInt _ (", arm.arg(1), ")))"]);
-        try proof_write::<comptime 3>(&mut (*state).out, ["(if ", try proof_view(&lit), " then "]);
-        if guard == PROOF_NONE {
-            try model_node(model, program, heap, state, body, env, next, depth + 1);
+        var render_guard = guard != PROOF_NONE;
+        try proof_write::<comptime 1>(&mut (*state).out, ["(if "]);
+        if render_guard {
+            const guard_node = try proof_node(program, guard);
+            if equals(guard_node.ty, "bool") && (equals(guard_node.op, "boolean") || equals(guard_node.op, "local")) {
+                const condition = if equals(guard_node.op, "local") {
+                    (*state).values.get(try model_local(&*state, guard_node.child(0), env))
+                } else { guard_node.arg(0) };
+                // A literal or local guard leaves the fallback environment unchanged.
+                try proof_write::<comptime 5>(&mut (*state).out, ["(if ", try proof_view(&lit), " then ", condition, " else false)"]);
+                // Keep the scrutinee in scope instead of lifting these arms into separate definitions.
+                (*model).all_linear = false;
+                render_guard = false;
+            } else {
+                try proof_write::<comptime 1>(&mut (*state).out, [try proof_view(&lit)]);
+            }
         } else {
+            try proof_write::<comptime 1>(&mut (*state).out, [try proof_view(&lit)]);
+        }
+        try proof_write::<comptime 1>(&mut (*state).out, [" then "]);
+        if render_guard {
             const continuation = try model_step(state, ModelStep.Guard(subject, body, arm.next, next));
             try model_node(model, program, heap, state, guard, env, continuation, depth + 1);
+        } else {
+            try model_node(model, program, heap, state, body, env, next, depth + 1);
         }
         try proof_write::<comptime 1>(&mut (*state).out, [" else "]);
         try model_match_arm(model, program, heap, state, subject, arm.next, env, next, depth + 1);
