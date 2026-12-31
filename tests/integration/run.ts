@@ -45,6 +45,12 @@ import { cases as testing } from "./testing.ts";
 import { cases as wasiCli } from "./wasi_cli.ts";
 import { cases as wasiHttp } from "./wasi_http.ts";
 import { cases as wasmNativePackages } from "./wasm_native_packages.ts";
+import { cases as directWasm } from "./direct_wasm.ts";
+import { cases as wasmControl } from "./direct_wasm/control.ts";
+import { cases as wasmMemory } from "./direct_wasm/memory.ts";
+import { cases as wasmVector } from "./direct_wasm/vector.ts";
+import { cases as wasmAtomic } from "./direct_wasm/atomic.ts";
+import { cases as wasmNumeric } from "./direct_wasm/numeric.ts";
 
 export type Case = (context: Context) => void | Promise<void>;
 export type Suite = Record<string, Case | { run: Case; unavailable: () => string | undefined }>;
@@ -89,6 +95,12 @@ const suites: Record<string, Suite> = {
     wasi_cli: wasiCli,
     wasi_http: wasiHttp,
     wasm_native_packages: wasmNativePackages,
+    direct_wasm: directWasm,
+    "direct_wasm::control": wasmControl,
+    "direct_wasm::memory": wasmMemory,
+    "direct_wasm::vector": wasmVector,
+    "direct_wasm::atomic": wasmAtomic,
+    "direct_wasm::numeric": wasmNumeric,
 };
 const inventory = Object.entries(suites).flatMap(([suite, cases]) =>
     Object.entries(cases).map(([name, test]) => ({ suite, id: `suite::${suite}::${name}`, test })),

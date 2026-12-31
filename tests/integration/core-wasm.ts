@@ -13,12 +13,19 @@ type WasmValue = number | bigint;
 type WasmResult = WasmValue | undefined;
 type WasmCall = (...args: WasmValue[]) => WasmResult;
 
-export function wasmFunction(instance: WebAssembly.Instance, name: string,
-    parameters: RustScalar[], results: RustScalar[]): WasmCall {
-    const wasmType = (type: RustScalar): ValueType => type === "u32" ? "i32" : type === "u64" ? "i64" : type;
+export function wasmFunction(
+    instance: WebAssembly.Instance,
+    name: string,
+    parameters: RustScalar[],
+    results: RustScalar[],
+): WasmCall {
+    const wasmType = (type: RustScalar): ValueType =>
+        type === "u32" ? "i32" : type === "u64" ? "i64" : type;
     const fn = typedExport(instance, name, parameters.map(wasmType), results.map(wasmType));
     return (...args) => {
-        const values = parameters.map((type, i) => type.endsWith("64") && type !== "f64" ? BigInt(args[i]) : Number(args[i]));
+        const values = parameters.map((type, i) =>
+            type.endsWith("64") && type !== "f64" ? BigInt(args[i]) : Number(args[i]),
+        );
         const value = fn(...values);
         if (results[0] === "u64") return BigInt.asUintN(64, value);
         if (results[0] === "u32") return value >>> 0;
@@ -51,6 +58,12 @@ export function memoryExport(instance: WebAssembly.Instance, name: string): WebA
     const memory = instance.exports[name];
     assert.ok(memory instanceof WebAssembly.Memory, `missing Wasm memory ${name}`);
     return memory;
+}
+
+export function growMemory64(memory: WebAssembly.Memory, pages: bigint): bigint {
+    const previous = Reflect.apply(memory.grow, memory, [pages]);
+    assert.equal(typeof previous, "bigint");
+    return previous;
 }
 
 export function typedExport(
