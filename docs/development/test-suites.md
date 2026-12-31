@@ -97,6 +97,23 @@ sources. The Node cases check guide keywords and comptime signatures against
 the Zeo lexer and LSP sources, use the published built-in vocabulary and
 signature assets, and scan the Zeo compiler for emitted diagnostic codes.
 
+## Native program behavior
+
+Use an installed self-hosted compiler with the host C SDK and libclang.
+The runner checks diagnostics, process results and output across build
+profiles, including floating-point behavior.
+
+```sh
+mise run test:programs -- --list
+mise run test:programs -- --compiler /path/to/zeo --suite integers
+mise run test:programs -- --compiler /path/to/zeo
+```
+
+Use `--case` with an exact ID from `--list`. The runner reports platform
+restrictions separately and fails if an explicitly requested case is
+unavailable. Allow up to two minutes per case and twenty minutes overall.
+Inspect failed commands and fixture locations under `artifacts/programs/`.
+
 ## WASI async and WIT integration tests
 
 Run the 33 cases with an installed self-hosted Zeo and the managed WASI

@@ -49,6 +49,10 @@ run = "node scripts/dev.ts test test"
 description = "Test supplied Zeo and zeo-lsp binaries (--compiler PATH --lsp PATH; --list shows cases)"
 run = "node tests/cli/run.ts"
 
+[tasks."test:programs"]
+description = "Test native program behavior with a supplied self-hosted Zeo (--compiler PATH; --list shows cases)"
+run = "node tests/programs/run.ts"
+
 [tasks."test:wasi:wit"]
 description = "Test WASI async and WIT with a supplied self-hosted Zeo (--compiler PATH; --list shows cases)"
 run = "node tests/wasi-wit/run.ts"
