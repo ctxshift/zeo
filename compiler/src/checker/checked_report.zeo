@@ -817,7 +817,7 @@ fn write_checked_operation(
             try render_type(s, tree, state, element, TypeText.Identity, buffer);
             try checked_optional(buffer, operands.first);
         },
-        CheckedOperation.ConvertedInteger(mode, destination, result) => {
+        CheckedOperation.ConvertedInteger(mode, destination, result, integer_source) => {
             try add(buffer, "\tconverted-integer\t");
             try write_conversion(s, tree, state, mode, destination, buffer);
             try add(buffer, "\t");
@@ -827,6 +827,7 @@ fn write_checked_operation(
             } else {
                 "\tfalse"
             });
+            try add(buffer, if integer_source { "\tinteger-source" } else { "\tdecimal-source" });
         },
         CheckedOperation.ConvertedFloat(mode, destination, result) => {
             try add(buffer, "\tconverted-float\t");

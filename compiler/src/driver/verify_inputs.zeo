@@ -959,8 +959,11 @@ fn proof_scan_node(
     if equals(op, "declare") || equals(op, "field-value") || equals(op, "variant") {
         return proof_scan_node(heap, paths, program, func_id, top_while, node.child(1), visited, active, sliced, details, diagnostics, next_depth);
     }
-    if equals(op, "variant-fields") {
+    if equals(op, "variant-fields") || equals(op, "numeric") {
         return proof_scan_seq(heap, paths, program, func_id, top_while, node.child(1), visited, active, sliced, details, diagnostics, next_depth);
+    }
+    if equals(op, "convert") {
+        return proof_scan_node(heap, paths, program, func_id, top_while, node.child(2), visited, active, sliced, details, diagnostics, next_depth);
     }
     if equals(op, "return") || equals(op, "evaluate") || equals(op, "tail") || equals(op, "discard") ||
         equals(op, "transfer") || equals(op, "dereference") || equals(op, "borrow") ||

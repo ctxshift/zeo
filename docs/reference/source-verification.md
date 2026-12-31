@@ -36,6 +36,12 @@ failure. Integer patterns with boolean literals or local boolean guards can
 share the same fallback for a mismatch and a false guard. The exporter bounds
 model expansion and rejects inputs that exceed its limits.
 
+The self-hosted comparison checks the original [control and witness inputs](../../verification/lean/README.md#check-generated-models).
+They exercise nested record field initialization, guarded enum and option
+matches, and fixed-width integer operations and conversions. Folded integer
+conversions carry the source category in checked IR, so a decimal literal
+remains outside the integer proof subset even when its folded result is an integer.
+
 ## Checked program and dependency closure
 
 Resolve the source file or package target using the normal project loader and

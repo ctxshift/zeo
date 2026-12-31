@@ -453,6 +453,22 @@ fn proof_unit_enum_variant_count(program: &ProofProgram, ty: Text) -> usize {
     return count;
 }
 
+fn proof_payload_type(out: &mut strings.StringBuilder, program: &ProofProgram, origin: Text, ty: Text, tag: usize) -> Result<void, ProofError> {
+    try proof_qualified_type_in(out, program, origin, ty);
+    try proof_write::<comptime 1>(out, ["payload_"]);
+    return proof_nat(out, tag);
+}
+
+fn proof_variant_has_payload(program: &ProofProgram, ty: Text, tag: usize) -> bool {
+    for i in 0..vectors.len::<ProofText>(&(*program).layout_fields) {
+        const row = proof_row(program, *vectors.get::<ProofText>(&(*program).layout_fields, i));
+        if equals(proof_col(row, 1), ty) && proof_id(proof_col(row, 2)) == tag {
+            return true;
+        }
+    }
+    return false;
+}
+
 fn proof_is_scalar_ty(program: &ProofProgram, ty: Text) -> bool {
     if equals(ty, "bool") || equals(ty, "void") || equals(ty, "never") { return true; }
     return match proof_width(program, ty) {
@@ -461,29 +477,40 @@ fn proof_is_scalar_ty(program: &ProofProgram, ty: Text) -> bool {
     };
 }
 
-fn proof_validate_type(program: &ProofProgram, ty: Text, allow_slice: bool, allow_ref: bool) -> Result<void, ProofError> {
+fn proof_validate_law_signature(program: &ProofProgram, function: ProofFunction) -> Result<void, ProofError> {
+    var cursor = function.params;
+    while cursor != PROOF_NONE {
+        const parameter = try proof_node(program, cursor);
+        try proof_validate_type(program, parameter.ty, true, true, false);
+        cursor = parameter.next;
+    }
+    return proof_validate_type(program, function.result, true, true, false);
+}
+
+fn proof_validate_type(program: &ProofProgram, ty: Text, allow_slice: bool, allow_ref: bool, internal_enums: bool) -> Result<void, ProofError> {
     if equals(ty, "SliceMut") || proof_starts_with(ty, "SliceMut<") {
         return Result.Err(ProofError.SliceMutUnsupported);
     }
     if proof_is_ref(ty) {
         if !allow_ref { return Result.Err(ProofError.TypeIsOutsideCheckedScalarProofCoverage); }
-        return proof_validate_type(program, proof_unwrap_ref(ty), false, false);
+        return proof_validate_type(program, proof_unwrap_ref(ty), false, false, internal_enums);
     }
     if proof_is_slice(ty) {
         if !allow_slice { return Result.Err(ProofError.TypeIsOutsideCheckedScalarProofCoverage); }
-        return proof_validate_type(program, proof_slice_elem(ty), false, false);
+        return proof_validate_type(program, proof_slice_elem(ty), false, false, internal_enums);
     }
     if proof_is_option(ty) {
-        return proof_validate_type(program, proof_option_elem(ty), false, false);
+        return proof_validate_type(program, proof_option_elem(ty), false, false, internal_enums);
     }
     if proof_is_array(ty) {
         const len_text = proof_array_len(ty);
         if proof_id(len_text) == PROOF_NONE { return Result.Err(ProofError.TypeIsOutsideCheckedScalarProofCoverage); }
-        return proof_validate_type(program, proof_array_elem(ty), false, false);
+        return proof_validate_type(program, proof_array_elem(ty), false, false, internal_enums);
     }
     if proof_is_nominal(ty) {
         const layout = proof_nominal_layout(program, ty);
-        if equals(layout, "record") || (equals(layout, "enum") && proof_unit_enum_variant_count(program, ty) != 0) {
+        if equals(layout, "record") || (equals(layout, "enum") &&
+            (internal_enums || proof_unit_enum_variant_count(program, ty) != 0)) {
             return Result.Ok();
         }
         return Result.Err(ProofError.TypeIsOutsideCheckedScalarProofCoverage);

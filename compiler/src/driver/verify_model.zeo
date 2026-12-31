@@ -163,7 +163,7 @@ fn model_register_type(model: &mut ProofModel, program: &ProofProgram, heap: &He
     if proof_is_scalar_ty(program, ty) {
         return Result.Ok();
     }
-    try proof_validate_type(program, ty, true, false);
+    try proof_validate_type(program, ty, true, false, true);
     if proof_is_slice(ty) {
         try model_register_type(model, program, heap, origin, proof_slice_elem(ty));
     } else if proof_is_option(ty) {
@@ -191,10 +191,9 @@ fn model_register_type(model: &mut ProofModel, program: &ProofProgram, heap: &He
     const stored_raw = try (*model).symbols.put(ty);
     const stored_origin = try (*model).symbols.put(if proof_is_nominal(ty) { origin } else { "" });
     try proof_push::<ProofTypeEntry>(&mut (*model).types, ProofTypeEntry { raw: stored_raw, origin: stored_origin });
-    if proof_is_nominal(ty) {
-        if equals(proof_nominal_layout(program, ty), "enum") {
-            return model_emit_unit_enum(&mut (*model).definitions, program, origin, ty);
-        }
+    if proof_is_nominal(ty) && equals(proof_nominal_layout(program, ty), "enum") {
+        try model_enum_definition(model, program, heap, origin, ty);
+    } else if proof_is_nominal(ty) {
         var def_buf = try strings.heap(heap, 0).map_err(proof_alloc);
         defer strings.release(move def_buf);
         try proof_write::<comptime 1>(&mut def_buf, ["\nstructure "]);
@@ -213,17 +212,40 @@ fn model_register_type(model: &mut ProofModel, program: &ProofProgram, heap: &He
     return Result.Ok();
 }
 
-fn model_emit_unit_enum(out: &mut strings.StringBuilder, program: &ProofProgram, origin: Text, ty: Text) -> Result<void, ProofError> {
-    try proof_write::<comptime 1>(out, ["\ninductive "]);
-    try proof_qualified_type_in(out, program, origin, ty);
-    try proof_write::<comptime 1>(out, [" where\n"]);
+fn model_enum_definition(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocator, origin: Text, ty: Text) -> Result<void, ProofError> {
+    var defs = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move defs);
+    var cases = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move cases);
     for i in 0..vectors.len::<ProofText>(&(*program).layouts) {
-        const row = proof_row(program, *vectors.get::<ProofText>(&(*program).layouts, i));
-        if proof_variant_matches(row, ty) {
-            try proof_write::<comptime 3>(out, ["  | variant_", proof_col(row, 2), "\n"]);
+        const variant = proof_row(program, *vectors.get::<ProofText>(&(*program).layouts, i));
+        if !proof_variant_matches(variant, ty) { continue; }
+        const tag = proof_id(proof_col(variant, 2));
+        try proof_write::<comptime 2>(&mut cases, ["  | variant_", proof_col(variant, 2)]);
+        if proof_variant_has_payload(program, ty, tag) {
+            try proof_write::<comptime 1>(&mut defs, ["\nstructure "]);
+            try proof_payload_type(&mut defs, program, origin, ty, tag);
+            try proof_write::<comptime 1>(&mut defs, [" where\n"]);
+            for j in 0..vectors.len::<ProofText>(&(*program).layout_fields) {
+                const field = proof_row(program, *vectors.get::<ProofText>(&(*program).layout_fields, j));
+                if !equals(proof_col(field, 1), ty) || proof_id(proof_col(field, 2)) != tag { continue; }
+                try proof_write::<comptime 3>(&mut defs, ["  field_", proof_col(field, 3), " : "]);
+                try proof_qualified_type_in(&mut defs, program, origin, proof_col(field, 5));
+                try proof_write::<comptime 1>(&mut defs, ["\n"]);
+            }
+            try proof_write::<comptime 1>(&mut cases, [" (payload : "]);
+            try proof_payload_type(&mut cases, program, origin, ty, tag);
+            try proof_write::<comptime 1>(&mut cases, [")"]);
         }
+        try proof_write::<comptime 1>(&mut cases, ["\n"]);
     }
-    return proof_write::<comptime 1>(out, ["  deriving DecidableEq, Repr\n"]);
+    try proof_write::<comptime 1>(&mut defs, ["\ninductive "]);
+    try proof_qualified_type_in(&mut defs, program, origin, ty);
+    try proof_write::<comptime 2>(&mut defs, [" where\n", try proof_view(&cases)]);
+    if proof_unit_enum_variant_count(program, ty) != 0 {
+        try proof_write::<comptime 1>(&mut defs, ["  deriving DecidableEq, Repr\n"]);
+    }
+    return proof_write::<comptime 1>(&mut (*model).definitions, [try proof_view(&defs)]);
 }
 
 fn model_find_top_while(program: &ProofProgram, body: usize) -> usize {
@@ -327,13 +349,16 @@ fn model_scan_meta(model: &mut ProofModel, program: &ProofProgram, func_id: usiz
     if equals(op, "field-value") || equals(op, "variant") {
         return model_scan_meta(model, program, func_id, node.child(1), depth + 1);
     }
-    if equals(op, "variant-fields") || equals(op, "intrinsic") {
+    if equals(op, "variant-fields") || equals(op, "intrinsic") || equals(op, "numeric") {
         var cur = node.child(1);
         while cur != PROOF_NONE {
             try model_scan_meta(model, program, func_id, cur, depth + 1);
             cur = try proof_next(program, cur);
         }
         return Result.Ok();
+    }
+    if equals(op, "convert") {
+        return model_scan_meta(model, program, func_id, node.child(2), depth + 1);
     }
     if equals(op, "return") || equals(op, "evaluate") || equals(op, "tail") || equals(op, "discard") ||
         equals(op, "transfer") || equals(op, "dereference") || equals(op, "borrow") ||
@@ -428,6 +453,7 @@ struct ModelUpdateRun {
 
 struct ModelSlot {
     binding: usize,
+    path: ProofText,
     value: ProofText,
     parent: usize,
 }
@@ -448,13 +474,17 @@ enum ModelStep {
     AssignArrayIdx(usize, usize, usize),
     AssignArrayRhs(usize, ProofText, usize),
     Update(usize, usize, usize),
+    StoreField(usize, usize),
+    UpdateField(usize, usize),
     Branch(usize, usize, usize),
-    Match(usize, usize),
-    EnumMatch(usize, usize, usize),
+    Match(usize, usize, usize),
     Guard(ProofText, usize, usize, usize),
+    TaggedGuard(usize, ProofText, bool, usize, usize, usize),
     LiteralGuard(ProofText, usize, usize, usize),
     FieldSelect(usize, usize),
     VariantSome(usize),
+    VariantPayload(ProofText, usize),
+    PrimitiveArgument(ProofText, bool, usize, usize, ProofText, usize),
     LengthWord(usize),
     SliceOfArray(ProofText, usize),
     SubsliceArg(usize, usize, ProofText, ProofText, usize),
@@ -974,8 +1004,12 @@ fn model_parameter(out: &mut strings.StringBuilder, values: &mut ProofPool, prog
 }
 
 fn model_slot(state: &mut ModelBody, binding: usize, value: ProofText, parent: usize) -> Result<usize, ProofError> {
+    return model_path_slot(state, binding, empty_proof_text(), value, parent);
+}
+
+fn model_path_slot(state: &mut ModelBody, binding: usize, path: ProofText, value: ProofText, parent: usize) -> Result<usize, ProofError> {
     const index = vectors.len::<ModelSlot>(&(*state).slots);
-    try proof_push::<ModelSlot>(&mut (*state).slots, ModelSlot { binding, value, parent });
+    try proof_push::<ModelSlot>(&mut (*state).slots, ModelSlot { binding, path, value, parent });
     return Result.Ok(index);
 }
 
@@ -983,9 +1017,69 @@ fn model_local(state: &ModelBody, binding: usize, environment: usize) -> Result<
     var cursor = environment;
     while cursor != PROOF_NONE {
         const slot = *vectors.get::<ModelSlot>(&(*state).slots, cursor);
-        if slot.binding == binding && slot.value.size != 0 { return Result.Ok(slot.value); }
+        if slot.binding == binding && slot.path.size == 0 && slot.value.size != 0 { return Result.Ok(slot.value); }
         if slot.binding == binding { break; }
         cursor = slot.parent;
+    }
+    return Result.Err(ProofError.ReadBeforeInitializationInCheckedScalarModel);
+}
+
+fn model_field_path(program: &ProofProgram, out: &mut strings.StringBuilder, id: usize, depth: usize) -> Result<Option<usize>, ProofError> {
+    if depth > MODEL_DEPTH_LIMIT { return Result.Err(ProofError.CheckedScalarModelExceedsExpansionLimit); }
+    const node = try proof_node(program, id);
+    if equals(node.op, "local") { return Result.Ok(Option.Some(node.child(0))); }
+    if !equals(node.op, "field") { return Result.Ok(Option.None()); }
+    const binding = try model_field_path(program, out, node.child(0), depth + 1);
+    try proof_nat(out, node.child(1));
+    try proof_write::<comptime 1>(out, ["."]);
+    return Result.Ok(binding);
+}
+
+fn model_project_path(state: &mut ModelBody, heap: &HeapAllocator, value: ProofText, path: ProofText, prefix_size: usize) -> Result<ProofText, ProofError> {
+    if prefix_size == path.size { return Result.Ok(value); }
+    var out = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move out);
+    try proof_write::<comptime 3>(&mut out, ["(", (*state).values.get(value), ")"]);
+    var rest = proof_part((*state).values.get(path), prefix_size, path.size);
+    while proof_len(rest) != 0 {
+        const separator = proof_find(rest, b'.', 0);
+        try proof_write::<comptime 2>(&mut out, [".field_", proof_part(rest, 0, separator)]);
+        rest = proof_part(rest, separator + 1, proof_len(rest));
+    }
+    return (*state).values.put(try proof_view(&out));
+}
+
+fn model_read_path(program: &ProofProgram, heap: &HeapAllocator, state: &mut ModelBody, binding: usize, ty: Text, path: ProofText, env: usize, depth: usize) -> Result<ProofText, ProofError> {
+    try model_charge(state, depth);
+    var cursor = env;
+    while cursor != PROOF_NONE {
+        const slot = *vectors.get::<ModelSlot>(&(*state).slots, cursor);
+        cursor = slot.parent;
+        if slot.binding != binding { continue; }
+        if proof_starts_with((*state).values.get(path), (*state).values.get(slot.path)) {
+            if slot.value.size == 0 { break; }
+            return model_project_path(state, heap, slot.value, path, slot.path.size);
+        }
+        if proof_starts_with((*state).values.get(slot.path), (*state).values.get(path)) {
+            // A newer descendant write overrides the corresponding projection of an older value.
+            var record = try strings.heap(heap, 0).map_err(proof_alloc);
+            defer strings.release(move record);
+            try proof_write::<comptime 1>(&mut record, ["("]);
+            try proof_qualified_type_in(&mut record, program, (*state).values.get((*state).origin), ty);
+            try proof_write::<comptime 1>(&mut record, [".mk"]);
+            for i in 0..vectors.len::<ProofText>(&(*program).layout_fields) {
+                const field = proof_row(program, *vectors.get::<ProofText>(&(*program).layout_fields, i));
+                if !equals(proof_col(field, 1), ty) { continue; }
+                var child = try strings.heap(heap, 0).map_err(proof_alloc);
+                defer strings.release(move child);
+                try proof_write::<comptime 3>(&mut child, [(*state).values.get(path), proof_col(field, 3), "."]);
+                const child_path = try (*state).values.put(try proof_view(&child));
+                const value = try model_read_path(program, heap, state, binding, proof_col(field, 5), child_path, env, depth + 1);
+                try proof_write::<comptime 3>(&mut record, [" (", (*state).values.get(value), ")"]);
+            }
+            try proof_write::<comptime 1>(&mut record, [")"]);
+            return (*state).values.put(try proof_view(&record));
+        }
     }
     return Result.Err(ProofError.ReadBeforeInitializationInCheckedScalarModel);
 }
@@ -1317,13 +1411,63 @@ fn model_array_owner(model: &ProofModel, program: &ProofProgram, func_id: usize,
     return Result.Err(ProofError.AssignmentDestinationIsNotAScalarLocal);
 }
 
+fn model_word_literal(out: &mut strings.StringBuilder, program: &ProofProgram, ty: Text, literal: Text) -> Result<void, ProofError> {
+    try proof_write::<comptime 1>(out, ["(Word.ofInt ("]);
+    try proof_int_type(out, program, ty);
+    return proof_write::<comptime 3>(out, [") (", literal, "))"]);
+}
+
+fn model_option_none(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocator, state: &mut ModelBody, ty: Text, env: usize, next: usize, depth: usize) -> Result<void, ProofError> {
+    var term = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move term);
+    try proof_write::<comptime 1>(&mut term, ["(Option.none : "]);
+    try proof_qualified_type_in(&mut term, program, (*state).values.get((*state).origin), ty);
+    try proof_write::<comptime 1>(&mut term, [")"]);
+    return model_simple(model, program, heap, state, try proof_view(&term), env, next, depth);
+}
+
+fn model_word_primitive(out: &mut strings.StringBuilder, name: Text) -> Result<(usize, bool), ProofError> {
+    if equals(name, "is_ok") {
+        try proof_write::<comptime 1>(out, ["Option.isSome"]);
+        return Result.Ok((1, false));
+    }
+    if equals(name, "value_or") {
+        try proof_write::<comptime 1>(out, ["Option.getD"]);
+        return Result.Ok((2, false));
+    }
+    const separator = proof_find(name, b'_', 0);
+    if separator == proof_len(name) { return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage); }
+    const mode = proof_part(name, 0, separator);
+    const op = proof_part(name, separator + 1, proof_len(name));
+    const unary = equals(op, "neg");
+    const shift = equals(op, "shl") || equals(op, "shr");
+    if !unary && !shift && !equals(op, "add") && !equals(op, "sub") && !equals(op, "mul") && !equals(op, "div") && !equals(op, "rem") {
+        return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
+    }
+    const checked = equals(mode, "checked");
+    if checked {
+        try proof_write::<comptime 1>(out, [if unary { "Word.checkedNeg" } else if shift { "Word.checkedShift" } else { "Word.checkedBinary" }]);
+    } else {
+        const overflow = if equals(mode, "wrapping") { " .wrap" }
+            else if equals(mode, "saturating") { " .saturate" }
+            else { return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage); };
+        try proof_write::<comptime 2>(out, [if unary { "Word.neg" } else if shift { "Word.shift" } else { "Word.binary" }, overflow]);
+    }
+    if shift {
+        try proof_write::<comptime 1>(out, [if equals(op, "shl") { " .left" } else { " .right" }]);
+    } else if !unary {
+        try proof_write::<comptime 2>(out, [" .", op]);
+    }
+    return Result.Ok((if unary { 1 } else { 2 }, !checked));
+}
+
 fn model_node(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocator, state: &mut ModelBody, id: usize, env: usize, next: usize, depth: usize) -> Result<void, ProofError> {
     try model_charge(state, depth);
     const node = try proof_node(program, id);
     const op = node.op;
     const origin = (*state).values.get((*state).origin);
     if !equals(op, "field-value") {
-        try proof_validate_type(program, node.ty, true, true);
+        try proof_validate_type(program, node.ty, true, true, true);
         try model_register_type(model, program, heap, origin, node.ty);
     }
     if equals(op, "boolean") { return model_simple(model, program, heap, state, node.arg(0), env, next, depth); }
@@ -1348,13 +1492,57 @@ fn model_node(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocat
     if equals(op, "integer") {
         var text = try strings.heap(heap, 0).map_err(proof_alloc);
         defer strings.release(move text);
-        try proof_write::<comptime 1>(&mut text, ["(Word.ofInt ("]);
-        try proof_int_type(&mut text, program, node.ty);
-        try proof_write::<comptime 3>(&mut text, [") (", node.arg(0), "))"]);
+        try model_word_literal(&mut text, program, node.ty, node.arg(0));
         return model_simple(model, program, heap, state, try proof_view(&text), env, next, depth);
     }
+    if equals(op, "converted-integer") {
+        if !equals(node.arg(4), "integer-source") { return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage); }
+        const mode = node.arg(0);
+        const failed = equals(node.arg(3), "true");
+        if failed && equals(mode, "Exact") {
+            return model_option_none(model, program, heap, state, node.ty, env, next, depth);
+        }
+        var term = try strings.heap(heap, 0).map_err(proof_alloc);
+        defer strings.release(move term);
+        if failed && equals(mode, "Assert") {
+            try proof_write::<comptime 1>(&mut term, ["(.failed .numericConversionFailed : Outcome (Word ("]);
+            try proof_int_type(&mut term, program, node.arg(1));
+            try proof_write::<comptime 1>(&mut term, [")))"]);
+            try model_bind_start(state, try proof_view(&term), empty_proof_text(), "");
+            return model_bind_end(model, program, heap, state, env, next, depth);
+        }
+        if failed || (!equals(mode, "Exact") && !equals(mode, "Assert") && !equals(mode, "Truncate")) {
+            return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
+        }
+        if equals(mode, "Exact") { try proof_write::<comptime 1>(&mut term, ["(Option.some "]); }
+        try model_word_literal(&mut term, program, node.arg(1), node.arg(2));
+        if equals(mode, "Exact") { try proof_write::<comptime 1>(&mut term, [")"]); }
+        return model_simple(model, program, heap, state, try proof_view(&term), env, next, depth);
+    }
+    if equals(op, "convert") || equals(op, "numeric") {
+        var term = try strings.heap(heap, 0).map_err(proof_alloc);
+        defer strings.release(move term);
+        const operation: (usize, usize, bool) = if equals(op, "convert") {
+            const mode = node.arg(0);
+            const call = if equals(mode, "Exact") { "Word.exact (" }
+                else if equals(mode, "Assert") { "Word.assertExact (" }
+                else if equals(mode, "Truncate") { "Word.truncate (" }
+                else { return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage); };
+            try proof_write::<comptime 1>(&mut term, [call]);
+            try proof_int_type(&mut term, program, node.arg(1));
+            try proof_write::<comptime 1>(&mut term, [")"]);
+            (node.child(2), 1, equals(mode, "Assert"))
+        } else {
+            const primitive = try model_word_primitive(&mut term, node.arg(0));
+            (node.child(1), primitive.0, primitive.1)
+        };
+        const operand = try proof_node(program, operation.0);
+        const callee = try (*state).values.put(try proof_view(&term));
+        const cont = try model_step(state, ModelStep.PrimitiveArgument(callee, operation.2, operand.next, operation.1 - 1, empty_proof_text(), next));
+        return model_node(model, program, heap, state, operation.0, env, cont, depth + 1);
+    }
     if equals(op, "local") {
-        const value = try model_local(&*state, node.child(0), env);
+        const value = try model_read_path(program, heap, state, node.child(0), node.ty, empty_proof_text(), env, depth);
         return model_continue(model, program, heap, state, value, env, next, depth);
     }
     if equals(op, "block") && equals(node.arg(1), "-") && equals(node.arg(2), "-") {
@@ -1464,13 +1652,23 @@ fn model_node(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocat
         return model_node(model, program, heap, state, fv.child(1), env, cont, depth + 1);
     }
     if equals(op, "field") {
+        var field_path = try strings.heap(heap, 0).map_err(proof_alloc);
+        defer strings.release(move field_path);
+        match try model_field_path(program, &mut field_path, id, 0) {
+            Option.Some(binding) => {
+                const path = try (*state).values.put(try proof_view(&field_path));
+                const value = try model_read_path(program, heap, state, binding, node.ty, path, env, depth);
+                return model_continue(model, program, heap, state, value, env, next, depth);
+            },
+            Option.None => {},
+        }
         const cont = try model_step(state, ModelStep.FieldSelect(node.child(1), next));
         return model_node(model, program, heap, state, node.child(0), env, cont, depth + 1);
     }
     if equals(op, "variant") && proof_is_option(node.ty) {
         const tag = node.child(0);
         if tag == 0 {
-            return model_simple(model, program, heap, state, "Option.none", env, next, depth);
+            return model_option_none(model, program, heap, state, node.ty, env, next, depth);
         }
         if tag == 1 && node.child(1) != PROOF_NONE {
             const cont = try model_step(state, ModelStep.VariantSome(next));
@@ -1478,17 +1676,32 @@ fn model_node(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocat
         }
         return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
     }
-    if equals(op, "variant") && equals(proof_nominal_layout(program, node.ty), "enum") {
-        const tag = node.child(0);
-        if node.child(1) != PROOF_NONE || tag >= proof_unit_enum_variant_count(program, node.ty) {
+    if equals(op, "variant") || equals(op, "variant-fields") {
+        if !equals(proof_nominal_layout(program, node.ty), "enum") {
             return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
         }
+        const tag = node.child(0);
         var constructor = try strings.heap(heap, 0).map_err(proof_alloc);
         defer strings.release(move constructor);
         try proof_qualified_type_in(&mut constructor, program, origin, node.ty);
         try proof_write::<comptime 1>(&mut constructor, [".variant_"]);
         try proof_nat(&mut constructor, tag);
-        return model_simple(model, program, heap, state, try proof_view(&constructor), env, next, depth);
+        if node.child(1) == PROOF_NONE {
+            return model_simple(model, program, heap, state, try proof_view(&constructor), env, next, depth);
+        }
+        var payload = try strings.heap(heap, 0).map_err(proof_alloc);
+        defer strings.release(move payload);
+        try proof_payload_type(&mut payload, program, origin, node.ty, tag);
+        const ty_lean = try (*state).values.put(try proof_view(&payload));
+        const variant = try (*state).values.put(try proof_view(&constructor));
+        const wrap = try model_step(state, ModelStep.VariantPayload(variant, next));
+        if equals(op, "variant") {
+            const construct = try model_step(state, ModelStep.AggElem(PROOF_NONE, 0, wrap, ty_lean, empty_proof_text(), 0));
+            return model_node(model, program, heap, state, node.child(1), env, construct, depth + 1);
+        }
+        const field = try proof_node(program, node.child(1));
+        const construct = try model_step(state, ModelStep.AggElem(field.next, field.child(0), wrap, ty_lean, empty_proof_text(), 0));
+        return model_node(model, program, heap, state, field.child(1), env, construct, depth + 1);
     }
     if equals(op, "intrinsic") {
         const iname = node.arg(0);
@@ -1528,12 +1741,7 @@ fn model_node(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocat
     if equals(op, "if") {
         step = ModelStep.Branch(node.child(1), node.child(2), next);
     } else if equals(op, "match") {
-        const subject = try proof_node(program, child);
-        step = if equals(proof_nominal_layout(program, proof_unwrap_ref(subject.ty)), "enum") {
-            ModelStep.EnumMatch(child, node.child(1), next)
-        } else {
-            ModelStep.Match(node.child(1), next)
-        };
+        step = ModelStep.Match(node.child(0), node.child(1), next);
     } else if equals(op, "unary") {
         child = node.child(1);
         step = ModelStep.Unary(id, next);
@@ -1564,6 +1772,14 @@ fn model_node(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocat
                 try model_step(state, ModelStep.AssignArrayIdx(owner, rhs_id, next))
             };
             return model_node(model, program, heap, state, place.child(1), env, cont, depth + 1);
+        }
+        if equals(place.op, "field") {
+            if (*state).mode >= 1 && (*state).mode <= 3 {
+                return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
+            }
+            const cont = if compound { try model_step(state, ModelStep.UpdateField(id, next)) }
+                else { try model_step(state, ModelStep.StoreField(place_id, next)) };
+            return model_node(model, program, heap, state, rhs_id, env, cont, depth + 1);
         }
         if !equals(place.op, "local") { return Result.Err(ProofError.AssignmentDestinationIsNotAScalarLocal); }
         child = rhs_id;
@@ -1638,6 +1854,37 @@ fn model_sequence(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAll
     }
     const step = if node.next == PROOF_NONE && equals(node.op, "tail") { next } else { try model_step(state, ModelStep.Sequence(node.next, next)) };
     return model_node(model, program, heap, state, id, env, step, depth);
+}
+
+fn model_preserves_environment(program: &ProofProgram, id: usize, depth: usize) -> Result<bool, ProofError> {
+    if id == PROOF_NONE { return Result.Ok(true); }
+    if depth >= MODEL_DEPTH_LIMIT { return Result.Ok(false); }
+    const node = try proof_node(program, id);
+    const op = node.op;
+    const nested = depth + 1;
+    if proof_is_ref(node.ty) { return Result.Ok(false); }
+    if equals(op, "local") || equals(op, "boolean") || equals(op, "integer") {
+        return Result.Ok(true);
+    }
+    if equals(op, "transfer") || equals(op, "field") {
+        return model_preserves_environment(program, node.child(0), nested);
+    }
+    if equals(op, "unary") || equals(op, "variant") || equals(op, "field-value") {
+        return model_preserves_environment(program, node.child(1), nested);
+    }
+    if equals(op, "binary") {
+        return Result.Ok((try model_preserves_environment(program, node.child(1), nested)) &&
+            (try model_preserves_environment(program, node.child(2), nested)));
+    }
+    var child = if equals(op, "call") && equals(node.arg(1), "") { node.child(2) }
+        else if equals(op, "variant-fields") { node.child(1) }
+        else if equals(op, "aggregate") { node.child(0) }
+        else { return Result.Ok(false); };
+    while child != PROOF_NONE {
+        if !(try model_preserves_environment(program, child, nested)) { return Result.Ok(false); }
+        child = try proof_next(program, child);
+    }
+    return Result.Ok(true);
 }
 
 fn model_continue(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocator, state: &mut ModelBody, value: ProofText, env: usize, index: usize, depth: usize) -> Result<void, ProofError> {
@@ -1742,6 +1989,31 @@ fn model_continue(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAll
             const continuation = try model_step(state, ModelStep.Store(binding, next));
             return model_binary(model, program, heap, state, node.arg(0), place.ty, left, value, env, continuation, next_depth);
         },
+        ModelStep.StoreField(place, next) => {
+            var field_path = try strings.heap(heap, 0).map_err(proof_alloc);
+            defer strings.release(move field_path);
+            const binding = match try model_field_path(program, &mut field_path, place, 0) {
+                Option.Some(found) => found,
+                Option.None => return Result.Err(ProofError.AssignmentDestinationIsNotAScalarLocal),
+            };
+            const path = try (*state).values.put(try proof_view(&field_path));
+            const nested = try model_path_slot(state, binding, path, value, env);
+            return model_simple(model, program, heap, state, "()", nested, next, next_depth);
+        },
+        ModelStep.UpdateField(id, next) => {
+            const assignment = try proof_node(program, id);
+            const place = try proof_node(program, assignment.child(1));
+            var field_path = try strings.heap(heap, 0).map_err(proof_alloc);
+            defer strings.release(move field_path);
+            const binding = match try model_field_path(program, &mut field_path, place.id, 0) {
+                Option.Some(found) => found,
+                Option.None => return Result.Err(ProofError.AssignmentDestinationIsNotAScalarLocal),
+            };
+            const path = try (*state).values.put(try proof_view(&field_path));
+            const old = try model_read_path(program, heap, state, binding, place.ty, path, env, next_depth);
+            const cont = try model_step(state, ModelStep.StoreField(place.id, next));
+            return model_binary(model, program, heap, state, assignment.arg(0), place.ty, old, value, env, cont, next_depth);
+        },
         ModelStep.Branch(yes, no, next) => {
             try proof_write::<comptime 3>(&mut (*state).out, ["(if ", (*state).values.get(value), " then "]);
             try model_node(model, program, heap, state, yes, env, next, next_depth);
@@ -1753,15 +2025,16 @@ fn model_continue(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAll
             }
             return proof_write::<comptime 1>(&mut (*state).out, [")"]);
         },
-        ModelStep.Match(first_arm, next) => {
+        ModelStep.Match(subject, first_arm, next) => {
+            const node = try proof_node(program, subject);
+            const ty = proof_unwrap_ref(node.ty);
+            if proof_is_option(ty) || equals(proof_nominal_layout(program, ty), "enum") {
+                return model_tagged_match(model, program, heap, state, ty, value, first_arm, env, next, next_depth);
+            }
             if try proof_match_retests_literal(program, first_arm) {
                 return model_retested_match(model, program, heap, state, value, first_arm, env, next, next_depth);
             }
             return model_match_arm(model, program, heap, state, value, first_arm, env, next, next_depth);
-        },
-        ModelStep.EnumMatch(subject, first_arm, next) => {
-            const node = try proof_node(program, subject);
-            return model_match_unit_enum(model, program, heap, state, value, proof_unwrap_ref(node.ty), first_arm, env, next, next_depth);
         },
         ModelStep.Guard(subject, body, next_arm, next) => {
             try proof_write::<comptime 3>(&mut (*state).out, ["(if ", (*state).values.get(value), " then "]);
@@ -1769,6 +2042,16 @@ fn model_continue(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAll
             try proof_write::<comptime 1>(&mut (*state).out, [" else "]);
             try model_match_arm(model, program, heap, state, subject, next_arm, env, next, next_depth);
             return proof_write::<comptime 1>(&mut (*state).out, [")"]);
+        },
+        ModelStep.TaggedGuard(tag, payload, option, body, next_arm, next) => {
+            try proof_write::<comptime 3>(&mut (*state).out, ["(if ", (*state).values.get(value), " then "]);
+            try model_node(model, program, heap, state, body, env, next, next_depth);
+            try proof_write::<comptime 1>(&mut (*state).out, [" else "]);
+            try model_tag_arm(model, program, heap, state, tag, payload, option, next_arm, env, next, next_depth);
+            return proof_write::<comptime 1>(&mut (*state).out, [")"]);
+        },
+        ModelStep.VariantPayload(constructor, next) => {
+            return model_pure(model, program, heap, state, "(", constructor, " ", value, env, next, next_depth);
         },
         ModelStep.LiteralGuard(literal, body, next_arm, next) => {
             try proof_write::<comptime 3>(&mut (*state).out, ["(if ", (*state).values.get(value), " then "]);
@@ -1852,14 +2135,12 @@ fn model_continue(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAll
             try proof_write::<comptime 1>(&mut expr, [")"]);
             return model_simple(model, program, heap, state, try proof_view(&expr), env, next, next_depth);
         },
-        ModelStep.AggElem(next_fv, _, next, ty_lean, acc, _) => {
+        ModelStep.AggElem(next_fv, field, next, ty_lean, acc, _) => {
             var joined = try strings.heap(heap, 0).map_err(proof_alloc);
             defer strings.release(move joined);
-            if acc.size == 0 {
-                try proof_write::<comptime 1>(&mut joined, [(*state).values.get(value)]);
-            } else {
-                try proof_write::<comptime 3>(&mut joined, [(*state).values.get(acc), " ", (*state).values.get(value)]);
-            }
+            try proof_write::<comptime 2>(&mut joined, [(*state).values.get(acc), " (field_"]);
+            try proof_nat(&mut joined, field);
+            try proof_write::<comptime 3>(&mut joined, [" := ", (*state).values.get(value), ")"]);
             if next_fv == PROOF_NONE {
                 var full = try strings.heap(heap, 0).map_err(proof_alloc);
                 defer strings.release(move full);
@@ -1890,6 +2171,26 @@ fn model_continue(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAll
             const cont = try model_step(state, ModelStep.ArrayElem(el.next, 0, saved, empty_proof_text(), next));
             return model_node(model, program, heap, state, next_el, env, cont, depth);
         },
+        ModelStep.PrimitiveArgument(callee, fallible, operand, remaining, args, next) => {
+            var joined = try strings.heap(heap, 0).map_err(proof_alloc);
+            defer strings.release(move joined);
+            try proof_write::<comptime 3>(&mut joined, [(*state).values.get(args), " ", (*state).values.get(value)]);
+            if remaining != 0 {
+                const node = try proof_node(program, operand);
+                const arguments = try (*state).values.put(try proof_view(&joined));
+                const cont = try model_step(state, ModelStep.PrimitiveArgument(callee, fallible, node.next, remaining - 1, arguments, next));
+                return model_node(model, program, heap, state, operand, env, cont, next_depth);
+            }
+            if fallible {
+                var call = try strings.heap(heap, 0).map_err(proof_alloc);
+                defer strings.release(move call);
+                try proof_write::<comptime 2>(&mut call, [(*state).values.get(callee), try proof_view(&joined)]);
+                try model_bind_start(state, try proof_view(&call), empty_proof_text(), "");
+                return model_bind_end(model, program, heap, state, env, next, next_depth);
+            }
+            const arguments = try (*state).values.put(try proof_view(&joined));
+            return model_pure(model, program, heap, state, "(", callee, "", arguments, env, next, next_depth);
+        },
         ModelStep.Unary(id, next) => {
             const node = try proof_node(program, id);
             const op = node.arg(0);
@@ -1906,15 +2207,23 @@ fn model_continue(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAll
             const rhs = node.child(2);
             if equals(op, "&&") || equals(op, "||") {
                 const conjunction = equals(op, "&&");
+                const skipped = if conjunction { "false" } else { "true" };
+                // Preserve the existing continuation for operands that can change local state or return.
+                const share = (*state).mode == 0 && (*state).site == PROOF_NONE &&
+                    (try model_preserves_environment(program, rhs, 0));
+                if share { try model_bind_start(state, "", empty_proof_text(), ""); }
                 if conjunction {
                     try proof_write::<comptime 3>(&mut (*state).out, ["(if ", (*state).values.get(value), " then "]);
                 } else {
                     try proof_write::<comptime 3>(&mut (*state).out, ["(if !(", (*state).values.get(value), ") then "]);
                 }
-                try model_node(model, program, heap, state, rhs, env, next, next_depth);
+                const after_rhs = if share { try model_step(state, ModelStep.Finish()) } else { next };
+                try model_node(model, program, heap, state, rhs, env, after_rhs, next_depth);
                 try proof_write::<comptime 1>(&mut (*state).out, [" else "]);
-                try model_simple(model, program, heap, state, if conjunction { "false" } else { "true" }, env, next, next_depth);
-                return proof_write::<comptime 1>(&mut (*state).out, [")"]);
+                try model_simple(model, program, heap, state, skipped, env, after_rhs, next_depth);
+                try proof_write::<comptime 1>(&mut (*state).out, [")"]);
+                if share { try model_bind_end(model, program, heap, state, env, next, next_depth); }
+                return Result.Ok();
             }
             const continuation = try model_step(state, ModelStep.Right(id, value, next));
             return model_node(model, program, heap, state, rhs, env, continuation, next_depth);
@@ -1945,51 +2254,72 @@ fn model_continue(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAll
     }
 }
 
-fn model_match_unit_enum(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocator, state: &mut ModelBody, subject: ProofText, ty: Text, first: usize, env: usize, next: usize, depth: usize) -> Result<void, ProofError> {
-    const variant_count = proof_unit_enum_variant_count(program, ty);
-    if variant_count == 0 || first == PROOF_NONE {
-        return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
-    }
-    var qualified = try strings.heap(heap, 0).map_err(proof_alloc);
-    defer strings.release(move qualified);
-    try proof_qualified_type_in(&mut qualified, program, (*state).values.get((*state).origin), ty);
-    const name = try proof_view(&qualified);
-    var seen = try vectors.heap::<bool>(heap, 0).map_err(proof_alloc);
-    defer vectors.release::<bool>(move seen);
-    for _ in 0..variant_count { try proof_push::<bool>(&mut seen, false); }
+fn model_tagged_match(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocator, state: &mut ModelBody, ty: Text, subject: ProofText, first_arm: usize, env: usize, next: usize, depth: usize) -> Result<void, ProofError> {
+    (*model).serial += 1;
+    if (*model).serial > MODEL_TEMPORARY_LIMIT { return Result.Err(ProofError.CheckedScalarModelExceedsExpansionLimit); }
+    var payload_name = try strings.heap(heap, 0).map_err(proof_alloc);
+    defer strings.release(move payload_name);
+    try proof_write::<comptime 1>(&mut payload_name, ["payload"]);
+    try proof_nat(&mut payload_name, (*model).serial);
+    const payload = try (*state).values.put(try proof_view(&payload_name));
     try proof_write::<comptime 3>(&mut (*state).out, ["(match ", (*state).values.get(subject), " with"]);
-    var current = first;
-    var covered: usize = 0;
-    var wildcard = false;
-    while current != PROOF_NONE {
-        try model_charge(state, depth);
-        const arm = try proof_node(program, current);
-        if !equals(arm.op, "arm") || arm.child(2) != PROOF_NONE || arm.child(3) != PROOF_NONE {
-            return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
+    if proof_is_option(ty) {
+        try proof_write::<comptime 1>(&mut (*state).out, [" | .none => "]);
+        try model_tag_arm(model, program, heap, state, 0, empty_proof_text(), true, first_arm, env, next, depth + 1);
+        try proof_write::<comptime 3>(&mut (*state).out, [" | .some ", (*state).values.get(payload), " => "]);
+        try model_tag_arm(model, program, heap, state, 1, payload, true, first_arm, env, next, depth + 1);
+    } else {
+        for i in 0..vectors.len::<ProofText>(&(*program).layouts) {
+            const variant = proof_row(program, *vectors.get::<ProofText>(&(*program).layouts, i));
+            if !proof_variant_matches(variant, ty) { continue; }
+            const tag = proof_id(proof_col(variant, 2));
+            const has_payload = proof_variant_has_payload(program, ty, tag);
+            try proof_write::<comptime 2>(&mut (*state).out, [" | .variant_", proof_col(variant, 2)]);
+            if has_payload { try proof_write::<comptime 2>(&mut (*state).out, [" ", (*state).values.get(payload)]); }
+            try proof_write::<comptime 1>(&mut (*state).out, [" => "]);
+            try model_tag_arm(model, program, heap, state, tag, if has_payload { payload } else { empty_proof_text() }, false, first_arm, env, next, depth + 1);
         }
-        if equals(arm.arg(0), "tag") {
-            const tag = arm.child(1);
-            if tag >= variant_count || *vectors.get::<bool>(&seen, tag) {
-                return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
-            }
-            *vectors.get_mut::<bool>(&mut seen, tag) = true;
-            covered += 1;
-            try proof_write::<comptime 3>(&mut (*state).out, [" | ", name, ".variant_"]);
-            try proof_nat(&mut (*state).out, tag);
-        } else if equals(arm.arg(0), "any") && arm.next == PROOF_NONE {
-            wildcard = true;
-            try proof_write::<comptime 1>(&mut (*state).out, [" | _"]);
-        } else {
-            return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
-        }
-        try proof_write::<comptime 1>(&mut (*state).out, [" => "]);
-        try model_node(model, program, heap, state, arm.child(4), env, next, depth + 1);
-        current = arm.next;
-    }
-    if !wildcard && covered != variant_count {
-        return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
     }
     return proof_write::<comptime 1>(&mut (*state).out, [")"]);
+}
+
+fn model_tag_arm(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocator, state: &mut ModelBody, tag: usize, payload: ProofText, option: bool, first_arm: usize, env: usize, next: usize, depth: usize) -> Result<void, ProofError> {
+    try model_charge(state, depth);
+    var cursor = first_arm;
+    while cursor != PROOF_NONE {
+        const arm = try proof_node(program, cursor);
+        if !equals(arm.op, "arm") { return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage); }
+        if equals(arm.arg(0), "any") || (equals(arm.arg(0), "tag") && arm.child(1) == tag) {
+            var bound = env;
+            var binding = arm.child(2);
+            while binding != PROOF_NONE {
+                const node = try proof_node(program, binding);
+                if payload.size == 0 || !equals(node.op, "pattern-binding") {
+                    return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
+                }
+                const value = if option {
+                    payload
+                } else {
+                    var field = try strings.heap(heap, 0).map_err(proof_alloc);
+                    defer strings.release(move field);
+                    try proof_write::<comptime 2>(&mut field, [(*state).values.get(payload), ".field_"]);
+                    try proof_nat(&mut field, node.child(0));
+                    try (*state).values.put(try proof_view(&field))
+                };
+                bound = try model_slot(state, node.child(1), value, bound);
+                binding = node.next;
+            }
+            const body = arm.child(4);
+            const guard = arm.child(3);
+            if guard == PROOF_NONE {
+                return model_node(model, program, heap, state, body, bound, next, depth + 1);
+            }
+            const cont = try model_step(state, ModelStep.TaggedGuard(tag, payload, option, body, arm.next, next));
+            return model_node(model, program, heap, state, guard, bound, cont, depth + 1);
+        }
+        cursor = arm.next;
+    }
+    return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
 }
 
 fn proof_match_has_prior_literal(program: &ProofProgram, first: usize, stop: usize, literal: Text) -> Result<bool, ProofError> {

@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { checkLeanVersion, packageDir, requireExit, run, runChecked } from "./check.ts";
 import { checkLawModel, demoLawCase } from "./check-laws.ts";
 import { exportExitControl, exportWitnesses, stress } from "./export-comparison.ts";
-import { invokeVerifier, modelWorkspace, stageLawInputs } from "./model-export.ts";
+import { fixtureDir, invokeVerifier, modelWorkspace, stageLawInputs } from "./model-export.ts";
 import "./unit-enum.test.ts";
 
 const zeo = process.env.ZEO_TEST_COMPILER;
@@ -328,6 +328,81 @@ fn main() -> i32 {
         "--runtime-root", join(packageDir, "../..")], directory, buildLog), 0, buildLog);
     const nativeLog = join(directory, "native.log");
     requireExit(run([executable], directory, nativeLog), 0, nativeLog);
+});
+
+test("short circuit preserves skipped failures, local writes, and early returns", () => {
+    const directory = modelWorkspace("lean-short-circuit-test-");
+    const source = `struct Settings { skip: bool }
+
+fn condition(settings: Settings, divisor: i8) -> i8 {
+    if settings.skip || 1 / divisor > 0 { return 6; }
+    return 9;
+}
+
+fn guarded(evaluate: bool, early: bool) -> i8 {
+    var value: i8 = 2;
+    if evaluate && (if early { return 17; } else { value = 7; false }) { return -1; }
+    return value;
+}
+
+fn main() -> i32 {
+    if condition(Settings { skip: true }, 0) != 6 { return 1; }
+    if condition(Settings { skip: false }, 1) != 6 { return 2; }
+    if condition(Settings { skip: false }, 2) != 9 { return 3; }
+    if guarded(false, true) != 2 || guarded(true, false) != 7 || guarded(true, true) != 17 { return 4; }
+    return 0;
+}
+`;
+    exportExitControl(compiler, directory, "Control", source);
+    const leanLog = join(directory, "control-lean.log");
+    requireExit(run(["lean", join(directory, "Control.lean")], packageDir, leanLog), 0, leanLog);
+    const native = runChecked(compiler, directory, source, "native", join(packageDir, "../.."));
+    requireExit(native.result, 0, native.log);
+});
+
+test("self-hosted comparison exports the original control and agrees with all 50 Lean witnesses", () => {
+    const directory = modelWorkspace("lean-comparison-test-");
+    const control = readFileSync(join(fixtureDir, "export-control.zeo"), "utf8");
+    exportExitControl(compiler, directory, "Control", control);
+    const controlLog = join(directory, "control-lean.log");
+    requireExit(run(["lean", join(directory, "Control.lean")], packageDir, controlLog), 0, controlLog);
+    const native = runChecked(compiler, directory, control, "control-native", join(packageDir, "../.."));
+    requireExit(native.result, 0, native.log);
+
+    const fixture = readFileSync(join(fixtureDir, "witnesses.zeo"), "utf8");
+    exportWitnesses(compiler, directory, fixture);
+    const generatedLog = join(directory, "witnesses-lean.log");
+    const generated = run(["lean", "-Dlinter.unusedVariables=false", "--run", join(directory, "Witnesses.lean")], packageDir, generatedLog);
+    requireExit(generated, 0, generatedLog);
+    const oracleLog = join(directory, "oracle-lean.log");
+    const oracle = run(["lean", "--run", join(fixtureDir, "Witnesses.lean")], packageDir, oracleLog);
+    requireExit(oracle, 0, oracleLog);
+    const observations = generated.stdout.trim().split(/\r?\n/).sort();
+    assert.equal(observations.length, 50);
+    assert.deepEqual(observations, oracle.stdout.trim().split(/\r?\n/).sort());
+});
+
+test("folding a decimal to an integer does not make it eligible for integer proofs", () => {
+    const directory = join(modelWorkspace("lean-conversion-test-"), "decimal");
+    const input = "decimal.zeo";
+    stageLawInputs(directory, input, `use intrinsic;
+fn decimal() -> i128 { return intrinsic.num.assert_exact(i128, 1.0); }
+fn main() -> i32 { return 0; }
+`, `schema = 1
+[[law]]
+id = "decimal"
+source = "decimal.zeo"
+function = "decimal"
+parameters = []
+result = "i128"
+mode = "conditional"
+requires = "True"
+ensures = "True"
+`);
+    const checkLog = join(directory, "check.log");
+    requireExit(run([compiler, "check", input], directory, checkLog), 0, checkLog);
+    const { result } = invokeVerifier(compiler, directory, input, "export", 1);
+    assert.match(result.stderr, /operation is outside checked scalar proof coverage \[E9000\]/);
 });
 
 function scalarLaw(name: "true" | "total-failure", id: "bump" | "fails", root: "bump" | "divide") {

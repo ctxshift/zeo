@@ -175,22 +175,15 @@ fn proof_manifest_types(
             try proof_type_json_in(out, &mut scratch, program, origin, proof_array_elem(raw));
             try proof_write::<comptime 3>(out, [",\"length\":", proof_array_len(raw), "}"]);
         } else if equals(proof_nominal_layout(program, raw), "enum") {
-            try proof_manifest_unit_enum(out, program, raw);
+            var payloads = try strings.heap(heap, 0).map_err(proof_alloc);
+            defer strings.release(move payloads);
+            try proof_manifest_enum(heap, out, &mut payloads, &mut scratch, program, origin, raw);
+            try proof_write::<comptime 2>(out, ["}", try proof_view(&payloads)]);
+            continue;
         } else if proof_is_nominal(raw) {
-            try proof_write::<comptime 1>(out, ["{\"kind\":\"record\",\"fields\":["]);
-            var first_f = true;
-            for fi in 0..vectors.len::<ProofText>(&(*program).layout_fields) {
-                const row = proof_row(program, *vectors.get::<ProofText>(&(*program).layout_fields, fi));
-                if !equals(proof_col(row, 1), raw) { continue; }
-                if !first_f { try proof_write::<comptime 1>(out, [","]); }
-                first_f = false;
-                try proof_write::<comptime 1>(out, ["{\"name\":"]);
-                try proof_escape(out, proof_col(row, 4), false);
-                try proof_write::<comptime 3>(out, [",\"lean_name\":\"field_", proof_col(row, 3), "\",\"ty\":"]);
-                try proof_type_json_in(out, &mut scratch, program, origin, proof_col(row, 5));
-                try proof_write::<comptime 1>(out, ["}"]);
-            }
-            try proof_write::<comptime 1>(out, ["]}"]);
+            try proof_write::<comptime 1>(out, ["{\"kind\":\"record\",\"fields\":"]);
+            try proof_manifest_fields(out, &mut scratch, program, origin, raw, PROOF_NONE);
+            try proof_write::<comptime 1>(out, ["}"]);
         } else {
             try proof_write::<comptime 1>(out, ["{\"kind\":\"record\",\"fields\":[]}"]);
         }
@@ -199,17 +192,61 @@ fn proof_manifest_types(
     return proof_write::<comptime 1>(out, ["]"]);
 }
 
-fn proof_manifest_unit_enum(out: &mut strings.StringBuilder, program: &ProofProgram, ty: Text) -> Result<void, ProofError> {
+fn proof_manifest_fields(out: &mut strings.StringBuilder, scratch: &mut strings.StringBuilder, program: &ProofProgram, origin: Text, raw: Text, variant: usize) -> Result<void, ProofError> {
+    try proof_write::<comptime 1>(out, ["["]);
+    var first = true;
+    for i in 0..vectors.len::<ProofText>(&(*program).layout_fields) {
+        const row = proof_row(program, *vectors.get::<ProofText>(&(*program).layout_fields, i));
+        if !equals(proof_col(row, 1), raw) || proof_id(proof_col(row, 2)) != variant { continue; }
+        if !first { try proof_write::<comptime 1>(out, [","]); }
+        first = false;
+        try proof_write::<comptime 1>(out, ["{\"name\":"]);
+        try proof_escape(out, proof_col(row, 4), false);
+        try proof_write::<comptime 3>(out, [",\"lean_name\":\"field_", proof_col(row, 3), "\",\"ty\":"]);
+        try proof_type_json_in(out, scratch, program, origin, proof_col(row, 5));
+        try proof_write::<comptime 1>(out, ["}"]);
+    }
+    return proof_write::<comptime 1>(out, ["]"]);
+}
+
+fn proof_manifest_enum(heap: &HeapAllocator, out: &mut strings.StringBuilder, payloads: &mut strings.StringBuilder, scratch: &mut strings.StringBuilder, program: &ProofProgram, origin: Text, raw: Text) -> Result<void, ProofError> {
     try proof_write::<comptime 1>(out, ["{\"kind\":\"enum\",\"variants\":["]);
     var first = true;
     for i in 0..vectors.len::<ProofText>(&(*program).layouts) {
         const row = proof_row(program, *vectors.get::<ProofText>(&(*program).layouts, i));
-        if !proof_variant_matches(row, ty) { continue; }
+        if !proof_variant_matches(row, raw) { continue; }
         if !first { try proof_write::<comptime 1>(out, [","]); }
         first = false;
+        const tag = proof_id(proof_col(row, 2));
         try proof_write::<comptime 1>(out, ["{\"name\":"]);
         try proof_escape(out, proof_col(row, 3), false);
-        try proof_write::<comptime 3>(out, [",\"lean_name\":\"variant_", proof_col(row, 2), "\",\"payload\":null}"]);
+        try proof_write::<comptime 3>(out, [",\"lean_name\":\"variant_", proof_col(row, 2), "\",\"payload\":"]);
+        if !proof_variant_has_payload(program, raw, tag) {
+            try proof_write::<comptime 1>(out, ["null}"]);
+            continue;
+        }
+        var key = try strings.heap(heap, 0).map_err(proof_alloc);
+        defer strings.release(move key);
+        try proof_write::<comptime 3>(&mut key, [raw, "#payload_", proof_col(row, 2)]);
+        const payload_key = try proof_view(&key);
+        var payload_type = try strings.heap(heap, 0).map_err(proof_alloc);
+        defer strings.release(move payload_type);
+        try proof_payload_type(&mut payload_type, program, origin, raw, tag);
+        const lean_type = try proof_view(&payload_type);
+        try proof_write::<comptime 1>(out, ["{\"zeo\":"]);
+        try proof_escape(out, payload_key, false);
+        try proof_write::<comptime 1>(out, [",\"lean\":"]);
+        try proof_escape(out, lean_type, false);
+        try proof_write::<comptime 1>(out, ["}}"]);
+        try proof_write::<comptime 1>(payloads, [",{\"checked_key\":"]);
+        try proof_escape(payloads, payload_key, false);
+        try proof_write::<comptime 1>(payloads, [",\"ty\":{\"zeo\":"]);
+        try proof_escape(payloads, payload_key, false);
+        try proof_write::<comptime 1>(payloads, [",\"lean\":"]);
+        try proof_escape(payloads, lean_type, false);
+        try proof_write::<comptime 1>(payloads, ["},\"span\":null,\"shape\":{\"kind\":\"variant_payload\",\"fields\":"]);
+        try proof_manifest_fields(payloads, scratch, program, origin, raw, tag);
+        try proof_write::<comptime 1>(payloads, ["}}"]);
     }
     return proof_write::<comptime 1>(out, ["]}"]);
 }

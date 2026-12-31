@@ -90,7 +90,8 @@ function main() {
         const stress = runChecked(zeo, scratch, readFileSync(join(exported, "Stress.zeo"), "utf8"), "stress", runtimeRoot);
         requireExit(stress.result, 0, stress.log);
     }
-    const lean = lake("lean-witnesses", "env", "lean", "--run", witnesses);
+    const linterOptions = values.exported === undefined ? [] : ["-Dlinter.unusedVariables=false"];
+    const lean = lake("lean-witnesses", "env", "lean", ...linterOptions, "--run", witnesses);
     const cases = new Map<string, string>();
     for (const line of lean.result.stdout.replace(/\r?\n$/, "").split(/\r?\n/)) {
         const [name, output, ...extra] = line.split("\t");

@@ -51,7 +51,7 @@ fn wasm_constant_node(
                 Result.Err(_) => Option.None(),
             });
         },
-        CheckedOperation.ConvertedInteger(mode, _, converted) if !converted.failed && mode != ConversionMode.Exact =>
+        CheckedOperation.ConvertedInteger(mode, _, converted, _) if !converted.failed && mode != ConversionMode.Exact =>
             return Result.Ok(Option.Some(converted.value)),
         _ => return Result.Ok(Option.None()),
     }

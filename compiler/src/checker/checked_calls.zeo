@@ -453,7 +453,7 @@ fn lower_conversion(
             };
             CheckedOperation.ConvertedFloat(mode, destination, convert_decimal_to_float(spelling, negative, mode, width))
         } else if float_spelling(spelling) || mode.is_round() {
-            CheckedOperation.ConvertedInteger(mode, destination, convert_decimal_to_integer(spelling, negative, mode, &*state, destination))
+            CheckedOperation.ConvertedInteger(mode, destination, convert_decimal_to_integer(spelling, negative, mode, &*state, destination), false)
         } else if mode == ConversionMode.Truncate {
             const raw = match parse_wrapping_u128(spelling) {
                 Option.Some(number) => number,
@@ -461,7 +461,7 @@ fn lower_conversion(
             };
             const original = folded_integer(raw, negative);
             const converted = from_bits(&*state, destination, integer_bits(original));
-            CheckedOperation.ConvertedInteger(mode, destination, CheckedIntegerConversion { value: converted, failed: false })
+            CheckedOperation.ConvertedInteger(mode, destination, CheckedIntegerConversion { value: converted, failed: false }, true)
         } else {
             const magnitude = match integer_value(spelling, 0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff) {
                 Result.Ok(number) => number,
@@ -473,7 +473,7 @@ fn lower_conversion(
             CheckedOperation.ConvertedInteger(mode, destination, CheckedIntegerConversion {
                 value: converted,
                 failed,
-            })
+            }, true)
         }
     };
     return checked_add(

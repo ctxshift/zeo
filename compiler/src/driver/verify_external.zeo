@@ -194,6 +194,7 @@ fn proof_external_law(
     const pre_lambda = try proof_view(&pre_lambda_buf);
     try proof_write::<comptime 8>(&mut precond_buf, ["fun (", packaged, " : ", args_type, ") => _root_.ZeoLaws.law_", id, ".pre", args]);
     const precondition = try proof_view(&precond_buf);
+    try proof_validate_law_signature(program, function);
     const selected = try model_function(model, program, heap, function.id);
     if model_has_borrows(&*model, function.id) &&
         (match model_find_loop(&*model, function.id) { Option.Some(_) => true, Option.None => false } ||

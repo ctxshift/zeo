@@ -393,7 +393,7 @@ fn wasm_expression(
         CheckedOperation.CompoundAssign(operator, place, value) => return wasm_compound_assign(tree, state, cx, body, relocations, operator, place, value),
         CheckedOperation.Numeric(operation, operands) => return wasm_numeric(tree, state, cx, body, relocations, node, operation, operands),
         CheckedOperation.Convert(mode, ty, value) => return wasm_convert(tree, state, cx, body, relocations, node, mode, ty, value),
-        CheckedOperation.ConvertedInteger(mode, ty, converted) => {
+        CheckedOperation.ConvertedInteger(mode, ty, converted, _) => {
             return wasm_folded_conversion(tree, state, cx, body, node, mode, ty, core.num.truncate(u64, integer_bits(converted.value)), converted.failed);
         },
         CheckedOperation.ConvertedFloat(mode, ty, converted) => {
