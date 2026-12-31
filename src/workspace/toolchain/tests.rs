@@ -56,6 +56,19 @@ fn external_c_language_flags_apply_to_compile_and_dependency_commands() {
             .collect::<Vec<_>>()
     };
     let generated = args(toolchain.compile_command(object));
+    for target in ["linux-x64", "linux-arm64"] {
+        let defaults = crate::config::COptions::native_defaults(Some(target)).unwrap();
+        let native = toolchain.clone().with_c_options(Some(&defaults));
+        for command in [
+            native.compile_command(object),
+            native.depfile_discovery_command(source, depfile).unwrap(),
+        ] {
+            let flags = args(command);
+            assert!(flags.iter().any(|flag| flag == "-D_DEFAULT_SOURCE=1"));
+            assert!(!flags.iter().any(|flag| flag == "-pedantic-errors"));
+        }
+    }
+    assert!(crate::config::COptions::native_defaults(None).is_none());
     assert!(generated.iter().any(|arg| arg == "-std=c11"));
     assert!(generated.iter().any(|arg| arg == "-pedantic-errors"));
     assert_eq!(
