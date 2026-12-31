@@ -76,6 +76,7 @@ fn rejects_mutations_to_c_operators_helpers_traps_and_definedness() {
         ),
         ("zeo_t4 < zeo_t5", "zeo_t4 > zeo_t5", "outcome mismatch"),
         ("if (value.error != 0)", "if (0)", "runtime envelope"),
+        ("ZEO_CHECK(!b)", "ZEO_CHECK(b)", "runtime envelope"),
         (
             "zeo_decode_signed(zeo_require_number(zeo_calculate(0, (uint64_t)(zeo_t0), (uint64_t)(zeo_t1), 8, true), NULL, 0), 8)",
             "(zeo_t0 + zeo_t1)",

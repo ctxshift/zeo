@@ -15,8 +15,8 @@ const MAX_BODY_TOKENS: usize = 2048;
 // These fingerprints pin the complete reviewed preprocessor/runtime envelope,
 // up to (and excluding) ZEO_EXPORT. The two forms differ in panic locations.
 const ENVELOPES: [&str; 2] = [
-    "243cf698aece498d2d9d8fbf17f55c091976c02765412dde6dcba5a343f852f7",
-    "1c5f9aa38066d50c5ff169cacfa9c100f59faed3f66a4305744b63ca18ce68e9",
+    "8e4db4060ebbe5ee5ca9390c470ab8c858f6c9604ac562e5e812043627483292",
+    "0f45ccf324e6ba23a08c549b8b1da119b016cb38d858f77acc48ed48a817bff2",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
