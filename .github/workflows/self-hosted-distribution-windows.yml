@@ -17,7 +17,7 @@ jobs:
   qualify:
     name: Current offline source (${{ matrix.host }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 130
+    timeout-minutes: 250
     strategy:
       fail-fast: false
       matrix:
@@ -116,6 +116,29 @@ jobs:
             --host $env:ZEO_HOST --revision $env:GITHUB_SHA --archive-sha256 $env:SOURCE_ARCHIVE_SHA256 `
             --lsp-version $version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Measure native compiler parity after offline qualification
+        shell: powershell
+        env:
+          HOST_ARCH: ${{ matrix.arch }}
+        run: |
+          . ./scripts/setup-msvc.ps1
+          $root = Join-Path $env:RUNNER_TEMP 'zw'
+          $cpu = if ($env:HOST_ARCH -eq 'arm64') { 'aarch64' } else { 'x86_64' }
+          $toolchain = "1.91.1-$cpu-pc-windows-msvc"
+          rustup toolchain install $toolchain --profile minimal
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo "+$toolchain" build --release --locked --bin zeo
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node scripts/release/compare-compilers.ts "$root/work/replay" "$root/comparison"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
+        if: always()
+        with:
+          name: self-hosted-${{ matrix.host }}-comparison
+          path: ${{ runner.temp }}/zw/comparison/evidence/
+          if-no-files-found: warn
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
         if: always()

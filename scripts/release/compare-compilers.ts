@@ -1,0 +1,86 @@
+import { execFileSync } from "node:child_process";
+import { cpSync, mkdirSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { measuredCommand } from "../../benchmarks/src/shared/process_memory.ts";
+import { compare, fileInventorySha256, inventory, prepareFixtures, replay, save } from "./corpus.ts";
+import { ROOT, equal, hex, readFields, require, requireCandidate, sha, shaBytes, windows, type Host } from "./evidence.ts";
+
+const suffix = windows ? ".exe" : "";
+const lanes = ["rust", "candidate"] as const;
+const cache = { ZEO_CACHE_MAX_BYTES: "2147483648", ZEO_CACHE_MAX_ENTRIES: "65536" };
+
+export async function measureBuilds(compiler: string, directory: string, source: string, packages: string,
+    input: string, evidence: string, identity: () => string) {
+    mkdirSync(directory);
+    const image = join(directory, "zeo-dev" + suffix);
+    const argv = [compiler, "build", "compiler/package.toml", "--target", "zeo-dev", "--locked",
+        "--package-cache", packages, "--profile", "iteration", "--runtime-checks", "on", "--float-mode",
+        "strict", "--linker", "system", "--timings", "--cache-dir", join(directory, "cache"), "-o", image];
+    for (const phase of ["clean", "warm"]) {
+        require(identity() === input, "Inputs changed before " + phase);
+        console.log(directory, phase);
+        const result = await measuredCommand(argv, source, 2400);
+        const record = { compiler_sha256: sha(compiler), input_sha256: input, argv, exit: result.exit,
+            stdout: result.stdout, stderr: result.stderr, elapsed_seconds: result.seconds, peak_kib: result.peak_kib,
+            image_sha256: result.exit === 0 ? sha(image) : null, bytes: result.exit === 0 ? statSync(image).size : 0 };
+        save(join(evidence, phase + ".json"), record);
+        require(record.exit === 0 && record.bytes > 0 && record.peak_kib > 0 && record.elapsed_seconds > 0,
+            "Incomplete " + phase + " build: " + evidence);
+    }
+}
+
+async function main() {
+    require(process.argv.length === 4, "Expected replay directory and fresh output directory");
+    const prefix = resolve(process.argv[2], "active");
+    const output = resolve(process.argv[3]);
+    const payload = join(prefix, "share/zeo");
+    const receipt = readFields(join(payload, "receipt.txt"), true);
+    const revision = execFileSync("git", ["rev-parse", "HEAD"], { cwd: ROOT, encoding: "utf8" }).trim();
+    const os = windows ? "windows" : process.platform === "darwin" ? "macos" : process.platform;
+    const host = (os + "-" + process.arch) as Host;
+    require(hex(receipt.source_archive_sha256), "Invalid archive digest");
+    requireCandidate(receipt, host, revision, receipt.source_archive_sha256);
+    const compilers = { rust: join(ROOT, "target/release/zeo" + suffix), candidate: join(prefix, "bin/zeo-dev" + suffix) };
+    require(sha(compilers.candidate) === receipt.stage2_sha256 && sha(compilers.rust) !== receipt.stage2_sha256,
+        "Expected installed Stage 2 and independent reference");
+    mkdirSync(output);
+    const evidence = join(output, "evidence");
+    mkdirSync(evidence);
+    const source = join(output, "source");
+    const packages = join(output, "packages");
+    cpSync(join(payload, "source"), source, { recursive: true });
+    cpSync(join(payload, "packages"), packages, { recursive: true });
+    const identity = () => shaBytes(fileInventorySha256(inventory(source)) + fileInventorySha256(inventory(packages)));
+    const input = identity();
+    const fixtures = join(output, "fixtures");
+    const inputs = prepareFixtures(fixtures);
+    Object.assign(process.env, cache);
+    save(join(evidence, "inputs.json"), { revision, host, receipt, input, inputs, cache,
+        rust_sha256: sha(compilers.rust), installer_receipt_sha256: sha(join(payload, "receipt.txt")) });
+    const observations = [];
+    for (const lane of lanes) {
+        console.log(lane, "release corpus");
+        const dir = join(evidence, lane);
+        mkdirSync(dir);
+        const result = await replay(compilers[lane], output, lane, fixtures, inputs, packages, 180);
+        cpSync(join(output, lane, "evidence"), join(dir, "corpus"), { recursive: true });
+        save(join(dir, "failures.json"), result[1]);
+        require(!result[1].length && Object.keys(result[0]).length === 52, lane + ": incomplete release corpus");
+        observations.push(result);
+    }
+    const [rust, candidate] = observations;
+    require(equal(rust[2], candidate[2]), "Artifact kinds differ");
+    const report = compare(rust[0], candidate[0], rust[2], true);
+    save(join(evidence, "comparison.json"), report);
+    for (const [name, fields] of Object.entries(report.mismatches)) {
+        require(report.c_layout_differences.includes(name) && equal(fields, ["files"]),
+            name + ": unexpected parity difference, see comparison.json");
+    }
+    for (const lane of lanes) {
+        await measureBuilds(compilers[lane], join(output, lane + "-build"), source, packages, input, join(evidence, lane), identity);
+        require(identity() === input, "Inputs changed during " + lane);
+    }
+    if (Object.keys(report.mismatches).length) console.warn("Independent review required", report);
+}
+
+if (import.meta.main) await main();

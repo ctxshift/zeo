@@ -56,6 +56,7 @@ function windowsArgument(value: string): string {
 }
 
 export function memoryCommand(args: string[]) {
+    if (process.platform === "darwin") return { args: ["/usr/bin/time", "-l", ...args], env: undefined };
     if (!windows) return { args: ["/usr/bin/time", "-f", "ZEO_PEAK_KIB=%M", ...args], env: undefined };
     return {
         args: ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(windowsMonitor, "utf16le").toString("base64")],
@@ -65,10 +66,12 @@ export function memoryCommand(args: string[]) {
     };
 }
 
-export function peakKiB(stderr: string): number {
-    const peak = /^ZEO_PEAK_KIB=(\d+)\r?$/m.exec(stderr);
+export function peakKiB(stderr: string, platform = process.platform): number {
+    const mac = platform === "darwin";
+    const peak = mac ? /^\s*(\d+)\s+maximum resident set size\s*$/m.exec(stderr)
+        : /^ZEO_PEAK_KIB=(\d+)\r?$/m.exec(stderr);
     if (!peak) throw new Error(`peak working set was not reported: ${stderr}`);
-    return Number(peak[1]);
+    return mac ? Math.ceil(Number(peak[1]) / 1024) : Number(peak[1]);
 }
 
 export async function measuredCommand(args: string[], cwd?: string, timeout = 300) {

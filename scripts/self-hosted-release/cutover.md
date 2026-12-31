@@ -33,6 +33,26 @@ available through acceptance.
    supplies convergence evidence for the self-hosted generations.
    Independently verify the Rust comparison and the remaining parity rows.
 
+### Reproduce the native comparison
+
+After fixed-point qualification, use a clean checkout of the archive revision.
+Run `mise run release:compare -- REPLAY FRESH_OUTPUT` on each native host.
+Linux needs GNU time at `/usr/bin/time`. macOS uses BSD time and Windows uses
+the operating system's peak working set counter. Keep the output directory
+outside the replay. The task builds the checkout Rust reference and compares
+it with the installed Stage 2 compiler. The historical seed stays pinned.
+
+Keep `FRESH_OUTPUT/evidence` for review. Both lanes run the release corpus
+and build the same locked compiler sources in iteration mode. Each starts
+with a fresh build cache and repeats the command without edits. Both lanes
+use 2 GiB and 65,536 entries to keep the compiler working set resident.
+This measures warm reuse with adequate capacity, not default eviction behavior. Elapsed
+seconds include process startup. Peak resident memory in KiB measures the
+compiler process on Windows and can include a child process peak on Unix.
+Executable sizes are in bytes. Review every difference in `comparison.json`,
+including emitted C layout, before signing off. These measurements alone
+cannot establish parity for the remaining categories.
+
 Only the C toolchain, SDK and the distribution's documented build tools
 belong in the audited bootstrap and install. The compiled tools ship
 without a bundled or required Python or Lua interpreter. Use the [repository Node environment](../README.md#installation-boundary) for the maintainer-side rehearsal, fixed-point

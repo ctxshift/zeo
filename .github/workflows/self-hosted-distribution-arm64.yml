@@ -29,7 +29,7 @@ permissions:
 jobs:
   qualify:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 120
+    timeout-minutes: 240
     env:
       SOURCE_ARCHIVE_URL: ${{ inputs.archive_url }}
       SOURCE_ARCHIVE_SHA256: ${{ inputs.archive_sha256 }}
@@ -47,7 +47,7 @@ jobs:
           REPLAY_ROOT="$RUNNER_TEMP/zeo-offline-arm64"
           [[ "$SOURCE_ARCHIVE_SHA256" =~ ^[a-fA-F0-9]{64}$ ]]
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake ninja-build strace
+          sudo apt-get install -y build-essential cmake ninja-build strace time
           mkdir -p "$REPLAY_ROOT/kit"
           cd "$REPLAY_ROOT"
           if [[ -n "$SOURCE_ARCHIVE_URL" ]]; then
@@ -103,6 +103,23 @@ jobs:
             --install "$REPLAY_ROOT/replay/active" --output "$REPLAY_ROOT/rollback" --rust-archive "$REPLAY_ROOT/$asset" \
             --host linux-arm64 --revision "$GITHUB_SHA" --archive-sha256 "$SOURCE_ARCHIVE_SHA256" \
             --lsp-version "$version"
+
+      - name: Measure native compiler parity after offline qualification
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/zeo-offline-arm64"
+          rustup toolchain install 1.91.1 --profile minimal
+          rustc +1.91.1 -vV | grep '^host: aarch64-'
+          cargo +1.91.1 build --release --locked --bin zeo
+          node scripts/release/compare-compilers.ts "$root/replay" "$root/comparison"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
+        if: always()
+        with:
+          name: self-hosted-linux-arm64-comparison
+          path: ${{ runner.temp }}/zeo-offline-arm64/comparison/evidence/
+          if-no-files-found: warn
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
         if: always()
