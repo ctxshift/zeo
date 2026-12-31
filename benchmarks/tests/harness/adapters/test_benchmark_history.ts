@@ -346,7 +346,9 @@ test("wrapper archives new failed reports and propagates the harness status", as
         return 1;
     } }), 1);
     const [entry] = loadHistory(history);
-    assert.equal(entry.checkout_revision, spawnSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim());
+    const revision = spawnSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" });
+    if (revision.error) throw revision.error;
+    assert.equal(entry.checkout_revision, revision.status === 0 ? revision.stdout.trim() : null);
     assert.equal(entry.compiler_revision, null);
     assert.deepEqual(object(list(entry.observations, "observations")[0], "observation").samples,
         [{ failure: "build timed out", pointer: "/records/0", seconds: null }]);
