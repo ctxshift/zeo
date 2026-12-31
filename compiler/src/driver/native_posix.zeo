@@ -2836,7 +2836,7 @@ fn posix_unit(
         const replay_hit = external_search || !hit_is_static;
         var observed: Option<PosixReplay> = Option.None();
         if apple_hit && replay_hit {
-            if !(*state).cached_only {
+            if !(*state).cached_only || (is_zeo_unit && !hit_is_static && !external_search) {
                 observed = posix_live_proof(heap, build, source_paths, owner, cpp_unit, index, deps_path, apple_transcript);
             }
             apple_hit = match observed {

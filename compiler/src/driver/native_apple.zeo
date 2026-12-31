@@ -3153,7 +3153,7 @@ fn apple_closure_uses_installed_headers(
     runtime_root: Text,
     apple_gen_dir: Text,
 ) -> bool {
-    if !(*cl).is_apple { return false; }
+    if !(*cl).is_apple && !(*cl).is_preprocessor { return false; }
     const n = vectors.len::<AppleFileDep>(&(*cl).files);
     for i in 0..n {
         const f = *vectors.get::<AppleFileDep>(&(*cl).files, i);

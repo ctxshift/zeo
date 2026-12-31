@@ -438,6 +438,16 @@ ${result.stderr}`,
                 for (const [name, image] of full) {
                     assert.deepEqual(filteredImages.get(name), image, "filter changed the full test image");
                 }
+                const clean = initTrial(context);
+                for (const project of [trial, clean]) {
+                    fixtureWrite(project.path("src/app/main.zeo"),
+                        'test "first" { try testing.expect(true); }\ntest "selected" { try testing.expect(false); }\n');
+                    const changed = appleTest(context, project, ["--profile", "debug"],
+                        ["--filter", "selected"], undefined, explicit ? developer : undefined);
+                    assert.equal(changed.status, 1, changed.stderr || changed.stdout);
+                    assert.match(changed.stdout, /FAIL app::main::selected/);
+                    assert.match(changed.stdout, /0 passed; 1 failed/);
+                }
             }
         },
     },

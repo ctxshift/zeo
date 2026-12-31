@@ -74,6 +74,13 @@ headers before replay. A private C source edit or a newly selected header
 invalidates the affected translation units and their link. An independent unit
 can reuse its object when its inputs and preprocessing still match.
 
+On Apple silicon, a filtered test may run the full harness only when selection
+cannot affect native code. For generated units on a stock toolchain, replay
+the recorded preprocessing proof when static lookup evidence is insufficient.
+Require installed headers, matching object and executable contents, and a
+valid link before dispatch. A failed check falls back to a separate filtered
+build so custom headers and native initializers retain their selection semantics.
+
 ## Consequences
 
 Object reuse can avoid recompilation across processes. Linking is a separate
