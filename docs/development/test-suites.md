@@ -97,6 +97,60 @@ sources. The Node cases check guide keywords and comptime signatures against
 the Zeo lexer and LSP sources, use the published built-in vocabulary and
 signature assets, and scan the Zeo compiler for emitted diagnostic codes.
 
+## Native interop tests
+
+From the repository root, supply an already built self-hosted Zeo compiler.
+The Node runner tests C boundaries, C++ imports and class bindings, adapter
+reuse, exception translation, and native build artifacts against that
+compiler. It invokes the supplied binary directly without Cargo or Rust.
+
+```sh
+mise run test:interop -- --list
+mise run test:interop -- --list --all-platforms
+mise run test:interop -- --compiler /path/to/zeo
+mise run test:interop -- --compiler /path/to/zeo --case c_boundaries::imports_selected_c_header_declarations
+```
+
+Use the `.exe` path on Windows. The runner configures x64 MSVC and the Windows
+SDK on Windows. Use the host C/C++ toolchain on Linux and Xcode Command Line
+Tools or Xcode with the macOS SDK on macOS. For the default lane, the runner
+uses `xcrun` to locate that SDK when `SDKROOT` is unset. Install libclang and set
+`LIBCLANG_PATH` to its directory when needed. On Windows this is normally the
+`bin` directory of a standard LLVM installation. Use a compiler with its
+installed runtime sources available.
+
+The native linker-matching case also requires Clang from the standard LLVM
+installation on Windows and `/usr/bin/clang` and `/usr/bin/clang++` on Unix.
+
+`--list` shows the host inventory, including optional cases marked `[zig]`.
+`--all-platforms` lists the 113 distinct reference IDs. The reference host
+inventories have 102 entries on Windows x64, 98 on Linux x64, and 108 on macOS
+arm64, including 3, 3, and 5 Zig cases respectively. Repeat `--case` and
+`--suite` to select their union in the current lane. Unknown, duplicate, and
+empty selections fail. An explicit case must be available for the host and
+the lane. Required imports fail when libclang is missing. Cases with runtime
+prerequisites such as a case-insensitive filesystem report `SKIP` when the
+prerequisite is unavailable. A skip does not count as a passing case.
+
+Set `ZEO_TEST_ZIG` to the Zig executable and use a separate invocation for
+the optional cases. The macOS arm64 cases also need the SDK and `xcrun`
+access to `clang` and `vtool`.
+
+```sh
+mise run test:interop -- --compiler /path/to/zeo --zig
+```
+
+The runner reports the compiler hash and bounds each command to 60 seconds.
+Cases have two minutes in the default lane and five minutes in the Zig lane.
+Each invocation has 15 minutes for all selected cases. Retain stdout and
+stderr to capture the per-case results and failure diagnostics.
+
+The C typedef and C++ scalar alias cases assert the imported parameter and
+result types through `zeo check` on the host. The Rust reference retains
+direct inspection of the C completion detail and C++ declarations using an
+explicit Linux Clang target. The CLI exposes neither of those inspector
+interfaces and supports header imports only for the host native target.
+
 ## Native program behavior
 
 Use an installed self-hosted compiler with the host C SDK and libclang.

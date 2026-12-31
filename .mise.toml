@@ -49,6 +49,10 @@ run = "node scripts/dev.ts test test"
 description = "Test supplied Zeo and zeo-lsp binaries (--compiler PATH --lsp PATH; --list shows cases)"
 run = "node tests/cli/run.ts"
 
+[tasks."test:interop"]
+description = "Run interop cases against a supplied self-hosted Zeo compiler"
+run = "node tests/interop/run.ts"
+
 [tasks."test:programs"]
 description = "Test native program behavior with a supplied self-hosted Zeo (--compiler PATH; --list shows cases)"
 run = "node tests/programs/run.ts"
