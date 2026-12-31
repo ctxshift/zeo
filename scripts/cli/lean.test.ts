@@ -369,6 +369,8 @@ test("Lean CLI validates options before resolving Lean", () => {
         [["verify", "--only=invalid"], /Unknown Lean suite/],
         [["verify", "--only=cli,cli"], /Duplicate Lean suite/],
         [["verify", "--only=cli", "--only=cli"], /Use --only once/],
+        [["verify", "--case=unknown", "--zeo=zeo"], /Use --case with --zeo PATH and --only cli/],
+        [["verify", "--only=cli", "--case=unknown", "--zeo=zeo"], /Unknown self-hosted Lean CLI case/],
         [["verify", "--bad"], /Unknown option/],
         [["exec", "--"], /Expected a command/],
     ] as const) {

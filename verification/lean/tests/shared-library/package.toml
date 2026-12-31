@@ -1,0 +1,10 @@
+manifest-version = 1
+
+[package]
+name = "verify-shared"
+version = "0.1.0"
+source-root = "src"
+
+[targets.lib]
+kind = "shared-library"
+root-module = "app"

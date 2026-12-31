@@ -11,8 +11,8 @@ const failures = new Set([
 ]);
 const checked = ["--profile", "iteration", "--runtime-checks", "on"];
 
-export function run([command, ...args]: string[], cwd: string, log: string, env?: NodeJS.ProcessEnv) {
-    const result = spawnSync(command, args, { cwd, env, encoding: "utf8", timeout: 120_000, maxBuffer: 16 * 1024 * 1024 });
+export function run([command, ...args]: string[], cwd: string, log: string, env?: NodeJS.ProcessEnv, timeout = 120_000) {
+    const result = spawnSync(command, args, { cwd, env, encoding: "utf8", timeout, maxBuffer: 16 * 1024 * 1024 });
     writeFileSync(log, `${JSON.stringify([command, ...args])}\nexit ${result.status}\nstdout:\n${result.stdout ?? ""}\nstderr:\n${result.stderr ?? ""}`);
     if (result.error) throw Error(`${result.error.message}. See ${log}`);
     return result;

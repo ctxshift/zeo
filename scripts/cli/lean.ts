@@ -13,6 +13,7 @@ import { parseArgs } from "node:util";
 import { createZstdDecompress } from "node:zlib";
 import { compiler, configureNativeTools, root } from "./runtime.ts";
 import { classifyResult, execute as executeTest } from "./test-process.ts";
+import { selectLeanCliCase } from "../../verification/lean/cli-cases.ts";
 
 const hosts = {
     "linux-x64": "linux-x64",
@@ -428,7 +429,7 @@ const usage = {
     doctor: "lean doctor",
     bin: "lean bin",
     exec: "lean exec [--toolchain] [--default-test-threads] [--] COMMAND [ARGS...]",
-    verify: `lean verify [--zeo PATH] [--only ${suiteNames.join(",")}] [--crlf]`,
+    verify: `lean verify [--zeo PATH] [--only ${suiteNames.join(",")}] [--crlf] | lean verify --zeo PATH --only cli --case NAME`,
 };
 
 function execute(command: string, args: string[], env: NodeJS.ProcessEnv, cwd = root) {
@@ -486,11 +487,48 @@ export function leanCliTestEnv(env: NodeJS.ProcessEnv, platform = process.platfo
     return result;
 }
 
-export function prepareLeanVerify(args: string[]) {
+type IdentifyLeanCompiler = (digest: string, version: string) => void;
+
+function prepareSelectedLeanCli(name: string, zeo: string, identify?: IdentifyLeanCompiler) {
+    const check = selectLeanCliCase(nonempty(name, "--case"));
+    const path = requireFile(resolve(nonempty(zeo, "--zeo")));
+    const pin = readLeanPin();
+    const { binDir } = resolveLeanBin();
+    configureNativeTools();
+    const env = prependPath(process.env, binDir, process.platform);
+    const fixture = join(root, "verification/lean/tests/shared-library/src/app/input.zeo");
+    const probe = spawnSync(path, ["source", fixture], { cwd: root, env, timeout: 10_000 });
+    if (probe.error || probe.status !== 0 || !probe.stdout.equals(readFileSync(fixture)) || probe.stderr.length) {
+        throw Error(`Expected a self-hosted Zeo compiler at ${path}`, { cause: probe.error });
+    }
+    const digest = createHash("sha256").update(readFileSync(path)).digest("hex");
+    identify?.(digest, pin.version);
+    console.log(`Self-hosted Zeo SHA-256 ${digest}, Lean ${pin.version}`);
+    return () => {
+        const start = performance.now();
+        check(path, env, pin.commit);
+        return { counts: { passed: 1, failed: 0, skipped: 0 }, timings: [{ name, seconds: (performance.now() - start) / 1000 }] };
+    };
+}
+
+export function prepareLeanCliTests(args: string[], identify: IdentifyLeanCompiler) {
+    const { values } = parseArgs({ args, options: {
+        zeo: { type: "string" }, case: { type: "string" }, help: { type: "boolean", short: "h" },
+    } });
+    const command = "mise run test:verify-lean -- --zeo PATH --case NAME";
+    if (values.help) {
+        console.log(`Usage: ${command}`);
+        return;
+    }
+    if (values.zeo === undefined || values.case === undefined) throw Error(`Usage: ${command}`);
+    return prepareSelectedLeanCli(values.case, values.zeo, identify);
+}
+
+export function prepareLeanVerify(args: string[], identify?: IdentifyLeanCompiler) {
     const { values } = parseArgs({
         args, options: {
             help: { type: "boolean", short: "h" }, zeo: { type: "string" },
-            only: { type: "string", multiple: true }, crlf: { type: "boolean" },
+            only: { type: "string", multiple: true }, crlf: { type: "boolean" }, case: { type: "string" },
         },
     });
     if (values.help) {
@@ -500,6 +538,12 @@ export function prepareLeanVerify(args: string[]) {
     const zeo = values.zeo === undefined ? undefined : nonempty(values.zeo, "--zeo");
     if (values.only && values.only.length > 1) throw Error("Use --only once with a comma-separated list of Lean suites");
     const suites = selectSuites(values.only?.[0]);
+    if (values.case !== undefined) {
+        if (zeo === undefined || values.only?.[0] !== "cli" || values.crlf) {
+            throw Error("Use --case with --zeo PATH and --only cli");
+        }
+        return prepareSelectedLeanCli(values.case, zeo, identify);
+    }
     const { binDir, lakePath } = resolveLeanBin();
     const needsCompiler = suites.some(suite => suite === "integers" || suite === "parity" || suite === "witnesses");
     const zeoPath = zeo !== undefined ? requireFile(resolve(zeo)) : needsCompiler ? requireFile(compiler()) : undefined;

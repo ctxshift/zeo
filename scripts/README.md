@@ -67,7 +67,9 @@ the separator to prepare the native C toolchain as well.
 
 Use `mise run verify:lean -- --only cli,laws` to select suites and
 `--zeo PATH` to select an existing compiler for the integer, parity and
-witness suites. Use `--crlf` to run parity with CRLF fixture inputs.
+witness suites. Use `--crlf` to run parity with CRLF fixture inputs. The
+[test suite guide](../docs/development/test-suites.md#rust-reference-and-parity)
+lists the migrated CLI cases that accept a supplied self-hosted Zeo.
 
 ## Adding a command
 

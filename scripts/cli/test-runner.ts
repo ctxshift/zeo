@@ -25,20 +25,28 @@ function option(args: string[], ...names: string[]) {
 
 const cargoSuites = new Set(["test:rust", "test:linux", "test:verify", "test:verify-lean"]);
 
+function selectsLeanCliCase(suite: string, args: string[]) {
+    return ["test:verify-lean", "verify:lean"].includes(suite) &&
+        args.some(arg => /^--case(?:=|$)/.test(arg) || (suite === "test:verify-lean" && /^--zeo(?:=|$)/.test(arg)));
+}
+
 export function describeRun(suite: string, args: string[], env = process.env, platform = process.platform): Group {
-    const selfHosted = suite === "test" || (suite === "precommit" && args[0] === "self-hosted");
+    const selectedLeanCli = selectsLeanCliCase(suite, args);
+    const selfHosted = selectedLeanCli || suite === "test" || (suite === "precommit" && args[0] === "self-hosted");
     const separator = args.indexOf("--");
     const cargoArgs = suite === "test:verify-lean" ? [] : separator === -1 ? args : args.slice(0, separator);
     const testArgs = suite === "test:verify-lean" ? args : separator === -1 ? [] : args.slice(separator + 1);
-    const cargo = cargoSuites.has(suite);
+    const cargo = cargoSuites.has(suite) && !selectedLeanCli;
     const profile = selfHosted ? "iteration" : cargo ? option(cargoArgs, "--profile") ?? (cargoArgs.includes("--release") || cargoArgs.includes("-r") ?
         "release" : "test") : ["test:hosted-quickstart", "examples:verify"].includes(suite) ? "release compiler" :
         (["clippy", "verify:lean"].includes(suite) || (suite === "precommit" && args[0] === "rust")) ? "mixed" : "default";
     const cache = env.ZEO_TEST_CACHE_STATE ?? "unknown";
     if (!["cold", "warm", "unknown"].includes(cache)) throw Error("ZEO_TEST_CACHE_STATE must be cold, warm, or unknown");
     return {
-        suite, selection: args.map((arg, index) => selfHosted &&
-            (args[index - 1] === "--compiler" || arg.startsWith("--compiler=")) ? `#${fingerprint(arg)}` : safeLabel(arg)),
+        suite, selection: args.map((arg, index) =>
+            ((selfHosted && (args[index - 1] === "--compiler" || arg.startsWith("--compiler="))) ||
+                (["test:verify-lean", "verify:lean"].includes(suite) && (args[index - 1] === "--zeo" || arg.startsWith("--zeo=")))) ?
+                `#${fingerprint(arg)}` : safeLabel(arg)),
         profile: safeLabel(profile), cache,
         ...(env.NODE_OPTIONS ? { nodeOptions: fingerprint(env.NODE_OPTIONS) } : {}),
         platform: suite === "test:linux" && platform === "win32" ? "linux-wsl2" :
@@ -48,7 +56,7 @@ export function describeRun(suite: string, args: string[], env = process.env, pl
             cpu: String(availableParallelism()),
             build: safeLabel((cargo && option(cargoArgs, "--jobs", "-j")) || (!selfHosted && env.CARGO_BUILD_JOBS) || "default"),
             tests: safeLabel((cargo && option(testArgs, "--test-threads")) || (!selfHosted && env.RUST_TEST_THREADS) ||
-                (suite === "test:verify-lean" ? "4" : "default")),
+                (selectedLeanCli ? "1" : suite === "test:verify-lean" ? "4" : "default")),
             task: safeLabel(env.ZEO_TEST_CONCURRENCY ?? env.MISE_JOBS ?? "default"),
         },
     };
@@ -70,8 +78,8 @@ function toolVersion(command: string) {
 
 function identifyToolchain(suite: string, selfHosted?: { digest: string; native: boolean }) {
     const env = process.env;
-    const isCargo = cargoSuites.has(suite) || ["test:hosted-quickstart", "examples:verify", "verify:lean",
-        "fmt:check", "clippy"].includes(suite);
+    const isCargo = !selfHosted && (cargoSuites.has(suite) || ["test:hosted-quickstart", "examples:verify", "verify:lean",
+        "fmt:check", "clippy"].includes(suite));
     const rust = isCargo ? toolVersion("rustc") : "";
     const rustVersion = /(?:^|\n)rustc (\S+)/.exec(rust)?.[1] ?? "unknown";
     const native = (isCargo || selfHosted?.native) ? (windows ?
@@ -152,6 +160,21 @@ async function prepare(id: string, args: string[], group: Group): Promise<Execut
         const tasks = rust ? ["fmt:check", ":::", "clippy"] : ["editor:check"];
         return () => execute("mise", ["run", ...tasks], { env });
     }
+    if (id === "verify:lean" || selectsLeanCliCase(id, args)) {
+        const lean = await import("./lean.ts");
+        const identify = (digest: string, version: string) => {
+            group.toolchain = identifyToolchain(id, { digest, native: true }) + `; Lean ${version}`;
+        };
+        const run = id === "test:verify-lean" ? lean.prepareLeanCliTests(args, identify) : lean.prepareLeanVerify(args, identify);
+        if (!run) return;
+        if (!selectsLeanCliCase(id, args)) {
+            group.toolchain = identifyToolchain(id) + `; Lean ${lean.readLeanPin().version}`;
+        }
+        return async () => {
+            const { counts, timings } = await run();
+            return { exitCode: Number(counts.failed > 0), counts, slowTests: timings.sort((a, b) => b.seconds - a.seconds) };
+        };
+    }
     if (id === "test:linux" && windows) return prepareWsl(args, group);
     if (["test:rust", "test:verify", "examples:verify", "test:hosted-quickstart"].includes(id)) configureNativeTools();
     let env = process.env;
@@ -193,17 +216,6 @@ async function prepare(id: string, args: string[], group: Group): Promise<Execut
         }).sort();
         if (!tests.length) throw Error(`No repository command tests found for ${id}`);
         return () => execute(process.execPath, ["--test", "--test-reporter=tap", ...args, ...tests], { format: "node" });
-    }
-    if (id === "verify:lean") {
-        const lean = await import("./lean.ts");
-        const run = lean.prepareLeanVerify(args);
-        if (!run) return;
-        const pin = lean.readLeanPin();
-        group.toolchain += `; Lean ${pin.version}`;
-        return async () => {
-            const { counts, timings } = await run();
-            return { exitCode: Number(counts.failed > 0), counts, slowTests: timings.sort((a, b) => b.seconds - a.seconds) };
-        };
     }
     if (id === "test:hosted-quickstart") {
         const zeo = await compilerFor(id);

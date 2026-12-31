@@ -2792,20 +2792,11 @@ fn shared_library_fixture() -> Workspace {
     let ws = Workspace::new("zeo-verify-shared");
     ws.write_file(
         "package.toml",
-        r#"
-manifest-version = 1
-[package]
-name = "verify-shared"
-version = "0.1.0"
-source-root = "src"
-[targets.lib]
-kind = "shared-library"
-root-module = "app"
-"#,
+        include_str!("../verification/lean/tests/shared-library/package.toml"),
     );
     ws.write_file(
         "src/app/input.zeo",
-        "fn done() -> void {}\nexport C fn answer() -> i32 { return 42; }",
+        include_str!("../verification/lean/tests/shared-library/src/app/input.zeo"),
     );
     let checked = run(
         zeo_bin().current_dir(&ws.0).args([
@@ -2838,9 +2829,12 @@ ensures = "result = ()"
     );
     ws.write_file(
         "proofs/law-done.lean",
-        "by\n  intro _ _\n  exact ⟨(), rfl, rfl⟩",
+        include_str!("../verification/lean/tests/shared-library/proofs/law-done.lean"),
     );
-    ws.write_file("proofs/law-done.witness.lean", "trivial");
+    ws.write_file(
+        "proofs/law-done.witness.lean",
+        include_str!("../verification/lean/tests/shared-library/proofs/law-done.witness.lean"),
+    );
     fs::create_dir(ws.join("empty-path")).unwrap();
     ws
 }

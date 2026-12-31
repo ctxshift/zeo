@@ -73,8 +73,21 @@ mise run test:scripts
 The scripts suite uses a Git checkout and installs the locked bootstrap
 dependencies through `mise run deps:bootstrap` when needed. The live Lean
 check's example suites use the checkout Rust binary by default. Pass
-`--zeo PATH` to exercise a self-hosted compiler on those examples. The CLI and
-model-generation tests in that check use Cargo.
+`--zeo PATH` to exercise a self-hosted compiler on those examples. The full
+live Lean CLI suite and both model generators still use Cargo.
+
+Run a migrated live CLI case with the pinned Lean installation and an existing
+self-hosted compiler. Both tasks invoke the supplied compiler directly.
+
+```sh
+mise run test:verify-lean -- --zeo PATH --case checks_shared_library_targets_to_a_directory
+mise run verify:lean -- --only cli --zeo PATH --case checks_shared_library_targets_to_a_directory
+```
+
+The other available cases are
+`isolates_lean_imports_when_output_contains_a_path_list_separator` and
+`paired_laws_check_with_inline_laws_and_reject_a_false_paired_property`.
+Logs and verification reports are retained under `artifacts/lean-cli/`.
 
 Run platform-dependent suites on each host covered by the change. The [native
 CI workflow](../../.github/workflows/native-ci.yml) covers Windows and Linux on x64

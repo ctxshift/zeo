@@ -54,7 +54,7 @@ description = "Exercise verification CLI and failure handling without Lean"
 run = "node scripts/dev.ts test test:verify"
 
 [tasks."test:verify-lean"]
-description = "Check real Lean proofs through the CLI with the pinned installation"
+description = "Check real Lean proofs through the CLI, including migrated cases selected with --zeo and --case"
 run = "node scripts/dev.ts test test:verify-lean"
 
 [tasks."test:scripts"]
