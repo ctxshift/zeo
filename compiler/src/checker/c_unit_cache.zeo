@@ -1,0 +1,274 @@
+use core;
+use core.bytes;
+use core.string_builder as strings;
+use core.vector as vectors;
+use parser;
+use source;
+use std.file;
+
+pub struct CUnitCache<'a> {
+    pub directory: Text<'a>,
+    pub identity: Text<'a>,
+}
+
+fn c_unit_memo_key(
+    heap: &HeapAllocator, prefix: &CWriter, input: CheckInput, tree: &parser.Tree, state: &State,
+    cache: CUnitCache, file_index: usize, first: usize, unit_name: Text,
+) -> Result<Option<[u8; 64]>, Problem> {
+    const program = match input.program { Option.Some(value) => value, Option.None => return Result.Ok(Option.None()) };
+    const file = program.source_file(file_index);
+    var key = try new_c_writer(heap, true, prefix.fast_float, prefix.strict_float, prefix.checks);
+    key.stable_symbols = prefix.stable_symbols;
+    key.current_file = file_index;
+    defer strings.release(move key.text);
+    defer strings.release(move key.line_prefix);
+    defer strings.release(move key.sym_scratch);
+    defer vectors.release::<usize>(move key.inlined_callees);
+    defer vectors.release::<usize>(move key.inlined_helper_protos);
+    defer vectors.release::<usize>(move key.await_nodes);
+    try key.put("zeo-c-unit-proof-v1\n");
+    try key.put(cache.identity);
+    try key.put("\n");
+    try key.put(unit_name);
+    try key.put("\n");
+    try c_memo_digest(&mut key, file.text);
+    var mapped = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move mapped);
+    const has_mapped = match program.line_mapping_path(file_index, &mut mapped) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return Result.Ok(Option.None()),
+    };
+    const path = if has_mapped {
+        try strings.view(&mapped).map_err(package_text_storage)
+    } else {
+        file.logical_path
+    };
+    try c_memo_digest(&mut key, path);
+    try key.put_raw(try strings.view(&(*prefix).text).map_err(package_text_storage));
+    try key.put("\n");
+    var owned = first;
+    while owned != 0 {
+        const index = owned - 1;
+        owned = *vectors.get::<usize>(&(*state).checked.c_file_next, index);
+        const item = try c_function(input, tree, state, index);
+        const body = match item.body {
+            CheckedBody.Zeo(node) if item.async_task_ty == END && item.arguments == END && !item.inline_fn => node,
+            _ => return Result.Ok(Option.None()),
+        };
+        key.enter_function(tree, item);
+        try c_signature(CSignature.Definition, &mut key, input, tree, state, item);
+        try key.put("\n");
+        for node in item.first_node..(body + 1) {
+            if !try c_memo_node(&mut key, input, tree, state, item.first_node, body, node) {
+                return Result.Ok(Option.None());
+            }
+        }
+    }
+    // Keep the references in the proof and the prelude in the same type-ID space.
+    try c_canonicalize_public_type_ids(heap, &mut key);
+    return Result.Ok(Option.Some(source.content_digest(core.text.bytes(try strings.view(&key.text).map_err(package_text_storage)))));
+}
+
+fn c_memo_digest(out: &mut CWriter, value: Text) -> Result<void, Problem> {
+    const digest = source.content_digest(core.text.bytes(value));
+    const hex = try core.text.validate(core.mem.slice_from_array(&digest)).map_err(package_text_storage);
+    try out.put(hex);
+    return out.put("\n");
+}
+
+fn c_memo_word(out: &mut CWriter, value: usize) -> Result<void, Problem> {
+    try out.num(value);
+    return out.put(":");
+}
+
+fn c_memo_ref(out: &mut CWriter, first: usize, value: usize) -> Result<void, Problem> {
+    if value == NO_NODE { return out.put("none:"); }
+    return c_memo_word(out, core.num.wrapping_sub(value, first));
+}
+
+fn c_memo_type(out: &mut CWriter, input: CheckInput, tree: &parser.Tree, state: &State, ty: usize) -> Result<bool, Problem> {
+    var inner = ty;
+    while true {
+        match (*state).shape(inner) {
+            Shape.Reference(_, target) => inner = target,
+            Shape.Task(_, node, args, _, _) if args == END => {
+                const callee = try c_find_function(input, tree, state, node, args);
+                try c_symbol(out, input, tree, state, callee);
+                try out.put(":");
+                break;
+            },
+            Shape.End => {
+                try out.put("end:");
+                return Result.Ok(true);
+            },
+            Shape.Void => break,
+            Shape.Never => break,
+            Shape.Bool => break,
+            Shape.Integer(_, _) => break,
+            Shape.Word(_) => break,
+            _ => return Result.Ok(false),
+        }
+    }
+    try c_type(out, input, tree, state, ty);
+    try out.put(":");
+    return Result.Ok(true);
+}
+
+fn c_memo_node(
+    out: &mut CWriter, input: CheckInput, tree: &parser.Tree, state: &State, first: usize, last: usize, index: usize,
+) -> Result<bool, Problem> {
+    const node = try c_node(input, tree, state, index);
+    const origin = (*out).first_byte;
+    const next = c_next(input, tree, state, index);
+    const references = match node.operation {
+        CheckedOperation.Declare(_, init) => (c_optional(init), NO_NODE),
+        CheckedOperation.Block(seq, _) => (c_optional(seq.first), NO_NODE),
+        CheckedOperation.Return(value, _, _, _) => (c_optional(value), NO_NODE),
+        CheckedOperation.Binary(_, left, right) => (left, right),
+        CheckedOperation.Call(_, _, seq) => (c_optional(seq.first), NO_NODE),
+        CheckedOperation.Intrinsic(_, seq) => (c_optional(seq.first), NO_NODE),
+        CheckedOperation.Borrow(value) => (value, NO_NODE),
+        CheckedOperation.Transfer(value) => (value, NO_NODE),
+        _ => (NO_NODE, NO_NODE),
+    };
+    if !c_memo_in_body(first, last, next) || !c_memo_in_body(first, last, references.0) ||
+        !c_memo_in_body(first, last, references.1) { return Result.Ok(false); }
+    if !try c_memo_type(out, input, tree, state, node.ty) { return Result.Ok(false); }
+    try c_memo_ref(out, first, next);
+    try c_memo_ref(out, origin, node.span.start);
+    try c_memo_ref(out, origin, node.span.end);
+    try c_memo_ref(out, origin, c_optional(node.check));
+    match node.operation {
+        CheckedOperation.Parameter(id) => {
+            try out.put("param:");
+            const binding = out.binding(id);
+            try c_memo_word(out, binding);
+        },
+        CheckedOperation.Local(id) => {
+            try out.put("local:");
+            const binding = out.binding(id);
+            try c_memo_word(out, binding);
+        },
+        CheckedOperation.Declare(id, init) => {
+            try out.put("declare:");
+            const binding = out.binding(id);
+            try c_memo_word(out, binding);
+            try c_memo_ref(out, first, c_optional(init));
+        },
+        CheckedOperation.Block(seq, cleanup) if c_optional(cleanup.head) == c_optional(cleanup.stop) => {
+            try out.put("block:");
+            try c_memo_ref(out, first, c_optional(seq.first));
+        },
+        CheckedOperation.Return(value, cleanup, _, mode) if mode == ReturnMode.Ordinary &&
+            c_optional(cleanup.head) == c_optional(cleanup.stop) => {
+            try out.put("return:");
+            try c_memo_ref(out, first, c_optional(value));
+        },
+        CheckedOperation.Integer(value) => {
+            try out.put(if value.negative { "integer:-" } else { "integer:+" });
+            try strings.append_u64(&mut (*out).text, core.num.truncate(u64, value.magnitude >> 64)).map_err(format_error);
+            try out.put(":");
+            try strings.append_u64(&mut (*out).text, core.num.truncate(u64, value.magnitude)).map_err(format_error);
+        },
+        CheckedOperation.Boolean(value) => try out.put(if value { "true" } else { "false" }),
+        CheckedOperation.Void => try out.put("void"),
+        CheckedOperation.Binary(op, left, right) if c_opcode(op) != NO_NODE => {
+            try out.put("binary:");
+            try c_memo_word(out, c_opcode(op));
+            try c_memo_ref(out, first, left);
+            try c_memo_ref(out, first, right);
+        },
+        CheckedOperation.Call(decl, args, seq) if args == END => {
+            const callee = try c_find_function(input, tree, state, decl, args);
+            match callee.body {
+                CheckedBody.Zeo(_) if !callee.inline_fn => {},
+                _ => return Result.Ok(false),
+            }
+            if !try c_memo_type(out, input, tree, state, callee.result) ||
+                !try c_memo_type(out, input, tree, state, callee.async_task_ty) { return Result.Ok(false); }
+            try out.put("call:");
+            try c_symbol(out, input, tree, state, callee);
+            try out.put(":");
+            try c_memo_ref(out, first, c_optional(seq.first));
+        },
+        CheckedOperation.Intrinsic(op, seq) if op == BootstrapIntrinsic.TaskStorage || op == BootstrapIntrinsic.TaskStart ||
+            op == BootstrapIntrinsic.TaskRun => {
+            try out.put(if op == BootstrapIntrinsic.TaskStorage { "storage:" } else if op == BootstrapIntrinsic.TaskStart { "start:" } else { "run:" });
+            try c_memo_ref(out, first, c_optional(seq.first));
+        },
+        CheckedOperation.Borrow(value) => {
+            try out.put("borrow:");
+            try c_memo_ref(out, first, value);
+        },
+        CheckedOperation.Transfer(value) => {
+            try out.put("transfer:");
+            try c_memo_ref(out, first, value);
+        },
+        _ => return Result.Ok(false),
+    }
+    try out.put("\n");
+    return Result.Ok(true);
+}
+
+fn c_memo_in_body(first: usize, last: usize, node: usize) -> bool {
+    return node == NO_NODE || (node >= first && node <= last);
+}
+
+fn c_observe_unit(out: &mut strings.StringBuilder, name: Text, key: &[u8; 64], reused: bool) -> Result<void, Problem> {
+    try add(out, name);
+    try add(out, if reused { "\t1\t" } else { "\t0\t" });
+    try add(out, try core.text.validate(core.mem.slice_from_array(key)).map_err(package_text_storage));
+    return add(out, "\n");
+}
+
+fn c_cache_unit_path(path: &mut CWriter, cache: CUnitCache, key: Slice, extension: Text) -> Result<void, Problem> {
+    strings.clear(&mut (*path).text);
+    try path.put(cache.directory);
+    try path.put("/generated/");
+    try path.put(try core.text.validate(key).map_err(package_text_storage));
+    return path.put(extension);
+}
+
+fn c_restore_unit(
+    heap: &HeapAllocator, path: &mut CWriter, stage: Text, cache: CUnitCache, name: Text, key: &[u8; 64],
+) -> Result<bool, Problem> {
+    const key_bytes = core.mem.slice_from_array(key);
+    try c_cache_unit_path(path, cache, key_bytes, ".proof");
+    const observation = match source.load_bounded(try strings.view(&(*path).text).map_err(package_text_storage), heap, 192) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return Result.Ok(false),
+    };
+    defer source.release(move observation);
+    const record = source.loaded_bytes(&observation);
+    if core.mem.len(record) != 192 || !bytes.equal(core.mem.subslice(record, 0, 64), key_bytes) {
+        return Result.Ok(false);
+    }
+    const checked = source.content_digest(core.mem.subslice(record, 0, 128));
+    if !bytes.equal(core.mem.subslice(record, 128, 64), core.mem.slice_from_array(&checked)) {
+        return Result.Ok(false);
+    }
+    const digest = core.mem.subslice(record, 64, 64);
+    for index in 0..64 {
+        const ch = digest[index];
+        if !(ch >= b'0' && ch <= b'9') && !(ch >= b'a' && ch <= b'f') { return Result.Ok(false); }
+    }
+    try c_cache_unit_path(path, cache, digest, ".c");
+    const prior = match source.load_bounded(try strings.view(&(*path).text).map_err(package_text_storage), heap, 16 * 1024 * 1024) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return Result.Ok(false),
+    };
+    defer source.release(move prior);
+    const data = source.loaded_bytes(&prior);
+    const actual = source.content_digest(data);
+    if !bytes.equal(digest, core.mem.slice_from_array(&actual)) { return Result.Ok(false); }
+    try c_unit_path(path, stage, name, "", Option.None());
+    var output = try file.open(try strings.view(&(*path).text).map_err(package_text_storage), file.Mode.Write).map_err(c_output_error);
+    match file.write_all(&mut output, data) {
+        Result.Ok => try file.close(move output).map_err(c_output_error),
+        Result.Err(problem) => {
+            _ = file.close(move output);
+            return Result.Err(c_output_error(problem));
+        },
+    }
+    return Result.Ok(true);
+}

@@ -11,6 +11,7 @@ export type CommandOptions = {
     cwd?: string;
     env?: Record<string, string | undefined>;
     runtime?: boolean;
+    timeoutMs?: number;
     input?: string | Buffer;
     inheritEnv?: boolean;
 };
@@ -98,7 +99,7 @@ export function testContext(compiler: string, directory: string, deadline: numbe
         for (const [key, value] of Object.entries(overrides)) {
             if (value !== undefined) env[key] = value;
         }
-        const timeout = Math.min(options.runtime ? 10_000 : 60_000, Math.floor(deadline - performance.now()));
+        const timeout = Math.min(options.runtime ? 10_000 : (options.timeoutMs ?? 60_000), Math.floor(deadline - performance.now()));
         assert.ok(timeout > 0, `deadline reached before ${command}`);
         const environment = Object.entries(overrides).map(([key, value]) => [key, value ?? null]);
         appendFileSync(log, `\n${command}\ncwd ${cwd}\nenvironment overrides ${JSON.stringify(environment)}\n`);

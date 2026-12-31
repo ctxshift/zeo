@@ -135,8 +135,13 @@ function editable_checkout_reuse(context: Context, cImport: boolean): void {
     }
     const units = first.size;
     assert.ok(relocated.includes(`objects ${units} reused, 0 compiled`), relocated);
-    assert.ok(relocated.includes(`C ${units} reused, 0 generated`) ||
-        relocated.includes("C 0 reused, 0 generated"), relocated);
+    // Inline bodies require fresh emission across snapshots even when the object bytes match.
+    assert.ok(relocated.includes(`C 0 reused, ${units} generated`), relocated);
+    if (!cImport) {
+        const warm = build("second", 42);
+        assert.ok(warm.includes(`C ${units} reused, 0 generated`), warm);
+        assert.ok(warm.includes(`objects ${units} reused, 0 compiled`), warm);
+    }
     if (cImport) {
         workspace.write("second/right/src/value.h", "enum { NEGATIVE = -1, VALUE = 21 };\n");
         const edit = build("second", 43);

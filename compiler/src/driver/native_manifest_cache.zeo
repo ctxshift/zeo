@@ -18,6 +18,7 @@ struct CachedUnitSpan {
     label_off: usize,
     label_len: usize,
     observed: Option<[u8; 64]>,
+    memo_key: Option<[u8; 64]>,
 }
 
 resource struct NativeUnitList {
@@ -51,7 +52,8 @@ fn unit_list_push(list: &mut NativeUnitList, filename: Text, label: Text) -> Res
     try buffers.append(&mut (*list).pool, label_bytes).map_err(native_alloc);
     try vectors.reserve::<CachedUnitSpan>(&mut (*list).items, 1).map_err(native_alloc);
     return match vectors.push::<CachedUnitSpan>(&mut (*list).items, CachedUnitSpan {
-        name_off, name_len: core.mem.len(name_bytes), label_off, label_len: core.mem.len(label_bytes), observed: Option.None(),
+        name_off, name_len: core.mem.len(name_bytes), label_off, label_len: core.mem.len(label_bytes),
+        observed: Option.None(), memo_key: Option.None(),
     }) {
         Result.Ok => Result.Ok(),
         Result.Err(_) => Result.Err(NativeError.Storage),
@@ -1156,16 +1158,11 @@ fn manifest_append_codegen_unit(rows: &mut strings.StringBuilder, name: Text, la
 fn manifest_flush_generated_pack(
     heap: &HeapAllocator, cache: Text, stage_base: Text, pack: &mut buffers.ByteBuffer,
     rows: &mut strings.StringBuilder, count: &mut usize, index: &mut strings.StringBuilder,
-    timings: &mut NativeTimings,
 ) -> Result<void, NativeError> {
     if *count == 0 { return Result.Ok(); }
     const data = buffers.view(&*pack);
     const digest = resolver.resolver_bytes_digest(data);
-    if try codec_save_pack(heap, cache, "/generated-packs/", stage_base, data, &digest) {
-        (*timings).c_units_reused += *count;
-    } else {
-        (*timings).c_units_emitted += *count;
-    }
+    _ = try codec_save_pack(heap, cache, "/generated-packs/", stage_base, data, &digest);
     try strings.append(index, "pack\t").map_err(native_alloc);
     try strings.append(index, try native_digest_text(&digest)).map_err(native_alloc);
     try strings.append(index, "\t").map_err(native_alloc);
@@ -1180,7 +1177,6 @@ fn manifest_flush_generated_pack(
 
 fn manifest_save_codegen_index(
     heap: &HeapAllocator, cache: Text, codegen_key: Text, source_digest: Text, captured: Text, stage: Text, units: &mut NativeUnitList,
-    timings: &mut NativeTimings,
 ) -> Result<void, NativeError> {
     const trace_scope = trace.enter("cache_publish");
     defer trace.leave(trace_scope);
@@ -1236,12 +1232,13 @@ fn manifest_save_codegen_index(
         const uname = manifest_span_text(&(*units).pool, NameSpan { off: unit.name_off, len: unit.name_len });
         const ulabel = manifest_span_text(&(*units).pool, NameSpan { off: unit.label_off, len: unit.label_len });
         const src_path = try native_join::<comptime 3>(&mut src_path_buf, [stage, "/", uname]);
-        if packed && native_file_size(src_path) <= core.num.assert_exact(u64, GENERATED_PACK_BYTES - 10) {
+        const independently_reusable = match unit.memo_key { Option.Some(_) => true, Option.None => false };
+        if packed && !independently_reusable && native_file_size(src_path) <= core.num.assert_exact(u64, GENERATED_PACK_BYTES - 10) {
             buffers.clear(&mut unit_bytes);
             if try codec_read_bounded(heap, src_path, &mut unit_bytes, GENERATED_PACK_BYTES - 10) {
                 const raw = buffers.view(&unit_bytes);
                 if pack_count != 0 && (i % GENERATED_PACK_ENTRIES == 0 || core.mem.len(buffers.view(&pack)) + core.mem.len(raw) + 10 > GENERATED_PACK_BYTES) {
-                    try manifest_flush_generated_pack(heap, cache, stage_base, &mut pack, &mut pack_rows, &mut pack_count, &mut cg_body, timings);
+                    try manifest_flush_generated_pack(heap, cache, stage_base, &mut pack, &mut pack_rows, &mut pack_count, &mut cg_body);
                 }
                 const digest = resolver.resolver_bytes_digest(raw);
                 try codec_write_slice(&mut pack, raw);
@@ -1251,7 +1248,7 @@ fn manifest_save_codegen_index(
                 continue;
             }
         }
-        try manifest_flush_generated_pack(heap, cache, stage_base, &mut pack, &mut pack_rows, &mut pack_count, &mut cg_body, timings);
+        try manifest_flush_generated_pack(heap, cache, stage_base, &mut pack, &mut pack_rows, &mut pack_count, &mut cg_body);
         const c_sum = try native_digest(src_path, &mut io_buf);
         const c_sha = try native_digest_text(&c_sum);
         const gen_path = try native_join::<comptime 4>(&mut gen_path_buf, [cache, "/generated/", c_sha, ".c"]);
@@ -1262,19 +1259,20 @@ fn manifest_save_codegen_index(
                 Result.Err(_) => {},
             }
         }
-        if gen_ok {
-            (*timings).c_units_reused += 1;
-        } else {
+        if !gen_ok {
             const tmp = try native_join::<comptime 4>(&mut tmp_path_buf, [gen_path, ".", stage_base, ".tmp"]);
             defer { _ = file.remove_file(tmp); }
             try native_copy_file(heap, src_path, tmp);
             try file.rename(tmp, gen_path).map_err(native_file_error);
-            (*timings).c_units_emitted += 1;
+        }
+        match unit.memo_key {
+            Option.Some(key) => _ = manifest_publish_unit_observation(heap, cache, stage_base, &key, &c_sum, &mut tmp_path_buf, &mut io_buf),
+            Option.None => {},
         }
         try manifest_append_codegen_unit(&mut cg_body, uname, ulabel, c_sha);
         unit_spans_observe(&mut(*units).items, i, c_sum);
     }
-    try manifest_flush_generated_pack(heap, cache, stage_base, &mut pack, &mut pack_rows, &mut pack_count, &mut cg_body, timings);
+    try manifest_flush_generated_pack(heap, cache, stage_base, &mut pack, &mut pack_rows, &mut pack_count, &mut cg_body);
     const spec_src = try native_join::<comptime 2>(&mut src_path_buf, [stage, "/.spec-units"]);
     if native_exists(spec_src) {
         const s_sum = try native_digest(spec_src, &mut io_buf);
@@ -1770,7 +1768,7 @@ fn manifest_save_success(
     }
     match checked_source {
         Option.Some(previous) if equals(try native_digest_text(&previous), observation) => {
-            try manifest_save_codegen_index(heap, cache, codegen_key, observation, mbody_text, stage, units, timings);
+            try manifest_save_codegen_index(heap, cache, codegen_key, observation, mbody_text, stage, units);
             return strings.append(observation_out, doc).map_err(native_alloc);
         },
         _ => {},
@@ -1789,7 +1787,7 @@ fn manifest_save_success(
     try manifest_revalidate_inputs(heap, captured);
     try codec_write_checked_and_semantic(heap, cache, stage_base, snapshot_key, &cur_snap, &mut checked_digest_buf);
     const checked_digest = try strings.view(&checked_digest_buf).map_err(native_text);
-    try manifest_save_codegen_index(heap, cache, codegen_key, observation, mbody_text, stage, units, timings);
+    try manifest_save_codegen_index(heap, cache, codegen_key, observation, mbody_text, stage, units);
     try codec_write_source_manifest_json(heap, cache, stage_base, manifest_key, snapshot_key, doc, checked_digest);
     return strings.append(observation_out, doc).map_err(native_alloc);
 }

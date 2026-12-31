@@ -1905,6 +1905,8 @@ fn native_output_inner(
     defer strings.release(move snapshot_key_buf);
     var codegen_key_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move codegen_key_buf);
+    var codegen_identity_buf = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move codegen_identity_buf);
     var exe_digest_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move exe_digest_buf);
     var mstatus = ManifestStatus {
@@ -1935,6 +1937,7 @@ fn native_output_inner(
     var codegen_key = "";
     var exe_digest = "";
     var syntax: Option<syntax_cache.Cache> = Option.None();
+    var unit_cache: Option<checker.CUnitCache> = Option.None();
     if use_manifest_cache {
         const trace_scope = trace.enter("cache_lookup");
         defer trace.leave(trace_scope);
@@ -1966,6 +1969,13 @@ fn native_output_inner(
         };
         try manifest_codegen_key(heap, snapshot_key, layout_tag, request, &mut codegen_key_buf);
         codegen_key = try strings.view(&codegen_key_buf).map_err(native_text);
+        if equals(layout_tag, "public") {
+            try manifest_codegen_key(heap, manifest_key, layout_tag, request, &mut codegen_identity_buf);
+            try strings.append(&mut codegen_identity_buf, exe_digest).map_err(native_alloc);
+            unit_cache = Option.Some(checker.CUnitCache {
+                directory: cache, identity: try strings.view(&codegen_identity_buf).map_err(native_text),
+            });
+        }
         try manifest_check_cached(heap, cache, manifest_key, snapshot_key, codegen_key, exe_digest, digest_text, stage, &mut units, &mut mstatus, &mut observation_buf, timings);
         if mstatus.lookup != ManifestLookup.Hit && !cached_only {
             try manifest_last_observation(heap, cwd, cache, manifest_key, exe_digest, request.path, program, &mut prior_key_buf, &mut mstatus, timings);
@@ -1973,7 +1983,7 @@ fn native_output_inner(
     }
     const check_reused = use_manifest_cache && mstatus.lookup == ManifestLookup.Hit;
     const frontend = NativeFrontend {
-        syntax, stage: native_basename(stage),
+        syntax, stage: native_basename(stage), unit_cache,
         rejection: if request.mode == BuildMode.Build && loose { snapshot_key } else { "" },
     };
     match program {
@@ -2077,6 +2087,9 @@ fn native_output_inner(
         }
         try manifest_populate_units(heap, program, request.path, stage, &mut units);
         (*timings).c_units = unit_list_count(&units);
+        (*timings).c_units_reused = 0;
+        if use_manifest_cache { try manifest_read_unit_observations(heap, stage, &mut units, timings); }
+        (*timings).c_units_emitted = (*timings).c_units - (*timings).c_units_reused;
         if use_manifest_cache {
             const captured = try strings.view(&source_inputs).map_err(native_text);
             try manifest_revalidate_inputs(heap, captured);
@@ -2107,6 +2120,8 @@ fn native_output_inner(
         _ = file.remove_file(header_meta);
         const sem_meta = try native_join::<comptime 2>(&mut meta_clean, [stage, "/.semantic-units"]);
         _ = file.remove_file(sem_meta);
+        const unit_meta = try native_join::<comptime 2>(&mut meta_clean, [stage, "/.c-unit-observations"]);
+        _ = file.remove_file(unit_meta);
         match program {
             Option.Some(_) => {
                 if (manifest_path(request.path) || native_is_directory(request.path)) && !try native_has_header_units(heap, stage) {
@@ -2448,6 +2463,7 @@ fn native_emit_for_driver(
         native_target: request.cross != CrossTarget.Host || request.mode != BuildMode.EmitC,
         wasm,
         save_metadata: true,
+        unit_cache: frontend.unit_cache,
     };
     var inputs = try checker.comptime_inputs(heap).map_err(checker_message);
     if request.has_comptime_inputs {

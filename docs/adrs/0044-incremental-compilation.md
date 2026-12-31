@@ -118,10 +118,24 @@ build-step environment values by their exact byte digests. Bind a generated-unit
 to its snapshot and emission configuration, including the target guards for
 native builds and C export.
 
+Native public-unit emission can reuse a source unit across snapshots when
+its exact source, emission configuration and generated declarations match.
+The compiler constructs the current checked program and the unit's C prelude,
+including the signatures and frame layouts the unit consumes. It then verifies
+the checked operations, operands, local bindings and source locations used
+by eligible synchronous bodies. Unsupported bodies continue through full
+emission. A private edit invalidates the edited source unit. An independent
+unit can restore verified C bytes and skip emitting its bodies. A change to
+an observed signature or frame layout invalidates the consumer's proof.
+Report a unit as reused only when the compiler restores its verified
+artifact. Content-addressed storage deduplication is independent of emission.
+
 On Windows, large frontend snapshots use content-addressed packs to reduce
 file opens on the first unchanged build. Snapshots with at least 256 checked
 shards store up to 256 shards and 2 MiB per pack. Snapshots with at least 128
-generated C units store up to 64 units and 16 MiB per pack. Versioned indices
+generated C units store up to 64 units and 16 MiB per pack. Units with
+independent proofs keep loose C payloads so a private edit can restore each
+eligible unit without opening its previous snapshot's pack. Versioned indices
 select the authoritative location for each entry. The driver authenticates
 each pack, decodes each checked shard, and verifies each C unit copied to
 native staging. Missing, truncated, or corrupt packs cause the driver to

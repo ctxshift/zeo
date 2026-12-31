@@ -1,0 +1,61 @@
+use core;
+use core.buffer as buffers;
+use core.string_builder as strings;
+use core.vector as vectors;
+use source;
+
+fn manifest_read_unit_observations(
+    heap: &HeapAllocator, stage: Text, units: &mut NativeUnitList, timings: &mut NativeTimings,
+) -> Result<void, NativeError> {
+    var name = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move name);
+    const path = try native_join::<comptime 2>(&mut name, [stage, "/.c-unit-observations"]);
+    if !native_exists(path) { return Result.Ok(); }
+    var raw = try buffers.heap(heap, 0).map_err(native_alloc);
+    defer buffers.release(move raw);
+    try native_read_text_file(heap, path, &mut raw);
+    const data = try core.text.validate(buffers.view(&raw)).map_err(native_text);
+    var cursor: usize = 0;
+    var next_unit: usize = 0;
+    while true {
+        const line = match manifest_next_codegen_line(data, &mut cursor) {
+            Option.Some(value) => value,
+            Option.None => break,
+        };
+        const filename = manifest_col(line, 0);
+        const reused = manifest_col(line, 1);
+        const key = manifest_col(line, 2);
+        if !manifest_valid_digest(key) || (!equals(reused, "0") && !equals(reused, "1")) { continue; }
+        for index in next_unit..unit_list_count(&*units) {
+            if !equals(unit_list_filename(&*units, index), filename) { continue; }
+            const item = vectors.get_mut::<CachedUnitSpan>(&mut (*units).items, index);
+            match (*item).memo_key {
+                Option.Some(_) => break,
+                Option.None => {},
+            }
+            var digest: [u8; 64] = [0; 64];
+            core.mem.copy(core.mem.slice_mut_from_array(&mut digest), core.text.bytes(key));
+            (*item).memo_key = Option.Some(digest);
+            if equals(reused, "1") { (*timings).c_units_reused += 1; }
+            next_unit = index + 1;
+            break;
+        }
+    }
+    return Result.Ok();
+}
+
+fn manifest_publish_unit_observation(
+    heap: &HeapAllocator, cache: Text, stage: Text, key: &[u8; 64], digest: &[u8; 64],
+    name: &mut strings.StringBuilder, io: &mut Buffer,
+) -> Result<void, NativeError> {
+    const path = try native_join::<comptime 4>(name, [cache, "/generated/", try native_digest_text(key), ".proof"]);
+    var record: [u8; 192] = [0; 192];
+    core.mem.copy(core.mem.subslice_mut(core.mem.slice_mut_from_array(&mut record), 0, 64), core.mem.slice_from_array(key));
+    core.mem.copy(core.mem.subslice_mut(core.mem.slice_mut_from_array(&mut record), 64, 64), core.mem.slice_from_array(digest));
+    const checksum = source.content_digest(core.mem.subslice(core.mem.slice_from_array(&record), 0, 128));
+    core.mem.copy(core.mem.subslice_mut(core.mem.slice_mut_from_array(&mut record), 128, 64), core.mem.slice_from_array(&checksum));
+    const data = core.mem.slice_from_array(&record);
+    const identity = source.content_digest(data);
+    if native_matches_digest(path, &identity, io) { return Result.Ok(); }
+    return codec_write_bytes_atomic(heap, path, stage, data);
+}

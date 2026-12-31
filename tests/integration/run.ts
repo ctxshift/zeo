@@ -41,10 +41,11 @@ import { cases as init } from "./init.ts";
 import { cases as panicLocations } from "./panic_locations.ts";
 import { cases as running } from "./running.ts";
 import { cases as sourceTools } from "./source_tools.ts";
+import { cases as testing } from "./testing.ts";
 import { cases as buildCache } from "./build_cache.ts";
 import { cases as buildSteps } from "./build_steps.ts";
 import { cases as metrics } from "./metrics.ts";
-import { cases as testing } from "./testing.ts";
+import { cases as semanticCache } from "./semantic_cache.ts";
 import { cases as wasiCli } from "./wasi_cli.ts";
 import { cases as wasiHttp } from "./wasi_http.ts";
 import { cases as wasmNativePackages } from "./wasm_native_packages.ts";
@@ -59,7 +60,7 @@ import { cases as wasmFreestanding } from "./wasm_freestanding.ts";
 import { cases as wasmOptimize } from "./direct_wasm/optimize.ts";
 
 export type Case = (context: Context) => void | Promise<void>;
-export type Suite = Record<string, Case | { run: Case; unavailable: () => string | undefined }>;
+export type Suite = Record<string, Case | { run: Case; timeoutMs?: number; unavailable?: () => string | undefined } | { referenceOnly: string }>;
 
 const suites: Record<string, Suite> = {
     "generics::comptime": comptime,
@@ -98,9 +99,10 @@ const suites: Record<string, Suite> = {
     running,
     source_tools: sourceTools,
     testing,
-    metrics,
     build_cache: buildCache,
     build_steps: buildSteps,
+    metrics,
+    semantic_cache: semanticCache,
     wasi_cli: wasiCli,
     wasi_http: wasiHttp,
     wasm_native_packages: wasmNativePackages,
@@ -188,7 +190,13 @@ async function main(): Promise<number> {
     for (const { id, test } of selected) {
         const start = performance.now();
         if (start >= deadline) break;
-        const reason = typeof test === "function" ? undefined : test.unavailable();
+        if (typeof test !== "function" && "referenceOnly" in test) {
+            unavailable++;
+            if (requestedCases.includes(id)) explicitUnavailable++;
+            console.log(`REFERENCE-ONLY ${id} (${test.referenceOnly})`);
+            continue;
+        }
+        const reason = typeof test === "function" ? undefined : test.unavailable?.();
         if (reason) {
             unavailable++;
             if (requestedCases.includes(id)) explicitUnavailable++;
@@ -198,7 +206,8 @@ async function main(): Promise<number> {
         const run = typeof test === "function" ? test : test.run;
         const directory = mkdtempSync(join(tmpdir(), "zeo-integration-"));
         const log = join(evidence, `${id.split("::").slice(1).join("-")}.log`);
-        const caseDeadline = Math.min(start + 120_000, deadline);
+        const budget = typeof test === "function" ? undefined : test.timeoutMs;
+        const caseDeadline = Math.min(start + (budget ?? 120_000), deadline);
         executed++;
         try {
             await run(integrationContext(compiler, directory, caseDeadline, log));

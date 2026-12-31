@@ -15,10 +15,11 @@ struct NativeFrontend<'a> {
     syntax: Option<syntax_cache.Cache<'a>>,
     stage: Text<'a>,
     rejection: Text<'a>,
+    unit_cache: Option<checker.CUnitCache<'a>>,
 }
 
 fn no_native_frontend() -> NativeFrontend<'static> {
-    return NativeFrontend { syntax: Option.None(), stage: "", rejection: "" };
+    return NativeFrontend { syntax: Option.None(), stage: "", rejection: "", unit_cache: Option.None() };
 }
 
 const LOCAL_REJECTION_SCHEMA: Text = "zeo-checked-source-rejection-v1";

@@ -31,6 +31,7 @@ pub struct COutput<'a> {
     pub native_target: bool,
     pub wasm: WasmOutput,
     pub save_metadata: bool,
+    pub unit_cache: Option<CUnitCache<'a>>,
 }
 
 resource struct CWriter {
@@ -982,6 +983,8 @@ fn write_checked_c(
     const split = output.layout != CLayout.SingleFile || has_header_functions;
     try validate_header_outputs(&mut path, output, &(*state).headers, split, count);
     if is_public_units {
+        var unit_observations = try strings.heap(heap, 0).map_err(storage);
+        defer strings.release(move unit_observations);
         var prelude_buf = try strings.heap(heap, 0).map_err(storage);
         defer strings.release(move prelude_buf);
         const initial_prelude = match strings.view(&w.text) {
@@ -1019,7 +1022,7 @@ fn write_checked_c(
             try c_emit_public_unit(
                 &mut w, &mut path, input, tree, state, heap, output, prelude_text,
                 file_idx, entry, entry_file, NO_NODE, unit_name, uses_host_os, wasm,
-                count, shapes_count, static_count,
+                count, shapes_count, static_count, &mut unit_observations,
             );
         }
         var spec_w = try new_c_writer(heap, false, false, false, false);
@@ -1066,7 +1069,7 @@ fn write_checked_c(
             try c_emit_public_unit(
                 &mut w, &mut path, input, tree, state, heap, output, prelude_text,
                 spec_file, entry, entry_file, spec_idx, spec_filename, uses_host_os, wasm,
-                count, shapes_count, static_count,
+                count, shapes_count, static_count, &mut unit_observations,
             );
             const fname = node_text(input.text(), tree, name_node(input.text(), tree, spec_item.declaration));
             try spec_w.put(spec_filename);
@@ -1086,6 +1089,10 @@ fn write_checked_c(
         }
         if vectors.len::<HeaderImport>(&(*state).headers.imports) != 0 {
             try c_save_header_imports_meta(input, tree, state, heap, &mut path, output.directory);
+        }
+        if strings.len(&unit_observations) != 0 {
+            try w.put(try strings.view(&unit_observations).map_err(package_text_storage));
+            try c_save_unit(&mut w, &mut path, output.directory, ".c-unit-observations", Option.None());
         }
         try c_save_semantic_snapshot(input, tree, state, heap, &mut path, output.directory);
         return Result.Ok();
@@ -1430,6 +1437,7 @@ fn c_emit_public_unit(
     count: usize,
     shapes_count: usize,
     static_count: usize,
+    observations: &mut strings.StringBuilder,
 ) -> Result<void, Problem> {
     const spec_mode = spec_only_idx != NO_NODE;
     const unit_first = if spec_mode { spec_only_idx + 1 } else { *vectors.get::<usize>(&(*state).checked.c_file_first, file_idx) };
@@ -1761,6 +1769,35 @@ fn c_emit_public_unit(
             try (*w).put("(); }\n");
         } else {}
     } else {}
+    const memo = if !spec_mode && !output.tests && !output.locations && !wasm &&
+        static_count == 0 && vectors.len::<usize>(&(*w).inlined_callees) == 0 &&
+        !flags.spawns && !flags.workers && !flags.views {
+        match output.unit_cache {
+            Option.Some(cache) => match c_unit_memo_key(heap, &*w, input, tree, state, cache, file_idx, unit_first, unit_name) {
+                Result.Ok(value) => value,
+                Result.Err(_) => Option.None(),
+            },
+            Option.None => Option.None(),
+        }
+    } else { Option.None() };
+    match memo {
+        Option.Some(key) => match output.unit_cache {
+            Option.Some(cache) => {
+                const restored = match c_restore_unit(heap, path, output.directory, cache, unit_name, &key) {
+                    Result.Ok(value) => value,
+                    Result.Err(_) => false,
+                };
+                if restored {
+                    try c_observe_unit(observations, unit_name, &key, true);
+                    strings.clear(&mut (*w).text);
+                    return Result.Ok();
+                }
+                try c_observe_unit(observations, unit_name, &key, false);
+            },
+            Option.None => {},
+        },
+        Option.None => {},
+    }
     owned = unit_first;
     while owned != 0 {
         const i = owned - 1;

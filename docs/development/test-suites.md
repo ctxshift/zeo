@@ -107,6 +107,7 @@ inventory. The runner records the compiler identity and command logs under
 ```sh
 mise run test:integration -- --list
 mise run test:integration -- --compiler PATH --suite memory
+mise run test:integration -- --compiler PATH --suite build_cache --suite metrics
 mise run test:integration -- --compiler PATH --case suite::host_io::io_stdout_stderr_and_stdin
 ```
 
@@ -114,6 +115,12 @@ Native cases require the host C SDK. Run `zeo setup wasm` before testing
 freestanding Wasm output. Network cases use loopback sockets. Run the
 reflection stress case without competing compiler builds so the command
 deadline measures the workload in isolation.
+
+Use `build_steps` for package build commands and `semantic_cache` for
+incremental checking and generated C reuse. Two semantic snapshot mutation
+cases depend on the Rust reference's private cache format. The runner lists
+them as `REFERENCE-ONLY` and fails an explicit request for either case.
+Run those cases through `mise run test:rust` when qualifying the reference.
 
 ## Native interop tests
 
@@ -183,7 +190,9 @@ mise run test:programs -- --compiler /path/to/zeo
 
 Use `--case` with an exact ID from `--list`. The runner reports platform
 restrictions separately and fails if an explicitly requested case is
-unavailable. Allow up to two minutes per case and twenty minutes overall.
+unavailable. Allow two minutes per case and twenty minutes overall. The 305-file workspace
+case allows six minutes for two cold builds and two incremental edits, with
+a three-minute limit on each cold build.
 Inspect failed commands and fixture locations under `artifacts/programs/`.
 
 ## WASI async and WIT integration tests
