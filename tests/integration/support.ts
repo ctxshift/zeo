@@ -15,6 +15,7 @@ import {
     succeed,
     write,
 } from "../programs/support.ts";
+import { toolchain, Workspace as WasiWorkspace } from "../wasi-wit/support.ts";
 
 export * from "../programs/support.ts";
 
@@ -76,9 +77,16 @@ export function compileDriver(
 }
 
 export function integrationContext(compiler: string, directory: string, deadline: number, log: string) {
+    const resolveTool = toolchain(compiler, root, log);
     return {
         ...testContext(compiler, directory, deadline, log),
         compiler,
+        wasmTool(name: Parameters<typeof resolveTool>[0]) {
+            return resolveTool(name, deadline);
+        },
+        wasi() {
+            return new WasiWorkspace(directory, deadline, log, resolveTool);
+        },
         async concurrentBuilds(commands: string[][]): Promise<string[]> {
             const exec = promisify(execFile);
             const env = Object.fromEntries(
