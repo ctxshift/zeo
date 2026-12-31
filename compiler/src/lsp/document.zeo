@@ -453,6 +453,10 @@ fn locate(heap: &HeapAllocator, state: &Server, uri: Text) -> Result<Option<usiz
     try uri_path(uri, &mut decoded);
     const path = try core.text.validate(buffers.view(&decoded)).map_err(invalid);
     const untitled = core.bytes.starts_with(core.text.bytes(uri), b"untitled:");
+    return locate_open_path(state, path, untitled);
+}
+
+fn locate_open_path(state: &Server, path: Text, untitled: bool) -> Result<Option<usize>, Failure> {
     for index in 0..vectors.len::<Document>(&(*state).documents) {
         const doc = *vectors.get::<Document>(&(*state).documents, index);
         if !doc.open { continue; }

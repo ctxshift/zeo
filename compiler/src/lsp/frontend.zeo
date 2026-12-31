@@ -14,6 +14,7 @@ use std.file;
 fn source_request(
     heap: &HeapAllocator,
     state: &Server,
+    generated: &mut GeneratedWitSources,
     job: Job,
     output: &mut strings.StringBuilder,
     err_code: &mut i32,
@@ -22,9 +23,9 @@ fn source_request(
     const doc = *vectors.get::<Document>(&(*state).documents, job.doc);
     const text = try stored(&(*state).documents_text, doc.content);
     if job.method == Method.Tokens { return semantic_tokens_feature(heap, state, job, output); }
-    if job.method == Method.Definition { return editor_feature(heap, state, job, checker.EditorQueryKind.Definition, output); }
-    if job.method == Method.Hover { return editor_feature(heap, state, job, checker.EditorQueryKind.Hover, output); }
-    if job.method == Method.SignatureHelp { return signature_help(heap, state, job, output); }
+    if job.method == Method.Definition { return editor_feature(heap, state, job, checker.EditorQueryKind.Definition, generated, output); }
+    if job.method == Method.Hover { return editor_feature(heap, state, job, checker.EditorQueryKind.Hover, generated, output); }
+    if job.method == Method.SignatureHelp { return signature_help(heap, state, generated, job, output); }
     if job.method == Method.Completion { return completion_feature(heap, state, job, output); }
     if job.method == Method.References { return references_feature(heap, state, job, output); }
     if job.method == Method.PrepareRename { return rename_feature(heap, state, job, true, output, err_code, err_msg); }
@@ -630,10 +631,11 @@ fn editor_feature(
     state: &Server,
     job: Job,
     kind: checker.EditorQueryKind,
+    generated: &mut GeneratedWitSources,
     output: &mut strings.StringBuilder,
 ) -> Result<void, Failure> {
     const doc = *vectors.get::<Document>(&(*state).documents, job.doc);
-    var handled = try run_editor_query(heap, state, doc, kind, job.offset, output);
+    const handled = try run_editor_query(heap, state, doc, kind, job.offset, generated, output);
     if handled && kind == checker.EditorQueryKind.Definition {
         try rewrite_client_uris_macos(heap, state, output);
     } else if !handled && kind == checker.EditorQueryKind.Definition {
@@ -651,6 +653,7 @@ fn run_editor_query(
     doc: Document,
     kind: checker.EditorQueryKind,
     byte: usize,
+    generated: &mut GeneratedWitSources,
     output: &mut strings.StringBuilder,
 ) -> Result<bool, Failure> {
     const path = try stored(&(*state).documents_text, doc.path);
@@ -675,6 +678,9 @@ fn run_editor_query(
                 Result.Err(_) => false,
             };
             if answered {
+                if kind == checker.EditorQueryKind.Definition {
+                    try publish_generated_wit_definition(heap, state, &program, generated, output);
+                }
                 return Result.Ok(true);
             } else {}
             if kind != checker.EditorQueryKind.Signature {
@@ -714,7 +720,7 @@ struct SigFrame {
 
 fn sig_frame_storage(_: SigFrame) -> Failure { return Failure.Storage; }
 
-fn signature_help(heap: &HeapAllocator, state: &Server, job: Job, output: &mut strings.StringBuilder) -> Result<void, Failure> {
+fn signature_help(heap: &HeapAllocator, state: &Server, generated: &mut GeneratedWitSources, job: Job, output: &mut strings.StringBuilder) -> Result<void, Failure> {
     const doc = *vectors.get::<Document>(&(*state).documents, job.doc);
     const text = try stored(&(*state).documents_text, doc.content);
     if job.offset > length(text) {
@@ -797,7 +803,7 @@ fn signature_help(heap: &HeapAllocator, state: &Server, job: Job, output: &mut s
     } else {}
     var label = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move label);
-    if !try run_editor_query(heap, state, doc, checker.EditorQueryKind.Signature, callee, &mut label) {
+    if !try run_editor_query(heap, state, doc, checker.EditorQueryKind.Signature, callee, generated, &mut label) {
         return append(output, "null");
     } else {}
     const sig_text = try strings.view(&label).map_err(invalid);

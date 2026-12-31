@@ -1,0 +1,23 @@
+use core;
+
+extern C fn zdev_temp_dir(out: RawPointer, out_cap: usize) -> usize;
+extern C fn zdev_process_id() -> u32;
+extern C fn zdev_formatter_make_private_directory(path: RawPointer, length: usize) -> u32;
+
+pub fn temp_directory(buffer: &mut Buffer) -> usize {
+    const bytes = core.mem.slice_mut(buffer);
+    // SAFETY: The adapter writes at most the length of this live buffer.
+    unsafe { return zdev_temp_dir(core.mem.raw_slice_mut(&bytes), core.mem.len(bytes)); }
+}
+
+pub fn process_id() -> u32 {
+    unsafe { return zdev_process_id(); }
+}
+
+pub fn make_private_directory(path: Text) -> bool {
+    const bytes = core.text.bytes(path);
+    // SAFETY: The adapter reads this live path slice and reserves the directory exclusively.
+    unsafe {
+        return zdev_formatter_make_private_directory(core.mem.raw_slice(bytes), core.mem.len(bytes)) == 1;
+    }
+}

@@ -136,6 +136,17 @@ pub struct PackageNamespaceInfo<'a> {
 }
 
 impl Program {
+    pub fn is_generated_wit_source(self: &Self, index: usize) -> bool {
+        const file = self.source_file(index);
+        if file.package != 0 || !same(file.module_name, "wit") || !same(file.name, "generated.zeo") {
+            return false;
+        }
+        return match file.physical_path {
+            Option.Some(_) => false,
+            Option.None => generated_present(&(*self).graph, &(*self).pool, 0, wit_exports_key()),
+        };
+    }
+
     pub fn package_manifest_digest(self: &Self, index: usize) -> [u8; SHA256_HEX] {
         return (*vectors.get::<Package>(&(*self).graph.entries, index)).manifest_digest;
     }

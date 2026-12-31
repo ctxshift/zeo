@@ -1165,6 +1165,24 @@ fn append_trimmed(out: &mut strings.StringBuilder, text: Text) -> Result<void, P
 
 fn write_node_definition(input: CheckInput, tree: &parser.Tree, target: usize, output: &mut strings.StringBuilder) -> Result<bool, Problem> {
     const raw = tree.node(target).span;
+    match input.program {
+        Option.Some(program) => match tree.file_of_byte(raw.start) {
+            Option.Some(file) if program.is_generated_wit_source(file) => {
+                const origin = tree.file_region(file).byte_start;
+                // The server publishes a readable copy before returning the definition to the editor.
+                try add(output, "{\"generatedWitFile\":");
+                try number(output, file);
+                try add(output, ",\"start\":");
+                try number(output, raw.start - origin);
+                try add(output, ",\"end\":");
+                try number(output, raw.end - origin);
+                try add(output, "}");
+                return Result.Ok(true);
+            },
+            _ => {},
+        },
+        Option.None => {},
+    }
     const loc = match located_span(input, tree, raw, SourceLocation.Physical) {
         Result.Ok(value) => source.location(value),
         Result.Err(_) => return Result.Ok(false),

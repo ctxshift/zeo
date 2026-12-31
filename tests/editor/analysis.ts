@@ -1,0 +1,261 @@
+import assert from "node:assert/strict";
+import { existsSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join, relative } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { type Client, type EditorTest, type Workspace, describe, repo, testCase } from "./harness.ts";
+import { array, offset, lastOffset } from "./values.ts";
+
+// captured_document_lookup_survives_directory_alias_removal covers direct snapshot lookup.
+// cancelled_snapshot_stops_analysis_without_affecting_another_session covers the Rust session flag.
+
+function position(text: string, offset: number) {
+    assert.ok(offset >= 0, "missing source position");
+    const lines = text.slice(0, offset).split("\n");
+    return { line: lines.length - 1, character: lines.at(-1)!.length };
+}
+
+function at(uri: string, text: string, offset: number) {
+    return { textDocument: { uri }, position: position(text, offset) };
+}
+
+async function definition(client: Client, uri: string, source: string, offset: number) {
+    const response = await client.request("textDocument/definition", at(uri, source, offset));
+    assert.ok(response.result, describe(response));
+    return response.result;
+}
+
+async function hover(client: Client, uri: string, source: string, offset: number) {
+    const response = await client.request("textDocument/hover", at(uri, source, offset));
+    assert.equal(typeof response.result?.contents?.value, "string", describe(response));
+    return response.result.contents.value as string;
+}
+
+function cliDiagnostics(t: EditorTest, path: string, output: string) {
+    const result = t.compiler(["emit-c", path, "-o", output, "--diagnostic-format=json"]);
+    assert.equal(result.status, 1, result.stderr);
+    const report = JSON.parse(result.stderr);
+    assert.ok(Array.isArray(report.diagnostics) && report.diagnostics.length > 0, result.stderr);
+    return report.diagnostics;
+}
+
+function workspaceManifest(project: Workspace, targets: string, extra = "") {
+    return project.write(
+        "package.toml",
+        [
+            "manifest-version = 1",
+            "[package]",
+            "name = 'editor'",
+            "version = '0.1.0'",
+            "source-root = 'src'",
+            targets,
+            extra,
+        ].join("\n"),
+    );
+}
+
+function target(name: string, kind: string, module: string, options = "") {
+    return "[targets." + name + "]\nkind = '" + kind + "'\nroot-module = '" + module + "'\n" + options;
+}
+
+async function symbols(client: Client, uri: string) {
+    const response = await client.request("textDocument/documentSymbol", { textDocument: { uri } });
+    return array(response.result, describe(response)).map((symbol) => {
+        const name = symbol.name as string;
+        return name.startsWith('"') ? (JSON.parse(name) as string) : name;
+    });
+}
+
+function noBuildArtifacts(project: Workspace) {
+    for (const file of ["build", ".zeo-cache", ".zeo-packages"]) {
+        assert.ok(!existsSync(project.join(file)), file);
+    }
+}
+
+async function witDefinition(client: Client, project: Workspace, source: string, name: string) {
+    const uri = project.uri("src/app/main.zeo");
+    const location = await definition(client, uri, source, offset(source, "wit." + name) + 4);
+    let path: string;
+    try {
+        path = fileURLToPath(location.uri);
+    } catch (error) {
+        throw new Error("invalid generated WIT definition URI: " + describe(location), { cause: error });
+    }
+    assert.ok(path.endsWith("generated.zeo"), describe(location));
+    const fromProject = relative(project.root, path);
+    assert.ok(isAbsolute(fromProject) || fromProject.startsWith(".."), describe(location));
+    const text = readFileSync(path, "utf8");
+    const { start, end } = location.range;
+    assert.equal(start.line, end.line, describe(location));
+    const row = text.split(/\r?\n/)[start.line];
+    assert.equal(row.slice(start.character, end.character), name, describe(location));
+    return { path, text, range: location.range };
+}
+
+async function generatedWit(t: EditorTest, world: string, wit: string, source: string, names: string[]) {
+    const project = t.workspace("wit-navigation");
+    workspaceManifest(project, target("app", "component", "app", "world = '" + world + "'"));
+    const uri = project.uri("src/app/main.zeo");
+    project.write("wit/api.wit", wit);
+    project.write("src/app/main.zeo", source);
+    const client = await t.client({ rootUri: project.uri("") });
+    client.open(uri, source);
+    assert.deepEqual(await client.diagnostics(uri, 1), []);
+    const generatedFiles = new Set<string>();
+    for (const name of names) {
+        generatedFiles.add((await witDefinition(client, project, source, name)).path);
+    }
+    noBuildArtifacts(project);
+    await client.shutdown();
+    for (const path of generatedFiles) assert.ok(!existsSync(path), path);
+}
+
+testCase("analysis::generated_wit_import_is_navigable_without_writing_to_the_project", async (t) => {
+    await generatedWit(
+        t,
+        "demo:api/hello@0.1.0",
+        "package demo:api@0.1.0; world hello { import add: func(a: s32, b: s32) -> s32; export run: func(value: s32) -> s32; }",
+        "use wit; pub fn run(value: i32) -> i32 { return wit.add(value, 1); }",
+        ["add"],
+    );
+});
+
+testCase("analysis::generated_wit_record_and_interface_function_are_navigable", async (t) => {
+    await generatedWit(
+        t,
+        "demo:shapes/app@0.1.0",
+        "package demo:shapes@0.1.0; interface math { record pair { x: s32, y: s32 } add: func(value: pair) -> pair; } world app { import math; export run: func(value: s32) -> s32; }",
+        "use wit; pub fn run(value: i32) -> i32 { const input = wit.MathPair { x: value, y: 1 }; const answer = wit.math_add(input); return answer.x + answer.y; }",
+        ["MathPair", "math_add"],
+    );
+});
+
+testCase("analysis::generated_wit_definitions_are_isolated_and_refresh_after_wit_edits", async (t) => {
+    const wit =
+        "package demo:api@0.1.0; world hello { import add: func(a: s32, b: s32) -> s32; export run: func(value: s32) -> s32; }";
+    const source = "use wit; pub fn run(value: i32) -> i32 { return wit.add(value, 1); }";
+    const first = t.workspace("wit-first");
+    const second = t.workspace("wit-second");
+    for (const project of [first, second]) {
+        workspaceManifest(project, target("app", "component", "app", "world = 'demo:api/hello@0.1.0'"));
+        project.write("wit/api.wit", wit);
+        project.write("src/app/main.zeo", source);
+    }
+    const firstFiles = readdirSync(first.root, { recursive: true }).sort();
+    const secondFiles = readdirSync(second.root, { recursive: true }).sort();
+    const client = await t.client({
+        workspaceFolders: [
+            { uri: first.uri(""), name: "first" },
+            { uri: second.uri(""), name: "second" },
+        ],
+    });
+    const firstUri = first.uri("src/app/main.zeo");
+    const secondUri = second.uri("src/app/main.zeo");
+    client.open(firstUri, source);
+    assert.deepEqual(await client.diagnostics(firstUri, 1), []);
+    const original = await witDefinition(client, first, source, "add");
+    const originalTime = statSync(original.path, { bigint: true }).mtimeNs;
+    client.open(secondUri, source);
+    assert.deepEqual(await client.diagnostics(secondUri, 1), []);
+    const independent = await witDefinition(client, second, source, "add");
+    assert.notEqual(independent.path, original.path);
+    assert.equal(independent.text, original.text);
+
+    const edit = async (text: string) => {
+        first.write("wit/api.wit", text);
+        client.notify("workspace/didChangeWatchedFiles", {
+            changes: [{ uri: first.uri("wit/api.wit"), type: 2 }],
+        });
+        assert.deepEqual(await client.diagnostics(firstUri, 1), []);
+        return witDefinition(client, first, source, "add");
+    };
+    assert.deepEqual(await edit("\n" + wit + "\n"), original);
+    assert.equal(statSync(original.path, { bigint: true }).mtimeNs, originalTime);
+    const changed = await edit(wit.replace("import add:", "import abs: func() -> s32; import add:"));
+    assert.notEqual(changed.path, original.path);
+    assert.notEqual(changed.path, independent.path);
+    assert.match(changed.text, /\bpub fn abs\(\) -> i32\b/);
+    assert.notDeepEqual(changed.range, original.range);
+    const damagedText = changed.text.replace("pub fn abs()", "pub fn bad()");
+    assert.notEqual(damagedText, changed.text);
+    writeFileSync(changed.path, damagedText);
+    const repaired = await witDefinition(client, first, source, "add");
+    assert.notEqual(repaired.path, changed.path);
+    assert.equal(readFileSync(changed.path, "utf8"), damagedText);
+    assert.equal(repaired.text, changed.text);
+    assert.deepEqual(repaired.range, changed.range);
+    unlinkSync(repaired.path);
+    const recovered = await witDefinition(client, first, source, "add");
+    assert.notEqual(recovered.path, repaired.path);
+    assert.equal(recovered.text, changed.text);
+    assert.deepEqual(recovered.range, changed.range);
+    assert.deepEqual(await witDefinition(client, first, source, "add"), recovered);
+    const generatedUri = pathToFileURL(recovered.path).href;
+    client.open(generatedUri, recovered.text);
+    await client.diagnostics(generatedUri, 1);
+    assert.deepEqual(await witDefinition(client, first, source, "add"), recovered);
+    client.change(generatedUri, "\n" + recovered.text, 2);
+    await client.diagnostics(generatedUri, 2);
+    const withoutOverlay = await witDefinition(client, first, source, "add");
+    assert.notEqual(withoutOverlay.path, recovered.path);
+    assert.equal(withoutOverlay.text, recovered.text);
+    assert.deepEqual(withoutOverlay.range, recovered.range);
+    assert.equal(readFileSync(recovered.path, "utf8"), recovered.text);
+    assert.deepEqual(await witDefinition(client, first, source, "add"), withoutOverlay);
+    assert.equal(readFileSync(original.path, "utf8"), original.text);
+    assert.deepEqual(await witDefinition(client, second, source, "add"), independent);
+    assert.deepEqual(readdirSync(first.root, { recursive: true }).sort(), firstFiles);
+    assert.deepEqual(readdirSync(second.root, { recursive: true }).sort(), secondFiles);
+    await client.shutdown();
+    for (const path of [
+        original.path,
+        independent.path,
+        changed.path,
+        repaired.path,
+        recovered.path,
+        withoutOverlay.path,
+    ]) {
+        assert.ok(!existsSync(path), path);
+        assert.ok(!existsSync(dirname(path)), dirname(path));
+    }
+});
+
+testCase("analysis::generated_wit_definitions_refuse_temporary_paths_in_another_workspace", async (t) => {
+    const first = t.workspace("wit-owner");
+    const second = t.workspace("wit-other-workspace");
+    const wit =
+        "package demo:api@0.1.0; world hello { import add: func(a: s32, b: s32) -> s32; export run: func(value: s32) -> s32; }";
+    const source = "use wit; pub fn run(value: i32) -> i32 { return wit.add(value, 1); }";
+    workspaceManifest(first, target("app", "component", "app", "world = 'demo:api/hello@0.1.0'"));
+    first.write("wit/api.wit", wit);
+    first.write("src/app/main.zeo", source);
+    second.write("temp/marker.txt", "keep");
+    const owner = { uri: first.uri(""), name: "owner" };
+    const other = { uri: second.uri(""), name: "other" };
+    const uri = first.uri("src/app/main.zeo");
+    const tempDirectory = second.join("temp");
+    const params = at(uri, source, offset(source, "wit.add") + 4);
+
+    const client = await t.client({ workspaceFolders: [owner, other] }, tempDirectory);
+    client.open(uri, source);
+    assert.deepEqual(await client.diagnostics(uri, 1), []);
+    const refused = await client.request("textDocument/definition", params);
+    assert.equal(refused.error?.code, -32603, describe(refused));
+    assert.deepEqual(readdirSync(tempDirectory), ["marker.txt"]);
+    await client.shutdown();
+
+    const added = await t.client({ workspaceFolders: [owner] }, tempDirectory);
+    added.open(uri, source);
+    assert.deepEqual(await added.diagnostics(uri, 1), []);
+    const cached = await witDefinition(added, first, source, "add");
+    assert.equal(relative(tempDirectory, dirname(dirname(cached.path))), "");
+    const existing = readdirSync(tempDirectory).sort();
+    assert.equal(existing.length, 2);
+    added.notify("workspace/didChangeWorkspaceFolders", { event: { added: [other], removed: [] } });
+    added.change(uri, source, 2);
+    assert.deepEqual(await added.diagnostics(uri, 2), []);
+    const stale = await added.request("textDocument/definition", params);
+    assert.equal(stale.error?.code, -32603, describe(stale));
+    assert.deepEqual(readdirSync(tempDirectory).sort(), existing);
+    await added.shutdown();
+    assert.deepEqual(readdirSync(tempDirectory), ["marker.txt"]);
+});

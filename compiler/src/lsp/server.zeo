@@ -136,9 +136,8 @@ pub fn run(heap: &HeapAllocator, count: usize, first: usize) -> i32 {
 
 fn serve(heap: &HeapAllocator, count: usize, first: usize) -> Result<i32, Failure> {
     var state = try server(heap);
-    const result = serve_inner(heap, count, first, &mut state);
-    release_server(move state);
-    return result;
+    defer release_server(move state);
+    return serve_inner(heap, count, first, &mut state);
 }
 
 fn serve_inner(heap: &HeapAllocator, count: usize, first: usize, state: &mut Server) -> Result<i32, Failure> {
@@ -172,7 +171,9 @@ fn serve_inner(heap: &HeapAllocator, count: usize, first: usize, state: &mut Ser
         }
         arg += 2;
     }
-    return event_loop(heap, &mut *state);
+    var generated = try generated_wit_sources(heap);
+    defer release_generated_wit_sources(heap, move generated);
+    return event_loop(heap, state, &mut generated);
 }
 
 fn argument<'a>(index: usize, data: &'a mut Buffer) -> Result<Text<'a>, Failure> {
@@ -198,7 +199,7 @@ fn mark_diagnostics_pending(state: &mut Server) -> void {
     (*state).diagnostics_due_ms = monotonic_ms() + 30;
 }
 
-fn event_loop(heap: &HeapAllocator, state: &mut Server) -> Result<i32, Failure> {
+fn event_loop(heap: &HeapAllocator, state: &mut Server, generated: &mut GeneratedWitSources) -> Result<i32, Failure> {
     while true {
         if (*state).phase == Phase.ShuttingDown {
             try finish_shutdown(heap, state);
@@ -215,7 +216,7 @@ fn event_loop(heap: &HeapAllocator, state: &mut Server) -> Result<i32, Failure> 
             try refresh_projects(heap, state);
         }
         if (*state).next_job < vectors.len::<Job>(&(*state).jobs) {
-            if try complete_job(heap, state) == Input.Closed {
+            if try complete_job(heap, state, generated) == Input.Closed {
                 return Result.Ok(if (*state).phase == Phase.Shutdown { 0 } else { 1 });
             }
         } else if (*state).phase == Phase.Running && (*state).diagnostics_pending {
@@ -986,7 +987,7 @@ fn invalidate_document(state: &mut Server, changed: usize) -> Result<void, Failu
     return Result.Ok();
 }
 
-fn complete_job(heap: &HeapAllocator, state: &mut Server) -> Result<Input, Failure> {
+fn complete_job(heap: &HeapAllocator, state: &mut Server, generated: &mut GeneratedWitSources) -> Result<Input, Failure> {
     const index = (*state).next_job;
     const job = *vectors.get::<Job>(&(*state).jobs, index);
     var output = try strings.heap(heap, 0).map_err(storage);
@@ -996,7 +997,7 @@ fn complete_job(heap: &HeapAllocator, state: &mut Server) -> Result<Input, Failu
     var err_code: i32 = 0;
     var ready = false;
     if job.status == Status.Ready {
-        match source_request(heap, &*state, job, &mut output, &mut err_code, &mut err_msg) {
+        match source_request(heap, &*state, generated, job, &mut output, &mut err_code, &mut err_msg) {
             Result.Ok => ready = true,
             Result.Err(_) => {},
         }

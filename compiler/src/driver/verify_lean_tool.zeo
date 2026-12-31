@@ -1,6 +1,7 @@
 use core;
 use core.string_builder as strings;
 use core.vector as vectors;
+use host_files;
 use resolver;
 use source;
 use std.console;
@@ -15,8 +16,6 @@ extern C fn zdev_lean_scan_install(
     out_cap: usize,
     meta_out: RawPointer,
 ) -> u32;
-extern C fn zdev_temp_dir(out: RawPointer, out_cap: usize) -> usize;
-extern C fn zdev_process_id() -> u32;
 
 derive(Eq) enum LeanScan { Executables, SharedLibraries, Modules }
 
@@ -158,12 +157,7 @@ fn lean_root(exe: Text) -> Result<Text, ProofError> {
 }
 
 fn lean_temp_root<'a>(target: &'a mut Buffer) -> Result<Text<'a>, ProofError> {
-    const count: usize;
-    {
-        const output = core.mem.slice_mut(&mut *target);
-        // SAFETY: The host helper writes at most len(output) UTF-8 bytes into the live buffer.
-        unsafe { count = zdev_temp_dir(core.mem.raw_slice_mut(&output), core.mem.len(output)); }
-    }
+    const count = host_files.temp_directory(&mut *target);
     if count == 0 { return Result.Err(ProofError.File); }
     return core.text.validate(core.mem.subslice(core.mem.slice(&*target), 0, count)).map_err(proof_utf8);
 }
@@ -204,9 +198,7 @@ fn lean_snapshot(
     defer core.mem.release(move tmp_buf);
     const tmp_root = try lean_temp_root(&mut tmp_buf);
     if proof_contains(tmp_root, sep) { return Result.Err(ProofError.File); }
-    var pid: u32 = 0;
-    // SAFETY: Returns the current process identifier with no pointer arguments.
-    unsafe { pid = zdev_process_id(); }
+    const pid = host_files.process_id();
     try proof_write::<comptime 2>(out_snap_dir, [tmp_root, "/zl-"]);
     try lean_hex_u64(out_snap_dir, core.num.assert_exact(u64, pid));
     try proof_write::<comptime 1>(out_snap_dir, ["-"]);
@@ -328,9 +320,7 @@ fn lean_init(heap: &HeapAllocator, tool: &mut LeanTool, paths: VerifyLocation, s
     defer strings.release(move cached_buf);
     var tmp_cache_buf = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move tmp_cache_buf);
-    var pid: u32 = 0;
-    // SAFETY: Returns the current process identifier with no pointer arguments.
-    unsafe { pid = zdev_process_id(); }
+    const pid = host_files.process_id();
     var compile_time: u64 = 0;
     var compiled: usize = 0;
     var reused: usize = 0;

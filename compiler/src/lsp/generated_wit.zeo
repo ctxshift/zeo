@@ -1,0 +1,237 @@
+use core;
+use core.json;
+use core.string_builder as strings;
+use core.vector as vectors;
+use host_files;
+use lexer;
+use resolver;
+use source;
+use std.file;
+
+struct GeneratedWitSource {
+    project: lexer.Span,
+    content: lexer.Span,
+    path: lexer.Span,
+    identity: resolver.FileIdentity,
+}
+
+resource struct GeneratedWitSources {
+    entries: vectors.Vec<GeneratedWitSource>,
+    text: strings.StringBuilder,
+}
+
+fn generated_wit_sources(heap: &HeapAllocator) -> Result<GeneratedWitSources, Failure> {
+    const entries = try vectors.heap::<GeneratedWitSource>(heap, 0).map_err(storage);
+    errdefer vectors.release::<GeneratedWitSource>(move entries);
+    const text = try strings.heap(heap, 0).map_err(storage);
+    return Result.Ok(GeneratedWitSources { entries: move entries, text: move text });
+}
+
+fn release_generated_wit_sources(heap: &HeapAllocator, sources: GeneratedWitSources) -> void {
+    for index in 0..vectors.len::<GeneratedWitSource>(&sources.entries) {
+        const entry = *vectors.get::<GeneratedWitSource>(&sources.entries, index);
+        const path = match stored(&sources.text, entry.path) {
+            Result.Ok(value) => value,
+            Result.Err(_) => continue,
+        };
+        _ = clean_generated_wit_file(heap, path, entry.identity);
+    }
+    vectors.release::<GeneratedWitSource>(move sources.entries);
+    strings.release(move sources.text);
+}
+
+fn clean_generated_wit_file(heap: &HeapAllocator, path: Text, identity: resolver.FileIdentity) -> Result<void, Failure> {
+    const directory = path_trim_slash(try parent_path(path));
+    if try generated_wit_directory_matches(heap, directory) {
+        if resolver.path_matches_identity(path, identity) { _ = file.remove_file(path); }
+        _ = file.remove_directory(directory);
+    }
+    return Result.Ok();
+}
+
+fn publish_generated_wit_definition(
+    heap: &HeapAllocator,
+    state: &Server,
+    program: &resolver.Program,
+    sources: &mut GeneratedWitSources,
+    output: &mut strings.StringBuilder,
+) -> Result<void, Failure> {
+    const wire = try strings.view(&*output).map_err(invalid);
+    if !core.bytes.starts_with(core.text.bytes(wire), b"{\"generatedWitFile\":") {
+        return Result.Ok();
+    }
+    const definition = try parse_json(heap, wire);
+    defer json.release(move definition);
+    const root = match json.root(&definition) {
+        Option.Some(value) => value,
+        Option.None => return Result.Err(Failure.Invalid),
+    };
+    const index = try unsigned(&definition, root, "generatedWitFile");
+    if index >= program.source_count() || !program.is_generated_wit_source(index) {
+        return Result.Err(Failure.Invalid);
+    }
+    const generated = program.source_file(index);
+    const span = lexer.Span { start: try unsigned(&definition, root, "start"), end: try unsigned(&definition, root, "end") };
+    if span.start > span.end || span.end > length(generated.text) {
+        return Result.Err(Failure.Invalid);
+    }
+    const entry = try generated_wit_file(heap, state, sources, program.package_directory(generated.package), generated.text);
+    const path = try stored(&(*sources).text, entry);
+    strings.clear(output);
+    try append(output, "{\"uri\":");
+    try write_file_uri(output, path);
+    try append(output, ",\"range\":");
+    try write_range(output, generated.text, span);
+    return append(output, "}");
+}
+
+fn generated_wit_file(
+    heap: &HeapAllocator, state: &Server, sources: &mut GeneratedWitSources, project: Text, content: Text,
+) -> Result<lexer.Span, Failure> {
+    const count = vectors.len::<GeneratedWitSource>(&(*sources).entries);
+    var index = count;
+    while index != 0 {
+        index -= 1;
+        const cached = *vectors.get::<GeneratedWitSource>(&(*sources).entries, index);
+        if resolver.same_source_path(try stored(&(*sources).text, cached.project), project) &&
+            equal(try stored(&(*sources).text, cached.content), content) {
+            const path = try stored(&(*sources).text, cached.path);
+            if !try generated_path_in_workspace(heap, state, path, project) &&
+                try generated_wit_directory_matches(heap, path_trim_slash(try parent_path(path))) &&
+                try generated_wit_overlay_matches(state, path, content) &&
+                cached_wit_matches(heap, path, cached.identity, content) {
+                return Result.Ok(cached.path);
+            }
+        }
+    }
+
+    // A returned range remains valid after the next WIT edit. Keep distinct
+    // generated contents readable until this server closes.
+    var dir_name = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move dir_name);
+    const directory = try reserve_wit_directory(heap, state, project, count, &mut dir_name);
+    errdefer { _ = file.remove_directory(directory); }
+    var file_name = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move file_name);
+    try join_path(&mut file_name, directory, "generated.zeo");
+    const path = try strings.view(&file_name).map_err(invalid);
+    errdefer { _ = file.remove_file(path); }
+    try write_generated_wit(path, content);
+    const identity = try resolver.source_identity(path).map_err(resolver_error);
+
+    const project_span = try store_text(&mut (*sources).text, project);
+    const content_span = try store_text(&mut (*sources).text, content);
+    const path_span = try store_text(&mut (*sources).text, path);
+    try vectors.push::<GeneratedWitSource>(&mut (*sources).entries, GeneratedWitSource {
+        project: project_span, content: content_span, path: path_span, identity,
+    }).map_err(generated_wit_storage);
+    return Result.Ok(path_span);
+}
+
+fn generated_wit_overlay_matches(state: &Server, path: Text, content: Text) -> Result<bool, Failure> {
+    return match try locate_open_path(state, path, false) {
+        Option.Some(index) => {
+            const doc = *vectors.get::<Document>(&(*state).documents, index);
+            Result.Ok(equal(try stored(&(*state).documents_text, doc.content), content))
+        },
+        Option.None => Result.Ok(true),
+    };
+}
+
+fn generated_wit_directory_matches(heap: &HeapAllocator, directory: Text) -> Result<bool, Failure> {
+    var scratch = try core.mem.allocate_heap(heap, 4096, 0).map_err(storage);
+    defer core.mem.release(move scratch);
+    const canonical = try resolver.directory_identity(directory, &mut scratch).map_err(resolver_error);
+    // The generated directory was reserved under a canonical temp root.
+    const matches = comptime if core.comptime.is_windows() {
+        resolver.same_source_path(directory, canonical)
+    } else { equal(directory, canonical) };
+    return Result.Ok(matches);
+}
+
+fn cached_wit_matches(heap: &HeapAllocator, path: Text, identity: resolver.FileIdentity, content: Text) -> bool {
+    if !resolver.path_matches_identity(path, identity) { return false; }
+    match file.metadata(path) {
+        Result.Ok(info) if info.size == core.num.assert_exact(u64, length(content)) => {},
+        _ => return false,
+    }
+    const loaded = match source.load(path, heap) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return false,
+    };
+    defer source.release(move loaded);
+    return core.bytes.compare(source.loaded_bytes(&loaded), core.text.bytes(content)) == 0 &&
+        resolver.path_matches_identity(path, identity);
+}
+
+fn generated_path_in_workspace(heap: &HeapAllocator, state: &Server, path: Text, project: Text) -> Result<bool, Failure> {
+    if path_within_dir(path, project) { return Result.Ok(true); }
+    var scratch = try core.mem.allocate_heap(heap, 4096, 0).map_err(storage);
+    defer core.mem.release(move scratch);
+    for index in 0..vectors.len::<lexer.Span>(&(*state).roots) {
+        const span = *vectors.get::<lexer.Span>(&(*state).roots, index);
+        if try generated_path_in_root(path, try stored(&(*state).settings, span), &mut scratch) {
+            return Result.Ok(true);
+        }
+    }
+    for index in 0..vectors.len::<ProjectConfig>(&(*state).projects) {
+        const config = *vectors.get::<ProjectConfig>(&(*state).projects, index);
+        if try generated_path_in_root(path, try stored(&(*state).settings, config.root), &mut scratch) {
+            return Result.Ok(true);
+        }
+    }
+    return Result.Ok(false);
+}
+
+fn generated_path_in_root(path: Text, root: Text, scratch: &mut Buffer) -> Result<bool, Failure> {
+    if length(root) == 0 { return Result.Ok(false); }
+    if path_within_dir(path, root) { return Result.Ok(true); }
+    const canonical = try resolver.directory_identity(root, scratch).map_err(resolver_error);
+    return Result.Ok(path_within_dir(path, canonical));
+}
+
+fn reserve_wit_directory<'a>(
+    heap: &HeapAllocator, state: &Server, project: Text, index: usize, output: &'a mut strings.StringBuilder,
+) -> Result<Text<'a>, Failure> {
+    var data = try core.mem.allocate_heap(heap, 4096, 0).map_err(storage);
+    defer core.mem.release(move data);
+    const size = host_files.temp_directory(&mut data);
+    const pid = host_files.process_id();
+    if size == 0 { return Result.Err(Failure.Invalid); }
+    const temp = try core.text.validate(core.mem.subslice(core.mem.slice(&data), 0, size)).map_err(invalid);
+    if !fully_qualified_path(temp) || try generated_path_in_workspace(heap, state, temp, project) {
+        return Result.Err(Failure.Invalid);
+    }
+    for attempt in 0..64 {
+        strings.clear(output);
+        try join_path(output, temp, "zeo-lsp-wit-");
+        try number(output, core.num.assert_exact(usize, pid));
+        try append(output, "-");
+        try number(output, index);
+        try append(output, "-");
+        try number(output, attempt);
+        const directory = try strings.view(&*output).map_err(invalid);
+        if host_files.make_private_directory(directory) { return strings.view(&*output).map_err(invalid); }
+        match file.metadata(directory) {
+            Result.Ok(_) => {},
+            Result.Err(_) => return Result.Err(Failure.Output),
+        }
+    }
+    return Result.Err(Failure.Output);
+}
+
+fn write_generated_wit(path: Text, content: Text) -> Result<void, Failure> {
+    var handle = try file.open(path, file.Mode.Write).map_err(generated_wit_io);
+    const written = file.write_all(&mut handle, core.text.bytes(content));
+    const closed = file.close(move handle);
+    match written {
+        Result.Ok => return closed.map_err(generated_wit_io),
+        Result.Err(error) => {
+            _ = closed;
+            return Result.Err(generated_wit_io(error));
+        },
+    }
+}
+
+fn generated_wit_io(_: file.FileError) -> Failure { return Failure.Output; }
+fn generated_wit_storage(_: GeneratedWitSource) -> Failure { return Failure.Storage; }

@@ -106,6 +106,11 @@ Associated contracts and implicit import aliases currently require an explicit m
 change; the server declines those renames instead of emitting incomplete edits.
 Ordinary CLI compilation skips index collection.
 
+For generated WIT definitions, the server publishes a temporary Zeo source
+outside the workspace. It reuses a location only while the file and any open
+editor buffer match the generated text. When the input changes, earlier
+locations remain readable until the server closes.
+
 Completion can reuse resolved enum variants at a checked match site, including
 while typing a single incomplete arm. The server revalidates the project inputs
 before returning those candidates. Other completions use an isolated analysis

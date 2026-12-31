@@ -57,6 +57,10 @@ run = "node tests/wasi-wit/run.ts"
 description = "Run the Cargo suite against the Rust reference, with Cargo and libtest selectors"
 run = "node scripts/dev.ts test test:rust"
 
+[tasks."test:editor-protocol"]
+description = "Test supplied zeo-lsp and zeo binaries over stdio and CLI (--list shows cases)"
+run = "node tests/editor/run.ts"
+
 [tasks."test:verify"]
 description = "Exercise verification CLI and failure handling without Lean"
 run = "node scripts/dev.ts test test:verify"
