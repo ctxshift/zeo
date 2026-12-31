@@ -58,6 +58,45 @@ compiler fixture uses the packages pinned by the compiler lockfile.
 Use [the native jobs regression](../../benchmarks/docs/build-trace.md#native-compile-jobs)
 for changes to native compiler scheduling, ordered diagnostics, or job limits.
 
+## CLI and checked graph tests
+
+Run from the repository root with an installed self-hosted compiler and its
+matching language server. The Node runner invokes the supplied binaries
+directly and needs no Cargo or Rust toolchain.
+
+```sh
+mise run test:cli -- --compiler /path/to/zeo --lsp /path/to/zeo-lsp
+mise run test:cli -- --list
+mise run test:cli -- --compiler /path/to/zeo --lsp /path/to/zeo-lsp --suite check_graph
+mise run test:cli -- --compiler /path/to/zeo --lsp /path/to/zeo-lsp --case cli_help::reports_version_and_build_identity
+```
+
+Use the `.exe` paths on Windows. The full run needs the installed
+`../share/zeo/source/runtime` and `../share/zeo/source/compiler/src/native`
+directories relative to the compiler binary, a host C toolchain for the guide
+example, and libclang for the graph's C header import. Set `LIBCLANG_PATH` to
+the LLVM library directory if the compiler cannot find it. For verification
+exports the runner defaults `ZEO_VERIFY_SEMANTICS` to the checkout's
+`verification/lean` directory. The export probes do not need a Lean executable.
+
+`--list` works without either binary. It lists the 54 original IDs in
+`suite::case` form. The default runs 50 cases and counts the four Rust-only IDs
+separately. Repeat `--suite` or `--case` to select their union. Unknown and empty
+selections fail, as does explicitly selecting a Rust-only case. Each case uses
+an isolated temporary directory. The runner reports both executable hashes,
+results by ID, and pass counts. Each invocation is bounded to 30 seconds per
+compiler or LSP command, 120 seconds per case, and five minutes for the cases
+in the suite.
+
+Keep the Cargo suites for independent reference coverage. The four Rust-only
+IDs exercise the reference implementation's broken-pipe handling and its
+handling of a diagnostic flag consumed as a package cache path. Cargo also
+retains the cross-compiler guide JSON comparison,
+the Rust editor library vocabulary check, and the diagnostic scan of Rust
+sources. The Node cases check guide keywords and comptime signatures against
+the Zeo lexer and LSP sources, use the published built-in vocabulary and
+signature assets, and scan the Zeo compiler for emitted diagnostic codes.
+
 ## Rust reference and parity
 
 `mise run test:rust` runs the complete Cargo and end-to-end reference suite.

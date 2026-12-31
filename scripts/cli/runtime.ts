@@ -21,11 +21,16 @@ export function compiler(): string {
     return resolve(root, process.env.CARGO_TARGET_DIR || "target", "release/zeo" + suffix);
 }
 
-export function configureNativeTools() {
+export function configureLibclang() {
     if (!windows) return;
     const llvm = join(process.env.ProgramFiles!, "LLVM/bin");
     if ((!process.env.LIBCLANG_PATH || process.env.LIBCLANG_PATH.toLowerCase().includes("esp-clang"))
         && existsSync(join(llvm, "libclang.dll"))) process.env.LIBCLANG_PATH = llvm;
+}
+
+export function configureNativeTools() {
+    if (!windows) return;
+    configureLibclang();
     const setup = spawnSync("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
         ". ./scripts/setup-msvc.ps1; if (!$?) { exit 1 }; [Console]::OutputEncoding = [Text.Encoding]::UTF8; [Environment]::GetEnvironmentVariables() | ConvertTo-Json -Compress"],
         {cwd: root, encoding: "utf8"});
