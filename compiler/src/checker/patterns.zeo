@@ -692,7 +692,7 @@ fn integer_pattern(
         return Option.None();
     }
     const name = first_child(s, tree, pattern);
-    const constant = top_named(s, tree, name, parser.Kind.Constant, node_text(s, tree, name));
+    const constant = top_named_indexed(s, tree, &*state, name, parser.Kind.Constant, node_text(s, tree, name));
     if constant == tree.len() - 1 {
         return Option.None();
     }

@@ -288,9 +288,12 @@ be accessed directly on an enum; matches expose only the selected variant.
 
 Pattern names bind immutable copies; `_` discards a copyable payload. Named
 patterns may select a subset of fields. Arms run in source order, and an `if`
-guard may reject an otherwise matching arm. Guarded arms do not establish
-exhaustiveness: every variant needs an unguarded arm, or an unguarded `_`
-fallback. Initialization after a match uses only arms that continue there.
+guard runs only after its pattern matches. If the guard is false, later arms
+test the original scrutinee value and see any writes the guard made to outer
+locals if that scrutinee could reach their pattern. A `return` in a guard exits
+the enclosing function. Exhaustiveness
+requires an unguarded arm for every variant or an unguarded `_` fallback.
+Initialization after a match uses only arms that continue there.
 `break`, `continue`, and `return` retain their enclosing targets inside arms.
 
 The bootstrap provides `Option<T>` with `Option.Some(value)` and `Option.None()`.

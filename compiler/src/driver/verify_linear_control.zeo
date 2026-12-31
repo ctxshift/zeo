@@ -80,8 +80,8 @@ enum LinNext {
     ShortRight(bool, usize, ProofText, usize),
     CallArg(ProofText, usize, ProofText, ProofText, usize),
     IfCond(usize, usize, ProofText, usize),
-    MatchSubj(usize, ProofText, usize),
-    ArmFall(usize, ProofText, usize, usize, usize, usize),
+    MatchSubj(usize, ProofText, ProofText, usize),
+    ArmFall(usize, usize, usize),
 }
 
 resource struct LinCtx {
@@ -217,6 +217,15 @@ fn lin_store_find(ctx: &LinCtx, store: LinStore, binding: usize) -> Option<LinSl
         if s.binding == binding { return Option.Some(s); }
     }
     return Option.None();
+}
+
+fn lin_store_bindings(ctx: &mut LinCtx, store: LinStore) -> Result<usize, ProofError> {
+    const start = vectors.len::<usize>(&(*ctx).outer_ids);
+    for i in 0..store.len {
+        const slot = *vectors.get::<LinSlot>(&(*ctx).slots, store.start + i);
+        try proof_push::<usize>(&mut (*ctx).outer_ids, slot.binding);
+    }
+    return Result.Ok(start);
 }
 
 fn lin_store_retain(ctx: &mut LinCtx, store: LinStore, outer_start: usize, outer_len: usize) -> Result<LinStore, ProofError> {
@@ -632,7 +641,11 @@ fn lin_continue(
             try lin_branch_text(heap, val, try proof_view(&yes_buf), try proof_view(&no_buf), out);
             return lin_cont_lower(ctx, program, model, heap, join_pid, after);
         },
-        LinNext.MatchSubj(first_arm, res_ty, after) => {
+        LinNext.MatchSubj(first_arm, subject_ty, res_ty, after) => {
+            // The general emitter keeps distinct guard states for repeated selectors.
+            if try proof_match_retests_literal(program, first_arm) {
+                return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
+            }
             var arms = try vectors.heap::<usize>(heap, 0).map_err(proof_alloc);
             defer vectors.release::<usize>(move arms);
             var cur = first_arm;
@@ -651,7 +664,13 @@ fn lin_continue(
             const acount = vectors.len::<usize>(&arms);
             if acount == 0 { return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage); }
             const join_pid = lin_new_point(ctx);
-            const join_k = try lin_push_cont(ctx, LinNext.CallPoint(join_pid, true, res_ty));
+            const joined = try lin_push_cont(ctx, LinNext.CallPoint(join_pid, true, res_ty));
+            const outer_start = try lin_store_bindings(ctx, store);
+            const join_k = try lin_push_cont(ctx, LinNext.BlockLeave(outer_start, store.len, joined));
+            // Carry the evaluated scrutinee through the arm and guard continuations.
+            const subject = PROOF_NONE - 1 - join_pid;
+            const term = try (*ctx).pool.put(val);
+            const matched = try lin_store_insert_sorted(ctx, store, LinSlot { binding: subject, ty: subject_ty, term, ready: true });
             var arm_pids = try vectors.heap::<usize>(heap, 0).map_err(proof_alloc);
             defer vectors.release::<usize>(move arm_pids);
             var arm_i: usize = 0;
@@ -659,17 +678,16 @@ fn lin_continue(
                 try proof_push::<usize>(&mut arm_pids, lin_new_point(ctx));
                 arm_i += 1;
             }
-            const subj_id = try (*ctx).pool.put(val);
-            try lin_cont_call(ctx, heap, *vectors.get::<usize>(&arm_pids, 0), store, false, empty_proof_text(), "", out);
+            try lin_cont_call(ctx, heap, *vectors.get::<usize>(&arm_pids, 0), matched, false, empty_proof_text(), "", out);
             arm_i = 0;
             while arm_i < acount {
                 const next_arm_pid = if arm_i + 1 < acount { *vectors.get::<usize>(&arm_pids, arm_i + 1) } else { PROOF_NONE };
-                try lin_lower_arm(ctx, program, model, heap, *vectors.get::<usize>(&arm_pids, arm_i), *vectors.get::<usize>(&arms, arm_i), subj_id, next_arm_pid, join_k, depth + 1);
+                try lin_lower_arm(ctx, program, model, heap, *vectors.get::<usize>(&arm_pids, arm_i), *vectors.get::<usize>(&arms, arm_i), subject, next_arm_pid, join_k, depth + 1);
                 arm_i += 1;
             }
             return lin_cont_lower(ctx, program, model, heap, join_pid, after);
         },
-        LinNext.ArmFall(body_node, subj_id, next_arm_pid, join_k, is_lit, lit_id) => {
+        LinNext.ArmFall(body_node, next_arm_pid, join_k) => {
             if next_arm_pid == PROOF_NONE {
                 return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
             }
@@ -688,7 +706,7 @@ fn lin_continue(
 
 fn lin_lower_arm(
     ctx: &mut LinCtx, program: &ProofProgram, model: &ProofModel, heap: &HeapAllocator,
-    pid: usize, arm_id: usize, subj_id: ProofText, next_arm_pid: usize, join_k: usize, depth: usize,
+    pid: usize, arm_id: usize, subject: usize, next_arm_pid: usize, join_k: usize, depth: usize,
 ) -> Result<void, ProofError> {
     var matched = try vectors.heap::<LinPending>(heap, 0).map_err(proof_alloc);
     defer vectors.release::<LinPending>(move matched);
@@ -733,7 +751,7 @@ fn lin_lower_arm(
             const end_edges = vectors.len::<LinEdge>(&(*ctx).edges);
             try lin_define_step(ctx, heap, p, try proof_view(&call_buf), saved_edges, end_edges - saved_edges);
         }
-        return lin_lower_arm(ctx, program, model, heap, shared_pid, arm_id, subj_id, next_arm_pid, join_k, depth);
+        return lin_lower_arm(ctx, program, model, heap, shared_pid, arm_id, subject, next_arm_pid, join_k, depth);
     }
     const p = *vectors.get::<LinPending>(&matched, 0);
     const arm = try proof_node(program, arm_id);
@@ -745,15 +763,19 @@ fn lin_lower_arm(
     const st = LinStore { start: p.slots_start, len: p.slots_len };
     if equals(arm.arg(0), "integer") {
         if next_arm_pid == PROOF_NONE { return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage); }
+        const slot = match lin_store_find(&*ctx, st, subject) {
+            Option.Some(value) if value.ready => value,
+            _ => return Result.Err(ProofError.ReadBeforeInitializationInCheckedScalarModel),
+        };
         var lit_cond = try strings.heap(heap, 0).map_err(proof_alloc);
         defer strings.release(move lit_cond);
-        try proof_write::<comptime 5>(&mut lit_cond, ["Zeo.Word.eq ", (*ctx).pool.get(subj_id), " (Zeo.Word.ofInt _ (", arm.arg(1), "))"]);
+        try proof_write::<comptime 5>(&mut lit_cond, ["Zeo.Word.eq ", (*ctx).pool.get(slot.term), " (Zeo.Word.ofInt _ (", arm.arg(1), "))"]);
         var yes_buf = try strings.heap(heap, 0).map_err(proof_alloc);
         defer strings.release(move yes_buf);
         var no_buf = try strings.heap(heap, 0).map_err(proof_alloc);
         defer strings.release(move no_buf);
         if guard != PROOF_NONE {
-            const g_k = try lin_push_cont(ctx, LinNext.ArmFall(body, subj_id, next_arm_pid, join_k, 0, 0));
+            const g_k = try lin_push_cont(ctx, LinNext.ArmFall(body, next_arm_pid, join_k));
             const g_store = try lin_store_clone(ctx, st);
             try lin_expr(ctx, program, model, heap, g_store, guard, g_k, &mut yes_buf, depth + 1);
         } else {
@@ -763,7 +785,7 @@ fn lin_lower_arm(
         try lin_cont_call(ctx, heap, next_arm_pid, st, false, empty_proof_text(), "", &mut no_buf);
         try lin_branch_text(heap, try proof_view(&lit_cond), try proof_view(&yes_buf), try proof_view(&no_buf), &mut body_buf);
     } else if guard != PROOF_NONE {
-        const g_k = try lin_push_cont(ctx, LinNext.ArmFall(body, subj_id, next_arm_pid, join_k, 0, 0));
+        const g_k = try lin_push_cont(ctx, LinNext.ArmFall(body, next_arm_pid, join_k));
         try lin_expr(ctx, program, model, heap, st, guard, g_k, &mut body_buf, depth + 1);
     } else {
         try lin_block_node(ctx, program, model, heap, st, body, join_k, &mut body_buf, depth + 1);
@@ -783,11 +805,7 @@ fn lin_block_node(
     if !equals(node.arg(1), "-") || !equals(node.arg(2), "-") {
         return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
     }
-    const outer_start = vectors.len::<usize>(&(*ctx).outer_ids);
-    for i in 0..store.len {
-        const s = *vectors.get::<LinSlot>(&(*ctx).slots, store.start + i);
-        try proof_push::<usize>(&mut (*ctx).outer_ids, s.binding);
-    }
+    const outer_start = try lin_store_bindings(ctx, store);
     const outer_len = store.len;
     var stmts = try vectors.heap::<usize>(heap, 0).map_err(proof_alloc);
     defer vectors.release::<usize>(move stmts);
@@ -1031,9 +1049,11 @@ fn lin_expr(
         return lin_expr(ctx, program, model, heap, store, node.child(0), k, out, depth + 1);
     }
     if equals(op, "match") {
+        const subject = try proof_node(program, node.child(0));
+        const subject_ty = try lin_scalar_type_text(program, heap, subject.ty, ctx);
         const res_ty = try lin_scalar_type_text(program, heap, node.ty, ctx);
-        const k = try lin_push_cont(ctx, LinNext.MatchSubj(node.child(1), res_ty, next));
-        return lin_expr(ctx, program, model, heap, store, node.child(0), k, out, depth + 1);
+        const k = try lin_push_cont(ctx, LinNext.MatchSubj(node.child(1), subject_ty, res_ty, next));
+        return lin_expr(ctx, program, model, heap, store, subject.id, k, out, depth + 1);
     }
     if equals(op, "block") {
         return lin_block_node(ctx, program, model, heap, store, node_id, next, out, depth + 1);

@@ -440,6 +440,7 @@ enum ModelStep {
     Match(usize, usize),
     EnumMatch(usize, usize, usize),
     Guard(ProofText, usize, usize, usize),
+    LiteralGuard(ProofText, usize, usize, usize),
     FieldSelect(usize, usize),
     VariantSome(usize),
     LengthWord(usize),
@@ -1684,6 +1685,9 @@ fn model_continue(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAll
             return proof_write::<comptime 1>(&mut (*state).out, [")"]);
         },
         ModelStep.Match(first_arm, next) => {
+            if try proof_match_retests_literal(program, first_arm) {
+                return model_retested_match(model, program, heap, state, value, first_arm, env, next, next_depth);
+            }
             return model_match_arm(model, program, heap, state, value, first_arm, env, next, next_depth);
         },
         ModelStep.EnumMatch(subject, first_arm, next) => {
@@ -1695,6 +1699,13 @@ fn model_continue(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAll
             try model_node(model, program, heap, state, body, env, next, next_depth);
             try proof_write::<comptime 1>(&mut (*state).out, [" else "]);
             try model_match_arm(model, program, heap, state, subject, next_arm, env, next, next_depth);
+            return proof_write::<comptime 1>(&mut (*state).out, [")"]);
+        },
+        ModelStep.LiteralGuard(literal, body, next_arm, next) => {
+            try proof_write::<comptime 3>(&mut (*state).out, ["(if ", (*state).values.get(value), " then "]);
+            try model_node(model, program, heap, state, body, env, next, next_depth);
+            try proof_write::<comptime 1>(&mut (*state).out, [" else "]);
+            try model_literal_arm(model, program, heap, state, literal, next_arm, env, next, next_depth);
             return proof_write::<comptime 1>(&mut (*state).out, [")"]);
         },
         ModelStep.FieldSelect(field_idx, next) => {
@@ -1910,6 +1921,67 @@ fn model_match_unit_enum(model: &mut ProofModel, program: &ProofProgram, heap: &
         return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
     }
     return proof_write::<comptime 1>(&mut (*state).out, [")"]);
+}
+
+fn proof_match_has_prior_literal(program: &ProofProgram, first: usize, stop: usize, literal: Text) -> Result<bool, ProofError> {
+    var prior = first;
+    while prior != stop && prior != PROOF_NONE {
+        const arm = try proof_node(program, prior);
+        if equals(arm.arg(0), "integer") && equals(arm.arg(1), literal) { return Result.Ok(true); }
+        prior = arm.next;
+    }
+    return Result.Ok(false);
+}
+
+fn proof_match_retests_literal(program: &ProofProgram, first: usize) -> Result<bool, ProofError> {
+    var cursor = first;
+    while cursor != PROOF_NONE {
+        const arm = try proof_node(program, cursor);
+        if equals(arm.arg(0), "integer") && try proof_match_has_prior_literal(program, first, cursor, arm.arg(1)) {
+            return Result.Ok(true);
+        }
+        cursor = arm.next;
+    }
+    return Result.Ok(false);
+}
+
+fn model_retested_match(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocator, state: &mut ModelBody, subject: ProofText, first: usize, env: usize, next: usize, depth: usize) -> Result<void, ProofError> {
+    var cursor = first;
+    var decisions: usize = 0;
+    while cursor != PROOF_NONE {
+        const arm = try proof_node(program, cursor);
+        if equals(arm.arg(0), "integer") && !(try proof_match_has_prior_literal(program, first, cursor, arm.arg(1))) {
+            const literal = try (*state).values.put(arm.arg(1));
+            try proof_write::<comptime 5>(&mut (*state).out, ["(if Word.eq ", (*state).values.get(subject), " (Word.ofInt _ (", arm.arg(1), ")) then "]);
+            try model_literal_arm(model, program, heap, state, literal, first, env, next, depth + 1);
+            try proof_write::<comptime 1>(&mut (*state).out, [" else "]);
+            decisions += 1;
+        }
+        cursor = arm.next;
+    }
+    try model_literal_arm(model, program, heap, state, empty_proof_text(), first, env, next, depth + 1);
+    for _ in 0..decisions { try proof_write::<comptime 1>(&mut (*state).out, [")"]); }
+    return Result.Ok();
+}
+
+fn model_literal_arm(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocator, state: &mut ModelBody, literal: ProofText, first: usize, env: usize, next: usize, depth: usize) -> Result<void, ProofError> {
+    try model_charge(state, depth);
+    var cursor = first;
+    while cursor != PROOF_NONE {
+        const arm = try proof_node(program, cursor);
+        if !equals(arm.op, "arm") || arm.child(2) != PROOF_NONE { return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage); }
+        if equals(arm.arg(0), "any") || (equals(arm.arg(0), "integer") && equals(arm.arg(1), (*state).values.get(literal))) {
+            const guard = arm.child(3);
+            const body = arm.child(4);
+            if guard == PROOF_NONE {
+                return model_node(model, program, heap, state, body, env, next, depth + 1);
+            }
+            const cont = try model_step(state, ModelStep.LiteralGuard(literal, body, arm.next, next));
+            return model_node(model, program, heap, state, guard, env, cont, depth + 1);
+        }
+        cursor = arm.next;
+    }
+    return Result.Err(ProofError.OperationIsOutsideCheckedScalarProofCoverage);
 }
 
 fn model_match_arm(model: &mut ProofModel, program: &ProofProgram, heap: &HeapAllocator, state: &mut ModelBody, subject: ProofText, arm_id: usize, env: usize, next: usize, depth: usize) -> Result<void, ProofError> {
