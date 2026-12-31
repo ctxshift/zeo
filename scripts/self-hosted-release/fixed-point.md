@@ -26,9 +26,12 @@ own requirements and run before this evidence step.
 
 The qualifier checks the declared revision and archive digest against the
 installer receipt and identifies the actual producer executables by SHA-256.
-It checks the retained installer commands, verifies their recorded file
-inventories against the actual Stage 2 and Stage 3 outputs, and requires
-both raw inventory files to match the SHA-256 in the installer receipt.
+Keep the complete installer log. The qualifier checks that the frozen seed
+builds the bootstrap emitter, the emitter produces Stage 1, and the two
+full compilers produce Stages 2 and 3 in order. It verifies both generated
+C trees against their inventories and requires both inventory files to
+match the receipt's `fixed_point_sha256`. The Stage 1 and Stage 2 executable
+digests identify the producers and can differ even when the C trees match.
 It compares the compiler C units, program header and deterministic
 emission metadata.
 The metadata binds the input revision, source archive, locked package bytes,
