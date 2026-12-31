@@ -28,10 +28,12 @@ export type Output = { command: string; status: number; stdout: string; stderr: 
 export type Context = ReturnType<typeof testContext>;
 export type Suite = Record<string, ((context: Context) => void) | string>;
 
-export function testContext(compiler: string, lsp: string, cwd: string, deadline: number) {
+export function testContext(compiler: string, lsp: string, cwd: string, deadline: number, {
+    env: baseEnv = process.env, commandTimeout = 30_000,
+}: { env?: NodeJS.ProcessEnv; commandTimeout?: number } = {}) {
     function execute(executable: string, args: string[], options: CommandOptions = {}): Output {
         const command = JSON.stringify([executable, ...args]);
-        const env = { ...process.env };
+        const env = { ...baseEnv };
         const overrides = { ZEO_OUTPUT: undefined, ...options.env };
         for (const key of Object.keys(env)) {
             // Windows environment keys are case-insensitive.
@@ -41,7 +43,7 @@ export function testContext(compiler: string, lsp: string, cwd: string, deadline
         const remaining = Math.floor(deadline - performance.now());
         assert.ok(remaining > 0, `case deadline reached before ${command}`);
         const result = spawnSync(executable, args, {
-            cwd: options.cwd ?? cwd, env, timeout: Math.min(30_000, remaining),
+            cwd: options.cwd ?? cwd, env, timeout: Math.min(commandTimeout, remaining),
             killSignal: "SIGKILL", maxBuffer: 4 * 1024 * 1024, windowsHide: true,
         });
         const stdout = result.stdout?.toString() ?? "";
@@ -62,6 +64,7 @@ export function testContext(compiler: string, lsp: string, cwd: string, deadline
         },
         zeo: (args: string[], options?: CommandOptions) => execute(compiler, args, options),
         lsp: (args: string[], options?: CommandOptions) => execute(lsp, args, options),
+        exec: execute,
     };
 }
 

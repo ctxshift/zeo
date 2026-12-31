@@ -287,22 +287,23 @@ mise run test:scripts
 The scripts suite uses a Git checkout and installs the locked bootstrap
 dependencies through `mise run deps:bootstrap` when needed. The live Lean
 check's example suites use the checkout Rust binary by default. Pass
-`--zeo PATH` to exercise a self-hosted compiler on those examples. The full
-live Lean CLI suite and the reference model generators use Cargo. Use
+`--zeo PATH` to exercise a self-hosted compiler on those examples. The
+reference CLI suite and reference model generators use Cargo. Use
 `--self-hosted-models` with `--zeo PATH --only witnesses,laws` to test the
 [self-hosted model exporters](../../verification/lean/README.md#check-generated-models).
 
-Run a migrated live CLI case with the pinned Lean installation and an existing
-self-hosted compiler. Both tasks invoke the supplied compiler directly.
+Use the pinned Lean installation and an existing self-hosted compiler to run
+the live CLI suite without Cargo. List cases, run all of them, or repeat
+`--case NAME` to select a subset. Native cases also need the host C SDK.
 
 ```sh
+mise run test:verify-lean -- --list
+mise run test:verify-lean -- --zeo PATH
 mise run test:verify-lean -- --zeo PATH --case checks_shared_library_targets_to_a_directory
 mise run verify:lean -- --only cli --zeo PATH --case checks_shared_library_targets_to_a_directory
 ```
 
-The other available cases are
-`isolates_lean_imports_when_output_contains_a_path_list_separator` and
-`paired_laws_check_with_inline_laws_and_reject_a_false_paired_property`.
+Omitting `--zeo` from `mise run test:verify-lean` runs the Rust reference.
 Logs and verification reports are retained under `artifacts/lean-cli/`.
 
 Run platform-dependent suites on each host covered by the change. The [native

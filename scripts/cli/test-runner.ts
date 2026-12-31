@@ -26,9 +26,11 @@ function option(args: string[], ...names: string[]) {
 const cargoSuites = new Set(["test:rust", "test:linux", "test:verify", "test:verify-lean"]);
 
 function selectsSelfHostedLean(suite: string, args: string[]) {
-    return ["test:verify-lean", "verify:lean"].includes(suite) &&
-        args.some(arg => /^--case(?:=|$)/.test(arg) ||
-            (suite === "test:verify-lean" ? /^--zeo(?:=|$)/.test(arg) : arg === "--self-hosted-models"));
+    if (suite === "test:verify-lean") {
+        return (args.length === 1 && ["--help", "-h"].includes(args[0])) ||
+            args.some(arg => /^--(?:case|zeo)(?:=|$)/.test(arg) || arg === "--list");
+    }
+    return suite === "verify:lean" && args.some(arg => /^--case(?:=|$)/.test(arg) || arg === "--self-hosted-models");
 }
 
 export function describeRun(suite: string, args: string[], env = process.env, platform = process.platform): Group {
@@ -163,8 +165,8 @@ async function prepare(id: string, args: string[], group: Group): Promise<Execut
     }
     if (id === "verify:lean" || selectsSelfHostedLean(id, args)) {
         const lean = await import("./lean.ts");
-        const identify = (digest: string, version: string) => {
-            group.toolchain = identifyToolchain(id, { digest, native: true }) + `; Lean ${version}`;
+        const identify = (digest: string, version: string, native: boolean) => {
+            group.toolchain = identifyToolchain(id, { digest, native }) + `; Lean ${version}`;
         };
         const run = id === "test:verify-lean" ? lean.prepareLeanCliTests(args, identify) : lean.prepareLeanVerify(args, identify);
         if (!run) return;

@@ -10,6 +10,7 @@ export const noLean = { PATH: "" };
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const readText = (path: string) => utf8.decode(readFileSync(path));
 export const fixtureText = (file: string) => readText(join(root, file));
+export const fixtureSha256 = (file: string) => createHash("sha256").update(readFileSync(join(root, file))).digest("hex");
 export const leanFixture = (file: string) => fixtureText("verification/lean/tests/" + file);
 export const crlf = (source: string) => source.replace(/\r?\n/g, "\r\n");
 export const byteOffset = (source: string, needle: string) => {
@@ -34,8 +35,10 @@ export function run(output: Output, status = 0): Output {
     return output;
 }
 
-export function workspace(compiler: string, cwd: string, deadline: number) {
-    const context = testContext(compiler, "", cwd, deadline);
+type LiveLean = { env: NodeJS.ProcessEnv; commit: string; version: string; executable: string };
+
+export function workspace(compiler: string, cwd: string, deadline: number, lean?: LiveLean) {
+    const context = testContext(compiler, "", cwd, deadline, lean && { env: lean.env, commandTimeout: 240_000 });
     const { path } = context;
     function write(file: string, source: string) {
         if (file.endsWith(".zeo") && source.includes("intrinsic.") && !source.includes("use intrinsic;")) {
@@ -43,8 +46,21 @@ export function workspace(compiler: string, cwd: string, deadline: number) {
         }
         context.write(file, source);
     }
+    let commandIndex = 0;
+    function exec(executable: string, args: string[], options?: Parameters<typeof context.exec>[2]) {
+        if (!lean) return context.exec(executable, args, options);
+        const log = `command-${++commandIndex}.log`;
+        try {
+            const output = context.exec(executable, args, options);
+            context.write(log, describe(output));
+            return output;
+        } catch (error) {
+            context.write(log, String(error));
+            throw error;
+        }
+    }
     return {
-        ...context, compiler, deadline, write,
+        ...context, compiler, deadline, lean, write,
         source: (source: string) => write("input.zeo", source),
         read: (file: string) => readText(path(file)),
         bytes: (file: string) => readFileSync(path(file)),
@@ -53,8 +69,12 @@ export function workspace(compiler: string, cwd: string, deadline: number) {
         isFile: (file: string) => statSync(path(file), { throwIfNoEntry: false })?.isFile() === true,
         isDir: (file: string) => statSync(path(file), { throwIfNoEntry: false })?.isDirectory() === true,
         sha256: (file: string) => createHash("sha256").update(readFileSync(path(file))).digest("hex"),
-        exec: (executable: string, args: string[] = []) =>
-            testContext(executable, "", cwd, deadline).zeo(args),
+        exec: (executable: string, args: string[] = []) => exec(executable, args),
+        zeo: (args: string[], options?: Parameters<typeof context.zeo>[1]) => exec(compiler, args, options),
+        compileLean: (args: string[], directory = ".") => {
+            assert.ok(lean, "a pinned Lean installation is required");
+            return exec(lean.executable, args, { cwd: path(directory), env: { LEAN_PATH: "." } });
+        },
     };
 }
 
@@ -64,13 +84,13 @@ export type Selector = { declaration: string; source: string };
 
 export function subWorkspace(ws: Workspace, name: string): Workspace {
     ws.mkdir(name);
-    return workspace(ws.compiler, ws.path(name), ws.deadline);
+    return workspace(ws.compiler, ws.path(name), ws.deadline, ws.lean);
 }
 
-export function verifyArgs(action: string, input: string, output: string, options: string[] = []) {
+export function verifyArgs(action: string, input: string, output: string, options: string[] = [], proofs = "proofs") {
     return [
         "verify", action, input, ...options, "-o", output,
-        ...(action === "check" ? ["--proofs", "proofs"] : []),
+        ...(action === "check" ? ["--proofs", proofs] : []),
     ];
 }
 
@@ -89,14 +109,20 @@ export function report(ws: Workspace, directory: string, state: string) {
     assert.equal(result.state, state, JSON.stringify(result, null, 2));
     if (state === "verified") {
         const axioms = new Set<string>();
+        let audited = 0;
         for (const field of ["theorem_axioms", "translation_theorem_axioms", "backend_theorem_axioms"]) {
             for (const row of Object.values(record(result[field] ?? {}))) {
                 assert.ok(Array.isArray(row));
+                audited++;
                 for (const axiom of row) {
                     assert.equal(typeof axiom, "string");
                     axioms.add(axiom);
                 }
             }
+        }
+        if (ws.lean) {
+            assert.equal(result.dependencies.lean_commit, ws.lean.commit);
+            assert.ok(audited > 0, "expected a live theorem audit");
         }
         assert.deepEqual(result.used_axioms, [...axioms].sort());
     }

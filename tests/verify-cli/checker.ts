@@ -1,13 +1,156 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { existsSync, linkSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { delimiter } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { array, includes } from "../cli/support.ts";
+import { array, excludes, includes } from "../cli/support.ts";
 import { pairedFixture } from "./source-laws.ts";
 import {
-    assertDigestLength, bumpFixture, bumpLaws, bumpProof, bumpSource, bumpWitness, failed, fixtureText, inlineVerify,
+    assertDigestLength, bumpFixture, bumpLaws, bumpProof, bumpSource, bumpWitness, failed, fixtureSha256, fixtureText, inlineVerify,
     noLean, record, report, run, suffix, verify, verifyArgs, windows, type Cases, type Workspace,
 } from "./support.ts";
+
+const routeSource = "fn route(x: i8, up: bool) -> i8 { if up { return x + 1; } return x - 1; }";
+const routeLaw = `
+[[law]]
+id = "route"
+source = "input.zeo"
+function = "route"
+parameters = [{name = "x", type = "i8"}, {name = "up", type = "bool"}]
+result = "i8"
+mode = "total"
+requires = "if up then toInt x < 127 else -128 < toInt x"
+ensures = "toInt result = (if up then toInt x + 1 else toInt x - 1)"
+`;
+
+export const liveChecker = {
+    rejects_file_reads_and_nested_elaboration_in_verification_terms(ws) {
+        bumpFixture(ws);
+        ws.write("flag.txt", "allowed");
+        ws.write("LawInput.lean", fixtureText("verification/lean/Zeo/LawInput.lean"));
+        run(ws.compileLean(["-o", "LawInput.olean", "LawInput.lean"]));
+        ws.write("Terms.lean", String.raw`
+import LawInput
+
+example : 1 + 1 = 2 := zeo_law_term% "ordinary tactic" "by omega"
+#check zeo_law_term% "./requires" "(include_str \"flag.txt\") = \"allowed\""
+#check zeo_law_term% "./ensures" "(zeo_law_term% \"./nested\" \"include_str \\\"flag.txt\\\"\" : String) = \"allowed\""
+example : True := zeo_law_term% "./proof" "by\n  let flag := include_str \"flag.txt\"\n  trivial"
+example : True := zeo_law_term% "./witness" "zeo_law_term% \"./nested\" \"by trivial\""
+example : True := zeo_law_term% "./certificate" "by bv_check \"flag.txt\""
+example : True := zeo_law_term% "./certificate output" "by bv_decide?"
+`);
+        const { stdout } = run(ws.compileLean(["./Terms.lean"]), 1);
+        for (const label of ["requires", "ensures", "proof", "witness", "certificate", "certificate output"]) {
+            includes(stdout, `./${label}: verification terms cannot access external files or invoke nested verifier elaboration`);
+        }
+        excludes(stdout, "ordinary tactic");
+    },
+
+    suggests_bounded_proofs_and_reports_partial_progress(ws) {
+        bumpFixture(ws);
+        const source = `${bumpSource}\n${routeSource}\n`;
+        const laws = `${bumpLaws}\n${routeLaw}`;
+        ws.source(source);
+        ws.write("laws.toml", laws);
+        run(verify(ws, "suggest", "input.zeo", "out"));
+        const suggestions = report(ws, "out", "candidates").suggestions;
+        assert.equal(array(suggestions.solved).length, 4);
+        assert.deepEqual(suggestions.remaining, []);
+        assert.equal(ws.read("proofs/law-bump.lean"), bumpProof);
+
+        const check = (proofs: string) => ws.zeo(verifyArgs("check", "input.zeo", "checked", ["--laws", "laws.toml"], proofs));
+        for (const file of ws.files("out/candidates")) {
+            ws.write(`copied/${file}`, `\uFEFF\n/- reviewed copy -/\n\n${ws.read(`out/candidates/${file}`)}`);
+        }
+        run(check("copied"));
+        assert.equal(Object.keys(report(ws, "checked", "verified").theorem_axioms).length, 4);
+
+        ws.source(`${source}// edited\n`);
+        failed(ws, "checked", check("out/candidates"), "stale candidate");
+        ws.source(source);
+        ws.write("laws.toml", laws.replace("toInt x < 127", "toInt x < 126"));
+        failed(ws, "checked", check("copied"), "stale candidate");
+
+        ws.write("laws.toml", laws.replaceAll('toInt x < 127"', 'False"')
+            .replaceAll("then toInt x + 1 else toInt x - 1", "then toInt x - 1 else toInt x + 1"));
+        run(verify(ws, "suggest", "input.zeo", "out"), 1);
+        const partial = report(ws, "out", "incomplete").suggestions;
+        assert.equal(array(partial.solved).length, 2);
+        assert.deepEqual(partial.remaining.map(row => row.filename), ["law-bump.witness.lean", "law-route.lean"]);
+        for (const file of ["law-bump.witness.lean", "law-route.lean"]) {
+            assert.ok(!existsSync(ws.path(`out/candidates/${file}`)));
+        }
+
+        ws.write("out/candidates/law-route.witness.lean", "sorry\n");
+        includes(run(verify(ws, "suggest", "input.zeo", "out"), 1).stderr, "edited or unrecognized files");
+        assert.equal(ws.read("out/candidates/law-route.witness.lean"), "sorry\n");
+    },
+
+    conditional_search_failure_leaves_later_obligations_eligible(ws) {
+        bumpFixture(ws);
+        ws.source(`${bumpSource}\n${routeSource}\n`);
+        const conditional = bumpLaws.replaceAll('mode = "total"', 'mode = "conditional"').replaceAll("toInt x < 127", "True");
+        ws.write("laws.toml", `${conditional}\n${routeLaw}`);
+        run(verify(ws, "suggest", "input.zeo", "out"), 1);
+        const data = report(ws, "out", "incomplete");
+        assert.deepEqual(data.suggestions.remaining, [{
+            theorem: "ZeoProofs.law_bump.property", filename: "law-bump.lean", reason: "no proof found",
+        }]);
+        for (const file of ["law-bump.witness.lean", "law-route.lean", "law-route.witness.lean"]) {
+            assert.ok(ws.isFile(`out/candidates/${file}`), `missing ${file}`);
+        }
+        assert.equal(array(data.suggestions.solved).length, 3);
+        assert.ok(!existsSync(ws.path("out/candidates/law-bump.lean")));
+    },
+
+    isolates_lean_imports_when_output_contains_a_path_list_separator(ws) {
+        bumpFixture(ws);
+        const output = `neighbor${delimiter}work`;
+        const unrelated = "neighbor/Zeo/Outcome.olean";
+        ws.write(unrelated, "unrelated file");
+        run(verify(ws, "check", "input.zeo", output));
+        report(ws, output, "verified");
+        assert.equal(ws.read(unrelated), "unrelated file");
+    },
+
+    checks_real_proofs_and_rejects_invalid_laws_and_terms(ws) {
+        bumpFixture(ws);
+        const out = "out with spaces";
+        const output = run(verify(ws, "check", "input.zeo", out, [], {
+            LEAN_PATH: ws.path("bogus search path"), LEAN_SYSROOT: ws.path("bogus system root"),
+        }));
+        assert.ok(output.stdout.startsWith("verified:"), output.stdout);
+        const data = report(ws, out, "verified");
+        assert.ok(ws.lean);
+        includes(data.lean.version, ws.lean.version);
+        assert.equal(array(data.inputs.proofs).length, 2);
+        array(data.used_axioms);
+        assert.deepEqual(data.permitted_axioms, ["Classical.choice", "Quot.sound", "propext"]);
+        assert.equal(data.dependencies.embedded_modules["Zeo/Integer.lean"], fixtureSha256("verification/lean/Zeo/Integer.lean"));
+        assert.equal(Object.keys(record(data.inputs.checker_modules)).length, 2);
+
+        for (const [laws, term, witness, message] of [
+            [bumpLaws.replaceAll("toInt x + 1", "toInt x + 2"), bumpProof, bumpWitness, "Proofs.lean failed"],
+            [bumpLaws.replaceAll("toInt x < 127", "37"), bumpProof, bumpWitness, "Obligations.lean failed"],
+            [bumpLaws, "sorry", bumpWitness, "sorry"],
+            [bumpLaws, "by exact sorryAx _ false", bumpWitness, "sorry"],
+            [bumpLaws, bumpProof, bumpWitness.replaceAll("decide", "native_decide"), "depends on forbidden axiom"],
+            [bumpLaws, bumpProof, 'by fail "witness rejected"', "witness rejected"],
+            [bumpLaws, "True.intro\naxiom injected : False", bumpWitness, "expected end of input"],
+            [bumpLaws, "True.intro\ntheorem ZeoProofs.law_bump.property : True := True.intro", bumpWitness, "expected end of input"],
+            [bumpLaws, "by\n  run_tac do\n    Lean.addDecl (.axiomDecl { name := `injected, levelParams := [], type := Lean.mkConst `False, isUnsafe := false })",
+                bumpWitness, "verification terms cannot run custom elaborators"],
+        ]) {
+            ws.write("laws.toml", laws);
+            ws.write("proofs/law-bump.lean", term);
+            ws.write("proofs/law-bump.witness.lean", witness);
+            failed(ws, out, verify(ws, "check", "input.zeo", out), message);
+        }
+        unlinkSync(ws.path("proofs/law-bump.witness.lean"));
+        failed(ws, out, verify(ws, "check", "input.zeo", out), "cannot read proof law-bump.witness.lean");
+    },
+} satisfies Cases;
 
 function mockInstallation(ws: Workspace) {
     ws.write("tool/lib/lean/Init.olean", "test import");

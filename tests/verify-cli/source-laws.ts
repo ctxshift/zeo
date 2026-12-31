@@ -52,6 +52,68 @@ function assertOrdinaryUnits(ws: Workspace, forbidden: string[]) {
     }
 }
 
+export const liveSourceLaws = {
+    inline_laws_check_symmetry_identity_and_reject_false_or_vacuous_claims(ws) {
+        copyProofs(ws, "inline-laws");
+        for (const file of ["input.zeo", "false.zeo", "empty.zeo", "overflow.zeo", "partial_domain.zeo"]) {
+            ws.write(file, crlf(leanFixture(`inline-laws/${file}`)));
+        }
+        run(inlineVerify(ws, "check", "input.zeo", "passed"));
+        assert.equal(Object.keys(report(ws, "passed", "verified").theorem_axioms).length, 4);
+        for (const [file, output, message] of [
+            ["false.zeo", "false_property", "unresolved law property"],
+            ["empty.zeo", "empty_domain", "unresolved input witness"],
+            ["overflow.zeo", "both_calls_fail", "unresolved law property"],
+            ["partial_domain.zeo", "partial_domain", "unresolved law property"],
+        ]) {
+            const result = inlineVerify(ws, "check", file, output);
+            failed(ws, output, result, message);
+            includes(result.stderr, `${file}:`);
+            includes(result.stderr, output);
+            assert.equal(result.stderr.includes("unresolved input witness"), file === "empty.zeo");
+            assert.equal(result.stderr.includes("unresolved law property"), file !== "empty.zeo");
+            if (file === "partial_domain.zeo") includes(result.stderr, "partial_domain.zeo:5:5:");
+        }
+    },
+
+    paired_laws_check_with_inline_laws_and_reject_a_false_paired_property(ws) {
+        pairedFixture(ws);
+        const check = (input = "input.zeo") => inlineVerify(ws, "check", input, "out");
+        run(check());
+        const result = report(ws, "out", "verified");
+        assert.equal(array(result.inputs.laws).length, 2);
+        assert.equal(Object.keys(result.theorem_axioms).length, 4);
+
+        ws.write("input_law.zeo", "law enabled_paired() ensures(!enabled());\r\n");
+        const failure = check();
+        failed(ws, "out", failure, "unresolved law property");
+        includes(failure.stderr, "input_law.zeo:");
+        includes(failure.stderr, "enabled_paired");
+        if (ws.isFile("Input.zeo")) {
+            failed(ws, "out", check("Input.zeo"), "use the exact on-disk filename");
+        }
+    },
+
+    package_law_targets_check_the_suite_and_reject_a_broken_round_trip(ws) {
+        packageLawFixture(ws);
+        run(inlineVerify(ws, "check", "package.toml", "out"));
+        const result = report(ws, "out", "verified");
+        assertPackageLaws(result, ["inline_true", "paired_false", "twice_from_zero", "flag_round_trip"]);
+        assert.equal(Object.keys(result.theorem_axioms).length, 8);
+
+        const check = () => inlineVerify(ws, "check", "package.toml", "selected", ["--target", "serialization"]);
+        run(check());
+        const selected = report(ws, "selected", "verified");
+        assertPackageLaws(selected, ["flag_round_trip"]);
+        assert.equal(Object.keys(selected.theorem_axioms).length, 2);
+
+        ws.write("src/decode/decode.zeo", "pub fn flag(byte: u8) -> bool { return byte != 1; }\r\n");
+        const failure = check();
+        failed(ws, "selected", failure, "unresolved law property");
+        includes(failure.stderr, "roundtrip.zeo:");
+    },
+} satisfies Cases;
+
 export const sourceLaws = {
     inline_laws_discover_deterministically_and_keep_law_dependencies_out_of_builds(ws) {
         for (const file of [

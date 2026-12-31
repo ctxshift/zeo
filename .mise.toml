@@ -82,7 +82,7 @@ description = "Run verification CLI cases with the supplied Zeo compiler and no 
 run = "node tests/verify-cli/run.ts"
 
 [tasks."test:verify-lean"]
-description = "Check real Lean proofs through the CLI, including migrated cases selected with --zeo and --case"
+description = "Check real Lean proofs with the reference or an existing self-hosted compiler selected with --zeo"
 run = "node scripts/dev.ts test test:verify-lean"
 
 [tasks."test:scripts"]
