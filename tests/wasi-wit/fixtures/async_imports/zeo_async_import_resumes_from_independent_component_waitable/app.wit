@@ -1,0 +1,1 @@
+package demo:asyncimport@0.1.0; world hello { import add: async func(value: u32) -> u32; export run: async func(value: u32) -> u32; export drops: func(value: u32) -> u32; }

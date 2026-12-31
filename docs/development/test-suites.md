@@ -97,6 +97,33 @@ sources. The Node cases check guide keywords and comptime signatures against
 the Zeo lexer and LSP sources, use the published built-in vocabulary and
 signature assets, and scan the Zeo compiler for emitted diagnostic codes.
 
+## WASI async and WIT integration tests
+
+Run the 33 cases with an installed self-hosted Zeo and the managed WASI
+toolchain for the current host. Install the toolchain with `zeo setup wasm`
+using the compiler under test. For cases that compose components, set
+`ZEO_WAC` to the [patched WAC executable](../architecture/toolchain-internals.md#component-map-composition-tool).
+The selected-compiler run uses Node and the prebuilt tools without Cargo or
+rustc.
+
+```sh
+mise run test:wasi:wit -- --list
+mise run test:wasi:wit -- --compiler /path/to/zeo
+mise run test:wasi:wit -- --compiler /path/to/zeo --suite futures_streams
+mise run test:wasi:wit -- --compiler /path/to/zeo --case async_exports::zeo_async_scalar_export_uses_host_callback
+```
+
+Use the `.exe` paths on Windows. Repeat `--suite` and `--case` to select their
+union. Listing requires no compiler or WASI tools. Unknown selectors, duplicate
+selectors, missing tools needed by a selected case, and timeouts fail the run.
+The runner prints the compiler identity and retains command output in
+`artifacts/wasi-wit/`. It allows ten minutes for the suite, two minutes per
+case, and one minute per command. The async import cancellation checks must
+finish within five seconds.
+
+The Rust reference suite remains independently runnable with
+`mise run test:rust -- --test wasi_wit_async`.
+
 ## Verification CLI without Lean
 
 Use an existing self-hosted compiler with its installed runtime sources and the

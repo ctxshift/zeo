@@ -1,0 +1,1 @@
+use wit; pub fn run(value: i32) -> i32 { return wit.add(value, 1); }

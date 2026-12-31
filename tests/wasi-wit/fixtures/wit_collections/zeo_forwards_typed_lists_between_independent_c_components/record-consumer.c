@@ -1,0 +1,2 @@
+#include "consumer.h"
+int32_t exports_consumer_check(void) { demo_arrays_shapes_list_pair_t in={0}, out={0}; demo_arrays_shapes_bounce(&in,&out); if(out.len) return -1; demo_arrays_shapes_pair_t pair[1]={{{20,21}}}; in.ptr=pair; in.len=1; demo_arrays_shapes_bounce(&in,&out); int ok=out.len==1 && out.ptr[0].point.x==21 && out.ptr[0].point.y==22; demo_arrays_shapes_list_pair_free(&out); return ok?42:-2; }

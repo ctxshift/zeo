@@ -1,0 +1,1 @@
+package demo:shapes@0.1.0; interface math { record pair { x: s32, y: s32 } add: func(value: pair) -> pair; } world app { export math; }

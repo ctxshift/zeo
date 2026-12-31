@@ -1,0 +1,1 @@
+use wit; pub fn ops_bounce(value: Text) -> OwnedString<'static> { return wit.echo_bounce(value); }

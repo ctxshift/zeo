@@ -1,0 +1,55 @@
+use intrinsic;
+use wit;
+async fn trigger() -> Result<u32, u32> { return Result.Ok(wit.trigger()); }
+async fn trigger_terminal() -> Result<u32, u32> { return Result.Ok(wit.trigger_terminal()); }
+pub async fn run() -> u32 {
+    var storage: [u8; 8] = [0; 8];
+    var storage_b: [u8; 8] = [0; 8];
+    var allocator = intrinsic.mem.fixed(&mut storage);
+    var allocator_b = intrinsic.mem.fixed(&mut storage_b);
+    defer intrinsic.mem.end(move allocator);
+    defer intrinsic.mem.end(move allocator_b);
+    var buffer = intrinsic.mem.allocate_or_panic(&mut allocator, 8, 0);
+    var buffer_b = intrinsic.mem.allocate_or_panic(&mut allocator_b, 8, 0);
+    defer intrinsic.mem.release(move buffer);
+    defer intrinsic.mem.release(move buffer_b);
+    const stream = wit.source();
+    const stream_b = wit.source();
+    defer wit.stream_u8_drop(move stream);
+    defer wit.stream_u8_drop(move stream_b);
+    const cancel = intrinsic.cancel.source();
+    const outcomes = await intrinsic.task.scoped(wit.stream_u8_read(&stream, intrinsic.mem.slice_mut(&mut buffer)), wit.stream_u8_read(&stream_b, intrinsic.mem.slice_mut(&mut buffer_b)), trigger(), &cancel);
+    var valid = true;
+    match outcomes.0 {
+        Result.Ok(part) => { if part.count != 4 || part.eof { valid = false; } }
+        Result.Err(_) => { valid = false; }
+    }
+    match outcomes.1 {
+        Result.Ok(part) => { if part.count != 3 || part.eof { valid = false; } }
+        Result.Err(_) => { valid = false; }
+    }
+    match outcomes.2 { Result.Ok(sent) => { if sent != 1 { valid = false; } } Result.Err(_) => { valid = false; } }
+    if !valid { return 0; }
+    { const bytes = intrinsic.mem.slice(&buffer); if bytes[0] != 1 || bytes[1] != 2 || bytes[2] != 3 || bytes[3] != 4 { return 0; } }
+    { const bytes = intrinsic.mem.slice(&buffer_b); if bytes[0] != 5 || bytes[1] != 6 || bytes[2] != 7 { return 0; } }
+    if wit.finish() != 1 { return 0; }
+    match await wit.stream_u8_read(&stream, intrinsic.mem.slice_mut(&mut buffer)) {
+        Result.Ok(part) => { if !part.eof || part.count != 0 { return 0; } }
+        Result.Err(_) => { return 0; }
+    }
+    match await wit.stream_u8_read(&stream_b, intrinsic.mem.slice_mut(&mut buffer_b)) {
+        Result.Ok(part) => { if !part.eof || part.count != 0 { return 0; } }
+        Result.Err(_) => { return 0; }
+    }
+    const terminal = wit.terminal();
+    const terminal_cancel = intrinsic.cancel.source();
+    const outcome = await intrinsic.task.scoped(wit.future_result_u32_read(move terminal), trigger_terminal(), &terminal_cancel);
+    var terminal_error = false;
+    match outcome.0 {
+        Result.Ok(result) => { match result { Result.Err(code) => { terminal_error = code == 7; } Result.Ok(_) => {} } }
+        Result.Err(_) => {}
+    }
+    match outcome.1 { Result.Ok(sent) => { if sent != 1 { terminal_error = false; } } Result.Err(_) => { terminal_error = false; } }
+    if terminal_error { return 42; }
+    return 0;
+}

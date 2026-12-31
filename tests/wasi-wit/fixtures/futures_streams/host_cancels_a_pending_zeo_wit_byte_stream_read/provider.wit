@@ -1,0 +1,1 @@
+package demo:streamcancel@0.1.0; world provider { export source: func() -> stream<u8>; export ack: func() -> u32; export count: func() -> u32; }

@@ -1,0 +1,1 @@
+use wit; pub fn run() -> u32 { const file = wit.handles_file_new(21); const borrowed = &file; wit.handles_file_drop(move file); return wit.handles_file_read(borrowed); }

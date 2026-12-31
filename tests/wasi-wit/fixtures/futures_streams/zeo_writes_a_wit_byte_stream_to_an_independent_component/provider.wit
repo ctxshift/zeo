@@ -1,0 +1,1 @@
+package demo:streamwrite@0.1.0; world provider { export sink: func(input: stream<u8>) -> u32; export trigger: func() -> u32; export finish: func() -> u32; }

@@ -1,0 +1,1 @@
+package demo:futures@0.1.0; world provider { export source: func() -> future<u32>; export trigger: func() -> u32; export finish: func() -> u32; export source-result: func(kind: u32) -> future<result<u32, u32>>; export trigger-result: func(kind: u32) -> u32; }

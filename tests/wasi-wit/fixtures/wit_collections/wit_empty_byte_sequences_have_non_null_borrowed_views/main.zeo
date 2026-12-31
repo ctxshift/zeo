@@ -1,0 +1,10 @@
+
+use intrinsic;
+pub fn check_text(value: Text) -> bool {
+    return check_bytes(intrinsic.text.bytes(value));
+}
+pub fn check_bytes(value: Slice) -> bool {
+    unsafe {
+        return intrinsic.mem.len(value) == 0 && !intrinsic.mem.raw_is_null(intrinsic.mem.raw_slice(value));
+    }
+}

@@ -1,0 +1,1 @@
+use wit; pub fn run(value: i32) -> i32 { match wit.ops_bounce(Option.None) { Option.None => {} _ => { return -1; } } match wit.ops_bounce(Option.Some(value)) { Option.Some(n) => { return n; } _ => { return -2; } } }

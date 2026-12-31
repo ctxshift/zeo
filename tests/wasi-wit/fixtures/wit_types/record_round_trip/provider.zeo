@@ -1,0 +1,1 @@
+use wit; pub fn run(a: i32, b: i32) -> i32 { const pair = wit.MathPair { x: a, y: b }; const answer = wit.math_add(pair); return answer.x + answer.y; }

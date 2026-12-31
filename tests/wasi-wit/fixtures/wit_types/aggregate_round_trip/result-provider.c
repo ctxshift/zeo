@@ -1,0 +1,2 @@
+#include "provider.h"
+bool exports_demo_sum_ops_bounce(exports_demo_sum_ops_result_s32_s32_t *value, int32_t *ret, int32_t *err) { if (value->is_err) { *err = value->val.err + 1; return false; } *ret = value->val.ok + 1; return true; }

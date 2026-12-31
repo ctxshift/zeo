@@ -1,0 +1,1 @@
+package demo:asyncimport@0.1.0; world consumer { import cancel-run: async func(mode: u32) -> u32; import drops: func() -> u32; export check: async func() -> u32; }

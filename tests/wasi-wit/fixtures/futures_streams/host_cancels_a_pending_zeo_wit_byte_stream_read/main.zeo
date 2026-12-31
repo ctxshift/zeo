@@ -1,0 +1,16 @@
+use intrinsic;
+use wit;
+pub async fn run() -> u32 {
+    var storage: [u8; 8] = [0; 8];
+    var allocator = intrinsic.mem.fixed(&mut storage);
+    defer intrinsic.mem.end(move allocator);
+    var buffer = intrinsic.mem.allocate_or_panic(&mut allocator, 8, 0);
+    defer intrinsic.mem.release(move buffer);
+    const stream = wit.source();
+    defer wit.stream_u8_drop(move stream);
+    match await wit.stream_u8_read(&stream, intrinsic.mem.slice_mut(&mut buffer)) {
+        Result.Err(error) => { match error { wit.WitStreamError.Cancelled => { return wit.ack(); } } }
+        _ => { return 0; }
+    }
+}
+pub fn acks() -> u32 { return wit.count(); }

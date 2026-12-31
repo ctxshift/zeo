@@ -1,0 +1,1 @@
+use wit; pub fn math_add(value: wit.MathPair) -> wit.MathPair { return wit.MathPair { x: value.x + 1, y: value.y + 1 }; }

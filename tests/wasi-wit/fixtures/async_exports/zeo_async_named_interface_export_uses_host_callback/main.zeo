@@ -1,0 +1,1 @@
+use intrinsic; pub async fn handler_ping(value: u32) -> u32 { await intrinsic.task.suspend(); return value + 2; }

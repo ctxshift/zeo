@@ -1,0 +1,1 @@
+package demo:futures@0.1.0; world hello { import source: func() -> future<u32>; import trigger: func() -> u32; import finish: func() -> u32; import source-result: func(kind: u32) -> future<result<u32, u32>>; import trigger-result: func(kind: u32) -> u32; export run: async func() -> u32; }

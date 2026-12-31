@@ -1,0 +1,23 @@
+use intrinsic;
+use wit;
+pub async fn run() -> u32 {
+    var writer = wit.stream_u8_new();
+    var valid = true;
+    match wit.stream_u8_take_reader(&mut writer) {
+        Result.Ok(reader) => { if wit.sink(move reader) != 1 { valid = false; } }
+        Result.Err(_) => { valid = false; }
+    }
+    if valid && wit.trigger() != 1 { valid = false; }
+    var storage: [u8; 4] = [0; 4];
+    var allocator = intrinsic.mem.fixed(&mut storage);
+    defer intrinsic.mem.end(move allocator);
+    var buffer = intrinsic.mem.allocate_or_panic(&mut allocator, 4, 0);
+    defer intrinsic.mem.release(move buffer);
+    { var bytes = intrinsic.mem.slice_mut(&mut buffer); bytes[0] = 5; bytes[1] = 6; bytes[2] = 7; bytes[3] = 8; }
+    const sent = await wit.stream_u8_write(&writer, intrinsic.mem.slice(&buffer));
+    wit.stream_u8_drop_writer(move writer);
+    match sent { Result.Ok(count) => { if count != 4 { valid = false; } } Result.Err(_) => { valid = false; } }
+    if wit.finish() != 1 { valid = false; }
+    if !valid { return 0; }
+    return 42;
+}

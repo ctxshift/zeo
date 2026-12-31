@@ -1,0 +1,1 @@
+use wit; pub fn three_get(value: u32) -> u32 { return value + 3; } pub fn run(value: u32) -> u32 { return wit.one_get(value) + wit.two_get(value); }

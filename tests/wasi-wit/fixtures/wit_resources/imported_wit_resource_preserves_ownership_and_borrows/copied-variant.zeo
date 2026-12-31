@@ -1,0 +1,1 @@
+use wit; pub fn run() -> u32 { const choice = wit.HandlesChoice.File(wit.handles_file_new(15)); const copy = choice; match move choice { wit.HandlesChoice.File(file) => { wit.handles_file_drop(move file); } wit.HandlesChoice.Empty => {} } match move copy { wit.HandlesChoice.File(file) => { wit.handles_file_drop(move file); } wit.HandlesChoice.Empty => {} } return 0; }

@@ -1,0 +1,1 @@
+use wit; pub fn ops_bounce(value: Option<i32>) -> Option<i32> { match value { Option.None => { return Option.None; } Option.Some(n) => { return Option.Some(n + 1); } } }

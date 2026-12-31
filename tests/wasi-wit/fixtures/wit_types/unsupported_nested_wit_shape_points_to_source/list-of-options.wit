@@ -1,0 +1,1 @@
+package demo:nested@0.1.0; world app { export consume: func(values: list<option<s32>>) -> s32; }

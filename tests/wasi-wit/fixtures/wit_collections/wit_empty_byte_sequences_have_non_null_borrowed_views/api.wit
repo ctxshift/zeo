@@ -1,0 +1,5 @@
+package demo:empty@0.1.0;
+         world app {
+             export check-text: func(value: string) -> bool;
+             export check-bytes: func(value: list<u8>) -> bool;
+         }

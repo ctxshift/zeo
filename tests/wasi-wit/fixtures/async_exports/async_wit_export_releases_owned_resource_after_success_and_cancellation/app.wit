@@ -1,0 +1,1 @@
+package demo:resourceasync@0.1.0; interface handles { resource file { constructor(id: u32); } accept: async func(value: file) -> u32; drops: func() -> u32; } world hello { export handles; }

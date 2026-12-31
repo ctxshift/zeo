@@ -1,0 +1,1 @@
+package demo:streamcancel@0.1.0; world consumer { import run: async func() -> u32; import acks: func() -> u32; export check: async func() -> u32; }

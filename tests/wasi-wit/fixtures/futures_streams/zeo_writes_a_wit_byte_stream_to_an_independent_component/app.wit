@@ -1,0 +1,1 @@
+package demo:streamwrite@0.1.0; world hello { import sink: func(input: stream<u8>) -> u32; import trigger: func() -> u32; import finish: func() -> u32; export run: async func() -> u32; }

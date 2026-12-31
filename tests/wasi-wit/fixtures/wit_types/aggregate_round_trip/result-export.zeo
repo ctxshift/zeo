@@ -1,0 +1,1 @@
+use wit; pub fn ops_bounce(value: Result<i32, i32>) -> Result<i32, i32> { match value { Result.Ok(n) => { return Result.Ok(n + 1); } Result.Err(n) => { return Result.Err(n + 1); } } }

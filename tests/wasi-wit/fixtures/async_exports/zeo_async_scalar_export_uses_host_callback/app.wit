@@ -1,0 +1,1 @@
+package demo:asynctest@0.1.0; world hello { export run: async func(value: u32) -> u32; }

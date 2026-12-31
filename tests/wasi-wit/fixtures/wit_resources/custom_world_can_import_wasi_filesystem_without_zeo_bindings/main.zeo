@@ -1,0 +1,1 @@
+pub async fn run() -> u32 { return 42; }

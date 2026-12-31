@@ -1,0 +1,2 @@
+#include "consumer.h"
+int32_t exports_consumer_run(int32_t value) { demo_sum_ops_pick_t in = {0}, out = {0}; demo_sum_ops_bounce(&in, &out); if (out.tag != 0) return -1; in.tag = 2; in.val.flag = true; demo_sum_ops_bounce(&in, &out); if (out.tag != 2 || !out.val.flag) return -2; in.tag = 1; in.val.number = value; demo_sum_ops_bounce(&in, &out); return out.tag == 1 ? out.val.number : -3; }

@@ -1,0 +1,36 @@
+use intrinsic;
+use wit;
+async fn trigger() -> Result<u32, u32> { return Result.Ok(wit.trigger()); }
+async fn trigger_result(kind: u32) -> Result<u32, u32> { return Result.Ok(wit.trigger_result(kind)); }
+pub async fn run() -> u32 {
+    const pending = wit.source();
+    const cancel = intrinsic.cancel.source();
+    const outcomes = await intrinsic.task.scoped(wit.future_u32_read(move pending), trigger(), &cancel);
+    var value: u32 = 0;
+    var ok = true;
+    match outcomes.0 {
+        Result.Ok(answer) => { value = answer; }
+        Result.Err(_) => { ok = false; }
+    }
+    match outcomes.1 { Result.Ok(sent) => { if sent != 1 { ok = false; } } Result.Err(_) => { ok = false; } }
+    if !ok { return 0; }
+    if wit.finish() != 1 { return 0; }
+    const answer = wit.source_result(0);
+    const answer_cancel = intrinsic.cancel.source();
+    const answer_outcomes = await intrinsic.task.scoped(wit.future_result_u32_read(move answer), trigger_result(0), &answer_cancel);
+    match answer_outcomes.0 {
+        Result.Ok(payload) => { match payload { Result.Ok(number) => { if number != 40 { ok = false; } } Result.Err(_) => { ok = false; } } }
+        Result.Err(_) => { ok = false; }
+    }
+    match answer_outcomes.1 { Result.Ok(sent) => { if sent != 1 { ok = false; } } Result.Err(_) => { ok = false; } }
+    const error = wit.source_result(1);
+    const error_cancel = intrinsic.cancel.source();
+    const error_outcomes = await intrinsic.task.scoped(wit.future_result_u32_read(move error), trigger_result(1), &error_cancel);
+    match error_outcomes.0 {
+        Result.Ok(payload) => { match payload { Result.Err(code) => { if code != 7 { ok = false; } } Result.Ok(_) => { ok = false; } } }
+        Result.Err(_) => { ok = false; }
+    }
+    match error_outcomes.1 { Result.Ok(sent) => { if sent != 1 { ok = false; } } Result.Err(_) => { ok = false; } }
+    if !ok { return 0; }
+    return value + 1;
+}

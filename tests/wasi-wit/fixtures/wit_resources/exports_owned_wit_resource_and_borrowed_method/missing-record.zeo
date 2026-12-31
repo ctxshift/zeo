@@ -1,0 +1,1 @@
+use intrinsic; pub resource struct HandlesFile { id: u32 } pub fn handles_file_destructor(file: HandlesFile) -> void { unsafe { intrinsic.ownership.assume_released(move file); } }

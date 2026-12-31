@@ -1,0 +1,1 @@
+use wit; pub fn values_bounce(value: VectorStorage<wit.WitMapU32U32Entry>) -> VectorStorage<wit.WitMapU32U32Entry> { return wit.values_bounce(move value); }

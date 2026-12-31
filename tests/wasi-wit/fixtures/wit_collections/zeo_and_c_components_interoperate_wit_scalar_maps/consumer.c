@@ -1,0 +1,2 @@
+#include "consumer.h"
+int32_t exports_consumer_check(void) { consumer_map_u32_u32_t in={0}, out={0}; demo_maps_values_bounce(&in,&out); if(out.len) return -1; consumer_map_u32_u32_entry_t entries[2]={{3,20},{7,21}}; in.ptr=entries; in.len=2; demo_maps_values_bounce(&in,&out); int ok=out.len==2 && out.ptr[0].key==3 && out.ptr[0].value==21 && out.ptr[1].key==7 && out.ptr[1].value==22; consumer_map_u32_u32_free(&out); return ok?42:-2; }

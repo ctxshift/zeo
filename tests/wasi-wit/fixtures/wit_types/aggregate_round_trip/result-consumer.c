@@ -1,0 +1,2 @@
+#include "consumer.h"
+int32_t exports_consumer_run(int32_t value) { demo_sum_ops_result_s32_s32_t in = {0}; int32_t ok = 0, err = 0; in.is_err = true; in.val.err = 7; if (demo_sum_ops_bounce(&in, &ok, &err) || err != 8) return -1; in.is_err = false; in.val.ok = value; if (!demo_sum_ops_bounce(&in, &ok, &err)) return -2; return ok; }

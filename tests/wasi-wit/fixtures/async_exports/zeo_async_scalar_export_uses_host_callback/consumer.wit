@@ -1,0 +1,1 @@
+package demo:asynctest@0.1.0; world consumer { import run: async func(value: u32) -> u32; export check: async func() -> u32; }

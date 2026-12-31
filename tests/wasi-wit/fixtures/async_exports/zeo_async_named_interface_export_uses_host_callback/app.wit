@@ -1,0 +1,1 @@
+package demo:service@0.1.0; interface handler { ping: async func(value: u32) -> u32; } world hello { export handler; }

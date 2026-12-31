@@ -1,0 +1,1 @@
+package demo:streamcancel@0.1.0; world hello { import source: func() -> stream<u8>; import ack: func() -> u32; import count: func() -> u32; export run: async func() -> u32; export acks: func() -> u32; }

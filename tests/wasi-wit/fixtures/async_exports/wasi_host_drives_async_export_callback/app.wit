@@ -1,0 +1,1 @@
+package demo:asynctest@0.1.0; world app { export run: async func() -> s32; }

@@ -1,0 +1,1 @@
+use wit; pub fn ops_bounce<'a>(value: Slice<'a>) -> Buffer<'static> { return wit.echo_bounce(value); }

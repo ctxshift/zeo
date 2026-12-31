@@ -1,0 +1,1 @@
+use wit; pub fn run() -> u32 { const holder = wit.HandlesHolder { file: wit.handles_file_new(13), marker: 4 }; const copy = holder; wit.handles_hold(move holder); return wit.handles_hold(move copy); }

@@ -1,0 +1,2 @@
+#include "consumer.h"
+int32_t exports_consumer_run(int32_t a, int32_t b) { demo_shapes_math_pair_t input = { a, b }; demo_shapes_math_pair_t output; demo_shapes_math_add(&input, &output); return output.x + output.y; }

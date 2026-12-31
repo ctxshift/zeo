@@ -1,0 +1,1 @@
+use wit; pub fn shapes_bounce(value: VectorStorage<wit.ShapesPair>) -> VectorStorage<wit.ShapesPair> { return wit.shapes_bounce(move value); }

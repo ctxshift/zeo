@@ -1,0 +1,1 @@
+package demo:api@0.1.0; world hello { export answer: func() -> s32; }

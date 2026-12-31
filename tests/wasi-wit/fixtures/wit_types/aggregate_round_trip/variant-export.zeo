@@ -1,0 +1,1 @@
+use wit; pub fn ops_bounce(value: wit.OpsPick) -> wit.OpsPick { match value { wit.OpsPick.No => { return wit.OpsPick.No; } wit.OpsPick.Flag(b) => { return wit.OpsPick.Flag(b); } wit.OpsPick.Number(n) => { return wit.OpsPick.Number(n + 1); } } }

@@ -1,0 +1,1 @@
+package demo:asyncopen@0.1.0; interface handles { resource file { constructor(id: u32); } open: async func(id: u32) -> result<file, u32>; drops: func() -> u32; } world consumer { import handles; export check: async func() -> u32; }

@@ -1,0 +1,1 @@
+use wit; pub fn run(value: i32) -> i32 { match wit.ops_bounce(Result.Err(7)) { Result.Err(n) => { if n != 8 { return -1; } } _ => { return -2; } } match wit.ops_bounce(Result.Ok(value)) { Result.Ok(n) => { return n; } _ => { return -3; } } }

@@ -1,0 +1,2 @@
+#include "consumer.h"
+int32_t exports_consumer_check(void) { consumer_list_s32_t in={0}, out={0}; demo_arrays_shapes_bounce(&in,&out); if(out.len) return -1; int32_t data[2]={20,21}; in.ptr=data; in.len=2; demo_arrays_shapes_bounce(&in,&out); int ok=out.len==2 && out.ptr[0]==21 && out.ptr[1]==22; consumer_list_s32_free(&out); return ok?42:-2; }

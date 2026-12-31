@@ -1,0 +1,1 @@
+package demo:wait@0.1.0; world hello { export run: async func() -> u32; export cancel: async func() -> u32; }

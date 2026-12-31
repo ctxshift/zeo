@@ -1,0 +1,1 @@
+use wit; pub fn run() -> u32 { const file = wit.HandlesFile { handle: 1 }; wit.handles_file_drop(move file); return 0; }

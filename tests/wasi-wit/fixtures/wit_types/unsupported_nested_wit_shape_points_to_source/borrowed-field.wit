@@ -1,0 +1,1 @@
+package demo:nested@0.1.0; interface shapes { resource file; record holder { file: borrow<file> } consume: func(value: holder); } world app { import shapes; }
