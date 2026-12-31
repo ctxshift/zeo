@@ -213,7 +213,7 @@ fn answer_header_query(
     }
     if try answer_cpp_class_query(s, tree, st, kind, byte, heap, output) { return Result.Ok(true); }
     var matched_binding = vectors.len::<HeaderBinding>(&(*st).headers.functions);
-    var written_name: Text = "";
+    var written_node = NO_NODE;
     for idx in 0..vectors.len::<HeaderBinding>(&(*st).headers.functions) {
         const binding = *vectors.get::<HeaderBinding>(&(*st).headers.functions, idx);
         match binding.member {
@@ -251,7 +251,7 @@ fn answer_header_query(
                     if matched_binding == vectors.len::<HeaderBinding>(&(*st).headers.functions) || width < best_width {
                         matched_binding = idx;
                         best_width = width;
-                        written_name = if node_kind(s, tree, head) == parser.Kind.Member { node_text(s, tree, head - 1) } else { node_text(s, tree, head) };
+                        written_node = if node_kind(s, tree, head) == parser.Kind.Member { head - 1 } else { head };
                     } else {}
                 } else {}
             }
@@ -273,6 +273,7 @@ fn answer_header_query(
     } else {}
     var sig = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move sig);
+    const written_name = if written_node == NO_NODE { "" } else { node_text(s, tree, written_node) };
     try write_header_function_detail_as(s, tree, st, binding, written_name, &mut sig);
     const text = try strings.view(&sig).map_err(package_text_storage);
     if kind == EditorQueryKind.Signature {

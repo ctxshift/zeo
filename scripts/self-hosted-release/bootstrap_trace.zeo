@@ -1,0 +1,4 @@
+// The offline emitter never starts a trace. The seed predates atomic statics.
+pub fn enter(phase: Text) -> usize { return 0; }
+pub fn leave(token: usize) -> void {}
+pub fn generated(bytes: usize) -> void {}

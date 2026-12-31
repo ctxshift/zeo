@@ -2,9 +2,8 @@
 
 A source distribution joins a specific Zeo commit and its locked Core and Std
 packages with the indexed v1 C snapshot for one host. The snapshot supplies
-Stage 0. Stage 0 rebuilds the archived compiler with a higher specialization
-limit using only the frozen packages. This [bridge compiler](../../docs/architecture/bootstrap.md)
-emits the current compiler from the bundled package cache. The install
+Stage 0. Stage 0 builds a [single-purpose Zeo emitter](../../docs/architecture/bootstrap.md)
+that compiles the full driver from the bundled sources and locked packages. The install
 receipt records its executable digest as `bridge_sha256`.
 The current compiler emits itself twice, with the second and third C
 inventories required to match byte for byte. The install uses the compiler

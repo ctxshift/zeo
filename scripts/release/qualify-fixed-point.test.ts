@@ -17,10 +17,12 @@ const REPORT = "proof/report.json";
 const PRODUCER = "zeo_executable_sha256";
 
 function emissionLog(build: string) {
-    return [0, 1, 2].map(stage => "-- " + [
-        join(build, "stage" + stage, "bin", EXE), "emit-c", join(build, "bundle/compiler/package.toml"),
-        join(build, "stage" + (stage + 1) + "-c"), ...FLAGS, join(build, "bundle/packages"),
-    ].join(";")).join("\n");
+    const emit = (stage: number, input: string, output: string) => "-- " + [
+        join(build, "stage" + stage, "bin", EXE), "emit-c", join(build, input, "compiler/package.toml"),
+        join(build, output), ...FLAGS, join(build, "bundle/packages"),
+    ].join(";");
+    return [emit(0, "emitter", "stage-bridge-c"), "-- " + join(build, "stage-bridge", "bin", EXE),
+        emit(1, "bundle", "stage2-c"), emit(2, "bundle", "stage3-c")].join("\n");
 }
 
 test("installed inventory binds the shared runtime and both WASI assets", t => {
@@ -119,7 +121,9 @@ test("emission commands must use distinct producer paths", t => {
     write(path, log);
     assert.doesNotThrow(() => emissionCommands(path));
     const commands = log.split("\n");
-    commands[2] = commands[2].replace(["stage2", "bin"].join(sep), ["stage1", "bin"].join(sep));
+    write(path, commands.filter((_, index) => index !== 1).join("\n"));
+    assert.throws(() => emissionCommands(path), /Expected the bridge/);
+    commands[3] = commands[3].replace(["stage2", "bin"].join(sep), ["stage1", "bin"].join(sep));
     write(path, commands.join("\n"));
     assert.throws(() => emissionCommands(path), /Stage 2 emission command/);
 });

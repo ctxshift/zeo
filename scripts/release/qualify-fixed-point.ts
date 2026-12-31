@@ -32,7 +32,7 @@ function readReceipt(path: string) {
     require(hex(receipt.revision, 40), "Invalid source revision in receipt");
     require(own(HOSTS, receipt.host), "Missing or invalid host in receipt");
     for (const key of ["source_archive_sha256", "stage0_archive_sha256", "compiler_lock_sha256",
-        "fixed_point_sha256", "stage0_sha256", "stage1_sha256", "stage2_sha256"]) {
+        "fixed_point_sha256", "stage0_sha256", "bridge_sha256", "stage1_sha256", "stage2_sha256"]) {
         require(hex(receipt[key]), "Invalid receipt digest: " + key);
     }
     return receipt;
@@ -68,18 +68,22 @@ export function emissionMetadata(receipt: Record<string, string>, packages: corp
 }
 
 export function emissionCommands(path: string) {
-    const commands = lines(readText(path, true)).filter(line => line.startsWith("-- ") && line.includes(";emit-c;"))
+    const commands = lines(readText(path, true)).filter(line => line.startsWith("-- ") &&
+        (line.includes(";emit-c;") || /[\\/]stage-bridge[\\/]bin[\\/]zeo-dev(?:\.exe)?(?:;|$)/i.test(line)))
         .map(line => line.slice(3).split(";"));
-    require(commands.length === 3, "Expected three current-source emissions in install.stdout");
+    require(commands.length === 4, "Expected the bridge and three compiler emissions in install.stdout");
     const paths = windows ? win32 : posix;
     const seed = commands[0][0];
     const original = paths.dirname(paths.dirname(paths.dirname(seed)));
     require(paths.isAbsolute(seed) && (!windows || paths.parse(seed).root.length > 1)
         && original !== paths.dirname(paths.dirname(seed)),
         "Installer did not log absolute emission paths");
-    for (const [producer, command] of commands.entries()) {
-        const expected = [paths.join(original, "stage" + producer, "bin", EXE), "emit-c",
-            paths.join(original, "bundle/compiler/package.toml"), paths.join(original, "stage" + (producer + 1) + "-c"),
+    for (const [index, command] of commands.entries()) {
+        const producer = ["0", "-bridge", "1", "2"][index];
+        const executable = paths.join(original, "stage" + producer, "bin", EXE);
+        const expected = producer === "-bridge" ? [executable] : [executable, "emit-c",
+            paths.join(original, producer === "0" ? "emitter/compiler/package.toml" : "bundle/compiler/package.toml"),
+            paths.join(original, producer === "0" ? "stage-bridge-c" : "stage" + index + "-c"),
             ...FLAGS, paths.join(original, "bundle/packages")];
         const norm = (value: string, index: number) => windows && [0, 2, 3, expected.length - 1].includes(index)
             ? value.replace(/\//g, "\\").toLowerCase() : value;

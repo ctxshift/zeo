@@ -94,9 +94,25 @@ step("${CMAKE_COMMAND}" --build stage0 --parallel "${ZEO_JOBS}")
 function(build_current stage previous)
   set(generated "${out}/stage${stage}-c")
   file(MAKE_DIRECTORY "${generated}")
-  step("${out}/stage${previous}/bin/zeo-dev${exe}" emit-c "${kit}/compiler/package.toml"
-    "${generated}" --profile iteration --runtime-checks on --float-mode strict --target zeo-dev
-    --locked --package-cache "${kit}/packages")
+  set(compiler "${out}/stage${previous}/bin/zeo-dev${exe}")
+  if(stage STREQUAL "1")
+    step("${compiler}")
+  else()
+    set(manifest "${kit}/compiler/package.toml")
+    if(stage STREQUAL "-bridge")
+      # The seed lacks the raw-slice intrinsics used by the native build driver.
+      set(root "${out}/emitter/compiler")
+      file(COPY "${kit}/compiler/" DESTINATION "${root}"
+        PATTERN "driver" EXCLUDE PATTERN "build_trace" EXCLUDE)
+      file(MAKE_DIRECTORY "${root}/src/driver")
+      configure_file("${kit}/release/bootstrap.zeo" "${root}/src/driver/main.zeo" COPYONLY)
+      configure_file("${kit}/release/bootstrap_trace.zeo" "${root}/src/build_trace/trace.zeo" COPYONLY)
+      set(manifest "${root}/package.toml")
+    endif()
+    step("${compiler}" emit-c "${manifest}" "${generated}"
+      --profile iteration --runtime-checks on --float-mode strict --target zeo-dev
+      --locked --package-cache "${kit}/packages")
+  endif()
   file(GLOB files RELATIVE "${generated}" "${generated}/*")
   if(NOT "zeo_entry.c" IN_LIST files OR NOT "zeo_program.h" IN_LIST files)
     message(FATAL_ERROR "Missing generated C inputs")
@@ -123,31 +139,7 @@ function(build_current stage previous)
   step("${CMAKE_COMMAND}" --build "stage${stage}" --parallel "${ZEO_JOBS}")
 endfunction()
 
-# The indexed compiler can rebuild its own sources, but cannot specialize
-# the full current driver. Build a larger-budget copy with the frozen recipe.
-set(bridge "${out}/bridge-source")
-file(COPY "${snapshot}/source/compiler" DESTINATION "${bridge}")
-function(raise_budget unit before after)
-  set(path "${bridge}/compiler/src/checker/${unit}.zeo")
-  check_hash("${path}" "${before}" "${unit} bridge input")
-  file(READ "${path}" source)
-  string(REPLACE "1024" "4096" source "${source}")
-  file(CONFIGURE OUTPUT "${path}" CONTENT "${source}" @ONLY NEWLINE_STYLE LF)
-  check_hash("${path}" "${after}" "${unit} bridge output")
-endfunction()
-raise_budget(bounds
-  8c10fb795e055729d054a9e04eb44846f94da953d8084cd3bd5123cfaf1f2f98
-  110ff8c2394ac1b3c0e04d9253fdbb08084a8f661f48b8d5b23c867e473fc5b0)
-raise_budget(model
-  56415551c587da26d0a56056421e2ec0ab04941cc5106e12461c932636ed9aee
-  85d8e8d07a8da0fa4d0969e5bfa6b454f8b544da50bd023afaef2a6e92fb802c)
-file(MAKE_DIRECTORY "${out}/bridge-c")
-step("${out}/stage0/bin/zeo-dev${exe}" emit-c "${bridge}/compiler/package.toml"
-  "${out}/bridge-c" --profile iteration --runtime-checks on --float-mode strict
-  --target zeo-dev --locked --package-cache "${snapshot}/packages")
-step("${CMAKE_COMMAND}" -S "${snapshot}" -B stage-bridge ${native}
-  "-DZEO_GENERATED_DIR=${out}/bridge-c")
-step("${CMAKE_COMMAND}" --build stage-bridge --parallel "${ZEO_JOBS}")
+build_current(-bridge 0)
 file(SHA256 "${out}/stage-bridge/bin/zeo-dev${exe}" bridge_hash)
 build_current(1 -bridge)
 build_current(2 1)

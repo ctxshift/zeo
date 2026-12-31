@@ -135,11 +135,12 @@ fn record_native_input(
 }
 
 fn strip_dot_prefix<'a>(path: Text<'a>) -> Text<'a> {
-    var current = path;
-    while length(current) >= 2 && core.bytes.starts_with(core.text.bytes(current), b"./") {
-        current = fragment(current, 2, length(current) - 2);
+    const bytes = core.text.bytes(path);
+    var start: usize = 0;
+    while length(path) - start >= 2 && core.bytes.starts_with(core.mem.subslice(bytes, start, 2), b"./") {
+        start += 2;
     }
-    return current;
+    return fragment(path, start, length(path) - start);
 }
 
 fn native_manifest(

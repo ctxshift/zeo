@@ -3811,8 +3811,7 @@ fn native_restore_generated_batch(
     defer strings.release(move name);
     var bytes = try core.mem.allocate_heap(heap, 32 * 1024, 0).map_err(native_alloc);
     defer core.mem.release(move bytes);
-    const generated = NativeObjectBucket.GeneratedC;
-    const bucket = generated.directory();
+    const bucket = NativeObjectBucket.GeneratedC.directory();
     // Verify every object before adding any of this batch to the link.
     // A missing or corrupt object leaves the ordinary preprocessing path available.
     for i in first..end {
@@ -3868,10 +3867,9 @@ fn native_stage_generated_objects(
     defer strings.release(move name);
     var destination = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move destination);
-    const generated = NativeObjectBucket.GeneratedC;
     for i in 0..vectors.len::<MsvcGeneratedObject>(objects) {
         const entry = *vectors.get::<MsvcGeneratedObject>(objects, i);
-        const path = try native_join::<comptime 4>(&mut source, [build.cache.directory, generated.directory(), try native_digest_text(&entry.key), ".obj"]);
+        const path = try native_join::<comptime 4>(&mut source, [build.cache.directory, NativeObjectBucket.GeneratedC.directory(), try native_digest_text(&entry.key), ".obj"]);
         const object = try native_index(&mut name, "", entry.index, ".obj");
         const staged = try native_join::<comptime 3>(&mut destination, [build.stage, "/", object]);
         try native_copy_file(heap, path, staged);

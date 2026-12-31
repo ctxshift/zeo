@@ -202,10 +202,10 @@ impl NativeCompileJob {
                 trace.CompileEnd.Collected => 0,
                 trace.CompileEnd.Cancelled => 1,
             }, core.mem.raw_ref_mut(&mut cpu), core.mem.raw_ref_mut(&mut resident), match move digest {
-                Option.Some(value) => core.mem.raw_ref_mut(move value),
+                Option.Some(value) => core.mem.raw_ref_mut(&mut *value),
                 Option.None => core.mem.raw_null(),
             }, match move diagnostics {
-                Option.Some(value) => core.mem.raw_ref_mut(move value),
+                Option.Some(value) => core.mem.raw_ref_mut(&mut *value),
                 Option.None => core.mem.raw_null(),
             });
             interrupted = zdev_compile_interrupted() != 0;

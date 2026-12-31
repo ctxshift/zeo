@@ -1,0 +1,29 @@
+use checker;
+use core;
+use diagnostic;
+use resolver;
+
+fn main() -> i32 {
+    var heap = core.mem.heap();
+    defer core.mem.end(move heap);
+    const request = resolver.Request {
+        manifest: "bundle/compiler/package.toml", target: "zeo-dev", cache: "bundle/packages",
+        mode: resolver.Mode.Build, lock: resolver.LockPolicy.Required,
+    };
+    const program = match resolver.resolve_program(request, &heap) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return 1,
+    };
+    defer resolver.release_program(move program);
+    const output = checker.COutput {
+        directory: "stage1-c", layout: checker.CLayout.Units, loose_site_path: Option.None(),
+        checks: true, locations: false, fast_float: false, tests: false, test_filter: "",
+        test_name: "", test_module: "", filter_test_module: false, list_tests: false,
+        artifact: checker.CArtifact.Executable, destination: "stage1-c", native_target: false,
+        wasm: checker.WasmOutput.None, save_metadata: false, unit_cache: Option.None(),
+    };
+    return match checker.check_program(&program, &heap, diagnostic.Format.Human, checker.Mode.Checked, Option.Some(output)) {
+        Result.Ok(accepted) => if accepted { 0 } else { 1 },
+        Result.Err(_) => 1,
+    };
+}
