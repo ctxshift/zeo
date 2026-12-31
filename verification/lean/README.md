@@ -35,14 +35,39 @@ The comparison covers the hosted native iteration profile. It tests selected bou
 
 ## Check generated models
 
-From the repository root, run just the witness suite to generate comparison
-models through the Rust exporter and check them with the pinned toolchain.
+From the repository root, run the witness and law suites with an existing
+self-hosted compiler and the pinned Lean toolchain.
 
 ```sh
-mise run verify:lean -- --only witnesses
+mise run verify:lean -- --zeo PATH --only witnesses,laws --self-hosted-models
 ```
 
-The exporter writes models and a provenance manifest under `target/lean-export-tests/`. The comparison checks the generated numeric witnesses against native execution and exercises records, variants, guarded matches, and early return. Its stress program covers twenty guarded literal arms, a hundred nested checked updates, and a thousand straight-line checked updates.
+The witness suite selects each root with an external law and takes the exported
+definitions and names from the model and manifest. It checks the generated
+numeric witnesses against native execution and exercises records, variants,
+guarded matches, and early return. Its stress program covers twenty guarded
+literal arms, a hundred nested checked updates, and a thousand straight-line
+checked updates. The suite retains the Zeo inputs, exports, and logs under
+`target/lean-export-*/` and `target/lean-witnesses-*/`.
+
+The law suite exports the original demo and each mutated workload, checks the
+supplied proof terms through Zeo, and runs the separate totality refutation
+against its exported model and obligations. It requires the original rejection
+phase and diagnostic for each negative case. Its evidence is under
+`target/lean-law-evidence-*/`.
+
+Run `mise run verify:lean -- --only witnesses,laws` for the Rust reference
+generators. The reference comparison retains its models and manifest under
+`target/lean-export-tests/`.
+
+For focused runner controls, set `ZEO_TEST_COMPILER` to the absolute path
+of the self-hosted compiler and run from the repository root after building
+the Lean library.
+
+```sh
+node scripts/dev.ts lean exec -- lake -d verification/lean build
+node scripts/dev.ts lean exec --toolchain -- lake -d verification/lean env node --test verification/lean/model-export.test.ts
+```
 
 ## Check laws against generated Zeo definitions
 
@@ -93,7 +118,7 @@ For a package target, use the complete logical source identity in the resolved p
 
 Review the law and its proofs together. For a nullary function, the witness proves `requires` directly. For other functions, it proves that at least one argument list satisfies the precondition. Check that the precondition also includes the intended inputs and that the postcondition expresses the required result. Conditional laws constrain successful returns, so the demo's division law can hold even though the admitted input always fails. Total laws also require successful completion. Review the definitions and assumptions used in the law and proof under the trust contract in ADR 0043.
 
-From the repository root, use the pinned Lean toolchain and run the generated-law checks.
+From the repository root, use the pinned Lean toolchain and run the reference generated-law checks.
 
 ```sh
 mise run verify:lean -- --only laws

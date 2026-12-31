@@ -25,18 +25,19 @@ function option(args: string[], ...names: string[]) {
 
 const cargoSuites = new Set(["test:rust", "test:linux", "test:verify", "test:verify-lean"]);
 
-function selectsLeanCliCase(suite: string, args: string[]) {
+function selectsSelfHostedLean(suite: string, args: string[]) {
     return ["test:verify-lean", "verify:lean"].includes(suite) &&
-        args.some(arg => /^--case(?:=|$)/.test(arg) || (suite === "test:verify-lean" && /^--zeo(?:=|$)/.test(arg)));
+        args.some(arg => /^--case(?:=|$)/.test(arg) ||
+            (suite === "test:verify-lean" ? /^--zeo(?:=|$)/.test(arg) : arg === "--self-hosted-models"));
 }
 
 export function describeRun(suite: string, args: string[], env = process.env, platform = process.platform): Group {
-    const selectedLeanCli = selectsLeanCliCase(suite, args);
-    const selfHosted = selectedLeanCli || suite === "test" || (suite === "precommit" && args[0] === "self-hosted");
+    const selfHostedLean = selectsSelfHostedLean(suite, args);
+    const selfHosted = selfHostedLean || suite === "test" || (suite === "precommit" && args[0] === "self-hosted");
     const separator = args.indexOf("--");
     const cargoArgs = suite === "test:verify-lean" ? [] : separator === -1 ? args : args.slice(0, separator);
     const testArgs = suite === "test:verify-lean" ? args : separator === -1 ? [] : args.slice(separator + 1);
-    const cargo = cargoSuites.has(suite) && !selectedLeanCli;
+    const cargo = cargoSuites.has(suite) && !selfHostedLean;
     const profile = selfHosted ? "iteration" : cargo ? option(cargoArgs, "--profile") ?? (cargoArgs.includes("--release") || cargoArgs.includes("-r") ?
         "release" : "test") : ["test:hosted-quickstart", "examples:verify"].includes(suite) ? "release compiler" :
         (["clippy", "verify:lean"].includes(suite) || (suite === "precommit" && args[0] === "rust")) ? "mixed" : "default";
@@ -56,7 +57,7 @@ export function describeRun(suite: string, args: string[], env = process.env, pl
             cpu: String(availableParallelism()),
             build: safeLabel((cargo && option(cargoArgs, "--jobs", "-j")) || (!selfHosted && env.CARGO_BUILD_JOBS) || "default"),
             tests: safeLabel((cargo && option(testArgs, "--test-threads")) || (!selfHosted && env.RUST_TEST_THREADS) ||
-                (selectedLeanCli ? "1" : suite === "test:verify-lean" ? "4" : "default")),
+                (selfHostedLean ? "1" : suite === "test:verify-lean" ? "4" : "default")),
             task: safeLabel(env.ZEO_TEST_CONCURRENCY ?? env.MISE_JOBS ?? "default"),
         },
     };
@@ -160,14 +161,14 @@ async function prepare(id: string, args: string[], group: Group): Promise<Execut
         const tasks = rust ? ["fmt:check", ":::", "clippy"] : ["editor:check"];
         return () => execute("mise", ["run", ...tasks], { env });
     }
-    if (id === "verify:lean" || selectsLeanCliCase(id, args)) {
+    if (id === "verify:lean" || selectsSelfHostedLean(id, args)) {
         const lean = await import("./lean.ts");
         const identify = (digest: string, version: string) => {
             group.toolchain = identifyToolchain(id, { digest, native: true }) + `; Lean ${version}`;
         };
         const run = id === "test:verify-lean" ? lean.prepareLeanCliTests(args, identify) : lean.prepareLeanVerify(args, identify);
         if (!run) return;
-        if (!selectsLeanCliCase(id, args)) {
+        if (!selectsSelfHostedLean(id, args)) {
             group.toolchain = identifyToolchain(id) + `; Lean ${lean.readLeanPin().version}`;
         }
         return async () => {

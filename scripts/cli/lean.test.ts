@@ -371,6 +371,8 @@ test("Lean CLI validates options before resolving Lean", () => {
         [["verify", "--only=cli", "--only=cli"], /Use --only once/],
         [["verify", "--case=unknown", "--zeo=zeo"], /Use --case with --zeo PATH and --only cli/],
         [["verify", "--only=cli", "--case=unknown", "--zeo=zeo"], /Unknown self-hosted Lean CLI case/],
+        [["verify", "--only=laws", "--self-hosted-models"], /Use --self-hosted-models with --zeo/],
+        [["verify", "--only=cli,laws", "--zeo=zeo", "--self-hosted-models"], /Use --self-hosted-models with --zeo/],
         [["verify", "--bad"], /Unknown option/],
         [["exec", "--"], /Expected a command/],
     ] as const) {

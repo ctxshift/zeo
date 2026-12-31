@@ -429,7 +429,7 @@ const usage = {
     doctor: "lean doctor",
     bin: "lean bin",
     exec: "lean exec [--toolchain] [--default-test-threads] [--] COMMAND [ARGS...]",
-    verify: `lean verify [--zeo PATH] [--only ${suiteNames.join(",")}] [--crlf] | lean verify --zeo PATH --only cli --case NAME`,
+    verify: `lean verify [--zeo PATH] [--only ${suiteNames.join(",")}] [--crlf] [--self-hosted-models] | lean verify --zeo PATH --only cli --case NAME`,
 };
 
 function execute(command: string, args: string[], env: NodeJS.ProcessEnv, cwd = root) {
@@ -489,6 +489,17 @@ export function leanCliTestEnv(env: NodeJS.ProcessEnv, platform = process.platfo
 
 type IdentifyLeanCompiler = (digest: string, version: string) => void;
 
+function identifySelfHosted(path: string, env: NodeJS.ProcessEnv, version: string, identify?: IdentifyLeanCompiler) {
+    const fixture = join(root, "verification/lean/tests/shared-library/src/app/input.zeo");
+    const probe = spawnSync(path, ["source", fixture], { cwd: root, env, timeout: 10_000 });
+    if (probe.error || probe.status !== 0 || !probe.stdout.equals(readFileSync(fixture)) || probe.stderr.length) {
+        throw Error(`Expected a self-hosted Zeo compiler at ${path}`, { cause: probe.error });
+    }
+    const digest = createHash("sha256").update(readFileSync(path)).digest("hex");
+    identify?.(digest, version);
+    console.log(`Self-hosted Zeo SHA-256 ${digest}, Lean ${version}`);
+}
+
 function prepareSelectedLeanCli(name: string, zeo: string, identify?: IdentifyLeanCompiler) {
     const check = selectLeanCliCase(nonempty(name, "--case"));
     const path = requireFile(resolve(nonempty(zeo, "--zeo")));
@@ -496,14 +507,7 @@ function prepareSelectedLeanCli(name: string, zeo: string, identify?: IdentifyLe
     const { binDir } = resolveLeanBin();
     configureNativeTools();
     const env = prependPath(process.env, binDir, process.platform);
-    const fixture = join(root, "verification/lean/tests/shared-library/src/app/input.zeo");
-    const probe = spawnSync(path, ["source", fixture], { cwd: root, env, timeout: 10_000 });
-    if (probe.error || probe.status !== 0 || !probe.stdout.equals(readFileSync(fixture)) || probe.stderr.length) {
-        throw Error(`Expected a self-hosted Zeo compiler at ${path}`, { cause: probe.error });
-    }
-    const digest = createHash("sha256").update(readFileSync(path)).digest("hex");
-    identify?.(digest, pin.version);
-    console.log(`Self-hosted Zeo SHA-256 ${digest}, Lean ${pin.version}`);
+    identifySelfHosted(path, env, pin.version, identify);
     return () => {
         const start = performance.now();
         check(path, env, pin.commit);
@@ -529,6 +533,7 @@ export function prepareLeanVerify(args: string[], identify?: IdentifyLeanCompile
         args, options: {
             help: { type: "boolean", short: "h" }, zeo: { type: "string" },
             only: { type: "string", multiple: true }, crlf: { type: "boolean" }, case: { type: "string" },
+            "self-hosted-models": { type: "boolean" },
         },
     });
     if (values.help) {
@@ -538,6 +543,11 @@ export function prepareLeanVerify(args: string[], identify?: IdentifyLeanCompile
     const zeo = values.zeo === undefined ? undefined : nonempty(values.zeo, "--zeo");
     if (values.only && values.only.length > 1) throw Error("Use --only once with a comma-separated list of Lean suites");
     const suites = selectSuites(values.only?.[0]);
+    const selfHostedModels = values["self-hosted-models"];
+    if (selfHostedModels && (!zeo || values.crlf || values.case !== undefined ||
+        suites.some(suite => suite !== "witnesses" && suite !== "laws"))) {
+        throw Error("Use --self-hosted-models with --zeo PATH and --only witnesses,laws or one of those suites");
+    }
     if (values.case !== undefined) {
         if (zeo === undefined || values.only?.[0] !== "cli" || values.crlf) {
             throw Error("Use --case with --zeo PATH and --only cli");
@@ -549,6 +559,7 @@ export function prepareLeanVerify(args: string[], identify?: IdentifyLeanCompile
     const zeoPath = zeo !== undefined ? requireFile(resolve(zeo)) : needsCompiler ? requireFile(compiler()) : undefined;
     configureNativeTools();
     const env = prependPath(process.env, binDir, process.platform);
+    if (selfHostedModels) identifySelfHosted(zeoPath!, env, readLeanPin().version, identify);
     const lakeProject = join(root, "verification/lean");
     async function step(command: string, args: string[], cwd = root, stepEnv = env) {
         const cargo = command === "cargo";
@@ -566,13 +577,23 @@ export function prepareLeanVerify(args: string[], identify?: IdentifyLeanCompile
             "--out", join(root, "target", `verified-parity-${Date.now()}-${process.pid}`),
             "--lean-bin", binDir, ...(values.crlf ? ["--crlf"] : [])], root, stripLeanFromPath(env, process.platform)),
         witnesses: async () => {
+            if (selfHostedModels) {
+                const { modelWorkspace } = await import("../../verification/lean/model-export.ts");
+                const exported = modelWorkspace("lean-export-");
+                await step(process.execPath, ["verification/lean/export-comparison.ts", "--zeo", zeoPath!, "--out", exported]);
+                await step(process.execPath, ["verification/lean/check.ts", "--zeo", zeoPath!, "--exported", exported,
+                    "--runtime-root", root]);
+                return;
+            }
             await step("cargo", ["test", "--locked", "--lib", "verification::tests::generate_comparison_models", "--", "--ignored"]);
             await step(process.execPath, ["verification/lean/check.ts", "--zeo", zeoPath!, "--exported", "target/lean-export-tests"]);
         },
         laws: async () => {
-            await step("cargo", ["test", "--locked", "--lib", "verification::tests::law_tests::generate_law_models", "--", "--ignored"]);
+            if (!selfHostedModels) {
+                await step("cargo", ["test", "--locked", "--lib", "verification::tests::law_tests::generate_law_models", "--", "--ignored"]);
+            }
             await step(lakePath, ["build"], lakeProject);
-            await step(lakePath, ["env", process.execPath, "check-laws.ts"], lakeProject);
+            await step(lakePath, ["env", process.execPath, "check-laws.ts", ...(selfHostedModels ? ["--zeo", zeoPath!] : [])], lakeProject);
         },
     };
     return async () => {

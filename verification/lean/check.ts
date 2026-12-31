@@ -27,18 +27,23 @@ export function checkLeanVersion(evidence: string) {
     const version = run(["lean", "--version"], packageDir, log);
     requireExit(version, 0, log);
     const pin = readFileSync(join(packageDir, "lean-toolchain"), "utf8").trim().split(":v")[1];
-    if (!version.stdout.startsWith(`Lean (version ${pin},`)) throw Error(`Expected Lean ${pin}. See ${log}`);
+    const commit = readFileSync(join(packageDir, "lean-commit"), "utf8").trim();
+    if (!version.stdout.startsWith(`Lean (version ${pin},`) || !version.stdout.includes(`, commit ${commit}, `)) {
+        throw Error(`Expected Lean ${pin} (${commit}). See ${log}`);
+    }
 }
 
-function runChecked(zeo: string, scratch: string, fixture: string, name: string, body?: string) {
+export function runChecked(zeo: string, scratch: string, fixture: string, name: string, runtimeRoot?: string, body?: string) {
     const source = join(scratch, name + ".zeo");
     writeFileSync(source, body === undefined ? fixture : `${fixture}\nfn main() -> i32 {\n${body}\n}\n`);
     const c = join(scratch, name + ".c");
     const emitLog = join(scratch, name + "-emit.log");
-    requireExit(run([zeo, "emit-c", source, "-o", c, ...checked], scratch, emitLog), 0, emitLog);
+    // The self-hosted emit-c command discovers the checkout runtime through its working directory.
+    requireExit(run([zeo, "emit-c", source, "-o", c, ...checked], runtimeRoot ?? scratch, emitLog), 0, emitLog);
     const executable = join(scratch, name + (process.platform === "win32" ? ".exe" : ".bin"));
     const buildLog = join(scratch, name + "-build.log");
-    requireExit(run([zeo, "build", source, "-o", executable, "--no-cache", ...checked], scratch, buildLog), 0, buildLog);
+    const runtime = runtimeRoot === undefined ? [] : ["--runtime-root", runtimeRoot];
+    requireExit(run([zeo, "build", source, "-o", executable, "--no-cache", ...checked, ...runtime], scratch, buildLog), 0, buildLog);
     const log = join(scratch, name + "-run.log");
     return { result: run([executable], scratch, log), log };
 }
@@ -47,17 +52,19 @@ function main() {
     const { values } = parseArgs({ options: {
         zeo: { type: "string" },
         exported: { type: "string" },
+        "runtime-root": { type: "string" },
         help: { type: "boolean", short: "h" },
     } });
-    for (const option of ["zeo", "exported"] as const) {
+    for (const option of ["zeo", "exported", "runtime-root"] as const) {
         if (values[option] === "") throw Error(`Expected a nonempty value for --${option}`);
     }
     if (values.help) {
-        console.log("Usage: node verification/lean/check.ts --zeo ZEO [--exported PATH]");
+        console.log("Usage: node verification/lean/check.ts --zeo ZEO [--exported PATH] [--runtime-root PATH]");
         return;
     }
     if (!values.zeo) throw Error("Expected --zeo ZEO");
     const zeo = realpathSync(values.zeo);
+    const runtimeRoot = values["runtime-root"] === undefined ? undefined : realpathSync(values["runtime-root"]);
     mkdirSync(target, { recursive: true });
     const scratch = mkdtempSync(join(target, "lean-witnesses-"));
     console.log(`Evidence directory ${scratch}`);
@@ -77,10 +84,10 @@ function main() {
         const exported = realpathSync(values.exported);
         witnesses = join(exported, "Witnesses.lean");
         lake("lean-control", "env", "lean", join(exported, "Control.lean"));
-        const control = runChecked(zeo, scratch, readFileSync(join(packageDir, "tests/export-control.zeo"), "utf8"), "control");
+        const control = runChecked(zeo, scratch, readFileSync(join(packageDir, "tests/export-control.zeo"), "utf8"), "control", runtimeRoot);
         requireExit(control.result, 0, control.log);
         lake("lean-stress", "env", "lean", join(exported, "Stress.lean"));
-        const stress = runChecked(zeo, scratch, readFileSync(join(exported, "Stress.zeo"), "utf8"), "stress");
+        const stress = runChecked(zeo, scratch, readFileSync(join(exported, "Stress.zeo"), "utf8"), "stress", runtimeRoot);
         requireExit(stress.result, 0, stress.log);
     }
     const lean = lake("lean-witnesses", "env", "lean", "--run", witnesses);
@@ -106,7 +113,7 @@ function main() {
     }
     const checks = successes.map(([name, value], index) =>
         `    if ${name}() != ${value} { return ${index + 1}; }`).join("\n");
-    const { result, log } = runChecked(zeo, scratch, fixture, "successes", checks + "\n    return 0;");
+    const { result, log } = runChecked(zeo, scratch, fixture, "successes", runtimeRoot, checks + "\n    return 0;");
     if (result.status !== null && result.status >= 1 && result.status <= successes.length) {
         const [name, expected] = successes[result.status - 1];
         throw Error(`${name}: native value disagrees with Lean value ${expected}. See ${log}`);
@@ -115,7 +122,7 @@ function main() {
 
     for (const [name, reason] of cases) {
         if (!failures.has(reason)) continue;
-        const panic = runChecked(zeo, scratch, fixture, name, `    _ = ${name}();\n    return 0;`);
+        const panic = runChecked(zeo, scratch, fixture, name, runtimeRoot, `    _ = ${name}();\n    return 0;`);
         requireExit(panic.result, 101, panic.log);
         if (panic.result.stderr.split(/\r?\n/, 1)[0] !== `Zeo panic: ${reason}`) {
             throw Error(`${name}: expected native failure ${JSON.stringify(reason)}. See ${panic.log}`);

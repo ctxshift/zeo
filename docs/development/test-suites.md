@@ -113,7 +113,9 @@ The scripts suite uses a Git checkout and installs the locked bootstrap
 dependencies through `mise run deps:bootstrap` when needed. The live Lean
 check's example suites use the checkout Rust binary by default. Pass
 `--zeo PATH` to exercise a self-hosted compiler on those examples. The full
-live Lean CLI suite and both model generators still use Cargo.
+live Lean CLI suite and the reference model generators use Cargo. Use
+`--self-hosted-models` with `--zeo PATH --only witnesses,laws` to test the
+[self-hosted model exporters](../../verification/lean/README.md#check-generated-models).
 
 Run a migrated live CLI case with the pinned Lean installation and an existing
 self-hosted compiler. Both tasks invoke the supplied compiler directly.
