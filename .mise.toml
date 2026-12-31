@@ -57,6 +57,10 @@ run = "node scripts/dev.ts test test:rust"
 description = "Exercise verification CLI and failure handling without Lean"
 run = "node scripts/dev.ts test test:verify"
 
+[tasks."test:verify:cli"]
+description = "Run verification CLI cases with the supplied Zeo compiler and no Lean installation"
+run = "node tests/verify-cli/run.ts"
+
 [tasks."test:verify-lean"]
 description = "Check real Lean proofs through the CLI, including migrated cases selected with --zeo and --case"
 run = "node scripts/dev.ts test test:verify-lean"

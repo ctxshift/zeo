@@ -1,0 +1,220 @@
+use intrinsic;
+
+extern C fn fixture_rename_sidecar() -> i32;
+
+const AUDIT: Text = "ZEO_VERIFY_AUDIT [[\"ZeoProofs.law_bump.property\",[]],[\"ZeoProofs.law_bump.hasInput\",[]]]\n";
+const VERSION: Text = "Lean (version 4.24.0, fixture, commit 797c613eb9b6d4ec95db23e3e00af9ac6657f24b, Release)\n";
+
+fn io_error(_: IoError) -> Text<'static> { return "checker fixture I/O error"; }
+fn text_error(_: TextError) -> Text<'static> { return "invalid UTF-8 in checker fixture"; }
+
+fn print(bytes: Slice) -> Result<void, Text<'static>> {
+    const written = try intrinsic.io.stdout_write(bytes).map_err(io_error);
+    if written != intrinsic.mem.len(bytes) { return Result.Err("short checker stdout write"); }
+    return Result.Ok();
+}
+
+fn write(path: Text, bytes: Slice) -> Result<void, Text<'static>> {
+    var file = try intrinsic.fs.open_write(path).map_err(io_error);
+    defer intrinsic.fs.close(move file);
+    const written = try intrinsic.fs.write(&mut file, bytes).map_err(io_error);
+    if written != intrinsic.mem.len(bytes) { return Result.Err("short checker artifact write"); }
+    return Result.Ok();
+}
+
+fn print_version(mode: Text) -> Result<void, Text<'static>> {
+    if intrinsic.text.equals(mode, "wrong") {
+        return print(b"Lean (version 4.23.0, fixture)\n");
+    }
+    if intrinsic.text.equals(mode, "timeout") {
+        intrinsic.time.sleep_ms(30000);
+        return Result.Ok();
+    }
+    if intrinsic.text.equals(mode, "output") {
+        const data: [u8; 1000] = [b'x'; 1000];
+        for _ in 0..200 {
+            try print(intrinsic.mem.slice_from_array(&data));
+        }
+        return Result.Ok();
+    }
+    return print(intrinsic.text.bytes(VERSION));
+}
+
+fn print_library_directory() -> Result<void, Text<'static>> {
+    var path: [u8; 4096] = [0; 4096];
+    const count = try intrinsic.os.current_exe(intrinsic.mem.slice_mut_from_array(&mut path)).map_err(io_error);
+    var basename = count;
+    while basename > 0 {
+        const ch = path[basename - 1];
+        if ch == b'/' || ch == b'\\' { break; }
+        basename -= 1;
+    }
+    if basename == 0 { return Result.Err("checker executable has no parent directory"); }
+    try print(intrinsic.mem.subslice(intrinsic.mem.slice_from_array(&path), 0, basename));
+    return print(b"../lib/lean\n");
+}
+
+fn print_source_audit(source: Text, forbidden: bool) -> Result<void, Text<'static>> {
+    var file = try intrinsic.fs.mmap_read(source).map_err(io_error);
+    defer intrinsic.fs.unmap(move file);
+    const bytes = intrinsic.fs.mapped_slice(&file);
+    const length = intrinsic.mem.len(bytes);
+    var start: usize = 0;
+    var first = true;
+    try print(b"ZEO_VERIFY_AUDIT [");
+    while start < length {
+        var end = start;
+        while end < length && bytes[end] != b'\n' { end += 1; }
+        var head = start;
+        while head < end && (bytes[head] == b' ' || bytes[head] == b'\t') { head += 1; }
+        if head + 2 < end && bytes[head] == b'(' && bytes[head + 1] == b'`' {
+            const name = head + 2;
+            var comma = name;
+            while comma < end && bytes[comma] != b',' { comma += 1; }
+            if comma < end {
+                if !first { try print(b","); }
+                try print(b"[\"");
+                try print(intrinsic.mem.subslice(bytes, name, comma - name));
+                try print(if forbidden { b"\",[\"sorryAx\"]]" } else { b"\",[]]" });
+                first = false;
+            }
+        }
+        start = end + 1;
+    }
+    return print(b"]\n");
+}
+
+fn hold() -> Result<void, Text<'static>> {
+    try write("../../../tool/ready", b"");
+    const deadline = intrinsic.time.monotonic_ns() + 15000000000;
+    while !intrinsic.fs.is_file("../../../tool/release") {
+        if intrinsic.time.monotonic_ns() >= deadline { return Result.Err("checker was not released"); }
+        intrinsic.time.sleep_ms(10);
+    }
+    return Result.Ok();
+}
+
+fn mutate() -> Result<void, Text<'static>> {
+    var report = try intrinsic.fs.mmap_read("../../report.json").map_err(io_error);
+    defer intrinsic.fs.unmap(move report);
+    const status = try intrinsic.text.validate(intrinsic.fs.mapped_slice(&report)).map_err(text_error);
+    match intrinsic.text.find(status, "\"state\": \"in_progress\"") {
+        Option.Some(_) => {},
+        Option.None => return Result.Err("report did not show verification in progress"),
+    }
+    var file = try intrinsic.fs.mmap_read("../../../tool/mutate-path").map_err(io_error);
+    defer intrinsic.fs.unmap(move file);
+    const path = try intrinsic.text.validate(intrinsic.fs.mapped_slice(&file)).map_err(text_error);
+    var payload = try intrinsic.fs.mmap_read("../../../tool/mutate-text").map_err(io_error);
+    defer intrinsic.fs.unmap(move payload);
+    return write(path, intrinsic.fs.mapped_slice(&payload));
+}
+
+fn compile_artifact(count: usize) -> Result<void, Text<'static>> {
+    var argument: [u8; 4096] = [0; 4096];
+    for index in 1..count {
+        const length = match intrinsic.env.arg_at(index, intrinsic.mem.slice_mut_from_array(&mut argument)) {
+            Option.Some(len) => len,
+            Option.None => return Result.Err("could not read checker argument"),
+        };
+        const value = try intrinsic.text.validate(intrinsic.mem.subslice(
+            intrinsic.mem.slice_from_array(&argument), 0, length)).map_err(text_error);
+        if intrinsic.text.equals(value, "-o") {
+            const size = match intrinsic.env.arg_at(index + 1, intrinsic.mem.slice_mut_from_array(&mut argument)) {
+                Option.Some(len) => len,
+                Option.None => return Result.Err("expected checker output path"),
+            };
+            const path = try intrinsic.text.validate(intrinsic.mem.subslice(
+                intrinsic.mem.slice_from_array(&argument), 0, size)).map_err(text_error);
+            return write(path, b"test checker artifact");
+        }
+    }
+    return Result.Err("expected checker output option");
+}
+
+fn check() -> Result<i32, Text<'static>> {
+    // The verifier runs Lean from the attempt directory beneath out/.zeo-verify.
+    var fixture_mode = try intrinsic.fs.mmap_read("../../../tool/mode").map_err(io_error);
+    defer intrinsic.fs.unmap(move fixture_mode);
+    const mode = try intrinsic.text.validate(intrinsic.fs.mapped_slice(&fixture_mode)).map_err(text_error);
+    const count = intrinsic.env.arg_count();
+    if count < 2 { return Result.Err("expected checker arguments"); }
+    var argument: [u8; 4096] = [0; 4096];
+    const length = match intrinsic.env.arg_at(count - 1, intrinsic.mem.slice_mut_from_array(&mut argument)) {
+        Option.Some(len) => len,
+        Option.None => return Result.Err("could not read final checker argument"),
+    };
+    const source = try intrinsic.text.validate(intrinsic.mem.subslice(
+        intrinsic.mem.slice_from_array(&argument), 0, length)).map_err(text_error);
+    if count == 2 && intrinsic.text.equals(source, "--version") {
+        try print_version(mode);
+        return Result.Ok(0);
+    }
+    if count == 2 && intrinsic.text.equals(source, "--print-libdir") {
+        try print_library_directory();
+        return Result.Ok(0);
+    }
+    if intrinsic.text.equals(mode, "failure") {
+        _ = intrinsic.io.stderr_write(b"fixture checker error\n");
+        return Result.Ok(7);
+    }
+    if intrinsic.text.equals(mode, "no-artifact") { return Result.Ok(0); }
+
+    try compile_artifact(count);
+    if intrinsic.text.equals(source, "Proofs.lean") && intrinsic.text.equals(mode, "spoof-proof-output") {
+        try print(intrinsic.text.bytes(AUDIT));
+    }
+    if intrinsic.text.equals(source, "EquivalenceAudit.lean") {
+        if intrinsic.text.equals(mode, "alter-ir-import") {
+            try write("CheckedIR.olean", b"changed checked IR");
+        }
+        if intrinsic.text.equals(mode, "alter-model-import") {
+            try write("Model.olean", b"changed exported model");
+        }
+        try print_source_audit(source, intrinsic.text.equals(mode, "translation-forbidden-axiom"));
+        return Result.Ok(0);
+    }
+    if !intrinsic.text.equals(source, "Audit.lean") { return Result.Ok(0); }
+
+    if intrinsic.text.equals(mode, "rename-law") {
+        const renamed: i32;
+        // SAFETY: No pointers cross the boundary. The shim renames fixed fixture paths and returns a checked status.
+        unsafe { renamed = fixture_rename_sidecar(); }
+        if renamed != 0 { return Result.Err("could not rename the paired law"); }
+        try print_source_audit(source, false);
+        return Result.Ok(0);
+    }
+    if intrinsic.text.equals(mode, "suggest-audit-error") {
+        _ = intrinsic.io.stderr_write(b"Audit.lean:1:1: error: zeo suggestion search exhausted\n");
+        return Result.Ok(1);
+    }
+    if intrinsic.text.equals(mode, "partial") {
+        try print(b"ZEO_VERIFY_AUDIT [[\"ZeoProofs.law_bump.property\",[]]]\n");
+        return Result.Ok(0);
+    }
+    if intrinsic.text.equals(mode, "wrong-theorem") {
+        try print(b"ZEO_VERIFY_AUDIT [[\"ZeoLaws.law_bump.property\",[]],[\"ZeoProofs.law_bump.hasInput\",[]]]\n");
+        return Result.Ok(0);
+    }
+    if intrinsic.text.equals(mode, "incomplete") || intrinsic.text.equals(mode, "spoof-proof-output") {
+        return Result.Ok(0);
+    }
+    if intrinsic.text.equals(mode, "alter-semantic-import") {
+        try write("Zeo/Integer.olean", b"changed semantics");
+    }
+    if intrinsic.text.equals(mode, "hold") { try hold(); }
+    if intrinsic.text.equals(mode, "mutate") { try mutate(); }
+    try print(intrinsic.text.bytes(AUDIT));
+    return Result.Ok(0);
+}
+
+fn main() -> i32 {
+    return match check() {
+        Result.Ok(code) => code,
+        Result.Err(message) => {
+            _ = intrinsic.io.stderr_write(intrinsic.text.bytes(message));
+            _ = intrinsic.io.stderr_write(b"\n");
+            90
+        }
+    };
+}

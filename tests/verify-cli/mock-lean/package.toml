@@ -1,0 +1,11 @@
+manifest-version = 1
+common-sources = ["rename.c"]
+
+[package]
+name = "verification-checker-fixture"
+version = "0.1.0"
+source-root = "src"
+
+[targets.lean]
+kind = "executable"
+root-module = "app"

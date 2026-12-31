@@ -97,6 +97,35 @@ sources. The Node cases check guide keywords and comptime signatures against
 the Zeo lexer and LSP sources, use the published built-in vocabulary and
 signature assets, and scan the Zeo compiler for emitted diagnostic codes.
 
+## Verification CLI without Lean
+
+Use an existing self-hosted compiler with its installed runtime sources and the
+host C toolchain for native builds.
+
+```sh
+mise run test:verify:cli -- --compiler /path/to/zeo
+mise run test:verify:cli -- --list
+mise run test:verify:cli -- --compiler /path/to/zeo --case bounds_checker_resources_and_fails_closed_on_process_errors
+```
+
+The default runs the 42 non-ignored IDs from the Rust verification CLI suite.
+Repeat `--case` to select exact IDs from `--list`. On Windows, use the
+compiler's `.exe` path. The task sets up x64 MSVC for selected native cases
+and defaults `ZEO_VERIFY_SEMANTICS` to the checkout's `verification/lean`
+directory. Checker process tests use the selected compiler to build a small
+mock checker. Other cases test export, native execution and diagnostics.
+
+Use a compiler without debug symbols for timing-sensitive runs. Each export
+hashes the compiler executable. On Linux, a large debug section can exhaust
+the suite deadline even when the checks pass individually. If you strip a
+copy, keep it beside the original so both find the same runtime.
+
+The runner prints the compiler hash and results by ID. It uses isolated
+temporary workspaces and limits each command to 30 seconds, each case to two
+minutes and the suite to eight minutes. `mise run test:verify` remains the
+independent Cargo reference suite. See the live Lean commands below for
+proof checking against the pinned Lean installation.
+
 ## Rust reference and parity
 
 `mise run test:rust` runs the complete Cargo and end-to-end reference suite.
