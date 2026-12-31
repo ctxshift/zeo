@@ -61,12 +61,11 @@ generators. The reference comparison retains its models and manifest under
 `target/lean-export-tests/`.
 
 For focused runner controls, set `ZEO_TEST_COMPILER` to the absolute path
-of the self-hosted compiler and run from the repository root after building
-the Lean library.
+of the self-hosted compiler and run from the repository root. The task builds
+the Lean library before checking the exported models.
 
 ```sh
-node scripts/dev.ts lean exec -- lake -d verification/lean build
-node scripts/dev.ts lean exec --toolchain -- lake -d verification/lean env node --test verification/lean/model-export.test.ts
+mise run test:lean-models
 ```
 
 ## Check laws against generated Zeo definitions

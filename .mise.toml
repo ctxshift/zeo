@@ -108,6 +108,13 @@ run = "node scripts/dev.ts lean doctor"
 description = "Run the live Lean proof suites"
 run = "node scripts/dev.ts test verify:lean"
 
+[tasks."test:lean-models"]
+description = "Check live model exports against Lean and native execution using ZEO_TEST_COMPILER"
+run = [
+  "node scripts/dev.ts lean exec -- lake -d verification/lean build",
+  "node scripts/dev.ts lean exec --toolchain -- lake -d verification/lean env node --test verification/lean/model-export.test.ts",
+]
+
 [tasks."test:linux"]
 description = "Run Rust and end-to-end tests in Linux (WSL2 Ubuntu from Windows)"
 run = "node scripts/dev.ts test test:linux"
