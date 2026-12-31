@@ -1836,6 +1836,27 @@ fn certifies_actual_exports_and_rejects_semantic_mutations() {
         model.replace(from, to)
     };
     let guarded = lean_name("guarded");
+    let step = format!("{guarded}_step");
+    let calls: Vec<_> = model
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with(&step))
+        .map(|line| line.split_whitespace().collect::<Vec<_>>())
+        .filter(|args| args.len() >= 5)
+        .collect();
+    let mut updates = Vec::new();
+    for write in calls.iter().filter(|args| args[4].starts_with("_value")) {
+        for prior in calls.iter().filter(|args| args[4].starts_with("_slot")) {
+            if write[0] == prior[0] && write[2..4] == prior[2..4] {
+                let mut unchanged = write[..5].to_vec();
+                unchanged[4] = prior[4];
+                updates.push((write[..5].join(" "), unchanged.join(" ")));
+            }
+        }
+    }
+    let [(updated, unchanged)] = updates.as_slice() else {
+        panic!("expected one guard continuation with and without a write");
+    };
     let model_mutations = [
         (
             "route",
@@ -1869,7 +1890,7 @@ fn certifies_actual_exports_and_rejects_semantic_mutations() {
             "guarded",
             "0 true",
             // Evaluate the checked update but pass the old local to the next arm.
-            replace("_value22 _slot15 _slot16 _value21", "_value22 _slot15 _slot16 _slot17")
+            replace(updated, unchanged)
         ),
         (
             "ordered",
