@@ -387,7 +387,7 @@ fn describe_header_library(heap: &HeapAllocator, out: &mut strings.StringBuilder
                     match file.metadata(path) {
                         Result.Err(error) => {
                             // std.file reports libuv's negative native codes.
-                            if error.native_code == -2 || (core.comptime.is_windows() && error.native_code == -4058) {
+                            if error.native_code == -2 || (source.windows_host() && error.native_code == -4058) {
                                 try add(out, "' does not exist");
                             } else {
                                 try add(out, "' could not be read");

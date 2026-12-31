@@ -193,7 +193,7 @@ fn payload_source_root<'a>(root: Text, builder: &'a mut strings.StringBuilder) -
     const bytes = core.text.bytes(root);
     var start: usize = 0;
     for end in 0..length(root) + 1 {
-        if end != length(root) && bytes[end] != b'/' && !(core.comptime.is_windows() && bytes[end] == b'\\') {
+        if end != length(root) && bytes[end] != b'/' && !(source.windows_host() && bytes[end] == b'\\') {
             continue;
         }
         const part = fragment(root, start, end - start);

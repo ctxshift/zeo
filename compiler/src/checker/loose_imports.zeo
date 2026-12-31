@@ -140,7 +140,7 @@ fn loose_import_issue(
     const bytes = core.text.bytes(origin);
     var parent: Text = ".";
     for index in 0..length(origin) {
-        if bytes[index] == b'/' || (core.comptime.is_windows() && bytes[index] == b'\\') {
+        if bytes[index] == b'/' || (source.windows_host() && bytes[index] == b'\\') {
             parent = fragment(origin, 0, index);
         }
     }

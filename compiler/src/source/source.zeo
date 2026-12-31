@@ -45,12 +45,16 @@ pub enum LoadError {
 const FILE_NOT_FOUND: i32 = 2;
 const WINDOWS_UV_FILE_NOT_FOUND: i32 = -4058;
 
+pub fn windows_host() -> bool {
+    return comptime if core.comptime.is_windows() { true } else { false };
+}
+
 fn file_error(error: file.FileError) -> LoadError {
     return match error.kind {
         file.ErrorKind.Native => {
             const code = error.native_code;
             if code == FILE_NOT_FOUND || code == -FILE_NOT_FOUND ||
-                (core.comptime.is_windows() && code == WINDOWS_UV_FILE_NOT_FOUND) {
+                (windows_host() && code == WINDOWS_UV_FILE_NOT_FOUND) {
                 return LoadError.Missing;
             }
             return LoadError.ReadFailed;

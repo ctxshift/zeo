@@ -128,7 +128,7 @@ fn graph_basename(path: Text) -> Text {
     var start: usize = 0;
     const bytes = core.text.bytes(path);
     for i in 0..length(path) {
-        if bytes[i] == b'/' || (core.comptime.is_windows() && bytes[i] == b'\\') { start = i + 1; }
+        if bytes[i] == b'/' || (source.windows_host() && bytes[i] == b'\\') { start = i + 1; }
     }
     return fragment(path, start, length(path));
 }

@@ -493,7 +493,7 @@ fn validate_native_sources(
                     return Result.Err(Error.NativeDuplicate);
                 }
                 const prior_path = fragment(all_paths, prior.path_start, prior.path_end - prior.path_start);
-                const fold_case = core.comptime.is_windows() ||
+                const fold_case = source.windows_host() ||
                     is_windows_c_section(section) ||
                     is_windows_c_section(at(input, prior_field.section));
                 const same_path = if fold_case {
