@@ -1,0 +1,311 @@
+use core;
+use core.binary;
+use core.vector as vectors;
+use lexer;
+
+pub const SNAPSHOT_NODE_BYTES: usize = 18;
+
+fn snapshot_tag(tag: u8) -> Option<Kind> {
+    return match tag {
+        0 => Option.Some(Kind.File),
+        1 => Option.Some(Kind.Error),
+        2 => Option.Some(Kind.Import),
+        3 => Option.Some(Kind.CImport),
+        4 => Option.Some(Kind.CppImport),
+        5 => Option.Some(Kind.ForeignSelection),
+        6 => Option.Some(Kind.ForeignSignature),
+        7 => Option.Some(Kind.ForeignType),
+        8 => Option.Some(Kind.Function),
+        9 => Option.Some(Kind.Test),
+        10 => Option.Some(Kind.Law),
+        11 => Option.Some(Kind.Constant),
+        12 => Option.Some(Kind.Static),
+        13 => Option.Some(Kind.Schema),
+        14 => Option.Some(Kind.GeneratedRecord),
+        15 => Option.Some(Kind.Struct),
+        16 => Option.Some(Kind.Enum),
+        17 => Option.Some(Kind.Interface),
+        18 => Option.Some(Kind.Implementation),
+        19 => Option.Some(Kind.AssociatedType),
+        20 => Option.Some(Kind.AssociatedConstant),
+        21 => Option.Some(Kind.Modifier),
+        22 => Option.Some(Kind.Parameters),
+        23 => Option.Some(Kind.Parameter),
+        24 => Option.Some(Kind.Generics),
+        25 => Option.Some(Kind.TypeParameter),
+        26 => Option.Some(Kind.ValueParameter),
+        27 => Option.Some(Kind.LifetimeParameter),
+        28 => Option.Some(Kind.Where),
+        29 => Option.Some(Kind.Bound),
+        30 => Option.Some(Kind.Requires),
+        31 => Option.Some(Kind.Ensures),
+        32 => Option.Some(Kind.Fields),
+        33 => Option.Some(Kind.Field),
+        34 => Option.Some(Kind.Variant),
+        35 => Option.Some(Kind.TypeName),
+        36 => Option.Some(Kind.TypeApplied),
+        37 => Option.Some(Kind.TypeReference),
+        38 => Option.Some(Kind.TypeArray),
+        39 => Option.Some(Kind.TypeTuple),
+        40 => Option.Some(Kind.GenericArguments),
+        41 => Option.Some(Kind.TypeArgument),
+        42 => Option.Some(Kind.ValueArgument),
+        43 => Option.Some(Kind.Block),
+        44 => Option.Some(Kind.Tail),
+        45 => Option.Some(Kind.ExpressionStatement),
+        46 => Option.Some(Kind.Local),
+        47 => Option.Some(Kind.Return),
+        48 => Option.Some(Kind.TailReturn),
+        49 => Option.Some(Kind.Unsafe),
+        50 => Option.Some(Kind.Defer),
+        51 => Option.Some(Kind.If),
+        52 => Option.Some(Kind.While),
+        53 => Option.Some(Kind.For),
+        54 => Option.Some(Kind.Match),
+        55 => Option.Some(Kind.Dispatch),
+        56 => Option.Some(Kind.Arm),
+        57 => Option.Some(Kind.Pattern),
+        58 => Option.Some(Kind.IntegerPattern),
+        59 => Option.Some(Kind.TuplePattern),
+        60 => Option.Some(Kind.RecordPattern),
+        61 => Option.Some(Kind.PatternField),
+        62 => Option.Some(Kind.Break),
+        63 => Option.Some(Kind.Continue),
+        64 => Option.Some(Kind.Assignment),
+        65 => Option.Some(Kind.Binary),
+        66 => Option.Some(Kind.Operator),
+        67 => Option.Some(Kind.Name),
+        68 => Option.Some(Kind.Literal),
+        69 => Option.Some(Kind.Group),
+        70 => Option.Some(Kind.Tuple),
+        71 => Option.Some(Kind.Void),
+        72 => Option.Some(Kind.Array),
+        73 => Option.Some(Kind.Repeat),
+        74 => Option.Some(Kind.Borrow),
+        75 => Option.Some(Kind.Dereference),
+        76 => Option.Some(Kind.Unary),
+        77 => Option.Some(Kind.Try),
+        78 => Option.Some(Kind.Move),
+        79 => Option.Some(Kind.Await),
+        80 => Option.Some(Kind.Call),
+        81 => Option.Some(Kind.Index),
+        82 => Option.Some(Kind.Member),
+        83 => Option.Some(Kind.Specialize),
+        84 => Option.Some(Kind.Record),
+        85 => Option.Some(Kind.Initializer),
+        86 => Option.Some(Kind.Closure),
+        87 => Option.Some(Kind.View),
+        _ => Option.None(),
+    };
+}
+
+fn snapshot_kind(kind: Kind) -> u8 {
+    return match kind {
+        Kind.File => 0,
+        Kind.Error => 1,
+        Kind.Import => 2,
+        Kind.CImport => 3,
+        Kind.CppImport => 4,
+        Kind.ForeignSelection => 5,
+        Kind.ForeignSignature => 6,
+        Kind.ForeignType => 7,
+        Kind.Function => 8,
+        Kind.Test => 9,
+        Kind.Law => 10,
+        Kind.Constant => 11,
+        Kind.Static => 12,
+        Kind.Schema => 13,
+        Kind.GeneratedRecord => 14,
+        Kind.Struct => 15,
+        Kind.Enum => 16,
+        Kind.Interface => 17,
+        Kind.Implementation => 18,
+        Kind.AssociatedType => 19,
+        Kind.AssociatedConstant => 20,
+        Kind.Modifier => 21,
+        Kind.Parameters => 22,
+        Kind.Parameter => 23,
+        Kind.Generics => 24,
+        Kind.TypeParameter => 25,
+        Kind.ValueParameter => 26,
+        Kind.LifetimeParameter => 27,
+        Kind.Where => 28,
+        Kind.Bound => 29,
+        Kind.Requires => 30,
+        Kind.Ensures => 31,
+        Kind.Fields => 32,
+        Kind.Field => 33,
+        Kind.Variant => 34,
+        Kind.TypeName => 35,
+        Kind.TypeApplied => 36,
+        Kind.TypeReference => 37,
+        Kind.TypeArray => 38,
+        Kind.TypeTuple => 39,
+        Kind.GenericArguments => 40,
+        Kind.TypeArgument => 41,
+        Kind.ValueArgument => 42,
+        Kind.Block => 43,
+        Kind.Tail => 44,
+        Kind.ExpressionStatement => 45,
+        Kind.Local => 46,
+        Kind.Return => 47,
+        Kind.TailReturn => 48,
+        Kind.Unsafe => 49,
+        Kind.Defer => 50,
+        Kind.If => 51,
+        Kind.While => 52,
+        Kind.For => 53,
+        Kind.Match => 54,
+        Kind.Dispatch => 55,
+        Kind.Arm => 56,
+        Kind.Pattern => 57,
+        Kind.IntegerPattern => 58,
+        Kind.TuplePattern => 59,
+        Kind.RecordPattern => 60,
+        Kind.PatternField => 61,
+        Kind.Break => 62,
+        Kind.Continue => 63,
+        Kind.Assignment => 64,
+        Kind.Binary => 65,
+        Kind.Operator => 66,
+        Kind.Name => 67,
+        Kind.Literal => 68,
+        Kind.Group => 69,
+        Kind.Tuple => 70,
+        Kind.Void => 71,
+        Kind.Array => 72,
+        Kind.Repeat => 73,
+        Kind.Borrow => 74,
+        Kind.Dereference => 75,
+        Kind.Unary => 76,
+        Kind.Try => 77,
+        Kind.Move => 78,
+        Kind.Await => 79,
+        Kind.Call => 80,
+        Kind.Index => 81,
+        Kind.Member => 82,
+        Kind.Specialize => 83,
+        Kind.Record => 84,
+        Kind.Initializer => 85,
+        Kind.Closure => 86,
+        Kind.View => 87,
+    };
+}
+
+pub fn write_snapshot(nodes: FileNodes, output: SliceMut) -> bool {
+    if core.mem.len(output) / SNAPSHOT_NODE_BYTES != nodes.count {
+        return false;
+    }
+    var writer = binary.Writer.new(move output);
+    for index in 0..nodes.count {
+        const node = nodes.node(index);
+        const fields = [node.span.start, node.span.end, node.first, node.anchor];
+        if !snapshot_write_byte(&mut writer, snapshot_kind(node.kind)) ||
+            !snapshot_write_byte(&mut writer, if node.compile_time { 1 } else { 0 }) { return false; }
+        for field in 0..4 {
+            const word = core.num.exact(u32, fields[field]);
+            if !core.num.is_ok(word) { return false; }
+            match writer.write_u32_le(core.num.value_or(word, 0)) {
+                Result.Ok => {},
+                Result.Err(_) => return false,
+            }
+        }
+    }
+    return true;
+}
+
+fn snapshot_write_byte(writer: &mut binary.Writer, value: u8) -> bool {
+    return match writer.write_u8(value) { Result.Ok => true, Result.Err(_) => false };
+}
+
+pub fn read_snapshot<'a>(heap: &'a HeapAllocator, input: Text, data: Slice) -> Option<Tree<'a>> {
+    var tree = match empty(heap, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return Option.None(),
+    };
+    if restore_snapshot(heap, input, data, &mut tree) {
+        return Option.Some(move tree);
+    }
+    release(move tree);
+    return Option.None();
+}
+
+fn restore_snapshot(heap: &HeapAllocator, input: Text, data: Slice, tree: &mut Tree) -> bool {
+    const size = core.mem.len(data);
+    const count = size / SNAPSHOT_NODE_BYTES;
+    if count == 0 || size % SNAPSHOT_NODE_BYTES != 0 { return false; }
+    var starts = match vectors.heap::<usize>(heap, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return false,
+    };
+    defer vectors.release::<usize>(move starts);
+    const text = core.text.bytes(input);
+    var reader = binary.Reader.new(data);
+    for index in 0..count {
+        const last = index == count - 1;
+        const node = match snapshot_node(&mut reader, text) {
+            Option.Some(value) => value,
+            Option.None => return false,
+        };
+        if node.first > index || (last && node.kind != Kind.File) || (!last && node.kind == Kind.File) || node.kind == Kind.Error ||
+            (last && (node.first != 0 || node.span.start != 0 || node.span.end != core.mem.len(text))) {
+            return false;
+        }
+        var boundary = index;
+        while boundary > node.first {
+            boundary = match vectors.pop::<usize>(&mut starts) {
+                Option.Some(value) => value,
+                Option.None => return false,
+            };
+        }
+        if boundary != node.first { return false; }
+        match vectors.push::<usize>(&mut starts, node.first) {
+            Result.Ok => {},
+            Result.Err(_) => return false,
+        }
+        match tree.push_node(node) {
+            Result.Ok => {},
+            Result.Err(_) => return false,
+        }
+    }
+    return true;
+}
+
+fn snapshot_node(reader: &mut binary.Reader, text: Slice) -> Option<Node> {
+    const tag = match reader.read_u8() {
+        Result.Ok(value) => value,
+        Result.Err(_) => return Option.None(),
+    };
+    const kind = match snapshot_tag(tag) {
+        Option.Some(value) => value,
+        Option.None => return Option.None(),
+    };
+    const compile_time = match reader.read_u8() {
+        Result.Ok(value) if value <= 1 => value == 1,
+        _ => return Option.None(),
+    };
+    var fields: [usize; 4] = [0; 4];
+    for index in 0..4 {
+        const field = match reader.read_u32_le() {
+            Result.Ok(value) => core.num.exact(usize, value),
+            Result.Err(_) => return Option.None(),
+        };
+        if !core.num.is_ok(field) { return Option.None(); }
+        fields[index] = core.num.value_or(field, 0);
+    }
+    const start = fields[0];
+    const end = fields[1];
+    const anchor = fields[3];
+    if start > end || end > core.mem.len(text) || anchor > end ||
+        !snapshot_boundary(text, start) || !snapshot_boundary(text, end) || !snapshot_boundary(text, anchor) {
+        return Option.None();
+    }
+    return Option.Some(Node {
+        kind, span: lexer.Span { start, end }, first: fields[2], anchor, compile_time,
+        binding: 0, next_sibling: Option.None(),
+    });
+}
+
+fn snapshot_boundary(text: Slice, offset: usize) -> bool {
+    return offset == core.mem.len(text) || (text[offset] & 0xc0) != 0x80;
+}

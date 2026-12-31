@@ -1,0 +1,147 @@
+use checker;
+use core;
+use core.buffer as buffers;
+use core.bytes;
+use core.string_builder as strings;
+use diagnostic;
+use lexer;
+use parser;
+use resolver;
+use source;
+use std.file;
+use syntax_cache;
+
+struct NativeFrontend<'a> {
+    syntax: Option<syntax_cache.Cache<'a>>,
+    stage: Text<'a>,
+    rejection: Text<'a>,
+}
+
+fn no_native_frontend() -> NativeFrontend<'static> {
+    return NativeFrontend { syntax: Option.None(), stage: "", rejection: "" };
+}
+
+const LOCAL_REJECTION_SCHEMA: Text = "zeo-checked-source-rejection-v1";
+
+fn native_save_loose_rejection(
+    heap: &HeapAllocator, frontend: NativeFrontend, rejection: checker.LocalRejection,
+) -> Result<void, NativeError> {
+    const cache = match frontend.syntax {
+        Option.Some(value) => value,
+        Option.None => return Result.Ok(),
+    };
+    var name = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move name);
+    const directory = try native_join::<comptime 2>(&mut name, [cache.directory, "/source-manifests"]);
+    try file.create_directory_all(directory).map_err(native_file_error);
+    const path = try native_join::<comptime 4>(&mut name, [cache.directory, "/source-manifests/", frontend.rejection, ".rejection"]);
+    var payload = try buffers.heap(heap, 96).map_err(native_alloc);
+    defer buffers.release(move payload);
+    try codec_write_str(&mut payload, frontend.rejection);
+    const kind: u8 = match rejection.kind {
+        checker.LocalRejectionKind.RecursiveAsyncFrame => 1,
+        checker.LocalRejectionKind.PortableAsyncAffine => 2,
+    };
+    try codec_write_u8(&mut payload, kind);
+    try codec_write_usize(&mut payload, rejection.span.start);
+    try codec_write_usize(&mut payload, rejection.span.end);
+    var envelope = try buffers.heap(heap, 256).map_err(native_alloc);
+    defer buffers.release(move envelope);
+    _ = try codec_encode_envelope(LOCAL_REJECTION_SCHEMA, buffers.view(&payload), &mut envelope);
+    return codec_write_bytes_atomic(heap, path, frontend.stage, buffers.view(&envelope));
+}
+
+fn native_load_loose_rejection(
+    heap: &HeapAllocator, cache: Text, snapshot: Text,
+) -> Result<Option<checker.LocalRejection>, NativeError> {
+    var name = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move name);
+    const path = try native_join::<comptime 4>(&mut name, [cache, "/source-manifests/", snapshot, ".rejection"]);
+    var raw = try buffers.heap(heap, 0).map_err(native_alloc);
+    defer buffers.release(move raw);
+    if !try codec_read_bounded(heap, path, &mut raw, 256) { return Result.Ok(Option.None()); }
+    const record = match codec_decode_envelope(buffers.view(&raw), LOCAL_REJECTION_SCHEMA) {
+        Option.Some(value) => value.0,
+        Option.None => return Result.Ok(Option.None()),
+    };
+    var reader = CodecReader { data: record, pos: 0 };
+    match codec_read_str(&mut reader, record) {
+        Option.Some(value) if equals(value, snapshot) => {},
+        _ => return Result.Ok(Option.None()),
+    }
+    const tag = match codec_read_u8(&mut reader) {
+        Option.Some(value) => value,
+        Option.None => return Result.Ok(Option.None()),
+    };
+    const kind = if tag == 1 {
+        checker.LocalRejectionKind.RecursiveAsyncFrame
+    } else if tag == 2 {
+        checker.LocalRejectionKind.PortableAsyncAffine
+    } else {
+        return Result.Ok(Option.None());
+    };
+    const start = match codec_read_usize(&mut reader) {
+        Option.Some(value) => value,
+        Option.None => return Result.Ok(Option.None()),
+    };
+    const end = match codec_read_usize(&mut reader) {
+        Option.Some(value) if reader.pos == core.mem.len(record) => value,
+        _ => return Result.Ok(Option.None()),
+    };
+    return Result.Ok(Option.Some(checker.LocalRejection { kind, span: lexer.Span { start, end } }));
+}
+
+fn native_restore_loose_rejection(
+    heap: &HeapAllocator, frontend: NativeFrontend, path: Text, digest: Option<[u8; 64]>, format: diagnostic.Format,
+) -> bool {
+    const cache = match frontend.syntax {
+        Option.Some(value) if !equals(frontend.rejection, "") => value,
+        _ => return false,
+    };
+    const expected = match digest { Option.Some(value) => value, Option.None => return false };
+    const rejection = match native_load_loose_rejection(heap, cache.directory, frontend.rejection) {
+        Result.Ok(value) => match value { Option.Some(item) => item, Option.None => return false },
+        Result.Err(_) => return false,
+    };
+    const buffer = match source.load(path, heap) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return false,
+    };
+    defer source.release(move buffer);
+    const actual = source.content_digest(source.loaded_bytes(&buffer));
+    if !bytes.equal(core.mem.slice_from_array(&actual), core.mem.slice_from_array(&expected)) { return false; }
+    const input = match source.view(&buffer, source.SourceId.new(path)) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return false,
+    };
+    return checker.report_local_rejection(heap, input, rejection, format);
+}
+
+fn native_save_program_syntax(heap: &HeapAllocator, program: &resolver.Program, frontend: NativeFrontend) -> void {
+    match frontend.syntax { Option.None => return, _ => {} }
+    for index in 0..program.source_count() {
+        match program.source_syntax(index) {
+            Option.Some(saved) if !saved.1 => _ = native_save_syntax(heap, frontend, program.source_file(index).text, saved.0),
+            _ => {},
+        }
+    }
+}
+
+fn native_save_syntax(heap: &HeapAllocator, frontend: NativeFrontend, input: Text, nodes: parser.FileNodes) -> Result<void, NativeError> {
+    const cache = match frontend.syntax {
+        Option.Some(value) => value,
+        _ => return Result.Ok(),
+    };
+    const key = syntax_cache.key(cache, input);
+    const record = match syntax_cache.encode(heap, nodes, &key) {
+        Option.Some(value) => move value,
+        Option.None => return Result.Ok(),
+    };
+    defer core.mem.release(move record);
+    var name = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move name);
+    const directory = try native_join::<comptime 2>(&mut name, [cache.directory, "/parsed"]);
+    try file.create_directory_all(directory).map_err(native_file_error);
+    const path = try syntax_cache.path(cache, &key, &mut name).map_err(native_alloc);
+    return codec_write_bytes_atomic(heap, path, frontend.stage, core.mem.slice(&record));
+}

@@ -21,7 +21,7 @@ export * from "../programs/support.ts";
 
 export function reject(result: Output): void {
     assert.equal(result.status, 1, describe(result));
-    assert.match(result.stderr, /\berror:/, describe(result));
+    assert.match(result.stderr, /\berror:|"severity"\s*:\s*"error"/, describe(result));
 }
 
 export function writeSource(path: string, source: string): void {

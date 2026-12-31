@@ -68,7 +68,7 @@ fn wasm_package_output(
     var observed = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move observed);
     match try native_emit_for_driver(heap, request, format, stage, output, Option.Some(program),
-        checker.WasmOutput.NativeImports, false, Option.None(), &mut observed) {
+        checker.WasmOutput.NativeImports, false, Option.None(), &mut observed, no_native_frontend(), &mut *timings) {
         Exit.Success => {},
         _ => return Result.Ok(Exit.Failure),
     }

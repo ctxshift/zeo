@@ -161,14 +161,8 @@ fn published_source_digest(
     return Result.Err(Error.Integrity);
 }
 
-extern C fn zdev_sha256_bytes(input: RawPointer, length: usize, output: RawPointer) -> void;
-
 pub fn resolver_bytes_digest(bytes: Slice) -> [u8; SHA256_HEX] {
-    var digest: [u8; SHA256_HEX] = [0; SHA256_HEX];
-    const output = core.mem.slice_mut_from_array(&mut digest);
-    // SAFETY: The adapter reads this slice and writes the fixed-width digest.
-    unsafe { zdev_sha256_bytes(core.mem.raw_slice(bytes), core.mem.len(bytes), core.mem.raw_slice_mut(&output)); }
-    return digest;
+    return source.content_digest(bytes);
 }
 
 fn collect_payload(

@@ -6,6 +6,7 @@ use diagnostic;
 use lexer;
 use parser;
 use source;
+use syntax_cache;
 
 pub struct Request<'a> {
     pub manifest: Text<'a>,
@@ -84,7 +85,7 @@ impl CheckWorkspace {
         defer trace.leave(phase);
         const workspace = try self.copy_for_target(heap);
         const request = TargetRequest { mode, target };
-        return resolve_view(request, HiddenFunctions.Retain, Option.Some(format), Option.None(), false, false, false, "", test_facts, move workspace, heap);
+        return resolve_view(request, HiddenFunctions.Retain, Option.Some(format), Option.None(), false, false, false, "", test_facts, Option.None(), move workspace, heap);
     }
 
     fn copy_for_target<'a>(self: &Self, heap: &'a HeapAllocator) -> Result<CheckWorkspace<'a>, Error> {
@@ -137,6 +138,16 @@ pub struct PackageNamespaceInfo<'a> {
 }
 
 impl Program {
+    pub fn source_syntax<'a>(self: &'a Self, index: usize) -> Option<(parser.FileNodes<'a>, bool)> {
+        if !(*self).modules.retain_syntax { return Option.None(); }
+        const file = vectors.get::<Source>(&(*self).modules.files, index);
+        return Option.Some((parser.FileNodes.new(&(*self).modules.syntax, (*file).syntax_start, (*file).syntax_count), (*file).restored_syntax));
+    }
+
+    pub fn syntax_counts(self: &Self) -> (usize, usize) {
+        return ((*self).modules.parsed_files, (*self).modules.restored_files);
+    }
+
     pub fn is_generated_wit_source(self: &Self, index: usize) -> bool {
         const file = self.source_file(index);
         if file.package != 0 || !same(file.module_name, "wit") || !same(file.name, "generated.zeo") {
@@ -427,6 +438,18 @@ impl Program {
 }
 
 pub fn resolve_check_directory<'a>(path: Text, format: diagnostic.Format, heap: &'a HeapAllocator) -> Result<Program<'a>, Error> {
+    return resolve_directory(path, format, Option.None(), heap);
+}
+
+pub fn resolve_native_directory<'a>(
+    path: Text, format: diagnostic.Format, cache: Option<syntax_cache.Cache>, heap: &'a HeapAllocator,
+) -> Result<Program<'a>, Error> {
+    return resolve_directory(path, format, Option.Some(cache), heap);
+}
+
+fn resolve_directory<'a>(
+    path: Text, format: diagnostic.Format, native: Option<Option<syntax_cache.Cache>>, heap: &'a HeapAllocator,
+) -> Result<Program<'a>, Error> {
     var spelling = try core.mem.allocate_heap(heap, ENTRY_CAPACITY, 0).map_err(storage);
     defer core.mem.release(move spelling);
     const canonical = try directory_identity(path, &mut spelling);
@@ -438,6 +461,10 @@ pub fn resolve_check_directory<'a>(path: Text, format: diagnostic.Format, heap: 
     errdefer release_packages(move graph);
     var state = try modules(heap, Option.Some(format));
     errdefer release_modules(move state);
+    match native {
+        Option.Some(cache) => try configure_native_syntax(&mut state, cache),
+        Option.None => {},
+    }
     var selected = try vectors.heap::<Target>(heap, 0).map_err(storage);
     errdefer vectors.release::<Target>(move selected);
     const empty = try put(&mut pool, "");
@@ -498,20 +525,23 @@ pub fn resolve_verify_directory<'a>(path: Text, format: diagnostic.Format, heap:
     return Result.Ok(Program { pool: move pool, graph: move graph, modules: move state, selected: move selected, mode: Mode.Law });
 }
 
-pub fn resolve_loose_file<'a>(path: Text, format: diagnostic.Format, heap: &'a HeapAllocator) -> Result<Program<'a>, Error> {
-    return resolve_loose_file_inner(path, format, Option.None(), HiddenFunctions.Reject, false, heap);
+pub fn resolve_native_file<'a>(
+    path: Text, format: diagnostic.Format, cache: Option<syntax_cache.Cache>, heap: &'a HeapAllocator,
+) -> Result<Program<'a>, Error> {
+    return resolve_loose_file_inner(path, format, Option.None(), HiddenFunctions.Reject, false, Option.Some(cache), heap);
 }
 
 pub fn resolve_loose_file_overlays<'a>(path: Text, format: diagnostic.Format, overlays: &Overlays, heap: &'a HeapAllocator) -> Result<Program<'a>, Error> {
-    return resolve_loose_file_inner(path, format, Option.Some(overlays), HiddenFunctions.Retain, false, heap);
+    return resolve_loose_file_inner(path, format, Option.Some(overlays), HiddenFunctions.Retain, false, Option.None(), heap);
 }
 
 pub fn resolve_loose_completion_overlays<'a>(path: Text, format: diagnostic.Format, overlays: &Overlays, heap: &'a HeapAllocator) -> Result<Program<'a>, Error> {
-    return resolve_loose_file_inner(path, format, Option.Some(overlays), HiddenFunctions.Retain, true, heap);
+    return resolve_loose_file_inner(path, format, Option.Some(overlays), HiddenFunctions.Retain, true, Option.None(), heap);
 }
 
 fn resolve_loose_file_inner<'a>(
-    path: Text, format: diagnostic.Format, overlays: Option<&Overlays>, visibility: HiddenFunctions, allow_missing: bool, heap: &'a HeapAllocator,
+    path: Text, format: diagnostic.Format, overlays: Option<&Overlays>, visibility: HiddenFunctions, allow_missing: bool,
+    native: Option<Option<syntax_cache.Cache>>, heap: &'a HeapAllocator,
 ) -> Result<Program<'a>, Error> {
     var parent: Text = ".";
     var basename = path;
@@ -540,6 +570,10 @@ fn resolve_loose_file_inner<'a>(
     errdefer release_packages(move graph);
     var state = try modules(heap, Option.Some(format));
     errdefer release_modules(move state);
+    match native {
+        Option.Some(cache) => try configure_native_syntax(&mut state, cache),
+        Option.None => {},
+    }
     try copy_overlays(&mut state.overlays, overlays);
     var selected = try vectors.heap::<Target>(heap, 0).map_err(storage);
     errdefer vectors.release::<Target>(move selected);
@@ -658,6 +692,17 @@ pub fn analyze_program<'a>(
     return resolve_with_visibility(request, HiddenFunctions.Retain, Option.Some(format), Option.None(), false, false, false, "", heap);
 }
 
+pub fn analyze_native_program<'a>(
+    request: Request, format: diagnostic.Format, cache: Option<syntax_cache.Cache>, heap: &'a HeapAllocator,
+) -> Result<Program<'a>, Error> {
+    const trace_scope = trace.enter("load");
+    defer trace.leave(trace_scope);
+    const workspace = try load_workspace(request, heap);
+    const target = TargetRequest { mode: request.mode, target: request.target };
+    return resolve_view(target, HiddenFunctions.Retain, Option.Some(format), Option.None(), false, false, false, "",
+        Option.None(), Option.Some(cache), move workspace, heap);
+}
+
 pub fn analyze_unit_test_module<'a>(
     request: Request,
     module_name: Text,
@@ -708,7 +753,8 @@ fn resolve_with_visibility<'a>(
 ) -> Result<Program<'a>, Error> {
     const workspace = try load_workspace(request, heap);
     const target = TargetRequest { mode: request.mode, target: request.target };
-    return resolve_view(target, visibility, diagnostics, overlays, units_only, allow_missing, restrict_unit_module, unit_module, Option.None(), move workspace, heap);
+    return resolve_view(target, visibility, diagnostics, overlays, units_only, allow_missing, restrict_unit_module, unit_module,
+        Option.None(), Option.None(), move workspace, heap);
 }
 
 fn load_workspace<'a>(request: Request, heap: &'a HeapAllocator) -> Result<CheckWorkspace<'a>, Error> {
@@ -775,6 +821,7 @@ fn resolve_view<'a>(
     restrict_unit_module: bool,
     unit_module: Text,
     test_facts: Option<Text>,
+    native: Option<Option<syntax_cache.Cache>>,
     workspace: CheckWorkspace<'a>,
     heap: &'a HeapAllocator,
 ) -> Result<Program<'a>, Error> {
@@ -784,6 +831,10 @@ fn resolve_view<'a>(
     errdefer release_packages(move graph);
     var state = try modules(heap, diagnostics);
     errdefer release_modules(move state);
+    match native {
+        Option.Some(cache) => try configure_native_syntax(&mut state, cache),
+        Option.None => {},
+    }
     match test_facts {
         Option.Some(prior) => {
             state.reuse_test_facts = true;

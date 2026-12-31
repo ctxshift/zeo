@@ -1,0 +1,90 @@
+use core;
+use core.bytes;
+use core.string_builder as strings;
+use parser;
+use source;
+
+const SCHEMA: Text = "zeo-parsed-tree-v1\n";
+const DIGEST_SIZE: usize = 64;
+const MAX_RECORD_BYTES: usize = 64 * 1024 * 1024;
+
+pub struct Cache<'a> {
+    pub directory: Text<'a>,
+    pub compiler: [u8; 64],
+}
+
+pub fn key(cache: Cache, input: Text) -> [u8; 64] {
+    const digest = source.content_digest(core.text.bytes(input));
+    var identity: [u8; 128] = [0; 128];
+    for index in 0..DIGEST_SIZE {
+        identity[index] = cache.compiler[index];
+        identity[DIGEST_SIZE + index] = digest[index];
+    }
+    return source.content_digest(core.mem.slice_from_array(&identity));
+}
+
+pub fn path<'a>(cache: Cache, key: &[u8; 64], output: &'a mut strings.StringBuilder) -> Result<Text<'a>, AllocError> {
+    strings.clear(output);
+    try strings.append(output, cache.directory);
+    try strings.append(output, "/parsed/");
+    try strings.append(output, try core.text.validate(core.mem.slice_from_array(key)).map_err(invalid_path));
+    try strings.append(output, ".bin");
+    return strings.view(&*output).map_err(invalid_path);
+}
+
+fn invalid_path(_: TextError) -> AllocError { return AllocError.OutOfMemory; }
+
+pub fn restore<'a>(heap: &'a HeapAllocator, cache: Cache, input: Text) -> Option<parser.Tree<'a>> {
+    var name = match strings.heap(heap, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return Option.None(),
+    };
+    defer strings.release(move name);
+    const identity = key(cache, input);
+    const filename = match path(cache, &identity, &mut name) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return Option.None(),
+    };
+    const record = match source.load_bounded(filename, heap, 64 * 1024 * 1024) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return Option.None(),
+    };
+    defer source.release(move record);
+    const raw = source.loaded_bytes(&record);
+    const schema = core.text.bytes(SCHEMA);
+    const schema_size = core.mem.len(schema);
+    const header_size = schema_size + 2 * DIGEST_SIZE;
+    if core.mem.len(raw) <= header_size || !bytes.starts_with(raw, schema) ||
+        !bytes.equal(core.mem.subslice(raw, schema_size, DIGEST_SIZE), core.mem.slice_from_array(&identity)) {
+        return Option.None();
+    }
+    const payload = core.mem.subslice(raw, header_size, core.mem.len(raw) - header_size);
+    const digest = source.content_digest(payload);
+    if !bytes.equal(core.mem.subslice(raw, schema_size + DIGEST_SIZE, DIGEST_SIZE), core.mem.slice_from_array(&digest)) {
+        return Option.None();
+    }
+    return parser.read_snapshot(heap, input, payload);
+}
+
+pub fn encode<'a>(heap: &'a HeapAllocator, nodes: parser.FileNodes, identity: &[u8; 64]) -> Option<Buffer<'a>> {
+    const schema = core.text.bytes(SCHEMA);
+    const schema_size = core.mem.len(schema);
+    const header_size = schema_size + 2 * DIGEST_SIZE;
+    if nodes.count > (MAX_RECORD_BYTES - header_size) / parser.SNAPSHOT_NODE_BYTES {
+        return Option.None();
+    }
+    const size = nodes.count * parser.SNAPSHOT_NODE_BYTES;
+    var record = match core.mem.allocate_heap(heap, header_size + size, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return Option.None(),
+    };
+    if !parser.write_snapshot(nodes, core.mem.subslice_mut(core.mem.slice_mut(&mut record), header_size, size)) {
+        core.mem.release(move record);
+        return Option.None();
+    }
+    const digest = source.content_digest(core.mem.subslice(core.mem.slice(&record), header_size, size));
+    core.mem.copy(core.mem.subslice_mut(core.mem.slice_mut(&mut record), 0, schema_size), schema);
+    core.mem.copy(core.mem.subslice_mut(core.mem.slice_mut(&mut record), schema_size, DIGEST_SIZE), core.mem.slice_from_array(identity));
+    core.mem.copy(core.mem.subslice_mut(core.mem.slice_mut(&mut record), schema_size + DIGEST_SIZE, DIGEST_SIZE), core.mem.slice_from_array(&digest));
+    return Option.Some(move record);
+}

@@ -46,16 +46,20 @@ fn close_windows(file: WindowsSource) -> i32 {
 pub fn load<'a>(path: Text, heap: &'a HeapAllocator) -> Result<SourceBuffer<'a>, LoadError> {
     const trace_scope = trace.enter("load");
     defer trace.leave(trace_scope);
-    return load_input(path, heap);
+    return load_input(path, heap, 18446744073709551615);
 }
 
 pub fn load_for_resolution<'a>(path: Text, heap: &'a HeapAllocator) -> Result<SourceBuffer<'a>, LoadError> {
     const trace_scope = trace.enter("resolve_source_io");
     defer trace.leave(trace_scope);
-    return load_input(path, heap);
+    return load_input(path, heap, 18446744073709551615);
 }
 
-fn load_input<'a>(path: Text, heap: &'a HeapAllocator) -> Result<SourceBuffer<'a>, LoadError> {
+pub fn load_bounded<'a>(path: Text, heap: &'a HeapAllocator, limit: u64) -> Result<SourceBuffer<'a>, LoadError> {
+    return load_input(path, heap, limit);
+}
+
+fn load_input<'a>(path: Text, heap: &'a HeapAllocator, limit: u64) -> Result<SourceBuffer<'a>, LoadError> {
     comptime if std.comptime.is_windows() {
         const bytes = core.text.bytes(path);
         var handle = core.mem.raw_null();
@@ -80,6 +84,10 @@ fn load_input<'a>(path: Text, heap: &'a HeapAllocator) -> Result<SourceBuffer<'a
         }
 
         const file = WindowsSource { handle };
+        if size > limit {
+            _ = close_windows(move file);
+            return Result.Err(LoadError.TooLarge);
+        }
         const result = read_windows(&file, size, heap);
         const closed = close_windows(move file);
         const buffer = try move result;
@@ -89,7 +97,7 @@ fn load_input<'a>(path: Text, heap: &'a HeapAllocator) -> Result<SourceBuffer<'a
         }
         return Result.Ok(move buffer);
     } else {
-        return load_file(path, heap);
+        return load_file(path, heap, limit);
     }
 }
 

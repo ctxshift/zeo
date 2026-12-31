@@ -979,7 +979,7 @@ fn codec_verify_checked_artifact(
 }
 
 fn codec_write_source_manifest_json(
-    heap: &HeapAllocator, cache: Text, stage_base: Text, manifest_key: Text,
+    heap: &HeapAllocator, cache: Text, stage_base: Text, manifest_key: Text, snapshot_key: Text,
     request_body: Text, checked_digest: Text,
 ) -> Result<void, NativeError> {
     var payload = try strings.heap(heap, 0).map_err(native_alloc);
@@ -987,7 +987,7 @@ fn codec_write_source_manifest_json(
     try strings.append(&mut payload, "{\"request\":").map_err(native_alloc);
     try native_append_json_escaped(&mut payload, request_body);
     try strings.append(&mut payload, ",\"checked_key\":").map_err(native_alloc);
-    try native_append_json_escaped(&mut payload, manifest_key);
+    try native_append_json_escaped(&mut payload, snapshot_key);
     try strings.append(&mut payload, ",\"checked_digest\":").map_err(native_alloc);
     try native_append_json_escaped(&mut payload, checked_digest);
     try strings.append(&mut payload, ",\"project\":{\"entry\":\"\",\"sources\":[],\"modules\":{},\"proofs\":[],\"missing_modules\":[]}}").map_err(native_alloc);

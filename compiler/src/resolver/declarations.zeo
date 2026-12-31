@@ -6,6 +6,7 @@ use diagnostic;
 use lexer;
 use parser;
 use source;
+use syntax_cache;
 
 derive(Eq) enum Visibility {
     File,
@@ -214,9 +215,23 @@ fn collect_source(
 ) -> Result<void, Error> {
     const phase = trace.enter("resolve_collect");
     defer trace.leave(phase);
-    var tree = match parser.parse_for_resolution(input, heap) {
-        Result.Ok(value) => move value,
-        Result.Err(_) => return Result.Err(Error.Storage),
+    const cached = match (*state).syntax_cache {
+        Option.Some(entry) => syntax_cache.restore(heap, syntax_cache.Cache {
+            directory: get(&(*state).texts, entry.0), compiler: entry.1,
+        }, input),
+        Option.None => Option.None(),
+    };
+    var restored = false;
+    const tree = match move cached {
+        Option.Some(value) => {
+            restored = true;
+            (*state).restored_files += 1;
+            move value
+        },
+        Option.None => {
+            (*state).parsed_files += 1;
+            try parser.parse_for_resolution(input, heap).map_err(syntax_storage)
+        },
     };
     defer parser.release(move tree);
     if tree.problem_count() != 0 {
@@ -238,6 +253,10 @@ fn collect_source(
     }
     const file = vectors.len::<Source>(&(*state).files);
     const text = try put(&mut (*state).texts, input);
+    const syntax_start = vectors.len::<parser.Node>(&(*state).syntax);
+    if (*state).retain_syntax {
+        try tree.file_nodes().append_to(&mut (*state).syntax).map_err(syntax_storage);
+    }
     try append::<Source>(
         &mut (*state).files,
         Source {
@@ -248,6 +267,9 @@ fn collect_source(
             physical_path,
             discovery: discover,
             identity: physical,
+            restored_syntax: restored,
+            syntax_start,
+            syntax_count: tree.len(),
         },
     );
     const proof = request.law || ends(get(&*pool, name), b"_law.zeo");
@@ -269,6 +291,8 @@ fn collect_source(
     }
     return Result.Ok();
 }
+
+fn syntax_storage(_: parser.Error) -> Error { return Error.Storage; }
 
 struct Collect<'a> {
     input: Text<'a>,

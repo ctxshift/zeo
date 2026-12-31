@@ -633,7 +633,7 @@ impl Tree {
 
     pub fn append_file(
         self: &mut Self,
-        file: &Tree,
+        file: FileNodes,
         package: usize,
         module: usize,
         byte_start: usize,
@@ -641,7 +641,7 @@ impl Tree {
     ) -> Result<void,
     Error> {
         const base = self.len();
-        const root = file.len() - 1;
+        const root = file.count - 1;
         for index in 0..root {
             var node = file.node(index);
             node.span.start += byte_start;
@@ -747,6 +747,65 @@ impl Tree {
 pub struct Selection {
     pub tests: bool,
     pub laws: bool,
+}
+
+pub struct FileNodes<'a> {
+    nodes: Option<&'a vectors.Vec<Node>>,
+    first: usize,
+    pub count: usize,
+}
+
+impl FileNodes {
+    pub fn new<'a>(nodes: &'a vectors.Vec<Node>, first: usize, count: usize) -> FileNodes<'a> {
+        return FileNodes { nodes: Option.Some(nodes), first, count };
+    }
+
+    pub fn node(self: Self, index: usize) -> Node {
+        return match self.nodes {
+            Option.Some(nodes) => *vectors.get::<Node>(nodes, self.first + index),
+            Option.None => Node {
+                kind: Kind.Error, span: lexer.Span { start: 0, end: 0 }, first: 0,
+                compile_time: false, anchor: 0, binding: 0, next_sibling: Option.None(),
+            },
+        };
+    }
+
+    pub fn contains_declaration(self: Self, kind: Kind) -> bool {
+        var boundary = self.count - 1;
+        while boundary > 0 {
+            const node = self.node(boundary - 1);
+            if node.kind == kind { return true; }
+            boundary = node.first;
+        }
+        return false;
+    }
+
+    pub fn tree<'a>(self: Self, heap: &'a HeapAllocator) -> Result<Tree<'a>, Error> {
+        var tree = try empty(heap, 0);
+        errdefer release(move tree);
+        try vectors.reserve::<Node>(&mut tree.nodes, self.count).map_err(storage_error);
+        for index in 0..self.count {
+            try tree.push_node(self.node(index));
+        }
+        return Result.Ok(move tree);
+    }
+
+    pub fn append_to(self: Self, target: &mut vectors.Vec<Node>) -> Result<void, Error> {
+        try vectors.reserve::<Node>(target, self.count).map_err(storage_error);
+        for index in 0..self.count {
+            match vectors.push::<Node>(target, self.node(index)) {
+                Result.Ok => {},
+                Result.Err(_) => return Result.Err(Error.Storage),
+            }
+        }
+        return Result.Ok();
+    }
+}
+
+impl Tree {
+    pub fn file_nodes<'a>(self: &'a Self) -> FileNodes<'a> {
+        return FileNodes.new(&(*self).nodes, 0, self.len());
+    }
 }
 
 fn storage_error(_: AllocError) -> Error {

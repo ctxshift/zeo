@@ -72,11 +72,12 @@ pub fn path_is_missing(path: Text) -> bool {
     };
 }
 
-fn load_file<'a>(disk_path: Text, heap: &'a HeapAllocator) -> Result<SourceBuffer<'a>, LoadError> {
+fn load_file<'a>(disk_path: Text, heap: &'a HeapAllocator, limit: u64) -> Result<SourceBuffer<'a>, LoadError> {
     const metadata = try file.metadata(disk_path).map_err(file_error);
     if metadata.kind != file.EntryKind.File {
         return Result.Err(LoadError.NotAFile);
     }
+    if metadata.size > limit { return Result.Err(LoadError.TooLarge); }
     var input = try file.open(disk_path, file.Mode.Read).map_err(file_error);
     const result = read_file(&mut input, metadata.size, heap);
     const close_error: Option<LoadError> = match file.close(move input) {

@@ -1,0 +1,61 @@
+use core;
+use core.string_builder as strings;
+use diagnostic;
+use lexer;
+use parser;
+use source;
+
+pub enum LocalRejectionKind {
+    RecursiveAsyncFrame,
+    PortableAsyncAffine,
+}
+
+pub struct LocalRejection {
+    pub kind: LocalRejectionKind,
+    pub span: lexer.Span,
+}
+
+fn local_async_rejection(tree: &parser.Tree, issue: Problem) -> Option<LocalRejection> {
+    const kind = match issue.kind {
+        ProblemKind.AsyncRecursiveFrame => LocalRejectionKind.RecursiveAsyncFrame,
+        ProblemKind.PortableAsyncAffine => LocalRejectionKind.PortableAsyncAffine,
+        _ => return Option.None(),
+    };
+    const nodes = tree.file_nodes();
+    if nodes.contains_declaration(parser.Kind.Import) || nodes.contains_declaration(parser.Kind.CImport) ||
+        nodes.contains_declaration(parser.Kind.CppImport) {
+        return Option.None();
+    }
+    return Option.Some(LocalRejection { kind, span: issue.span });
+}
+
+pub fn report_local_rejection(
+    heap: &HeapAllocator, input: source.View, rejection: LocalRejection, format: diagnostic.Format,
+) -> bool {
+    const span = match source.span(input, rejection.span.start, rejection.span.end) {
+        Result.Ok(value) => value,
+        Result.Err(_) => return false,
+    };
+    const kind = match rejection.kind {
+        LocalRejectionKind.RecursiveAsyncFrame => ProblemKind.AsyncRecursiveFrame,
+        LocalRejectionKind.PortableAsyncAffine => ProblemKind.PortableAsyncAffine,
+    };
+    var batch = match strings.heap(heap, 0) {
+        Result.Ok(value) => move value,
+        Result.Err(_) => return false,
+    };
+    defer strings.release(move batch);
+    const report = diagnostic.CheckError {
+        location: source.location(span), code: kind.code(), message: kind.message(),
+        secondary: Option.None(), note: "", limit_reached: false, suggestion: diagnostic.Suggestion.None,
+        replacement: "", hint: "",
+    };
+    match diagnostic.check_report(heap, input, report, format, &mut batch, 0) {
+        Result.Ok => {},
+        Result.Err(_) => return false,
+    }
+    return match diagnostic.finish_check_report(format, &mut batch) {
+        Result.Ok => true,
+        Result.Err(_) => false,
+    };
+}

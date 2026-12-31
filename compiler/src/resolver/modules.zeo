@@ -5,6 +5,7 @@ use core.vector as vectors;
 use diagnostic;
 use parser;
 use std.file;
+use syntax_cache;
 
 struct Module {
     package: usize,
@@ -23,6 +24,9 @@ struct Source {
     physical_path: Option<TextId>,
     discovery: Discovery,
     identity: Option<FileIdentity>,
+    restored_syntax: bool,
+    syntax_start: usize,
+    syntax_count: usize,
 }
 
 struct MissingModule {
@@ -34,6 +38,11 @@ resource struct Modules<'a> {
     overlays: Overlays<'a>,
     diagnostics: Option<diagnostic.Format>,
     texts: TextPool,
+    syntax: vectors.Vec<parser.Node>,
+    retain_syntax: bool,
+    syntax_cache: Option<(TextId, [u8; 64])>,
+    parsed_files: usize,
+    restored_files: usize,
     modules: vectors.Vec<Module>,
     files: vectors.Vec<Source>,
     declarations: vectors.Vec<Declaration>,
@@ -57,6 +66,8 @@ fn modules<'a>(heap: &'a HeapAllocator, diagnostics: Option<diagnostic.Format>) 
     errdefer release_overlays(move empty_overlays);
     var texts = try text_pool(heap);
     errdefer release_text_pool(move texts);
+    const syntax = try vectors.heap::<parser.Node>(heap, 0).map_err(storage);
+    errdefer vectors.release::<parser.Node>(move syntax);
     var modules = try vectors.heap::<Module>(heap, 0).map_err(storage);
     errdefer vectors.release::<Module>(move modules);
     var files = try vectors.heap::<Source>(heap, 0).map_err(storage);
@@ -88,6 +99,11 @@ fn modules<'a>(heap: &'a HeapAllocator, diagnostics: Option<diagnostic.Format>) 
         diagnostics,
         overlays: move empty_overlays,
         texts: move texts,
+        syntax: move syntax,
+        retain_syntax: false,
+        syntax_cache: Option.None(),
+        parsed_files: 0,
+        restored_files: 0,
         modules: move modules,
         files: move files,
         declarations: move declarations,
@@ -109,6 +125,7 @@ fn modules<'a>(heap: &'a HeapAllocator, diagnostics: Option<diagnostic.Format>) 
 
 fn release_modules(state: Modules) -> void {
     release_overlays(move state.overlays);
+    vectors.release::<parser.Node>(move state.syntax);
     release_text_pool(move state.texts);
     vectors.release::<Module>(move state.modules);
     vectors.release::<Source>(move state.files);
@@ -124,6 +141,18 @@ fn release_modules(state: Modules) -> void {
     vectors.release::<MissingModule>(move state.missing_modules);
     vectors.release::<TestFact>(move state.test_facts);
     strings.release(move state.diag_batch);
+}
+
+fn configure_native_syntax(state: &mut Modules, cache: Option<syntax_cache.Cache>) -> Result<void, Error> {
+    (*state).retain_syntax = true;
+    match cache {
+        Option.Some(value) => {
+            const directory = try put(&mut (*state).texts, value.directory);
+            (*state).syntax_cache = Option.Some((directory, value.compiler));
+        },
+        Option.None => {},
+    }
+    return Result.Ok();
 }
 
 fn flush_diagnostics(state: &mut Modules) -> Result<void, Error> {

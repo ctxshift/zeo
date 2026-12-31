@@ -38,6 +38,20 @@ pub fn check(
     inputs: ComptimeInputs,
     output: Option<COutput>,
 ) -> Result<bool, Problem> {
+    return check_loose(input, tree, heap, mode, format, target, limits, move inputs, output, Option.None());
+}
+
+pub fn check_reusable_loose(
+    input: source.View, tree: &parser.Tree, heap: &HeapAllocator, format: diagnostic.Format,
+    target: Target, limits: Limits, inputs: ComptimeInputs, output: COutput, rejection: &mut Option<LocalRejection>,
+) -> Result<bool, Problem> {
+    return check_loose(input, tree, heap, Mode.Checked, format, target, limits, move inputs, Option.Some(output), Option.Some(&mut *rejection));
+}
+
+fn check_loose(
+    input: source.View, tree: &parser.Tree, heap: &HeapAllocator, mode: Mode, format: diagnostic.Format,
+    target: Target, limits: Limits, inputs: ComptimeInputs, output: Option<COutput>, rejection: Option<&mut Option<LocalRejection>>,
+) -> Result<bool, Problem> {
     var scratch = match strings.heap(heap, 0) {
         Result.Ok(value) => move value,
         Result.Err(problem) => {
@@ -85,7 +99,7 @@ pub fn check(
             );
         }
     }
-    return check_input(
+    return check_input_with_definition_cache(
         CheckInput { view: input, program: Option.None(), output, analysis: mode == Mode.Analyze, selected_tests: Option.None() },
         tree,
         heap,
@@ -96,6 +110,8 @@ pub fn check(
         move inputs,
         Inspection.Disabled,
         &mut scratch,
+        Option.None(),
+        move rejection,
     );
 }
 
@@ -111,7 +127,8 @@ fn check_input(
     inspection: Inspection,
     graph: &mut strings.StringBuilder,
 ) -> Result<bool, Problem> {
-    return check_input_with_definition_cache(original, tree, heap, mode, format, target, limits, move inputs, inspection, graph, Option.None());
+    return check_input_with_definition_cache(original, tree, heap, mode, format, target, limits, move inputs,
+        inspection, graph, Option.None(), Option.None());
 }
 
 fn check_input_with_definition_cache(
@@ -126,6 +143,7 @@ fn check_input_with_definition_cache(
     inspection: Inspection,
     graph: &mut strings.StringBuilder,
     cache: Option<&mut DefinitionCache>,
+    rejection: Option<&mut Option<LocalRejection>>,
 ) -> Result<bool, Problem> {
     var selected = match vectors.heap::<NativeTest>(heap, 0) {
         Result.Ok(value) => move value,
@@ -184,7 +202,12 @@ fn check_input_with_definition_cache(
         },
         Option.None => {},
     }
-    return run_check_body(input, tree, heap, mode, format, &mut state, inspection, graph);
+    const accepted = try run_check_body(input, tree, heap, mode, format, &mut state, inspection, graph);
+    match move rejection {
+        Option.Some(result) => *result = state.local_rejection,
+        Option.None => {},
+    }
+    return Result.Ok(accepted);
 }
 
 fn run_check_body(
@@ -533,6 +556,9 @@ fn run_check_body(
             (*state).editor_had_error = true;
             try report_issue(input, tree, heap, format, &*state, issue, &mut message, &mut batch, 0);
             try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
+            if tree.file_count() == 0 && !(*state).has_header_imports && (*state).steps == 0 {
+                (*state).local_rejection = local_async_rejection(tree, issue);
+            }
             return Result.Ok(false);
         },
     }

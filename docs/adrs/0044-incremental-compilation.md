@@ -55,6 +55,17 @@ locations. A private edit misses the scan for that file when it is probed.
 Changed manifests, locks, generated inputs, and imports can change which
 files are examined. Unchanged probed files still qualify for reuse.
 
+Native builds can restore a clean parse tree keyed by the running compiler and
+the source bytes read in the current invocation. The tree stores file-local
+offsets. Rebuild source membership and bindings from the live inputs before
+using the tree for checking. A private edit reparses the edited file and can
+reuse the parse trees of unchanged files. The current source manifest binds
+the request to one input snapshot. An invalid manifest or checked artifact
+requires checking again and can still reuse independently validated trees.
+For a source-only async validation failure eligible for caching, store the
+diagnostic kind and file-local range. Rebuild its location from the current
+source and the path spelling supplied by the current invocation.
+
 Manifest checks can also opt in to restoring successful per-definition
 validation from a previous command. Construct the current declaration
 environment before using that result. The environment includes

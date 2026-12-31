@@ -722,13 +722,13 @@ fn manifest_commit_observation(
 }
 
 fn manifest_check_cached(
-    heap: &HeapAllocator, cache: Text, snapshot_key: Text, codegen_key: Text, exe_digest: Text,
+    heap: &HeapAllocator, cache: Text, manifest_key: Text, snapshot_key: Text, codegen_key: Text, exe_digest: Text,
     input_digest: Text, stage: Text, units: &mut NativeUnitList, status: &mut ManifestStatus,
     observation: &mut strings.StringBuilder, timings: &mut NativeTimings,
 ) -> Result<void, NativeError> {
     var path_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move path_buf);
-    const path = try native_join::<comptime 4>(&mut path_buf, [cache, "/source-manifests/", snapshot_key, ".json"]);
+    const path = try native_join::<comptime 4>(&mut path_buf, [cache, "/source-manifests/", manifest_key, ".json"]);
     if !native_exists(path) { return Result.Ok(); }
     const obs_start = time.now().ticks_ns;
     (*timings).observation_loads += 1;
@@ -740,7 +740,7 @@ fn manifest_check_cached(
     defer strings.release(move chk_key_buf);
     var chk_dig_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move chk_dig_buf);
-    const read_ok = try codec_read_source_manifest_json(heap, cache, snapshot_key, &mut req_buf, &mut chk_key_buf, &mut chk_dig_buf);
+    const read_ok = try codec_read_source_manifest_json(heap, cache, manifest_key, &mut req_buf, &mut chk_key_buf, &mut chk_dig_buf);
     (*timings).observation_load_ns += time.now().ticks_ns - obs_start;
     (*timings).has_observation_load = true;
     if !read_ok { return Result.Ok(); }
@@ -871,28 +871,6 @@ fn manifest_validate_inputs(heap: &HeapAllocator, body: Text) -> Result<(usize, 
         }
     }
     return Result.Ok((total_files, hit_files, all_inputs_ok));
-}
-
-fn manifest_write_parsed_markers(
-    heap: &HeapAllocator, cache: Text, stage_base: Text, captured: Text,
-) -> Result<void, NativeError> {
-    var path_buf = try strings.heap(heap, 0).map_err(native_alloc);
-    defer strings.release(move path_buf);
-    const data = core.text.bytes(captured);
-    var start: usize = 0;
-    for end in 0..core.mem.len(data) {
-        if data[end] != b'\n' { continue; }
-        const line = native_part(captured, start, end);
-        start = end + 1;
-        if !equals(manifest_col(line, 0), "file") ||
-            !bytes.ends_with(core.text.bytes(manifest_col(line, 2)), b".zeo") {
-            continue;
-        }
-        const sha = manifest_col(line, 1);
-        const path = try native_join::<comptime 4>(&mut path_buf, [cache, "/parsed/", sha, ".bin"]);
-        try manifest_write_atomic(heap, path, stage_base, sha);
-    }
-    return Result.Ok();
 }
 
 struct ManifestRestoreEntry<'a> {
@@ -1741,7 +1719,7 @@ fn manifest_process_header_imports(
 }
 
 fn manifest_save_success(
-    heap: &HeapAllocator, cwd: Text, cache: Text, prior_key: Text, snapshot_key: Text, codegen_key: Text, exe_digest: Text,
+    heap: &HeapAllocator, cwd: Text, cache: Text, prior_key: Text, manifest_key: Text, snapshot_key: Text, codegen_key: Text, exe_digest: Text,
     request: BuildRequest, format: diagnostic.Format, program: Option<&resolver.Program>, captured: Text,
     checked_source: Option<[u8; 64]>, stage: Text, units: &mut NativeUnitList,
     observation_out: &mut strings.StringBuilder, timings: &mut NativeTimings,
@@ -1797,8 +1775,6 @@ fn manifest_save_success(
         },
         _ => {},
     }
-    try manifest_write_parsed_markers(heap, cache, stage_base, captured);
-
     var sem_path_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move sem_path_buf);
     const sem_snap_path = try native_join::<comptime 2>(&mut sem_path_buf, [stage, "/.semantic-units"]);
@@ -1814,7 +1790,7 @@ fn manifest_save_success(
     try codec_write_checked_and_semantic(heap, cache, stage_base, snapshot_key, &cur_snap, &mut checked_digest_buf);
     const checked_digest = try strings.view(&checked_digest_buf).map_err(native_text);
     try manifest_save_codegen_index(heap, cache, codegen_key, observation, mbody_text, stage, units, timings);
-    try codec_write_source_manifest_json(heap, cache, stage_base, snapshot_key, doc, checked_digest);
+    try codec_write_source_manifest_json(heap, cache, stage_base, manifest_key, snapshot_key, doc, checked_digest);
     return strings.append(observation_out, doc).map_err(native_alloc);
 }
 
