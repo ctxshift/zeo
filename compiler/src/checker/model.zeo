@@ -2701,6 +2701,7 @@ derive(Eq) enum ComptimeConditionPhase {
 derive(Eq) enum EditorRefKind {
     Field,
     Variant,
+    AssociatedType,
     Static,
     Constant,
     Local,

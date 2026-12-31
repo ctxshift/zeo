@@ -584,6 +584,7 @@ fn write_header_definition(
 
 struct LastTwoIdents {
     count: usize,
+    first: lexer.Span,
     prev: lexer.Span,
     last: lexer.Span,
 }
@@ -591,6 +592,7 @@ struct LastTwoIdents {
 fn last_two_idents(s: Text, span: lexer.Span) -> LastTwoIdents {
     var result = LastTwoIdents {
         count: 0,
+        first: lexer.Span { start: 0, end: 0 },
         prev: lexer.Span { start: 0, end: 0 },
         last: lexer.Span { start: 0, end: 0 },
     };
@@ -607,6 +609,7 @@ fn last_two_idents(s: Text, span: lexer.Span) -> LastTwoIdents {
         if tok.kind == lexer.Kind.Identifier {
             result.prev = result.last;
             result.last = lexer.Span { start: span.start + tok.span.start, end: span.start + tok.span.end };
+            if result.count == 0 { result.first = result.last; }
             result.count += 1;
         } else {}
     }
@@ -811,6 +814,18 @@ fn callee_ident_span(s: Text, tree: &parser.Tree, head: usize) -> lexer.Span {
     }
 }
 
+fn editor_ref_span(s: Text, tree: &parser.Tree, item: EditorRef) -> lexer.Span {
+    if node_kind(s, tree, item.node) == parser.Kind.Member {
+        return tree.node(item.node - 1).span;
+    }
+    const span = tree.node(item.node).span;
+    if item.kind == EditorRefKind.AssociatedType ||
+        (item.kind == EditorRefKind.Constant && node_kind(s, tree, item.target) == parser.Kind.AssociatedConstant) {
+        return last_two_idents(s, span).last;
+    }
+    return span;
+}
+
 fn answer_editor_ref_query(
     input: CheckInput,
     s: Text,
@@ -828,14 +843,11 @@ fn answer_editor_ref_query(
     var best_width: usize = 0;
     for idx in 0..vectors.len::<EditorRef>(&(*st).editor_refs) {
         const item = *vectors.get::<EditorRef>(&(*st).editor_refs, idx);
-        if item.kind == EditorRefKind.Variant {
+        if item.kind == EditorRefKind.Variant ||
+            (item.kind == EditorRefKind.AssociatedType && kind != EditorQueryKind.Definition) {
             continue;
         } else {}
-        const hit_span = if item.kind == EditorRefKind.Field || (node_kind(s, tree, item.node) == parser.Kind.Member) {
-            tree.node(item.node - 1).span
-        } else {
-            tree.node(item.node).span
-        };
+        const hit_span = editor_ref_span(s, tree, item);
         if !span_contains(hit_span, byte) {
             continue;
         } else {}
@@ -855,17 +867,22 @@ fn answer_editor_ref_query(
         name_node(s, tree, item.target)
     };
     if kind == EditorQueryKind.Definition {
+        if item.kind == EditorRefKind.Field && node_kind(s, tree, item.owner) == parser.Kind.GeneratedRecord {
+            return write_node_definition(input, tree, name_node(s, tree, item.owner), output);
+        }
         return write_node_definition(input, tree, dest_node, output);
     } else {}
     var label = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move label);
-    if item.kind == EditorRefKind.Constant {
-        try add(&mut label, "const ");
-    } else if item.kind == EditorRefKind.Static {
-        try add(&mut label, "static ");
-    } else {}
-    try add(&mut label, node_text(s, tree, dest_node));
-    try add(&mut label, ": ");
+    if item.kind != EditorRefKind.Field {
+        if item.kind == EditorRefKind.Constant {
+            try add(&mut label, "const ");
+        } else if item.kind == EditorRefKind.Static {
+            try add(&mut label, "static ");
+        } else {}
+        try add(&mut label, node_text(s, tree, dest_node));
+        try add(&mut label, ": ");
+    }
     try render_type(s, tree, st, item.ty, TypeText.Diagnostic, &mut label);
     try write_hover(try strings.view(&label).map_err(package_text_storage), output);
     return Result.Ok(true);
@@ -1059,6 +1076,15 @@ fn answer_resolver_binding_query(
         } else {}
         const src = program.source_file(file);
         const idents = last_two_idents(src.text, bound.span);
+        if kind == EditorQueryKind.Definition && idents.count > 1 && span_contains(idents.first, local_byte) {
+            match bound.import_alias {
+                Option.Some(alias) => return write_span_definition(input, tree, lexer.Span {
+                    start: region.byte_start + alias.start,
+                    end: region.byte_start + alias.end,
+                }, output),
+                Option.None => {},
+            }
+        }
         if idents.count == 0 || !span_contains(idents.last, local_byte) {
             continue;
         } else {}
@@ -1164,7 +1190,10 @@ fn append_trimmed(out: &mut strings.StringBuilder, text: Text) -> Result<void, P
 }
 
 fn write_node_definition(input: CheckInput, tree: &parser.Tree, target: usize, output: &mut strings.StringBuilder) -> Result<bool, Problem> {
-    const raw = tree.node(target).span;
+    return write_span_definition(input, tree, tree.node(target).span, output);
+}
+
+fn write_span_definition(input: CheckInput, tree: &parser.Tree, raw: lexer.Span, output: &mut strings.StringBuilder) -> Result<bool, Problem> {
     match input.program {
         Option.Some(program) => match tree.file_of_byte(raw.start) {
             Option.Some(file) if program.is_generated_wit_source(file) => {
@@ -2536,11 +2565,7 @@ fn collect_references_checked(
                     break;
                 } else {}
             } else {
-                const hit = if item.kind == EditorRefKind.Field || node_kind(s, tree, item.node) == parser.Kind.Member {
-                    tree.node(item.node - 1).span
-                } else {
-                    tree.node(item.node).span
-                };
+                const hit = editor_ref_span(s, tree, item);
                 if span_contains(hit, global_byte) {
                     decl_node = item.target;
                     break;
@@ -2554,6 +2579,7 @@ fn collect_references_checked(
             const nk = node_kind(s, tree, idx);
             if nk == parser.Kind.Function || nk == parser.Kind.Struct || nk == parser.Kind.Enum ||
                 nk == parser.Kind.Interface || nk == parser.Kind.Constant || nk == parser.Kind.Static ||
+                nk == parser.Kind.AssociatedType || nk == parser.Kind.AssociatedConstant ||
                 nk == parser.Kind.Parameter || nk == parser.Kind.Local || nk == parser.Kind.Field ||
                 nk == parser.Kind.Variant {
                 const nnode = name_node(s, tree, idx);
@@ -2683,12 +2709,7 @@ fn collect_references_checked(
                 try push_occurrence(input, tree, idents.last, false, occurrences);
             } else {}
         } else {
-            const hit = if item.kind == EditorRefKind.Field || node_kind(s, tree, item.node) == parser.Kind.Member {
-                tree.node(item.node - 1).span
-            } else {
-                tree.node(item.node).span
-            };
-            try push_occurrence(input, tree, hit, false, occurrences);
+            try push_occurrence(input, tree, editor_ref_span(s, tree, item), false, occurrences);
         }
     }
     for idx in 0..root {
@@ -2949,6 +2970,8 @@ fn emit_semantic_tokens(
                 tree.node(item.node).span
             };
             try add_sem_token(s, file_start, file_end, span, 3, 0, &mut tokens);
+        } else if item.kind == EditorRefKind.AssociatedType {
+            try add_sem_token(s, file_start, file_end, editor_ref_span(s, tree, item), 1, 0, &mut tokens);
         } else {
             try add_sem_token(s, file_start, file_end, tree.node(item.node).span, 6, 0, &mut tokens);
         }

@@ -123,6 +123,7 @@ pub struct ResolvedBinding {
     pub span: lexer.Span,
     pub occurrence: SyntaxId,
     pub declaration: SyntaxId,
+    pub import_alias: Option<lexer.Span>,
     pub visible: bool,
     pub file_private: bool,
 }
@@ -419,6 +420,7 @@ impl Program {
             occurrence: SyntaxId { file: binding.reference.file, node: binding.reference.node },
             declaration: SyntaxId { file: binding.declaration.file, node: binding.declaration.node },
             visible: binding.visible,
+            import_alias: binding.import_alias,
             file_private: binding.declaration.visibility == Visibility.File,
         };
     }

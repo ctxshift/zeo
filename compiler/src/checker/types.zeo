@@ -1,8 +1,10 @@
 use core;
 use core.decimal;
+use core.string_builder as strings;
 use core.vector as vectors;
 use parser;
 use lexer;
+use resolver;
 
 fn width(text: Text) -> u32 {
     if length(text) < 2 {
@@ -1069,25 +1071,20 @@ fn small_c_string_type_capacity(
             Option.None => {},
         }
         const root = tree.len() - 1;
-        const dot = path_dot(name);
-        if dot < length(name) {
-            const base_name = fragment(name, 0, dot);
-            const item_name = fragment(name, dot + 1, length(name));
-            match try resolve_associated_constant(s, tree, owner, base_name, item_name, node, state) {
-                AssociatedConst.Abstract(ty) => {
-                    if ty != word {
-                        return Result.Err(at_node(s, tree, node, ProblemKind.SmallCStringCapacityType));
-                    }
-                    return Result.Ok(1);
-                },
-                AssociatedConst.Concrete(ty, value) => {
-                    if ty != word {
-                        return Result.Err(at_node(s, tree, node, ProblemKind.SmallCStringCapacityType));
-                    }
-                    return small_c_string_size(s, tree, node, value);
-                },
-                AssociatedConst.None => {},
-            }
+        match try resolve_type_associated_constant(s, tree, owner, node, name, state) {
+            AssociatedConst.Abstract(ty) => {
+                if ty != word {
+                    return Result.Err(at_node(s, tree, node, ProblemKind.SmallCStringCapacityType));
+                }
+                return Result.Ok(1);
+            },
+            AssociatedConst.Concrete(ty, value) => {
+                if ty != word {
+                    return Result.Err(at_node(s, tree, node, ProblemKind.SmallCStringCapacityType));
+                }
+                return small_c_string_size(s, tree, node, value);
+            },
+            AssociatedConst.None => {},
         }
         const declaration = top_named_indexed(s, tree, &*state, node, parser.Kind.Constant, name);
         if declaration != root {
@@ -1585,12 +1582,17 @@ fn resolve_named_type(
             const ckind = node_kind(s, tree, container);
             if ckind == parser.Kind.Implementation {
                 const contract = implementation_contract(s, tree, container);
-                if contract != root && named_child(s, tree, contract, parser.Kind.AssociatedType, suffix) != contract {
-                    return resolve_impl_associated_type(s, tree, contract, container, suffix, resolution, state);
+                if contract != root {
+                    const req = named_child(s, tree, contract, parser.Kind.AssociatedType, suffix);
+                    if req != contract {
+                        try record_associated_editor_ref(node, req, EditorRefKind.AssociatedType, END, state);
+                        return resolve_impl_associated_type(s, tree, contract, container, suffix, resolution, state);
+                    }
                 }
             } else if ckind == parser.Kind.Interface {
                 const req = named_child(s, tree, container, parser.Kind.AssociatedType, suffix);
                 if req != container {
+                    try record_associated_editor_ref(node, req, EditorRefKind.AssociatedType, END, state);
                     const s_ty = try self_type(s, tree, container, state);
                     match state.shape(s_ty) {
                         Shape.Variable(id) => return state.intern(Shape.AssociatedType(id, req)),
@@ -1629,6 +1631,7 @@ fn resolve_named_type(
                 s, tree, assoc_param, qualifier, item_name, parser.Kind.AssociatedType, node, ProblemKind.AmbiguousAssociatedType,
             );
             if found.1 != root {
+                try record_associated_editor_ref(node, found.1, EditorRefKind.AssociatedType, END, state);
                 const subst = lookup_substitution(&*state, assoc_param);
                 if subst == END {
                     return state.intern(Shape.AssociatedType(assoc_param, found.1));
@@ -1931,6 +1934,32 @@ fn nominal_fold_shape(
     };
 }
 
+fn resolve_type_associated_constant(
+    s: Text,
+    tree: &parser.Tree,
+    owner: usize,
+    node: usize,
+    spelling: Text,
+    state: &mut State,
+) -> Result<AssociatedConst, Problem> {
+    if path_dot(spelling) == length(spelling) {
+        return Result.Ok(AssociatedConst.None);
+    }
+    const heap = core.mem.heap();
+    defer core.mem.end(move heap);
+    var path = try strings.heap(&heap, 0).map_err(storage);
+    defer strings.release(move path);
+    _ = try resolver.append_import_spelling(spelling, &mut path).map_err(loose_import_error);
+    const text = try strings.view(&path).map_err(package_text_storage);
+    const dot = path_dot(text);
+    if dot == length(text) {
+        return Result.Ok(AssociatedConst.None);
+    }
+    return resolve_associated_constant(
+        s, tree, owner, fragment(text, 0, dot), fragment(text, dot + 1, length(text)), node, state,
+    );
+}
+
 fn resolve_nominal_value_argument(
     s: Text,
     tree: &parser.Tree,
@@ -2028,25 +2057,20 @@ fn resolve_nominal_value_argument(
         },
         Option.None => {},
     }
-    const dot = path_dot(text);
-    if dot < length(text) {
-        const base_name = fragment(text, 0, dot);
-        const item_name = fragment(text, dot + 1, length(text));
-        match try resolve_associated_constant(s, tree, owner, base_name, item_name, inner, state) {
-            AssociatedConst.Concrete(ty, val) => {
-                if ty != param_ty {
-                    return Result.Err(at_node(s, tree, inner, err_kind));
-                } else {}
-                return nominal_fold_shape(s, tree, inner, param_ty, val, state);
-            },
-            AssociatedConst.Abstract(ty) => {
-                if ty != param_ty {
-                    return Result.Err(at_node(s, tree, inner, err_kind));
-                } else {}
-                return state.intern(Shape.Variable(param));
-            },
-            AssociatedConst.None => {},
-        }
+    match try resolve_type_associated_constant(s, tree, owner, inner, text, state) {
+        AssociatedConst.Concrete(ty, val) => {
+            if ty != param_ty {
+                return Result.Err(at_node(s, tree, inner, err_kind));
+            } else {}
+            return nominal_fold_shape(s, tree, inner, param_ty, val, state);
+        },
+        AssociatedConst.Abstract(ty) => {
+            if ty != param_ty {
+                return Result.Err(at_node(s, tree, inner, err_kind));
+            } else {}
+            return state.intern(Shape.Variable(param));
+        },
+        AssociatedConst.None => {},
     }
     const declaration = top_named_indexed(s, tree, &*state, inner, parser.Kind.Constant, text);
     if declaration != tree.len() - 1 {

@@ -13,6 +13,7 @@ struct Import {
     alias: TextId,
     path: TextId,
     span: lexer.Span,
+    alias_span: lexer.Span,
     destination: Destination,
 }
 
@@ -70,11 +71,12 @@ fn collect_import(
     var clean = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move clean);
     const import_spelling = try append_import_spelling(path, &mut clean);
-    const alias = if index > tree.node(index).first + 1 {
-        spelling(collect.input, tree.node(index - 1).span)
+    const alias_span = if index > tree.node(index).first + 1 {
+        tree.node(index - 1).span
     } else {
-        spelling(path, import_spelling.last)
+        lexer.Span { start: first.span.start + import_spelling.last.start, end: first.span.start + import_spelling.last.end }
     };
+    const alias = spelling(collect.input, alias_span);
     for prior in 0..vectors.len::<Import>(&(*state).imports) {
         const entry = *vectors.get::<Import>(&(*state).imports, prior);
         if entry.file == collect.file && same(get(&*pool, entry.alias), alias) {
@@ -120,6 +122,7 @@ fn collect_import(
         alias: try put(pool, alias),
         path: try put(pool, try strings.view(&clean).map_err(text_error)),
         span: first.span,
+        alias_span,
         destination: Destination.Pending,
     };
     return append::<Import>(&mut (*state).imports, entry);
@@ -663,6 +666,7 @@ fn namespace_imports(
                         alias,
                         path: name,
                         span: reference.span,
+                        alias_span: entry.alias_span,
                         destination,
                     },
                 );
@@ -856,10 +860,14 @@ fn bind_references(
                 resolve_reference(&*state, pool, reference, caller.module, requested, Access.Local, is_ty)
             },
         };
+        const import_alias = match selected {
+            Option.Some(entry) => Option.Some(entry.alias_span),
+            Option.None => Option.None(),
+        };
         match binding {
             Result.Ok(found) => match found {
                 Option.Some(declaration) => {
-                    try append::<Binding>(&mut (*state).bindings, Binding { reference, declaration, visible: true });
+                    try append::<Binding>(&mut (*state).bindings, Binding { reference, declaration, import_alias, visible: true });
                 },
                 Option.None => {
                 },
@@ -926,7 +934,7 @@ fn bind_references(
                         try diagnostic.finish_check_report(format, &mut batch).map_err(render_error);
                         return Result.Err(Error.Reported);
                     }
-                    try append::<Binding>(&mut (*state).bindings, Binding { reference, declaration, visible: false });
+                    try append::<Binding>(&mut (*state).bindings, Binding { reference, declaration, import_alias, visible: false });
                 },
                 Error.MissingDeclaration => if !allow_missing {
                     return Result.Err(missing_reference(heap, &*state, pool, reference, selected, best, problem));

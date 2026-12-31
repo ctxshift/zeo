@@ -277,6 +277,130 @@ testCase("analysis::analyzes_named_tests_in_imported_modules", async (t) => {
     await client.shutdown();
 });
 
+testCase("analysis::semantic_symbols_follow_imports_and_shadowed_local_bindings", async (t) => {
+    const project = t.workspace("shadowed-bindings");
+    const library = "pub fn answer() -> i32 { return 42; }";
+    project.write("helper/lib.zeo", library);
+    const source =
+        "use helper as h; fn main() -> i32 { const value = h.answer(); { const value = 1; const inner = value; } return value; }";
+    const uri = project.uri("main.zeo");
+    project.write("main.zeo", source);
+    const client = await t.client();
+    client.open(uri, source);
+    assert.deepEqual(await client.diagnostics(uri, 1), []);
+    const imported = await definition(client, uri, source, offset(source, "answer()"));
+    assert.equal(imported.uri, project.uri("helper/lib.zeo"));
+    assert.deepEqual(imported.range.start, position(library, offset(library, "answer")));
+    const use = offset(source, "= value;") + 2;
+    for (const [usage, declaration] of [
+        [use, "value = 1"],
+        [lastOffset(source, "value;"), "value = h"],
+    ] as const) {
+        const location = await definition(client, uri, source, usage);
+        assert.equal(location.uri, uri);
+        assert.deepEqual(location.range.start, position(source, offset(source, declaration)));
+    }
+    assert.equal(await hover(client, uri, source, use), "value: i32");
+    await client.shutdown();
+});
+
+testCase("analysis::semantic_record_and_field_references_use_the_resolved_owner", async (t) => {
+    const client = await t.client();
+    const uri = "untitled:record-field.zeo";
+    const source =
+        "struct First { value: i32 } struct Second { value: i32 } fn main() -> i32 { const item = Second { value: 42 }; return item.value; }";
+    client.open(uri, source);
+    assert.deepEqual(await client.diagnostics(uri, 1), []);
+    const record = await definition(client, uri, source, offset(source, "= Second") + 2);
+    assert.deepEqual(record.range.start, position(source, offset(source, "Second")));
+    const use = lastOffset(source, "value;");
+    const field = await definition(client, uri, source, use);
+    assert.deepEqual(field.range.start, position(source, offset(source, "Second { value") + 9));
+    const fieldHover = await hover(client, uri, source, use);
+    assert.equal(fieldHover.replace(/^value: /, ""), "i32");
+    await client.shutdown();
+});
+
+testCase(
+    "analysis::semantic_generics_associated_items_and_generated_records_keep_source_origins",
+    async (t) => {
+        const project = t.workspace("generic-origins");
+        const client = await t.client();
+        const uri = project.uri("main.zeo");
+        const source = readFileSync(join(repo, "examples/generics_comptime.zeo"), "utf8");
+        project.write("main.zeo", source);
+        client.open(uri, source);
+        assert.deepEqual(await client.diagnostics(uri, 1), []);
+        const missing: string[] = [];
+        for (const [usage, skip, declaration, name] of [
+            ["add::<i32>", 0, "fn add<", "add"],
+            ["total(value)", 0, "comptime fn total(", "total"],
+            ["= Packet", 2, "comptime struct Packet", "Packet"],
+            ["Self.BONUS", 5, "const BONUS", "BONUS"],
+            ["-> Self.Output", 8, "type Output", "Output"],
+            ["Self.normalize(Self.read", 5, "fn normalize(value: Self.Output)", "normalize"],
+        ] as const) {
+            const response = await client.request(
+                "textDocument/definition",
+                at(uri, source, offset(source, usage) + skip),
+            );
+            const locations = Array.isArray(response.result) ? response.result : [response.result];
+            const expected = position(source, offset(source, declaration) + offset(declaration, name));
+            if (
+                !locations.some(
+                    (location) =>
+                        location?.uri === uri &&
+                        location.range?.start?.line === expected.line &&
+                        location.range?.start?.character === expected.character,
+                )
+            ) {
+                missing.push(usage + ": " + describe(response));
+            }
+        }
+        await client.shutdown();
+        assert.deepEqual(missing, [], "definitions missing the expected source origins");
+    },
+);
+
+testCase("analysis::generated_fields_navigate_to_the_builder_in_the_correct_file", async (t) => {
+    const project = t.workspace("generated-field");
+    const client = await t.client();
+    const uri = project.uri("main.zeo");
+    const source =
+        "struct Original { x: i32 } schema Fields = reflect.fields(Original); comptime struct Made = reflect.record(Fields); fn main() -> i32 { const value = Made { x: 42 }; return value.x; }";
+    project.write("main.zeo", source);
+    client.open(uri, source);
+    assert.deepEqual(await client.diagnostics(uri, 1), []);
+    const location = await definition(client, uri, source, lastOffset(source, "x;"));
+    assert.equal(location.uri, uri);
+    assert.deepEqual(location.range.start, position(source, offset(source, "Made =")));
+    await client.shutdown();
+});
+
+testCase("analysis::semantic_trivia_compound_fields_and_cross_file_generation", async (t) => {
+    const project = t.workspace("cross-file-generation");
+    const library =
+        "pub fn value() -> i32 { return 42; } struct Original { x: i32 } pub schema Fields = reflect.fields(Original);";
+    project.write("helper/lib.zeo", library);
+    const source =
+        "use helper as h; struct Array { values: [i32; 2] } comptime struct Made = reflect.record(h.Fields); fn main() -> i32 { const a = Array { values: [1, 2] }; const item = Made { x: h /* π */ . value() }; return item /* π */ . x + a . values[0]; }";
+    const uri = project.uri("main.zeo");
+    project.write("main.zeo", source);
+    const client = await t.client();
+    client.open(uri, source);
+    assert.deepEqual(await client.diagnostics(uri, 1), []);
+    const value = await definition(client, uri, source, offset(source, "value()"));
+    assert.equal(value.uri, project.uri("helper/lib.zeo"));
+    const alias = await definition(client, uri, source, offset(source, "h /*"));
+    assert.equal(alias.uri, uri);
+    assert.deepEqual(alias.range.start, position(source, offset(source, "h;")));
+    const field = await definition(client, uri, source, lastOffset(source, "x +"));
+    assert.equal(field.uri, uri);
+    assert.deepEqual(field.range.start, position(source, offset(source, "Made =")));
+    assert.equal(await hover(client, uri, source, lastOffset(source, "values[")), "[i32; 2]");
+    await client.shutdown();
+});
+
 function cliRange(text: string, span: { byte_start: number; byte_end: number }) {
     const bytes = Buffer.from(text);
     return {
@@ -468,3 +592,50 @@ testCase(
             throw new AggregateError(errors, "overlaid target membership and foreign diagnostics");
     },
 );
+
+testCase("analysis::associated_references_select_only_the_member", async (t) => {
+    const client = await t.client();
+    const uri = t.workspace("associated-references").uri("main.zeo");
+    const source = `interface Capacity {
+    const N: usize = 8;
+    type Output = i32;
+    fn read(value: &Self) -> Self.Output;
+}
+fn take<'a, T: Capacity>(value: SmallCString<'a, T.N>) -> SmallCString<'a, T. /* N */ N> {
+    return move value;
+}
+fn main() -> i32 { return 0; }`;
+    client.open(uri, source);
+    assert.deepEqual(await client.diagnostics(uri, 1), []);
+    const qualifier = offset(source, "T.N");
+    const constant = position(source, offset(source, "N: usize"));
+    for (const cursor of [qualifier, qualifier + 1, offset(source, "N */")]) {
+        const response = await client.request("textDocument/definition", at(uri, source, cursor));
+        assert.equal(response.error, undefined, describe(response));
+        for (const location of [response.result].flat()) {
+            assert.notDeepEqual(location?.range?.start, constant);
+        }
+    }
+    for (const [name, declaration, usage] of [
+        ["N", offset(source, "N: usize"), qualifier + 2],
+        ["Output", offset(source, "Output ="), offset(source, "Self.Output") + 5],
+    ] as const) {
+        const location = (start: number) => ({
+            uri,
+            range: { start: position(source, start), end: position(source, start + name.length) },
+        });
+        for (const cursor of [declaration, usage]) {
+            for (const includeDeclaration of [true, false]) {
+                const response = await client.request("textDocument/references", {
+                    ...at(uri, source, cursor),
+                    context: { includeDeclaration },
+                });
+                const uses = name === "N" ? [usage, lastOffset(source, "N>")] : [usage];
+                const expected = includeDeclaration ? [declaration, ...uses] : uses;
+                assert.deepEqual(new Set(array(response.result)), new Set(expected.map(location)));
+                assert.equal(response.result.length, expected.length);
+            }
+        }
+    }
+    await client.shutdown();
+});

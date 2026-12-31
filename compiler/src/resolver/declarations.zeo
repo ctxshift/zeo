@@ -78,6 +78,7 @@ struct Reference {
 struct Binding {
     reference: Reference,
     declaration: Declaration,
+    import_alias: Option<lexer.Span>,
     visible: bool,
 }
 
