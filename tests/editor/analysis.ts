@@ -129,6 +129,50 @@ testCase("analysis::generated_wit_record_and_interface_function_are_navigable", 
     );
 });
 
+testCase("analysis::wit_import_rename_reports_the_stale_binding_and_refreshes_navigation", async (t) => {
+    const project = t.workspace("wit-binding-diagnostics");
+    const path = "src/app/main.zeo";
+    const uri = project.uri(path);
+    const wit =
+        "package demo:api@0.1.0; world hello { import add: func(value: s32) -> s32; export run: func(value: s32) -> s32; }";
+    const source = "use wit; pub fn run(value: i32) -> i32 { return wit.add(value); }";
+    workspaceManifest(project, [
+        target("a_zeo", "component", "app", "world = 'demo:api/hello@0.1.0'"),
+        target("b_native", "component", "native", "world = 'demo:api/hello@0.1.0'\nwit-bindings = 'native'"),
+        target("c_command", "component", "checks", "world = 'wasi:cli/command@0.3.0'"),
+    ].join("\n"));
+    project.write("wit/api.wit", wit);
+    project.write(path, source);
+    project.write("src/native/main.zeo", "pub fn run(value: i32) -> i32 { return value; }");
+    project.write("src/checks/main.zeo", "fn main() -> i32 { return 0; }");
+    const client = await t.client({ rootUri: project.uri("") });
+    client.open(uri, source);
+    assert.deepEqual(await client.diagnostics(uri, 1), []);
+    const original = await witDefinition(client, project, source, "add");
+
+    project.write("wit/api.wit", wit.replace("import add:", "import sum:"));
+    client.notify("workspace/didChangeWatchedFiles", {
+        changes: [{ uri: project.uri("wit/api.wit"), type: 2 }],
+    });
+    const diagnostics = await client.diagnostics(uri, 1);
+    assert.equal(diagnostics.length, 1, describe(diagnostics));
+    const [binding] = diagnostics;
+    assert.equal(binding.code, "E0201", describe(binding));
+    assert.match(binding.message, /unknown function 'wit\.add'/);
+    const call = offset(source, "wit.add");
+    assert.deepEqual(binding.range, { start: position(source, call), end: position(source, call + "wit.add".length) });
+
+    const updated = source.replace("wit.add", "wit.sum");
+    client.change(uri, updated, 2);
+    assert.deepEqual(await client.diagnostics(uri, 2), []);
+    const replacement = await witDefinition(client, project, updated, "sum");
+    assert.notEqual(replacement.path, original.path);
+    assert.equal(readFileSync(original.path, "utf8"), original.text);
+    assert.equal(readFileSync(project.join(path), "utf8"), source);
+    noBuildArtifacts(project);
+    await client.shutdown();
+});
+
 testCase("analysis::generated_wit_definitions_are_isolated_and_refresh_after_wit_edits", async (t) => {
     const wit =
         "package demo:api@0.1.0; world hello { import add: func(a: s32, b: s32) -> s32; export run: func(value: s32) -> s32; }";

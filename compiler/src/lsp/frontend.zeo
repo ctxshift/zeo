@@ -369,6 +369,8 @@ fn load_matching_build_target<'a>(
     path: Text,
     overlays: &resolver.Overlays,
     allow_missing: bool,
+    destination: diagnostic.Format,
+    rejected_target: &mut bool,
 ) -> Result<Option<resolver.Program<'a>>, Failure> {
     const manifest = match source.load(request.manifest, heap) {
         Result.Ok(value) => move value,
@@ -385,6 +387,8 @@ fn load_matching_build_target<'a>(
         Result.Ok => {},
         Result.Err(_) => return Result.Ok(Option.None()),
     }
+    var rejected = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move rejected);
     for index in 0..vectors.len::<lexer.Span>(&targets) {
         const span = *vectors.get::<lexer.Span>(&targets, index);
         var candidate = request;
@@ -418,9 +422,30 @@ fn load_matching_build_target<'a>(
                         },
                         Result.Err(_) => {},
                     }
+                } else if err == resolver.Error.Reported && !allow_missing && strings.len(&rejected) == 0 && diagnostic.capture_size(capture) != 0 {
+                    // A missing binding can prevent the strict resolver from returning the owning target.
+                    const probe_capture = open_capture();
+                    defer close_capture(probe_capture);
+                    const probe = resolver.analyze_completion_overlays(candidate, diagnostic.Format.Captured(probe_capture), overlays, heap);
+                    match move probe {
+                        Result.Ok(program) => {
+                            defer resolver.release_program(move program);
+                            if program_contains_path(&program, path) { try copy_capture(heap, capture, &mut rejected); } else {}
+                        },
+                        Result.Err(_) => {},
+                    }
                 } else {}
             },
         }
+    }
+    match destination {
+        diagnostic.Format.Captured(capture) if strings.len(&rejected) != 0 => {
+            const rows = try strings.view(&rejected).map_err(invalid);
+            // Appending to a capture supplies the final newline.
+            try diagnostic.capture_append(capture, try part(rows, 0, length(rows) - 1)).map_err(diagnostic_error);
+            *rejected_target = true;
+        },
+        _ => {},
     }
     return Result.Ok(Option.None());
 }
@@ -484,10 +509,13 @@ fn load_program_for_doc_mode<'a>(
         },
     }
     if automatic {
-        const target = try load_matching_build_target(heap, config, path, overlays, allow_missing);
+        var rejected_target = false;
+        const target = try load_matching_build_target(heap, config, path, overlays, allow_missing, format, &mut rejected_target);
         match move target {
             Option.Some(program) => return Result.Ok(Option.Some(move program)),
-            Option.None => {},
+            Option.None => {
+                if rejected_target { return Result.Ok(Option.None()); } else {}
+            },
         }
     } else {}
     var tests = config;
@@ -1400,7 +1428,7 @@ fn capture_diagnostics_data(
             Option.None => {
                 if strings.len(&proj_err) != 0 {
                     try append(log, try strings.view(&proj_err).map_err(invalid));
-                } else {
+                } else if diagnostic.capture_size(capture) == 0 {
                     const input = try document_source(state, doc);
                     const tree = try parser.parse(input.text(), heap).map_err(parse_storage);
                     defer parser.release(move tree);
@@ -1409,7 +1437,7 @@ fn capture_diagnostics_data(
                         Result.Ok(_) => {},
                         Result.Err(problem) => try append(log, problem.kind.message()),
                     }
-                }
+                } else {}
             },
         }
     }
@@ -1710,6 +1738,10 @@ fn collect_sweep_diagnostics(
                         strings.clear(&mut zero_buf);
                         try write_zero_diagnostic(&mut zero_buf, try strings.view(&proj_err).map_err(invalid));
                         try add_sweep_diag(uris, &mut items, pool, owner_uri, try strings.view(&zero_buf).map_err(invalid));
+                    } else if diagnostic.capture_size(capture) != 0 {
+                        strings.clear(&mut captured);
+                        try copy_capture(heap, capture, &mut captured);
+                        try collect_captured_diagnostics(heap, state, owner_uri, Option.None(), try strings.view(&captured).map_err(invalid), uris, &mut items, pool);
                     } else {
                         const input = try document_source(state, doc);
                         const tree = try parser.parse(input.text(), heap).map_err(parse_storage);

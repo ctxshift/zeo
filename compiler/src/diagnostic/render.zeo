@@ -52,18 +52,20 @@ pub fn capture_close(capture: RawPointer) -> void {
     unsafe { zdev_diagnostic_capture_close(capture); }
 }
 
+pub fn capture_append(capture: RawPointer, text: Text) -> Result<void, RenderError> {
+    const bytes = core.text.bytes(text);
+    // SAFETY: The caller owns the live capture and the adapter copies the slice.
+    unsafe {
+        if zdev_diagnostic_capture_append(capture, core.mem.raw_slice(bytes), core.mem.len(bytes)) != 1 {
+            return Result.Err(RenderError.Buffer);
+        }
+    }
+    return Result.Ok();
+}
+
 fn emit_json(text: Text, format: Format) -> Result<void, RenderError> {
     match format {
-        Format.Captured(capture) => {
-            const bytes = core.text.bytes(text);
-            // SAFETY: The caller owns the live capture and the adapter copies the slice.
-            unsafe {
-                if zdev_diagnostic_capture_append(capture, core.mem.raw_slice(bytes), core.mem.len(bytes)) != 1 {
-                    return Result.Err(RenderError.Buffer);
-                }
-            }
-            return Result.Ok();
-        },
+        Format.Captured(capture) => return capture_append(capture, text),
         _ => return console.eprintln(text).map_err(output_error),
     }
 }
