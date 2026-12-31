@@ -117,7 +117,8 @@ test("requires platform controls and the host-specific Lean pin", t => {
     for (const [host, name, code] of [
         ["linux-x64", "lean-version", "1"], ["linux-x64", "executable", "1"],
         ["linux-x64", "missing-host-asset", "0"], ["linux-x64", "test-image", "1"],
-        ["linux-x64", "compile-failure", "0"], ["windows-arm64", "nested-image", "0"],
+        ["linux-x64", "compile-failure", "0"], ["linux-arm64", "archive-reuse", "1"],
+        ["windows-arm64", "nested-image", "0"],
         ["windows-arm64", "mixed-forbid-1", "0"], ["windows-arm64", "run-image", "126"],
         ["windows-x64", "mixed-console-2", "126"],
     ] as const) {

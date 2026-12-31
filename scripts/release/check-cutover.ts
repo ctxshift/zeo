@@ -16,7 +16,7 @@ import { emissionMetadata, installedSourceEntries, inventoryText } from "./quali
 
 const OFFLINE_COMMANDS = ("install check resolve analyze graph build executable run test lint fmt fmt-check lsp lsp-build "
     + "export lean-version suggest proof rollback-stage0 reactivate replay run-image test-image").split(" ");
-const POSIX_COMMANDS = "archive-compile-a archive-compile-b archive-link-a archive-link-b archive-dependencies".split(" ");
+const POSIX_COMMANDS = "archive-compile-a archive-compile-b archive-link-a archive-link-b archive-dependencies archive-reuse".split(" ");
 const POSIX_FAILURES = "output-directory link-failure compile-failure missing-host-asset".split(" ");
 const AUDIT_DENIALS = "direct indirect sibling-image long-nonce nested-image".split(" ");
 const OBSERVATIONS = [...[...corpus()].map(step => step.name),
@@ -253,7 +253,7 @@ export function checkOffline(directory: string, approved: any, host: Host, revis
         ["test", "arrival fills the last slot"]]) {
         require(readFileSync(join(offline, name + ".stdout")).includes(expected), name + ": offline witness missing");
     }
-    for (const [name, state] of [["export", "exported"], ["suggest", "suggested"], ["proof", "verified"]]) {
+    for (const [name, state] of [["export", "exported"], ["suggest", "candidates"], ["proof", "verified"]]) {
         require(readJson(join(offline, name, "report.json")).state === state, name + ": proof witness missing");
     }
     for (const stage of ["stage2-c", "stage3-c"]) authenticate(join(offline, stage + ".sha256"), receipt.fixed_point_sha256);

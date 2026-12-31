@@ -26,7 +26,7 @@ const FIXTURE_INPUTS = Object.fromEntries(["invalid", "probe", "runtime", "valid
     .map(name => [name, { "sample.zeo": { bytes: 42, sha256: IDENTITY } }]));
 const OFFLINE_COMMANDS = ("install check resolve analyze graph build executable run test lint fmt fmt-check lsp lsp-build "
     + "export lean-version suggest proof rollback-stage0 reactivate replay run-image test-image").split(" ");
-const POSIX_COMMANDS = "archive-compile-a archive-compile-b archive-link-a archive-link-b archive-dependencies".split(" ");
+const POSIX_COMMANDS = "archive-compile-a archive-compile-b archive-link-a archive-link-b archive-dependencies archive-reuse".split(" ");
 const POSIX_FAILURES = "output-directory link-failure compile-failure missing-host-asset".split(" ");
 const AUDIT_DENIALS = "direct indirect sibling-image long-nonce nested-image".split(" ");
 const ENDPOINTS = ["external-ipv4", "loopback-InterNetwork", "loopback-InterNetworkV6"];
@@ -210,7 +210,7 @@ export class CutoverFixture {
         write(join(offline, "publish-existing.exit"), "1\n");
         for (const [name, output] of [["lean-version", "Lean version 4.24.0"], ["executable", "offline package"],
             ["test", "arrival fills the last slot"]]) write(join(offline, name + ".stdout"), output);
-        for (const [name, state] of [["export", "exported"], ["suggest", "suggested"], ["proof", "verified"]]) {
+        for (const [name, state] of [["export", "exported"], ["suggest", "candidates"], ["proof", "verified"]]) {
             document(join(offline, name, "report.json"), { state });
         }
         let tools: string[];
