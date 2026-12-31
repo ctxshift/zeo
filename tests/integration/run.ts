@@ -41,6 +41,7 @@ import { cases as init } from "./init.ts";
 import { cases as panicLocations } from "./panic_locations.ts";
 import { cases as running } from "./running.ts";
 import { cases as sourceTools } from "./source_tools.ts";
+import { cases as buildSteps } from "./build_steps.ts";
 import { cases as testing } from "./testing.ts";
 import { cases as wasiCli } from "./wasi_cli.ts";
 import { cases as wasiHttp } from "./wasi_http.ts";
@@ -95,6 +96,7 @@ const suites: Record<string, Suite> = {
     running,
     source_tools: sourceTools,
     testing,
+    build_steps: buildSteps,
     wasi_cli: wasiCli,
     wasi_http: wasiHttp,
     wasm_native_packages: wasmNativePackages,
