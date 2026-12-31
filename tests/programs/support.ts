@@ -12,6 +12,7 @@ export type CommandOptions = {
     env?: Record<string, string | undefined>;
     runtime?: boolean;
     input?: string | Buffer;
+    inheritEnv?: boolean;
 };
 
 export type Output = {
@@ -89,7 +90,7 @@ export function testContext(compiler: string, directory: string, deadline: numbe
         const command = JSON.stringify([executable, ...args]);
         const cwd = options.cwd ?? root;
         const overrides = { ZEO_OUTPUT: undefined, ...options.env };
-        const env = { ...process.env };
+        const env = options.inheritEnv === false ? {} : { ...process.env };
         for (const key of Object.keys(env)) {
             const match = process.platform === "win32" ? key.toUpperCase() : key;
             if (Object.hasOwn(overrides, match)) delete env[key];

@@ -7,6 +7,7 @@ import {
     cCompiler,
     describe,
     isMsvc,
+    read,
     type Context as ProgramContext,
     type Output,
     root,
@@ -77,6 +78,7 @@ export function compileDriver(
 export function integrationContext(compiler: string, directory: string, deadline: number, log: string) {
     return {
         ...testContext(compiler, directory, deadline, log),
+        compiler,
         async concurrentBuilds(commands: string[][]): Promise<string[]> {
             const exec = promisify(execFile);
             const env = Object.fromEntries(
@@ -113,3 +115,14 @@ export function integrationContext(compiler: string, directory: string, deadline
 }
 
 export type Context = ReturnType<typeof integrationContext>;
+
+export function initMinimalApp(context: Context) {
+    const workspace = context.workspace();
+    succeed(workspace.zeo(["init"]));
+    const manifest = read(workspace.path("package.toml"));
+    const dependencies = manifest.indexOf("[dependencies]\n");
+    const targets = manifest.indexOf("[targets.app]");
+    assert.ok(dependencies >= 0 && targets > dependencies, manifest);
+    workspace.write("package.toml", manifest.slice(0, dependencies) + manifest.slice(targets));
+    return workspace;
+}

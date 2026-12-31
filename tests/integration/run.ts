@@ -35,6 +35,13 @@ import { cases as map } from "./map.ts";
 import { cases as net } from "./net.ts";
 import { cases as osPrimitives } from "./os_primitives.ts";
 import { cases as text } from "./text.ts";
+import { cases as fmt } from "./fmt.ts";
+import { cases as formatting } from "./formatting.ts";
+import { cases as init } from "./init.ts";
+import { cases as panicLocations } from "./panic_locations.ts";
+import { cases as running } from "./running.ts";
+import { cases as sourceTools } from "./source_tools.ts";
+import { cases as testing } from "./testing.ts";
 
 export type Case = (context: Context) => void | Promise<void>;
 export type Suite = Record<string, Case | { run: Case; unavailable: () => string | undefined }>;
@@ -69,6 +76,13 @@ const suites: Record<string, Suite> = {
     net,
     os_primitives: osPrimitives,
     text,
+    fmt,
+    formatting,
+    init,
+    panic_locations: panicLocations,
+    running,
+    source_tools: sourceTools,
+    testing,
 };
 const inventory = Object.entries(suites).flatMap(([suite, cases]) =>
     Object.entries(cases).map(([name, test]) => ({ suite, id: `suite::${suite}::${name}`, test })),
