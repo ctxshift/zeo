@@ -306,6 +306,14 @@ run = "mise run toolchain -- node benchmarks/tests/compiler/native_digest_test.t
 description = "Run a command with the native C toolchain configured"
 run = "node scripts/dev.ts toolchain"
 
+[tasks."deps:llvm-interop"]
+description = "Install pinned Clang and libclang for C/C++ interop on Ubuntu 22.04 x86_64"
+run = "node scripts/cli/llvm-interop.ts install"
+
+[tasks."toolchain:llvm-interop"]
+description = "Run a command with the pinned Ubuntu LLVM interop environment"
+run = "node scripts/cli/llvm-interop.ts exec"
+
 [vars]
 cross_zig = "zig@0.15.2"
 

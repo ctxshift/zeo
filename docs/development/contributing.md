@@ -30,6 +30,24 @@ The Windows launcher uses Ubuntu by default. Set `ZEO_WSL_DISTRO` to choose anot
 
 Use `mise run fmt` to format Rust and `mise run clippy` to lint it. For Rust C/C++ interop, install libclang and set `LIBCLANG_PATH` when needed. For native commands that need the configured C compiler environment, use `mise run toolchain -- COMMAND ...`. For repeated direct compiler invocations, see [current-shell setup](../guides/cli-and-packages.md#quick-compile-and-run).
 
+### Pinned LLVM for C/C++ interop on Ubuntu
+
+On Ubuntu 22.04 x86_64, run these commands from the repository root inside Linux
+or WSL2. Have `dpkg-deb`, `build-essential`, and current Jammy runtime libraries
+available, including `libstdc++6` (12 or newer), `libedit2`, `libffi8`, `libxml2`,
+`libz3-4`, `libzstd1`, and `zlib1g`.
+
+```sh
+mise run deps:llvm-interop
+mise run toolchain:llvm-interop -- mise run test:editor-protocol -- --compiler PATH --lsp PATH
+```
+
+Setup downloads and verifies the pinned Jammy packages for Clang and libclang
+22.1.8, then extracts them under `$XDG_CACHE_HOME/zeo-tools` (default
+`~/.cache/zeo-tools`) without root access. Use `toolchain:llvm-interop` to run
+any command with the matching compiler, libraries, and Clang builtin headers.
+The environment applies to that command and its children. Both tasks are opt-in.
+
 ## Native CI
 
 The [native compiler workflow](../../.github/workflows/native-ci.yml) tests Windows and Linux on x64 and Arm64, and macOS on Arm64. It runs Cargo suites for the Rust reference compiler, C/C++ interop, native runtime and WASI, then installs and activates the host-specific VS Code extension. Linux Arm64 also runs the floating-point suite with Clang.
