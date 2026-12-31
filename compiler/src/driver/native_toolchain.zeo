@@ -2644,7 +2644,8 @@ fn native_link(
             }).map_err(native_process_error);
             try link.arg("/PDB:image.pdb").map_err(native_process_error);
         }
-        if use_lld && effective_lto == resolver.VerificationLto.Thin && request.cache && !reuse_disabled {
+        // LLD keys its ThinLTO cache on the bitcode inputs even when Zeo recompiles them.
+        if use_lld && !is_cl && effective_lto == resolver.VerificationLto.Thin && request.cache {
             var lto_dir_buf = try strings.heap(heap, 0).map_err(native_alloc);
             defer strings.release(move lto_dir_buf);
             const lto_dir = try native_join::<comptime 2>(&mut lto_dir_buf, [cache, "/thinlto"]);
@@ -4124,6 +4125,10 @@ fn native_fill_windows_compile_args<T: NativeArguments>(
 ) -> Result<void, NativeError> {
     try native_command_flags_ext::<T>(args, build, cpp_unit, standard, c_standard);
     try native_compile_lto_flag::<T>(args, build);
+    if build.clang_cl && build.effective_lto == resolver.VerificationLto.Thin {
+        // Keep the private staging nonce out of Clang's bitcode module hash.
+        try args.add(try native_join::<comptime 2>(scratch, ["/clang:-fdebug-compilation-dir=", native_parent_dir(build.stage)]));
+    }
     if build.gnu_clang {
         try args.add("-c");
         try args.add("-x");

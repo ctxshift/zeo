@@ -400,6 +400,11 @@ previous output. Cache pruning leaves published slot PDBs in place because a
 debugger may still open an older image that refers to one by its absolute path.
 Remove an abandoned slot PDB only after retiring all images that reference it.
 
+When build caching is enabled on Windows, LLD stores native code generated
+from Clang ThinLTO bitcode in `thinlto/` under the build cache. LLD can reuse
+these entries across builds even when Zeo recompiles the bitcode objects.
+`--no-cache` disables the ThinLTO cache.
+
 Programs with generic specializations use one native object per function.
 Equivalent type/value applications share a canonical specialization across
 importing modules. Object reuse depends on the emitted body, referenced types
