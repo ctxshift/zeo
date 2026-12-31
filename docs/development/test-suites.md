@@ -97,6 +97,24 @@ sources. The Node cases check guide keywords and comptime signatures against
 the Zeo lexer and LSP sources, use the published built-in vocabulary and
 signature assets, and scan the Zeo compiler for emitted diagnostic codes.
 
+## Language and runtime integration
+
+List the available case IDs and run a group or an individual case against
+an existing self-hosted compiler. Omitting the selectors runs the entire
+inventory. The runner records the compiler identity and command logs under
+`artifacts/integration/`.
+
+```sh
+mise run test:integration -- --list
+mise run test:integration -- --compiler PATH --suite memory
+mise run test:integration -- --compiler PATH --case suite::host_io::io_stdout_stderr_and_stdin
+```
+
+Native cases require the host C SDK. Run `zeo setup wasm` before testing
+freestanding Wasm output. Network cases use loopback sockets. Run the
+reflection stress case without competing compiler builds so the command
+deadline measures the workload in isolation.
+
 ## Native interop tests
 
 From the repository root, supply an already built self-hosted Zeo compiler.

@@ -11,6 +11,7 @@ export type CommandOptions = {
     cwd?: string;
     env?: Record<string, string | undefined>;
     runtime?: boolean;
+    input?: string | Buffer;
 };
 
 export type Output = {
@@ -101,7 +102,7 @@ export function testContext(compiler: string, directory: string, deadline: numbe
         const environment = Object.entries(overrides).map(([key, value]) => [key, value ?? null]);
         appendFileSync(log, `\n${command}\ncwd ${cwd}\nenvironment overrides ${JSON.stringify(environment)}\n`);
         const result = spawnSync(executable, args, {
-            cwd, env, timeout, maxBuffer: 8 * 1024 * 1024,
+            cwd, env, timeout, input: options.input, maxBuffer: 8 * 1024 * 1024,
             killSignal: "SIGKILL", windowsHide: true,
         });
         const stderrBytes = result.stderr ?? Buffer.alloc(0);
