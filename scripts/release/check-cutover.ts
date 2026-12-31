@@ -12,7 +12,7 @@ import { HOSTS, LSP_EXIT, LSP_INITIALIZE, LSP_INITIALIZED, PARITY_CHECKS, ROOT, 
 import { EvidencePath, checkAuditPaths, checkGraphAndLsp, checkObservedBuildTools, compilerSettingMatches, nativePath,
     type NativeTools } from "./cutover-offline.ts";
 import { checkNativeImage } from "./native-image.ts";
-import { emissionMetadata, inventoryText } from "./qualify-fixed-point.ts";
+import { emissionMetadata, installedSourceEntries, inventoryText } from "./qualify-fixed-point.ts";
 
 const OFFLINE_COMMANDS = ("install check resolve analyze graph build executable run test lint fmt fmt-check lsp lsp-build "
     + "export lean-version suggest proof rollback-stage0 reactivate replay run-image test-image").split(" ");
@@ -327,9 +327,9 @@ function fixedInputs(path: string) {
     const packages = new Map<string, FileInventory[string]>();
     const runtime = new Map<string, FileInventory[string]>([["packages/", null], ["source/", null],
         ["distribution.json", { bytes: data.length, sha256: shaBytes(data) }]]);
-    for (const [name, digest] of Object.entries(payload)) {
+    const packageEntries = Object.entries(payload).filter(([name]) => name.startsWith("packages/"));
+    for (const [name, digest] of [...packageEntries, ...installedSourceEntries(payload)]) {
         const [group, ...rest] = name.split("/");
-        if (!["packages", "compiler", "src", "verification"].includes(group) || name === "packages") continue;
         let relative = rest.join("/");
         let runtimeName = group === "packages" ? name : "source/" + name;
         let entry: FileInventory[string] = null;
@@ -338,7 +338,7 @@ function fixedInputs(path: string) {
             runtimeName += "/";
         } else {
             const contents = member(name);
-            require(hex(digest), "invalid fixed point archive input inventory");
+            require(hex(digest) && shaBytes(contents) === digest, "invalid fixed point archive input inventory: " + name);
             entry = { bytes: contents.length, sha256: digest };
         }
         runtime.set(runtimeName, entry);

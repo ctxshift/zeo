@@ -5,10 +5,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include "../../../src/codegen/runtime/memory.c"
-#include "../../../src/codegen/runtime/map.c"
-#include "../../../src/codegen/runtime/byte_vectors.h"
-#include "../../../src/codegen/runtime/search.c"
+#include "../../../runtime/memory.c"
+#include "../../../runtime/map.c"
+#include "../../../runtime/byte_vectors.h"
+#include "../../../runtime/search.c"
 
 static inline bool zeo_capacity_fits(uintptr_t cap, uintptr_t pos, uintptr_t len) {
     return pos <= cap && len <= cap - pos;

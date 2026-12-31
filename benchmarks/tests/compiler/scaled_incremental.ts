@@ -7,6 +7,7 @@ import { writeMatchPackage, writeMatchRevision, withoutLastMatchArm } from "../.
 import { capture, readTrace, traceEnvironment, validBuild } from "../../src/build/build_trace.ts";
 import { digest, files, newDirectory, relativePath, UsageError } from "../../src/shared/harness.ts";
 import { repositoryRoot } from "../../src/shared/paths.ts";
+import { stageRuntimeRoot } from "../../src/shared/runtime_inputs.ts";
 
 function coldIndex(cache: string) {
     const names = readdirSync(join(cache, "codegen")).filter(name => name.endsWith(".index"));
@@ -41,7 +42,8 @@ function assertMsvcPreprocess(trace: Awaited<ReturnType<typeof readTrace>>, coun
     assert.equal(trace.msvc_generated_proof_hits ?? 0, 0, label);
 }
 
-async function collect(compiler: string, source: string, manifest: string, work: string, output: string, timeout: number, msvcParent?: string) {
+async function collect(compiler: string, source: string, manifest: string, work: string, output: string, timeout: number,
+    runtimeRoot: string, msvcParent?: string) {
     newDirectory(work);
     newDirectory(output);
     const env = traceEnvironment(true, false, false);
@@ -61,10 +63,10 @@ async function collect(compiler: string, source: string, manifest: string, work:
     }
     const samples: Record<string, unknown> = {};
     const compilerSha256 = digest(compiler);
-    const run = async (name: string, args: string[], expected = 0) => {
+    const run = async (name: string, args: string[], expected = 0, cwd = repositoryRoot) => {
         const logs = join(output, name);
         newDirectory(logs);
-        const result = await capture(args, logs, timeout, env, repositoryRoot);
+        const result = await capture(args, logs, timeout, env, cwd);
         const stderr = readFileSync(result.stderr, "utf8");
         assert.equal(result.timedOut, false, result.stderr);
         assert.equal(result.launchError, undefined, result.stderr);
@@ -83,12 +85,12 @@ async function collect(compiler: string, source: string, manifest: string, work:
     const cOutput = join(work, "c");
     const target = [manifest, "--target", "fixture"];
     const options = ["--profile", "debug", "--runtime-checks", "on", "--float-mode", "strict", "--timings", "--explain"];
-    const build = [compiler, "build", ...target, ...options, "--linker", "system", "--runtime-root", repositoryRoot];
+    const build = [compiler, "build", ...target, ...options, "--linker", "system", "--runtime-root", runtimeRoot];
 
     writeMatchRevision(source, "original", Boolean(header));
     for (let i = 1; i <= 3; i++) await run(`check-${i}`, [compiler, "check", ...target]);
     const emitted = await run("emit-c", [compiler, "emit-c", manifest, "-o", cOutput, "--target", "fixture",
-        ...options, "--cache-dir", join(work, "emit-cache")]);
+        ...options, "--cache-dir", join(work, "emit-cache")], 0, runtimeRoot);
     assert.equal(emitted.trace?.object_misses, 0);
     assert.equal(emitted.trace?.link_misses, 0);
     const cDigests = Object.fromEntries(files(cOutput).filter(path => /\.[ch]$/.test(path)).sort().map(path => [relativePath(cOutput, path), digest(path)]));
@@ -188,16 +190,18 @@ async function collect(compiler: string, source: string, manifest: string, work:
 }
 
 export async function runScaledIncremental(compiler: string, baseline: string | undefined, work: string, output: string, timeout: number) {
+    const runtimeRoot = baseline ? stageRuntimeRoot(join(work, "runtime-inputs")) : repositoryRoot;
     const source = join(work, "source");
     newDirectory(source);
     const manifest = writeMatchPackage(source);
     // Match the paths' lengths so a toolchain limit cannot skew the paired comparison.
-    const expected = baseline && await collect(baseline, source, manifest, join(work, "a"), join(output, "baseline"), timeout);
-    const actual = await collect(compiler, source, manifest, join(work, "b"), join(output, "candidate"), timeout);
+    const expected = baseline && await collect(baseline, source, manifest, join(work, "a"), join(output, "baseline"), timeout, runtimeRoot);
+    const actual = await collect(compiler, source, manifest, join(work, "b"), join(output, "candidate"), timeout, runtimeRoot);
     if (expected) assert.deepEqual(actual.oracle, expected.oracle);
 }
 
 export async function runFreshFrontend(compiler: string, baseline: string | undefined, work: string, output: string, timeout: number) {
+    const runtimeRoot = baseline ? stageRuntimeRoot(join(work, "runtime-inputs")) : repositoryRoot;
     const source = join(work, "source");
     newDirectory(source);
     const manifest = join(work, "package.toml");
@@ -234,7 +238,7 @@ root-module = ""
             const generated = join(directory, `${scenario}-c`);
             const result = await capture([executable, "emit-c", manifest, "-o", generated, "--target", "fixture",
                 "--profile", "iteration", "--runtime-checks", "on", "--float-mode", "strict", "--timings",
-                "--cache-dir", cache], logs, deadline, env, repositoryRoot);
+                "--cache-dir", cache], logs, deadline, env, runtimeRoot);
             assert.ok(validBuild(result), readFileSync(result.stderr, "utf8"));
             const trace = await readTrace(result.stderr);
             assert.ok(trace?.success);
@@ -366,7 +370,8 @@ export async function runMsvcBatchPaths(compiler: string, work: string, output: 
         const parent = join(work, "p " + "p".repeat(length - work.length - 3));
         assert.equal(parent.length, length);
         assert.equal(Buffer.byteLength(parent), length);
-        const sample = await collect(compiler, source, manifest, join(work, String(length)), join(output, String(length)), timeout, parent);
+        const sample = await collect(compiler, source, manifest, join(work, String(length)), join(output, String(length)), timeout,
+            repositoryRoot, parent);
         if (control) assert.deepEqual(sample.oracle, control.oracle);
         control = sample;
         assert.ok(sample.warmValidationCpuNs > 0, `Missing validation CPU time at parent length ${length}`);

@@ -16,8 +16,9 @@ hydrated package cache containing the exact Core and Std releases in
 the current compiler package. Supply its SHA-256 and the full source commit
 recorded by the seed build. The harness verifies
 the digest and checks the seed's build identity and offline fetch support.
-The source revision you supply describes the seed's provenance. Use the
-revision from its build receipt.
+Use the revision from the seed's build receipt. That commit must be available
+in the local Git repository so the harness can determine the seed's runtime
+layout before timing a build.
 
 ```sh
 mise run bench:self-build -- --seed /path/to/zeo-dev --seed-sha256 SHA256 --seed-revision COMMIT --package-cache /path/to/packages --output build/self-build-run --notes "Describe background load and power conditions"

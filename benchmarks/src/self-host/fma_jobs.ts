@@ -4,6 +4,7 @@ import { availableParallelism } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { capture, readTrace, traceEnvironment } from "../build/build_trace.ts";
 import { cli, digest, integer, median, newDirectory, runCli, UsageError } from "../shared/harness.ts";
+import { stageRuntimeRoot } from "../shared/runtime_inputs.ts";
 import { repositoryRoot } from "../shared/paths.ts";
 import { nativeJobUnits, phases } from "./fma_units.ts";
 
@@ -61,6 +62,7 @@ await runCli(import.meta.main, async () => {
         return definition[1];
     });
     newDirectory(output);
+    const runtimeRoot = baseline ? stageRuntimeRoot(join(output, "runtime-inputs")) : repositoryRoot;
     newDirectory(fixture);
     const inputs = Object.fromEntries(nativeUnits.map(name => {
         const file = join(fixture, `${name}.c`);
@@ -113,7 +115,7 @@ root-module = ""
             const executable = join(directory, "program" + suffix);
             const result = await run([tool, "build", manifest, "--target", "probe", "--profile", "iteration",
                 "--runtime-checks", "on", "--float-mode", "strict", "--linker", "system", "--no-cache",
-                "--runtime-root", repositoryRoot, "-o", library], join(directory, "build"), jobs);
+                "--runtime-root", runtimeRoot, "-o", library], join(directory, "build"), jobs);
             const trace = await readTrace(result.stderr);
             if (timingOnly) assert.equal(trace, null, result.stderr);
             else {

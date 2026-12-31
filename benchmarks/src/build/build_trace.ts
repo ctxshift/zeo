@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { StringDecoder } from "node:string_decoder";
 import { benchmarkSignal, cli, digest, integer, median, newDirectory, now, runCli, terminateChild, UsageError } from "../shared/harness.ts";
+import { stageRuntimeRoot } from "../shared/runtime_inputs.ts";
 
 type Phase = {
     wall_ns: number;
@@ -200,6 +201,13 @@ async function main(): Promise<number> {
     const compiler_sha256 = digest(compiler);
     const baseline_sha256 = baseline ? digest(baseline) : null;
     newDirectory(output);
+    if (baseline) {
+        const flag = options.indexOf("--runtime-root");
+        if (flag === options.length - 1) throw new UsageError("--runtime-root requires a directory");
+        const runtime = stageRuntimeRoot(join(output, "runtime-inputs"), flag >= 0 ? resolve(options[flag + 1]) : undefined);
+        if (flag >= 0) options[flag + 1] = runtime;
+        else options.push("--runtime-root", runtime);
+    }
     const overhead = config.flags.has("overhead") || baseline !== null;
     const progress = config.flags.has("progress");
     const resources = config.flags.has("resources");

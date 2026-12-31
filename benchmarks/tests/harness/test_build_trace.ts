@@ -75,6 +75,8 @@ test("build trace can measure a separate trace-disabled parent compiler", async 
     const { result, report } = await run(directory, "parent", ["--baseline-compiler", process.execPath, "--", "fixture.zeo"]);
     assert.ok(validBuild(result), result.stderr);
     assert.ok(report.baseline_sha256);
+    const runtime = report.options[report.options.indexOf("--runtime-root") + 1];
+    assert.deepEqual(readFileSync(join(runtime, "runtime/integer.c")), readFileSync(join(runtime, "src/codegen/runtime/integer.c")));
     assert.deepEqual(report.runs.map(run => run.mode), ["control", "control", "trace", "trace", "baseline", "baseline"]);
     assert.equal(report.runs[4].trace, null);
     assert.equal(report.runs[5].trace, null);

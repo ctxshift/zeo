@@ -40,7 +40,7 @@ add_subdirectory("${ZEO_UV_SOURCE}" libuv)
 
 set_target_properties(zeo-dev PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED ON
   MSVC_RUNTIME_LIBRARY MultiThreaded RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-target_include_directories(zeo-dev PRIVATE "${bundle}/compiler/src/native" "${bundle}/src/codegen/runtime")
+target_include_directories(zeo-dev PRIVATE "${bundle}/compiler/src/native" "${bundle}/runtime")
 target_link_libraries(zeo-dev PRIVATE uv_a)
 if(APPLE)
   target_compile_definitions(zeo-dev PRIVATE _DARWIN_C_SOURCE)
@@ -53,7 +53,7 @@ endif()
 
 install(TARGETS zeo-dev RUNTIME DESTINATION bin)
 install(PROGRAMS "$<TARGET_FILE:zeo-dev>" DESTINATION bin RENAME "zeo-lsp${CMAKE_EXECUTABLE_SUFFIX}")
-install(DIRECTORY "${bundle}/compiler" "${bundle}/src" "${bundle}/verification"
+install(DIRECTORY "${bundle}/compiler" "${bundle}/runtime" "${bundle}/verification"
   DESTINATION share/zeo/source)
 install(FILES "${bundle}/assets/wasi-wit-0.3.0.tar.gz" "${bundle}/assets/wasi-wit-0.3.1.tar.gz"
   DESTINATION share/zeo/source/assets)

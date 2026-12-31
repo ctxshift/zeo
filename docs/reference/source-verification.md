@@ -199,9 +199,9 @@ Each complete modeled execution has an explicit outcome, either `ok value` or
 failure defined in this ADR.
 `ok None` is an ordinary successful return. Preserve the first failure even
 though a conditional law may leave it unconstrained. The
-[narrow](../../src/codegen/runtime/integer.c),
-[wide](../../src/codegen/runtime/wide_integer.c), and
-[conversion](../../src/codegen/runtime/conversion.c) helpers are the native
+[narrow](../../runtime/integer.c),
+[wide](../../runtime/wide_integer.c), and
+[conversion](../../runtime/conversion.c) helpers are the native
 comparison points. In hosted native execution these checks report integer
 overflow, division by zero, invalid shift count, or failed numeric conversion
 and terminate with status 101, without unwinding or executing Zeo cleanup.

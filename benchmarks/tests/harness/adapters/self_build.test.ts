@@ -7,12 +7,14 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import { command, digest } from "../../../src/shared/harness.ts";
+import { pairedRuntimeInputs, stagedRuntimeInputs } from "../../../src/shared/input_identity.ts";
 import { appleCompiler, archiveConfig, buildArgs, buildEnvironment, cacheEvidence, checkArgs, configureBenchmarkCompiler,
-    directNativeTool, nativeEnvironmentFingerprint, runSamples, scenarios, verifyFinalInputs }
+    directNativeTool, nativeEnvironmentFingerprint, runSamples, scenarios, stageSeedRuntime, verifyFinalInputs }
     from "../../../src/self-host/self_build.ts";
 import type { Sample } from "../../../src/self-host/self_build.ts";
 import { exeSuffix, repo } from "../../../src/shared/specialty.ts";
 import { stageLockedPackages } from "../../../src/self-host/self_build_packages.ts";
+import { stageRuntimeRoot } from "../../../src/shared/runtime_inputs.ts";
 
 const identity = "compiler/src/build_identity/build_identity.zeo";
 const guide = "compiler/src/driver/guide.zeo";
@@ -42,6 +44,49 @@ function scratch(t: TestContext) {
     t.after(() => rmSync(directory, { recursive: true, force: true }));
     return directory;
 }
+
+test("self-build stages the archived runtime layout required by its seed", t => {
+    const current = "runtime";
+    const legacy = "src/codegen/runtime";
+    for (const [source, seed] of [[current, current], [legacy, legacy], [current, legacy], [legacy, current]]) {
+        const directory = scratch(t);
+        mkdirSync(join(directory, source), { recursive: true });
+        const helper = join(directory, source, "integer.c");
+        writeFileSync(helper, "archived runtime bytes");
+        const hashes = stageSeedRuntime(directory, source, seed);
+        assert.deepEqual(hashes, { [`${source}/integer.c`]: digest(helper), [`${seed}/integer.c`]: digest(helper) });
+    }
+});
+
+test("paired runs share a staged runtime with either checkout layout", t => {
+    for (const layout of ["runtime", "src/codegen/runtime"]) {
+        const path = scratch(t);
+        const checkout = join(path, "checkout");
+        const runtime = join(checkout, layout);
+        const native = join(checkout, "compiler/src/native");
+        const assets = join(checkout, "assets");
+        for (const directory of [runtime, native, assets]) mkdirSync(directory, { recursive: true });
+        writeFileSync(join(runtime, "integer.c"), "runtime bytes\n");
+        writeFileSync(join(native, "bootstrap_runtime.h"), 'include "integer.c"\n');
+        writeFileSync(join(assets, "wasi-wit-0.3.1.tar.gz"), "wasm asset\n");
+        const staged = stageRuntimeRoot(join(path, "staged"), checkout);
+        assert.equal(digest(join(staged, "runtime/integer.c")), digest(join(runtime, "integer.c")));
+        assert.equal(digest(join(staged, "src/codegen/runtime/integer.c")), digest(join(runtime, "integer.c")));
+        assert.equal(digest(join(staged, "compiler/src/native/bootstrap_runtime.h")), digest(join(native, "bootstrap_runtime.h")));
+        assert.equal(digest(join(staged, "assets/wasi-wit-0.3.1.tar.gz")), digest(join(assets, "wasi-wit-0.3.1.tar.gz")));
+        const expected = pairedRuntimeInputs(checkout);
+        assert.deepEqual(stagedRuntimeInputs(staged), expected);
+        for (const name of Object.keys(expected)) {
+            const file = join(staged, name);
+            const original = readFileSync(file);
+            writeFileSync(file, "changed");
+            assert.notDeepEqual(stagedRuntimeInputs(staged), expected);
+            writeFileSync(file, original);
+        }
+        const alternate = layout === "runtime" ? "src/codegen/runtime" : "runtime";
+        assert.ok(!existsSync(join(checkout, alternate)));
+    }
+});
 
 function stderrFor(unchanged = false, relink = false) {
     const counts = unchanged

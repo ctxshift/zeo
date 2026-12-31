@@ -2,6 +2,7 @@ import { copyFileSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSyn
 import { basename, join, resolve } from "node:path";
 import { cli, command, digest, integer, median, newDirectory, runCli, UsageError } from "../shared/harness.ts";
 import type { CommandResult } from "../shared/harness.ts";
+import { runtimeDirectory, stageRuntimeRoot } from "../shared/runtime_inputs.ts";
 
 export const phases = ["special_cases", "decode", "product", "accumulate", "leading_bit", "round"];
 const windowsGuard = /^#if !defined\(_WIN32\)\r?\n#error C target OS disagrees with the selected Zeo target\r?\n#endif\r?\n/m;
@@ -50,7 +51,7 @@ function saveRun(directory: string, name: string, result: CommandResult) {
 }
 
 function includes(tool: string, root: string) {
-    return ["compiler/src/native", "src/codegen/runtime"].map(path => `${tool === "msvc" ? "/I" : "-I"}${join(root, path)}`);
+    return ["compiler/src/native", runtimeDirectory(root)].map(path => `${tool === "msvc" ? "/I" : "-I"}${join(root, path)}`);
 }
 
 function compileArgs(tool: string, flags: string[], source: string, output: string, root: string) {
@@ -144,9 +145,10 @@ async function captureNativeInputs(args: string[], directory: string, timeout: n
 
 async function capture(out: string, seed: string, root: string, packages: string, timeout: number) {
     const cache = join(out, "cache");
+    const runtimeRoot = stageRuntimeRoot(join(out, "runtime-inputs"), root);
     const args = [seed, "build", "compiler/package.toml", "--target", "zeo-dev", "--locked", "--profile", "debug",
         "--runtime-checks", "on", "--float-mode", "strict", "--linker", "system", "--package-cache", packages,
-        "--runtime-root", root, "--cache-dir", cache, "--timings", "--explain", "-o", join(out, "zeo-dev.exe")];
+        "--runtime-root", runtimeRoot, "--cache-dir", cache, "--timings", "--explain", "-o", join(out, "zeo-dev.exe")];
     const inputs = await captureNativeInputs(args, out, timeout, root);
     const generated = join(cache, "generated");
     const matches = readdirSync(generated).filter(name => {

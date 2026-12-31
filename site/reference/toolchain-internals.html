@@ -141,6 +141,10 @@ and its receipt stay untouched. A 0.3.0 command uses the original SDK path.</p>
 Replace the object hashes, run the command and std consumer
 tests, and retain 0.3.0 as an explicit compatibility world.</p>
 <h2 id="zeo-runtime-bootstrap-boundary">Zeo runtime bootstrap boundary</h2>
+<p>Both compilers use the <span>shared runtime sources — <code>runtime</code></span>. The self-hosted
+driver reads them from the checkout or the installed source payload. A native
+<code>--runtime-root</code> override names the directory containing both <code>runtime/</code> and
+the compiler's native support headers under <code>compiler/src/native/</code>.</p>
 <p>The compiler emits C and includes runtime helpers only for features used by a
 translation unit. Portable helpers can instead live in Zeo source packages:
 the package loader adds their source files to the checked program and to the
@@ -186,7 +190,7 @@ call the helper it is meant to stand in for.</p>
 </tr>
 </tbody>
 </table>
-<p>The compiler bundles the UTF-8 validator from <code>src/codegen/runtime/utf8.zeo</code>.
+<p>The Rust reference bundles the Zeo UTF-8 validator from <code>utf8.zeo</code>.
 For units using <code>std.text.validate</code>, it checks the bundled module for the
 selected target and emits its function with the caller's runtime-check setting.
 The module is independent of the project's imports. Its source digest contributes

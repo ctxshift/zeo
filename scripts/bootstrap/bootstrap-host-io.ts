@@ -153,7 +153,7 @@ function stage(seedPath: string, uvSource: string, packageCache: string | undefi
     const seed = realpathSync(seedPath);
     evidence.run("seed", [seed, "--build-info"], { cwd: ROOT });
     const revision = evidence.run("revision", ["git", "rev-parse", "HEAD"], { cwd: ROOT }).stdout.toString().trim();
-    const checkout = archiveSource(out, evidence, "candidate", revision, "compiler", "src/codegen/runtime", dirname(PROBE));
+    const checkout = archiveSource(out, evidence, "candidate", revision, "compiler", "runtime", dirname(PROBE));
     const cache = packageCache ? resolve(packageCache) : join(out, "package-cache");
     if (!packageCache) {
         const lock = join(checkout, "compiler/package.lock");
@@ -184,7 +184,7 @@ function stage(seedPath: string, uvSource: string, packageCache: string | undefi
     const compiler = nativeSources(source, "compiler", join(checkout, COMPILER));
     copy(join(checkout, "compiler/package.lock"), join(source, "compiler/package.lock"));
     copy(join(checkout, dirname(PROBE), "package.lock"), join(source, "probe.lock"));
-    cpSync(join(checkout, "src/codegen/runtime"), join(source, "runtime"), { recursive: true });
+    cpSync(join(checkout, "runtime"), join(source, "runtime"), { recursive: true });
     const shared = Object.entries(PACKAGES).flatMap(([name, version]) =>
         nativeSources(source, name, join(cache, "zeo", name, version, "package.toml")));
     const std = toml<PackageManifest>(join(source, "zeo-std/package.toml"));

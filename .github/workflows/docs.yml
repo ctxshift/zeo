@@ -6,6 +6,7 @@ on:
     paths:
       - 'site/**'
       - 'src/**'
+      - 'runtime/**'
       - 'tools/zeo-build/**'
       - 'Cargo.toml'
       - 'Cargo.lock'

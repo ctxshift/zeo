@@ -58,7 +58,7 @@ await runCli(import.meta.main, async () => {
     const ref = [];
     const batches = [];
     const flags = ["/nologo", "/std:c17", "/utf-8", "/Z7", "/O2", "/fp:strict", "/P", "/EP"];
-    const roots = [`/I${runtime}/compiler/src/native`, `/I${runtime}/src/codegen/runtime`];
+    const roots = [`/I${runtime}/compiler/src/native`, `/I${runtime}/runtime`];
     const nativeSources = args.values["native-list"]
         ? readFileSync(args.values["native-list"], "utf8").trimEnd().split(/\r?\n/).map(path => resolve(path))
         : [];

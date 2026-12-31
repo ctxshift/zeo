@@ -304,6 +304,26 @@ function inventoryHashes(inventory: corpus.FileInventory, prefix = "") {
         [prefix + name.replace(/\/+$/, ""), info ? info.sha256 : "directory"]));
 }
 
+export function installedSourceEntries(archive: Record<string, unknown>) {
+    const directories = ["compiler", "runtime", "verification"];
+    const wasiAssets = ["assets/wasi-wit-0.3.0.tar.gz", "assets/wasi-wit-0.3.1.tar.gz"];
+    for (const name of [...directories, "assets"]) {
+        require(archive[name] === "directory", "Missing installed source directory in distribution: " + name);
+    }
+    for (const name of wasiAssets) require(hex(archive[name]), "Missing installed WASI asset in distribution: " + name);
+    return Object.entries(archive).filter(([name]) => {
+        const group = name.split("/", 1)[0];
+        return directories.includes(group) || name === "assets" || wasiAssets.includes(name);
+    });
+}
+
+export function verifyInstalledSources(source: string, archive: Record<string, unknown>) {
+    const hashes = inventoryHashes(corpus.inventory(source, { directories: true }));
+    require(equal(hashes, Object.fromEntries(installedSourceEntries(archive))),
+        "Installed source payload differs from the verified distribution");
+    return hashes;
+}
+
 async function qualify(args: Record<string, string>, output: string, evidence: string, report: any, timeout: number) {
     const replay = realpathSync.native(args.replay);
     const build = join(replay, "build");
@@ -336,9 +356,7 @@ async function qualify(args: Record<string, string>, output: string, evidence: s
         && equal(inventoryHashes(packages, "packages/"), Object.fromEntries(Object.entries(archive).filter(([name]) => name.startsWith("packages/")))),
         "Offline package cache differs from the verified distribution");
     report.packages = packages;
-    const sourceHashes = inventoryHashes(corpus.inventory(join(payload, "source"), { directories: true }));
-    require(equal(sourceHashes, Object.fromEntries(Object.entries(archive).filter(([name]) => ["compiler", "src", "verification"].includes(name.split("/")[0])))),
-        "Installed source payload differs from the verified distribution");
+    const sourceHashes = verifyInstalledSources(join(payload, "source"), archive);
     const manifest = "compiler/package.toml";
     require(sha(join(build, "bundle", manifest)) === sourceHashes[manifest], "Bundled compiler manifest differs from the verified distribution");
     for (const stage of STAGES) {

@@ -235,7 +235,7 @@ fn posix_apple_unit_roots(
     if is_zeo_unit && native_length(apple_gen_dir) != 0 {
         try apple_text_set_add_unique(roots, apple_gen_dir);
         try apple_text_set_add_unique(roots, try native_join::<comptime 2>(&mut *scratch, [build.runtime, "/compiler/src/native"]));
-        try apple_text_set_add_unique(roots, try native_join::<comptime 2>(&mut *scratch, [build.runtime, "/src/codegen/runtime"]));
+        try apple_text_set_add_unique(roots, try native_join::<comptime 2>(&mut *scratch, [build.runtime, "/runtime"]));
     }
     match build.inputs {
         Option.Some(assets) => {
@@ -581,7 +581,7 @@ fn posix_runtime_lookup_digest(
     var root = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move root);
     var remaining: usize = 4096;
-    const trees: [Text; 2] = ["/compiler/src/native", "/src/codegen/runtime"];
+    const trees: [Text; 2] = ["/compiler/src/native", "/runtime"];
     for i in 0..2 {
         const directory = try native_join::<comptime 2>(&mut root, [runtime, trees[i]]);
         if !try posix_append_dir_listing(heap, directory, &mut payload, 0, &mut remaining) {
@@ -3324,7 +3324,7 @@ fn posix_command_options<T: NativeArguments>(
         try command.add(try native_join::<comptime 2>(&mut *scratch, ["-I", apple_gen_t]));
     }
     try command.add(try native_join::<comptime 3>(&mut *scratch, ["-I", build.runtime, "/compiler/src/native"]));
-    try command.add(try native_join::<comptime 3>(&mut *scratch, ["-I", build.runtime, "/src/codegen/runtime"]));
+    try command.add(try native_join::<comptime 3>(&mut *scratch, ["-I", build.runtime, "/runtime"]));
     match build.inputs {
         Option.Some(assets) => {
             try posix_includes::<T>(assets, command, &mut *scratch, cpp_unit, owner);

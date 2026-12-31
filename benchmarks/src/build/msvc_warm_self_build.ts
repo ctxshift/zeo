@@ -5,8 +5,9 @@ import { cpus, release } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { capture, readTrace, traceEnvironment, validBuild } from "./build_trace.ts";
 import { cli, digest, integer, newDirectory, runCli, sha256 } from "../shared/harness.ts";
-import { selfBuildSourceInputs } from "../shared/input_identity.ts";
+import { pairedRuntimeInputs, selfBuildSourceInputs, stagedRuntimeInputs } from "../shared/input_identity.ts";
 import { repositoryRoot } from "../shared/paths.ts";
+import { stageRuntimeRoot } from "../shared/runtime_inputs.ts";
 
 await runCli(import.meta.main, async () => {
     const args = cli("msvc_warm_self_build.ts --baseline PATH --candidate PATH --baseline-cache DIR --candidate-cache DIR --package-cache DIR --temp DIR --toolchain-cache DIR --image PATH --output NEW_DIR [--samples COUNT] [--notes TEXT] [--proof-reuse]", {
@@ -32,6 +33,7 @@ await runCli(import.meta.main, async () => {
     assert.notEqual(baselineCache.toLowerCase(), candidateCache.toLowerCase());
     assert.ok([baseline, candidate].every(compiler => compiler.toLowerCase() !== target.toLowerCase()));
     newDirectory(output);
+    const runtimeRoot = stageRuntimeRoot(join(output, "runtime-inputs"));
     const env = traceEnvironment(true, false, false);
     for (const key of Object.keys(env)) {
         if (["CC", "ZEO_NATIVE_JOBS", "ZEO_NATIVE_COMPILE_CHILD", "ZEO_CACHE_MAX_BYTES", "ZEO_CACHE_MAX_ENTRIES"].includes(key.toUpperCase())) delete env[key];
@@ -43,13 +45,15 @@ await runCli(import.meta.main, async () => {
         ZEO_CACHE_MAX_BYTES: "2147483648", ZEO_CACHE_MAX_ENTRIES: "65536",
     });
     const options = ["compiler/package.toml", "--target", "zeo-dev", "--locked", "--package-cache", path("package-cache"),
-        "--runtime-root", ".", "-o", target, "--profile", "iteration", "--runtime-checks", "on",
+        "--runtime-root", runtimeRoot, "-o", target, "--profile", "iteration", "--runtime-checks", "on",
         "--float-mode", "strict", "--linker", "system", "--timings", "--explain"];
     const cl = execFileSync("where.exe", ["cl.exe"], { encoding: "utf8", env, windowsHide: true }).trim().split(/\r?\n/)[0];
     const toolchain = () => [digest(cl), digest(join(dirname(cl), "link.exe"))];
     const revision = () => execFileSync("git", ["rev-parse", "HEAD"], { cwd: repositoryRoot, encoding: "utf8" }).trim();
     const powerScheme = () => execFileSync("powercfg.exe", ["/GetActiveScheme"], { encoding: "utf8", windowsHide: true }).trim();
     const sourceInputs = JSON.stringify(selfBuildSourceInputs());
+    const runtimeInputs = pairedRuntimeInputs(repositoryRoot);
+    writeFileSync(join(output, "runtime-inputs.json"), JSON.stringify(runtimeInputs));
     writeFileSync(join(output, "source-inputs.json"), sourceInputs);
     const rows = [];
     const receipt = join(output, "receipt.json");
@@ -62,6 +66,7 @@ await runCli(import.meta.main, async () => {
     assert.notEqual(report.baseline, report.candidate);
     const save = () => writeFileSync(receipt, JSON.stringify(report, null, 2) + "\n");
     const checkSource = () => {
+        assert.deepEqual(stagedRuntimeInputs(runtimeRoot), runtimeInputs, "staged runtime inputs changed");
         assert.equal(revision(), report.source, "Git revision changed during the run");
         assert.equal(sha256(JSON.stringify(selfBuildSourceInputs())), report.sourceInputSha256,
             "compiler or runtime source inputs changed during the run");
@@ -74,6 +79,7 @@ await runCli(import.meta.main, async () => {
         const directory = join(output, name);
         mkdirSync(directory);
         const argv = [compiler, "build", ...options, "--cache-dir", cache];
+        checkSource();
         const result = await capture(argv, directory, 1500, env, repositoryRoot);
         const stderr = readFileSync(result.stderr, "utf8");
         assert.ok(validBuild(result), stderr.split(/\r?\n/).filter(line => !line.startsWith("{")).slice(-8).join("\n").slice(-4000));

@@ -316,7 +316,7 @@ export C fn marker() -> i32 { unsafe { return missing_fn(); } }
         const tupleName = matching.replace(/-gnu$/, "");
         this.run(name + "-emit-guard", [driver, "emit-c", source, "-o", generated, "--native-target", tupleName], work);
         const support = runtime
-            ? ["-I", join(runtime, "compiler/src/native"), "-I", join(runtime, "src/codegen/runtime")] : [];
+            ? ["-I", join(runtime, "compiler/src/native"), "-I", join(runtime, "runtime")] : [];
         const compileArgs = ["-c", generated, ...support, "-o", join(destination, "guard.o")];
         this.run(name + "-correct-guard", [this.zig, "cc", "-target", matching, ...compileArgs], work);
         for (const wrong of [wrongArch, wrongOs]) {

@@ -2,7 +2,7 @@ import { renameSync, rmdirSync } from "node:fs";
 import { basename, dirname, join, posix } from "node:path";
 import { archive, inventory, safeMember } from "./archive.ts";
 import { sources } from "./bootstrap-host-io.ts";
-import { copyPayload, HOSTS, publishedPackage, SOURCE_PATHS, type SnapshotIndex } from "./bootstrap-snapshot.ts";
+import { copyPayload, HOSTS, publishedPackage, type SnapshotIndex } from "./bootstrap-snapshot.ts";
 import {
     checked, command, copy, digest, direct, entry, isFile, json, match, mkdir, parents, require,
     ROOT, saveSorted, sha, toml, withTemp, write, type Inventory, type Lock, type PackageManifest,
@@ -14,7 +14,7 @@ const WASI_WIT_PINS = {
     "assets/wasi-wit-0.3.0.tar.gz": "596182ecd79311c8d010389b78b0253d54bee596254002df504ea5cf0124b894",
     "assets/wasi-wit-0.3.1.tar.gz": "319d0eacc2d7abb8d5ccc44ac0e5c0d1ea0ebd8098ec83569aced46dbf9eb3e8",
 };
-export const SOURCE = [...SOURCE_PATHS, ...Object.keys(WASI_WIT_PINS), "verification/lean/lean-toolchain",
+export const SOURCE = ["compiler", "runtime", ...Object.keys(WASI_WIT_PINS), "verification/lean/lean-toolchain",
     "verification/lean/Zeo.lean", "verification/lean/Zeo", "examples/verified-occupancy",
     "tests/fixtures/compiler-prerequisites/package.toml", "tests/fixtures/compiler-prerequisites/package.lock"];
 const BOOTSTRAP = ["docs/bootstrap-snapshot-v1.json", "scripts/bootstrap-release/verify.cmake", "scripts/bootstrap-release/toolchain.cmake"];

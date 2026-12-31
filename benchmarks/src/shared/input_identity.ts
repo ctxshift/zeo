@@ -1,4 +1,5 @@
-import { globSync } from "node:fs";
+import { globSync, existsSync } from "node:fs";
+import { legacyRuntime, runtime, runtimeAssets, runtimeDirectory } from "./runtime_inputs.ts";
 import type { Dirent } from "node:fs";
 import { basename, extname, join } from "node:path";
 import { digest, files, relativePath } from "./harness.ts";
@@ -43,9 +44,28 @@ export function fixtureInputs(fixture: string): Record<string, string> {
     return hashes(fixture, files(fixture, exclude));
 }
 
+export function pairedRuntimeInputs(base: string): Record<string, string> {
+    const shared = runtimeDirectory(base);
+    const inputs = hashes(base, [...files(join(base, "compiler/src/native")), ...files(join(base, shared))]);
+    for (const [name, hash] of Object.entries(inputs)) {
+        if (name.startsWith(shared + "/")) {
+            const other = shared === runtime ? legacyRuntime : runtime;
+            inputs[other + name.slice(shared.length)] = hash;
+        }
+    }
+    for (const asset of runtimeAssets) {
+        if (existsSync(join(base, asset))) inputs[asset] = digest(join(base, asset));
+    }
+    return inputs;
+}
+
+export function stagedRuntimeInputs(base: string) {
+    return hashes(base, files(base));
+}
+
 export function selfBuildSourceInputs(base = repositoryRoot): Record<string, string> {
     const paths = ["compiler/package.toml", "compiler/package.lock"].map(path => join(base, path));
-    for (const directory of ["compiler/src", "src/codegen/runtime"]) {
+    for (const directory of ["compiler/src", "runtime"]) {
         paths.push(...files(join(base, directory)));
     }
     return hashes(base, paths);

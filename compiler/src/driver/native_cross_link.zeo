@@ -171,7 +171,7 @@ fn cross_unit(
     var scratch = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move scratch);
     try command.arg(try native_join::<comptime 3>(&mut scratch, ["-I", build.runtime, "/compiler/src/native"])).map_err(native_process_error);
-    try command.arg(try native_join::<comptime 3>(&mut scratch, ["-I", build.runtime, "/src/codegen/runtime"])).map_err(native_process_error);
+    try command.arg(try native_join::<comptime 3>(&mut scratch, ["-I", build.runtime, "/runtime"])).map_err(native_process_error);
     match build.inputs {
         Option.Some(assets) => try cross_c_flags(assets, owner, &mut command, &mut scratch),
         Option.None => {},

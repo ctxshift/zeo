@@ -6,6 +6,7 @@ import { writeMatchPackage, writeMatchRevision } from "../../fixtures/generators
 import { capture, readTrace, traceEnvironment } from "../../src/build/build_trace.ts";
 import { cli, digest, integer, median, newDirectory, runCli, UsageError } from "../../src/shared/harness.ts";
 import { repositoryRoot } from "../../src/shared/paths.ts";
+import { stageRuntimeRoot } from "../../src/shared/runtime_inputs.ts";
 import { verifyNativeJobProcesses } from "./native_jobs_lifecycle.ts";
 
 const suffix = process.platform === "win32" ? ".exe" : "";
@@ -27,10 +28,11 @@ async function main() {
     const baseline = config.values["baseline-compiler"] && resolve(config.values["baseline-compiler"]);
     const fixture = join(output, "fixture");
     newDirectory(output);
+    const runtimeRoot = baseline ? stageRuntimeRoot(join(output, "runtime-inputs")) : repositoryRoot;
     newDirectory(fixture);
     const manifest = writeMatchPackage(fixture);
     const options = ["--target", "fixture", "--profile", "debug", "--runtime-checks", "on", "--float-mode", "strict",
-        "--linker", "system", "--runtime-root", repositoryRoot];
+        "--linker", "system", "--runtime-root", runtimeRoot];
     const nativeOnly = config.flags.has("native-only");
     const timingOnly = config.flags.has("timing-only");
     if (nativeOnly) {
@@ -169,7 +171,7 @@ async function main() {
     const smallImage = join(output, "small" + suffix);
     writeFileSync(small, "fn main() -> i32 { return 17; }\n");
     const smallBuild = await run(join(output, "small-build"), [compiler, "build", small, "--no-cache",
-        "--runtime-root", repositoryRoot, "--runtime-checks", "on", "-o", smallImage], 0);
+        "--runtime-root", runtimeRoot, "--runtime-checks", "on", "-o", smallImage], 0);
     assert.equal(smallBuild.trace?.peak_native_compiles_in_flight, 1);
     await run(join(output, "small-run"), [smallImage], 17);
 

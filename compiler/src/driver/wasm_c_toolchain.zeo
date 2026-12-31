@@ -171,7 +171,7 @@ fn wasm_include_flags(
     command: &mut process.Command, scratch: &mut strings.StringBuilder, runtime: Text, inputs: Option<&resolver.NativeInputs>,
 ) -> Result<void, NativeError> {
     try wasm_arg(&mut *command, try native_join::<comptime 3>(&mut *scratch, ["-I", runtime, "/compiler/src/native"]));
-    try wasm_arg(&mut *command, try native_join::<comptime 3>(&mut *scratch, ["-I", runtime, "/src/codegen/runtime"]));
+    try wasm_arg(&mut *command, try native_join::<comptime 3>(&mut *scratch, ["-I", runtime, "/runtime"]));
     const assets = match inputs {
         Option.Some(value) => value,
         Option.None => return Result.Ok(),

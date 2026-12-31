@@ -44,7 +44,9 @@ record recovery and reuse.
 ### Paired unchanged self-builds
 
 Use the same compiler source checkout and locked package store for both
-compilers. The runner uses checked iteration, strict floating point and MSVC
+compilers. Before timing, the runner stages identical runtime files in both
+directory layouts. The runner uses
+checked iteration, strict floating point and MSVC
 with a 2 GiB cache limit and 65,536 entries per compiler. Keep the temporary
 directory, toolchain cache, and destination stable during the sequence.
 

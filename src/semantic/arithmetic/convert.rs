@@ -100,9 +100,9 @@ impl Mode {
 }
 
 pub fn helpers() -> &'static str {
-    include_str!("../../codegen/runtime/conversion.c")
+    include_str!("../../../runtime/conversion.c")
 }
 
 pub fn float_helpers() -> &'static str {
-    include_str!("../../codegen/runtime/float_conversion.c")
+    include_str!("../../../runtime/float_conversion.c")
 }

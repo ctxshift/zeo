@@ -12,20 +12,20 @@ pub(super) struct Helper {
 }
 pub(super) const UTF8: Helper = Helper {
     path: "utf8.zeo",
-    source: include_str!("../runtime/utf8.zeo"),
+    source: include_str!("../../../runtime/utf8.zeo"),
     symbol: "zeo_text_valid",
     parameters: &["zeo_slice"],
 };
 pub(super) const DECIMAL: Helper = Helper {
     path: "decimal.zeo",
-    source: include_str!("../runtime/decimal.zeo"),
+    source: include_str!("../../../runtime/decimal.zeo"),
     symbol: "zeo_decimal_magnitude",
     parameters: &["zeo_slice", "uintptr_t", "uint64_t", "uint64_t *"],
 };
 
 pub(super) const CAPACITY: Helper = Helper {
     path: "capacity.zeo",
-    source: include_str!("../runtime/capacity.zeo"),
+    source: include_str!("../../../runtime/capacity.zeo"),
     symbol: "zeo_capacity_fits",
     parameters: &["uintptr_t", "uintptr_t", "uintptr_t"],
 };

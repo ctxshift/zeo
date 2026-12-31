@@ -12,7 +12,7 @@ import {
 export { archive, inventory, match };
 export const MANIFEST = "snapshot.json";
 export const INDEX = join(ROOT, "docs/bootstrap-snapshot-v1.json");
-export const SOURCE_PATHS = ["compiler", "src/codegen/runtime"];
+export const V1_SOURCE_PATHS = ["compiler", "src/codegen/runtime"];
 const EMIT_FLAGS = [...io.FLAGS, "--target", "zeo-dev", "--locked"];
 const OFFLINE_REGISTRY = "bootstrap";
 // These exact support blobs are part of the indexed v1 archive format.
@@ -332,12 +332,12 @@ export function pack(args: PackOptions, out: string) {
     const revision = evidence.run("revision", ["git", "rev-parse", "--verify", "--end-of-options", `${args.revision}^{commit}`],
         git).stdout.toString().trim();
     require(/^[0-9a-f]{40}$/.test(data.revision), "Invalid host I/O source revision");
-    evidence.run("compare-source-revisions", ["git", "diff", "--exit-code", data.revision, revision, "--", ...SOURCE_PATHS], git);
+    evidence.run("compare-source-revisions", ["git", "diff", "--exit-code", data.revision, revision, "--", ...V1_SOURCE_PATHS], git);
     const root = join(out, "snapshot");
     mkdir(root);
     const sourceTar = join(out, "source.tar");
     evidence.run("archive-source", ["git", "-c", "core.autocrlf=false", "archive", "--output=" + sourceTar, revision,
-        ...SOURCE_PATHS], git);
+        ...V1_SOURCE_PATHS], git);
     extractTar(bytes(sourceTar), join(root, "source"));
     const compiler = join(root, "source/compiler");
     require(digest(join(compiler, "package.lock")) === digest(join(source, "compiler/package.lock")), "Unexpected compiler lock");

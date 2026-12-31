@@ -22,7 +22,10 @@ identifies the per-host inputs and integrity checks.
 The historical [v1 snapshot kit](../../scripts/bootstrap-release/README.md)
 installs Stage 1. The [offline source distribution](../../scripts/self-hosted-release/README.md)
 uses v1 for Stage 0 and verifies repeated emissions from the newer bundled
-compiler before installing it. The [release qualification procedure](../development/self-hosting.md#release-gates-and-trust)
+compiler before installing it. The indexed v1 archive retains its original
+runtime layout for replay. The current distribution ships the shared runtime
+at `share/zeo/source/runtime/` beside the compiler package. The
+[release qualification procedure](../development/self-hosting.md#release-gates-and-trust)
 adds an independent Rust comparison and host controls.
 
 C inventory agreement establishes a fixed point for the measured inputs.

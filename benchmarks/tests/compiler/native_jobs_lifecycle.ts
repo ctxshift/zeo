@@ -567,7 +567,7 @@ async function verifyRuntimeShadow(compiler: string, directory: string, timeout:
     const fixed = join(fixture, "fixed.txt");
     writeFileSync(fixed, "1\n");
     const runtime = join(directory, "runtime");
-    for (const tree of ["compiler/src/native", "src/codegen/runtime"]) {
+    for (const tree of ["compiler/src/native", "runtime"]) {
         const destination = join(runtime, tree);
         mkdirSync(destination, { recursive: true });
         cpSync(join(repositoryRoot, tree), destination, { recursive: true });
@@ -592,7 +592,7 @@ async function verifyRuntimeShadow(compiler: string, directory: string, timeout:
     const failure = await run(build, join(directory, "shadow"), timeout, 1, env);
     assert.match(readFileSync(failure.stderr, "utf8"), /ZEO_RUNTIME_SHADOW_CONTROL/);
     assert.equal(digest(image), before);
-    cpSync(join(runtime, "src/codegen/runtime/integer.c"), shadow);
+    cpSync(join(runtime, "runtime/integer.c"), shadow);
     await run(build, join(directory, "recovered"), timeout, 0, env);
     await run([image], join(directory, "recovered-run"), timeout, 42);
 

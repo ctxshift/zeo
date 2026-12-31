@@ -5,7 +5,7 @@ import { test } from "node:test";
 import * as corpus from "./corpus.ts";
 import { readJson, sha, shaBytes, windows } from "./evidence.ts";
 import { accepted, compareLanes, controls, emissionCommands, generatedFiles, inventoryText, main, mismatches,
-    runLanes, stageInventory, verifyEmissions, verifyProof } from "./qualify-fixed-point.ts";
+    runLanes, stageInventory, verifyEmissions, verifyInstalledSources, verifyProof } from "./qualify-fixed-point.ts";
 import { fields, PROOF_CONTROLS, PROOF_NAMES, scratch, write } from "./test-fixtures.ts";
 
 const EXE = windows ? "zeo-dev.exe" : "zeo-dev";
@@ -22,6 +22,24 @@ function emissionLog(build: string) {
         join(build, "stage" + (stage + 1) + "-c"), ...FLAGS, join(build, "bundle/packages"),
     ].join(";")).join("\n");
 }
+
+test("installed inventory binds the shared runtime and both WASI assets", t => {
+    const source = scratch(t);
+    const archive: Record<string, string> = { compiler: "directory", runtime: "directory", verification: "directory",
+        "verification/lean": "directory", assets: "directory", "assets/source-only.txt": shaBytes(Buffer.from("excluded")) };
+    for (const name of ["compiler/package.toml", "runtime/integer.c", "verification/lean/lean-toolchain",
+        "assets/wasi-wit-0.3.0.tar.gz", "assets/wasi-wit-0.3.1.tar.gz"]) {
+        archive[name] = write(join(source, name), name);
+    }
+    verifyInstalledSources(source, archive);
+    const { "assets/wasi-wit-0.3.1.tar.gz": _, ...missingAsset } = archive;
+    assert.throws(() => verifyInstalledSources(source, missingAsset), /Missing installed WASI asset/);
+    write(join(source, "assets/wasi-wit-0.3.1.tar.gz"), "changed WIT");
+    assert.throws(() => verifyInstalledSources(source, archive), /Installed source payload differs/);
+    write(join(source, "assets/wasi-wit-0.3.1.tar.gz"), "assets/wasi-wit-0.3.1.tar.gz");
+    mkdirSync(join(source, "src"));
+    assert.throws(() => verifyInstalledSources(source, archive), /Installed source payload differs/);
+});
 
 test("generated inventory binds every byte and rejects extra directories", t => {
     const root = scratch(t);

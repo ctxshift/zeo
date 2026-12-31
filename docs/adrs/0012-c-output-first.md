@@ -38,6 +38,10 @@ native declarations while Zeo owns the search order and error handling.
 Keep portable algorithms and policy on the Zeo side so other backends can
 use them without adopting the C runtime.
 
+Keep shared runtime sources independent of either compiler's implementation
+tree. Both compilers use the same sources, and the offline distribution
+ships them with the native support headers required by generated C.
+
 ## Consequences
 
 Compare emitters on shared programs for observable behavior, diagnostics,

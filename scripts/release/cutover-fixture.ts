@@ -63,6 +63,11 @@ export class CutoverFixture {
             "packages/zeo/package.toml": Buffer.from("package manifest"), "index.json": readFileSync(this.snapshotFile),
             "release/lean.json": readFileSync(this.leanFile), "snapshot.tar": SNAPSHOT,
             "compiler/src/lsp/server.zeo": Buffer.from(`const VERSION: Text = "${VERSION}";\n`),
+            "runtime/integer.c": Buffer.from("runtime"),
+            "verification/lean/lean-toolchain": Buffer.from("lean"),
+            "assets/wasi-wit-0.3.0.tar.gz": Buffer.from("wit 0.3.0"),
+            "assets/wasi-wit-0.3.1.tar.gz": Buffer.from("wit 0.3.1"),
+            "assets/source-only.txt": Buffer.from("bundled only"),
         };
         if (system === "Windows") {
             const profile = host === "windows-x64" ? "ordinary allow console forbid" : "ordinary allow forbid";
@@ -70,7 +75,9 @@ export class CutoverFixture {
         }
         const metadata = {
             format: 1, revision: REVISION, host, lock_sha256: shaBytes(lock), stage0_sha256: FROZEN,
-            payload: { compiler: "directory", packages: "directory", "packages/zeo": "directory",
+            payload: { compiler: "directory", "compiler/src": "directory", "compiler/src/lsp": "directory",
+                runtime: "directory", verification: "directory", "verification/lean": "directory", assets: "directory",
+                packages: "directory", "packages/zeo": "directory",
                 ...Object.fromEntries(Object.entries(files).map(([name, content]) => [name, shaBytes(content)])) },
         };
         const distribution = Buffer.from(JSON.stringify(metadata));
@@ -100,9 +107,13 @@ export class CutoverFixture {
         const describe = (data: Buffer) => ({ bytes: data.length, sha256: shaBytes(data) });
         const packages: FileInventory = { "zeo/": null, "zeo/package.toml": describe(files["packages/zeo/package.toml"]) };
         const runtime: FileInventory = { "packages/": null, "source/": null, "source/compiler/": null, "packages/zeo/": null,
+            "source/compiler/src/": null, "source/compiler/src/lsp/": null, "source/runtime/": null,
+            "source/verification/": null, "source/verification/lean/": null, "source/assets/": null,
             "packages/zeo/package.toml": packages["zeo/package.toml"], "distribution.json": describe(distribution) };
         for (const [name, content] of Object.entries(files)) {
-            if (name.startsWith("compiler/")) runtime["source/" + name] = describe(content);
+            if (["compiler/", "runtime/", "verification/", "assets/wasi-wit-"].some(prefix => name.startsWith(prefix))) {
+                runtime["source/" + name] = describe(content);
+            }
         }
         const emission = emissionMetadata(installer, packages, shaBytes(files["compiler/package.toml"]));
         const generation = {

@@ -67,9 +67,9 @@ See the [extension guide](../../editors/vscode/README.md) for editor setup.
   resolver, typechecker, reference/lifetime and resource-ownership analyzer,
   bounded compile-time evaluator, C11 code generator, and native/WASM build
   driver.
-- **C Runtime (`src/codegen/runtime/`):** Minimal C11 support routines for checked math,
-  floating-point helpers, UTF-8 text validation, arenas/allocators, closures,
-  async tasks, and caller-owned CPU worker slots.
+- **Shared runtime ([`runtime/`](../../runtime/)):** C11 support used by both
+  compilers, including checked arithmetic, text and memory operations, and
+  the Zeo sources for bundled helpers.
 - **Rust language server and shared editor client (`src/bin/zeo-lsp.rs`, `editors/vscode/`):**
   Incremental diagnostics, hover, go-to-definition, formatting, and semantic
   tokens for VS Code ([VS Code extension](../../editors/vscode/README.md),

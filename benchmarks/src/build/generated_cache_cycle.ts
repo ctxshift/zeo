@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { appendFileSync, cpSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { capture, readTrace, traceEnvironment, validBuild } from "./build_trace.ts";
 import { cli, digest, integer, newDirectory, runCli } from "../shared/harness.ts";
 import { repositoryRoot } from "../shared/paths.ts";
+import { legacyRuntime, runtime as sharedRuntime, stageRuntimeRoot } from "../shared/runtime_inputs.ts";
 
 function telemetryStation(index: number, edit: number) {
     const samples = Array.from({ length: 8 }, (_, sample) => (index * 13 + sample * 17) % 140 - 20);
@@ -60,18 +61,15 @@ await runCli(import.meta.main, async () => {
     const temp = join(output, "tmp");
     mkdirSync(source);
     mkdirSync(temp);
-    const runtime = headers ? join(output, "runtime") : repositoryRoot;
+    const runtime = headers || otherCompiler ? stageRuntimeRoot(join(output, "runtime-inputs")) : repositoryRoot;
     const headerName = "generated_cycle_value.h";
     const shadowHeader = join(runtime, "compiler/src/native", headerName);
-    const primaryHeader = join(runtime, "src/codegen/runtime", headerName);
+    const primaryHeaders = [sharedRuntime, legacyRuntime].map(layout => join(runtime, layout, headerName));
     const writeHeader = (path: string, value: number) => writeFileSync(path,
         `#pragma once\nstatic inline int32_t generated_cycle_value(void) { return ${value}; }\n`);
     if (headers) {
-        for (const directory of ["compiler/src/native", "src/codegen/runtime"]) {
-            cpSync(join(repositoryRoot, directory), join(runtime, directory), { recursive: true });
-        }
         appendFileSync(join(runtime, "compiler/src/native/bootstrap_runtime.h"), `\n#include "${headerName}"\n`);
-        writeHeader(primaryHeader, 0);
+        for (const header of primaryHeaders) writeHeader(header, 0);
     }
     const manifest = join(output, "package.toml");
     writeFileSync(manifest, [
@@ -156,10 +154,10 @@ ${aggregation}
             else unlinkSync(record);
         }
         if (scenario === "private-edit") writeUnit(1, 43);
-        if (scenario === "header-edit") writeHeader(primaryHeader, 2);
+        if (scenario === "header-edit") for (const header of primaryHeaders) writeHeader(header, 2);
         if (scenario === "shadow-header") writeHeader(shadowHeader, 3);
         if (scenario === "missing-header") {
-            unlinkSync(primaryHeader);
+            for (const header of primaryHeaders) unlinkSync(header);
             unlinkSync(shadowHeader);
         }
         const logs = join(output, scenario);

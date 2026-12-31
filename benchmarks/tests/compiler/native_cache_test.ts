@@ -935,7 +935,7 @@ fn main() -> i32 { unsafe { return left() + right(); } }
         const source = join(fixture, "src");
         const runtimeRoot = join(fixture, "runtime");
         const early = join(runtimeRoot, "compiler/src/native");
-        const late = join(runtimeRoot, "src/codegen/runtime");
+        const late = join(runtimeRoot, "runtime");
         const manifestPath = join(fixture, "package.toml");
         const image = join(fixture, "program.exe");
         const cacheDir = join(fixture, "cache");
@@ -943,7 +943,7 @@ fn main() -> i32 { unsafe { return left() + right(); } }
         const header = join(late, headerName);
         const shadow = join(early, headerName);
         newDirectory(source);
-        for (const directory of ["compiler/src/native", "src/codegen/runtime"]) {
+        for (const directory of ["compiler/src/native", "runtime"]) {
             cpSync(join(runtime, directory), join(runtimeRoot, directory), { recursive: true });
         }
         appendFileSync(join(early, "bootstrap_runtime.h"), '\n#include "' + headerName + '"\n');
@@ -1400,11 +1400,11 @@ ${headerText(2)}#endif
         const image = join(fixture, "app.exe");
         const manifestPath = join(fixture, "package.toml");
         newDirectory(source);
-        for (const directory of ["compiler/src/native", "src/codegen/runtime"]) {
+        for (const directory of ["compiler/src/native", "runtime"]) {
             cpSync(join(runtime, directory), join(runtimeRoot, directory), { recursive: true });
         }
         appendFileSync(join(runtimeNative, "bootstrap_runtime.h"), "\n#include \"small_value.h\"\n");
-        const header = join(runtimeRoot, "src/codegen/runtime/small_value.h");
+        const header = join(runtimeRoot, "runtime/small_value.h");
         const shadow = join(runtimeNative, "small_value.h");
         const value = (n: number) => `#pragma once\nstatic inline int32_t small_value(void) { return ${n}; }\n`;
         writeFileSync(header, value(0));
@@ -2019,12 +2019,12 @@ root-module = ""
     await build("generated-batch-junction-output", 42, { ...generatedOptions, image: join(junctionOutput, "app.exe"), noCache: true });
 
     const relativeRuntime = join(generatedRoot, "runtime");
-    for (const directory of ["compiler/src/native", "src/codegen/runtime"]) {
+    for (const directory of ["compiler/src/native", "runtime"]) {
         cpSync(join(repositoryRoot, directory), join(relativeRuntime, directory), { recursive: true });
     }
     const runtimeNative = join(relativeRuntime, "compiler/src/native");
     appendFileSync(join(runtimeNative, "bootstrap_runtime.h"), "\n#include \"batch_value.h\"\n");
-    const relativeHeader = join(relativeRuntime, "src/codegen/runtime/batch_value.h");
+    const relativeHeader = join(relativeRuntime, "runtime/batch_value.h");
     const relativeShadow = join(runtimeNative, "batch_value.h");
     const replacement = join(generatedRoot, "replacement.h");
     const generatedValue = (value: number) => `#pragma once\nstatic inline int32_t generated_value(void) { return ${value}; }\n`;

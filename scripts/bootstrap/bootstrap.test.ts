@@ -23,7 +23,9 @@ function fixture<T>(run: (root: string, temp: string, unit: string, checksum: st
 }
 
 test("current source scopes leave frozen snapshot scope intact", () => {
-    assert.deepEqual(snapshot.SOURCE_PATHS, ["compiler", "src/codegen/runtime"]);
+    assert.deepEqual(snapshot.V1_SOURCE_PATHS, ["compiler", "src/codegen/runtime"]);
+    assert.ok(SOURCE.includes("runtime"));
+    assert.ok(!SOURCE.some(path => path === "src" || path.startsWith("src/")));
     for (const file of ["lean-toolchain", "Zeo.lean", "Zeo"]) assert.ok(SOURCE.includes("verification/lean/" + file));
 });
 

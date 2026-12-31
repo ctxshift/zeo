@@ -5,7 +5,8 @@ import { cpus, release } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { capture, readTrace, traceEnvironment, validBuild } from "./build_trace.ts";
 import { cli, digest, integer, newDirectory, UsageError } from "../shared/harness.ts";
-import { fixtureRoot, repositoryRoot } from "../shared/paths.ts";
+import { fixtureRoot } from "../shared/paths.ts";
+import { stageRuntimeRoot } from "../shared/runtime_inputs.ts";
 import { summarizeNativeCacheCycle } from "./native_cache_cycle_summary.ts";
 
 const config = cli("native_cache_cycle.ts --baseline PATH --candidate PATH --output NEW_DIRECTORY [--samples COUNT] [--notes TEXT]", {
@@ -23,6 +24,7 @@ const candidate = resolve(config.required("candidate"));
 const evidence = resolve(config.required("output"));
 const workspace = join(evidence, "fixture");
 newDirectory(evidence);
+const runtimeRoot = stageRuntimeRoot(join(evidence, "runtime-inputs"));
 mkdirSync(join(workspace, "src"), { recursive: true });
 mkdirSync(join(workspace, "left"));
 mkdirSync(join(workspace, "right"));
@@ -59,7 +61,7 @@ writeFileSync(join(workspace, "left/number.h"), "#define N 12\n");
 writeFileSync(join(workspace, "right/b.c"), "#include <stdint.h>\nint right(void) { return (int32_t)20; }\n");
 const image = join(workspace, "cycle.exe");
 const options = ["--profile", "iteration", "--runtime-checks", "on", "--float-mode", "strict",
-    "--linker", "system", "--runtime-root", repositoryRoot, "--timings", "--explain", "-o", image];
+    "--linker", "system", "--runtime-root", runtimeRoot, "--timings", "--explain", "-o", image];
 const records = [];
 const report = {
     platform: process.platform, arch: process.arch, release: release(), node: process.version,

@@ -258,7 +258,7 @@ fn wasi_link(
         try command.arg("-ffp-contract=off").map_err(native_process_error);
     }
     try command.arg(try native_join::<comptime 3>(&mut scratch, ["-I", runtime, "/compiler/src/native"])).map_err(native_process_error);
-    try command.arg(try native_join::<comptime 3>(&mut scratch, ["-I", runtime, "/src/codegen/runtime"])).map_err(native_process_error);
+    try command.arg(try native_join::<comptime 3>(&mut scratch, ["-I", runtime, "/runtime"])).map_err(native_process_error);
     if equals(world, "wasi:cli/command@0.3.1") {
         const startup = try native_join::<comptime 2>(&mut scratch, [stage, "/crt1-command-0.3.1.o"]);
         try wasi_startup_031(heap, tools.startup, startup);

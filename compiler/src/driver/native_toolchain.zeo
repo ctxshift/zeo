@@ -5173,7 +5173,7 @@ fn native_msvc_watch_search_roots(
 ) -> Result<void, NativeError> {
     var scratch = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move scratch);
-    const runtime_roots = ["/compiler/src/native", "/src/codegen/runtime"];
+    const runtime_roots = ["/compiler/src/native", "/runtime"];
     for i in 0..2 {
         const path = try native_join::<comptime 2>(&mut scratch, [build.runtime, runtime_roots[i]]);
         try MsvcInputGuard.watch_directory(guard, path);
@@ -5495,7 +5495,7 @@ fn native_fill_preprocess_args(
         try command.add("-o");
         try command.add(preprocessed);
         try command.add(try native_join::<comptime 3>(&mut scratch, ["-I", build.runtime, "/compiler/src/native"]));
-        try command.add(try native_join::<comptime 3>(&mut scratch, ["-I", build.runtime, "/src/codegen/runtime"]));
+        try command.add(try native_join::<comptime 3>(&mut scratch, ["-I", build.runtime, "/runtime"]));
         match build.inputs {
             Option.Some(assets) => {
                 try native_includes::<NativeCompileArgs>(assets, &mut *command, &mut scratch, cpp_unit, owner, true);
@@ -5549,7 +5549,7 @@ fn native_msvc_preprocess_roots<T: NativeArguments>(
     owner: Option<usize>,
 ) -> Result<void, NativeError> {
     try command.add(try native_join::<comptime 3>(&mut *scratch, ["/I", build.runtime, "/compiler/src/native"]));
-    try command.add(try native_join::<comptime 3>(&mut *scratch, ["/I", build.runtime, "/src/codegen/runtime"]));
+    try command.add(try native_join::<comptime 3>(&mut *scratch, ["/I", build.runtime, "/runtime"]));
     match build.inputs {
         Option.Some(assets) => {
             try native_includes::<T>(assets, command, scratch, cpp_unit, owner, false);

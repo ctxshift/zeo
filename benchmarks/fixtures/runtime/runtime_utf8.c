@@ -4,7 +4,7 @@
 #undef main
 #include <time.h>
 #define zeo_text_valid zeo_wit_text_valid
-#include "../../../src/codegen/runtime/utf8.c"
+#include "../../../runtime/utf8.c"
 #undef zeo_text_valid
 static bool (*volatile validate)(zeo_slice) = zeo_text_valid;
 int main(void) {

@@ -128,6 +128,11 @@ tests, and retain 0.3.0 as an explicit compatibility world.
 
 ## Zeo runtime bootstrap boundary
 
+Both compilers use the [shared runtime sources](../../runtime/). The self-hosted
+driver reads them from the checkout or the installed source payload. A native
+`--runtime-root` override names the directory containing both `runtime/` and
+the compiler's native support headers under `compiler/src/native/`.
+
 The compiler emits C and includes runtime helpers only for features used by a
 translation unit. Portable helpers can instead live in Zeo source packages:
 the package loader adds their source files to the checked program and to the
@@ -146,7 +151,7 @@ call the helper it is meant to stand in for.
 | `utf8.zeo`, `decimal.zeo`, `text.c` | text validation, decimal parsing and owned copy | Zeo handles scalar validation and digit accumulation. Owned copies still call the allocator. |
 | `atomic.c`, `cpu.c` | atomic operations and worker threads | Atomic instructions and OS thread entry/join stay native; lifecycle policy is a Zeo candidate. |
 
-The compiler bundles the UTF-8 validator from `src/codegen/runtime/utf8.zeo`.
+The Rust reference bundles the Zeo UTF-8 validator from `utf8.zeo`.
 For units using `std.text.validate`, it checks the bundled module for the
 selected target and emits its function with the caller's runtime-check setting.
 The module is independent of the project's imports. Its source digest contributes

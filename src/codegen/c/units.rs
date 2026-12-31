@@ -768,7 +768,7 @@ pub fn emit(
         if features.pointer_sentinel {
             emitter.line("ZEO_MAYBE_UNUSED static inline void zeo_callback_from_address(void *out, uintptr_t address) { void *raw = (void *)address; memcpy(out, &raw, sizeof(raw)); }");
         }
-        if features.bitops { emitter.output.push_str(include_str!("../runtime/bitops.c")); }
+        if features.bitops { emitter.output.push_str(include_str!("../../../runtime/bitops.c")); }
         if features.indices {
             emitter.line(&format!("_Static_assert(sizeof(uintptr_t) * CHAR_BIT == {}, \"unsupported C target index width: selected Zeo and C target must agree\");", project.settings.pointer_bits));
         }
@@ -786,40 +786,40 @@ pub fn emit(
         }
         if features.atomic {
             if single_threaded {
-                emitter.output.push_str(include_str!("../runtime/atomic_single_threaded.c"));
+                emitter.output.push_str(include_str!("../../../runtime/atomic_single_threaded.c"));
             } else {
-                emitter.output.push_str(include_str!("../runtime/atomic.c"));
+                emitter.output.push_str(include_str!("../../../runtime/atomic.c"));
             }
             emitter.line("");
         }
         if features.memory {
-            emitter.output.push_str(include_str!("../runtime/memory.c"));
+            emitter.output.push_str(include_str!("../../../runtime/memory.c"));
             let helper = match &capacity {
                 Some(code) => code,
                 None => capacity.insert(super::bundled::CAPACITY.emit(&project.settings, runtime_checks)?),
             };
             emitter.output.push_str(helper);
         }
-        if features.utf8 || features.ascii || features.search { emitter.output.push_str(include_str!("../runtime/byte_vectors.h")); }
-        if features.search { emitter.output.push_str(include_str!("../runtime/search.c")); }
-        if features.utf8 || features.ascii { emitter.output.push_str(include_str!("../runtime/ascii.c")); }
-        if features.exec { emitter.output.push_str(include_str!("../runtime/exec.c")); }
-        if features.net { emitter.output.push_str(include_str!("../runtime/net.c")); }
-        if features.sync { emitter.output.push_str(include_str!("../runtime/sync.c")); }
-        if features.threads { emitter.output.push_str(include_str!("../runtime/cpu.c")); }
-        if features.host_os { emitter.output.push_str(include_str!("../runtime/host_os.c")); }
-        if features.dl { emitter.output.push_str(include_str!("../runtime/dl.c")); }
-        if features.heap { emitter.output.push_str(include_str!("../runtime/heap.c")); }
-        if features.map { emitter.output.push_str(include_str!("../runtime/map.c")); }
-        if features.buffer_ops { emitter.output.push_str(include_str!("../runtime/buffer.c")); }
-        if features.buffer_ops || features.small_text_release || (features.text_release && program_uses_heap_text) { emitter.output.push_str(include_str!("../runtime/release.c")); }
+        if features.utf8 || features.ascii || features.search { emitter.output.push_str(include_str!("../../../runtime/byte_vectors.h")); }
+        if features.search { emitter.output.push_str(include_str!("../../../runtime/search.c")); }
+        if features.utf8 || features.ascii { emitter.output.push_str(include_str!("../../../runtime/ascii.c")); }
+        if features.exec { emitter.output.push_str(include_str!("../../../runtime/exec.c")); }
+        if features.net { emitter.output.push_str(include_str!("../../../runtime/net.c")); }
+        if features.sync { emitter.output.push_str(include_str!("../../../runtime/sync.c")); }
+        if features.threads { emitter.output.push_str(include_str!("../../../runtime/cpu.c")); }
+        if features.host_os { emitter.output.push_str(include_str!("../../../runtime/host_os.c")); }
+        if features.dl { emitter.output.push_str(include_str!("../../../runtime/dl.c")); }
+        if features.heap { emitter.output.push_str(include_str!("../../../runtime/heap.c")); }
+        if features.map { emitter.output.push_str(include_str!("../../../runtime/map.c")); }
+        if features.buffer_ops { emitter.output.push_str(include_str!("../../../runtime/buffer.c")); }
+        if features.buffer_ops || features.small_text_release || (features.text_release && program_uses_heap_text) { emitter.output.push_str(include_str!("../../../runtime/release.c")); }
         if features.decimal {
             let helper = match &decimal {
                 Some(code) => code,
                 None => decimal.insert(super::bundled::DECIMAL.emit(&project.settings, runtime_checks)?),
             };
             emitter.output.push_str(helper);
-            emitter.output.push_str(include_str!("../runtime/decimal.c"));
+            emitter.output.push_str(include_str!("../../../runtime/decimal.c"));
         }
         if features.utf8 {
             let validator = match &utf8 {
@@ -828,8 +828,8 @@ pub fn emit(
             };
             emitter.output.push_str(validator);
         }
-        if features.text { emitter.output.push_str(include_str!("../runtime/text.c")); }
-        if features.text_heap { emitter.output.push_str(include_str!("../runtime/text_heap.c")); }
+        if features.text { emitter.output.push_str(include_str!("../../../runtime/text.c")); }
+        if features.text_heap { emitter.output.push_str(include_str!("../../../runtime/text_heap.c")); }
         if features.musttail {
             emitter.line("#if defined(__has_attribute)\n#if __has_attribute(musttail)\n#define ZEO_HAS_MUSTTAIL 1\n#endif\n#endif\n#ifdef ZEO_HAS_MUSTTAIL\n#define ZEO_MUSTTAIL __attribute__((musttail))\n#else\n#define ZEO_MUSTTAIL\n#endif");
         }

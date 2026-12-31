@@ -2259,7 +2259,7 @@ fn native_runtime_headers(
     runtime: Text,
     probe: &mut strings.StringBuilder,
 ) -> Result<void, NativeError> {
-    const headers = ["/compiler/src/native/bootstrap_runtime.h", "/src/codegen/runtime/integer.c"];
+    const headers = ["/compiler/src/native/bootstrap_runtime.h", "/runtime/integer.c"];
     for index in 0..2 {
         const path = try native_join::<comptime 2>(&mut *probe, [runtime, headers[index]]);
         if !native_exists(path) {
@@ -2747,7 +2747,7 @@ fn standalone_runtime(
                 const part = if equals(name, "zdev_map.h") || equals(name, "zdev_vector.h") {
                     try native_join::<comptime 3>(&mut scratch, [root, "/compiler/src/native/", name])
                 } else {
-                    try native_join::<comptime 3>(&mut scratch, [root, "/src/codegen/runtime/", name])
+                    try native_join::<comptime 3>(&mut scratch, [root, "/runtime/", name])
                 };
                 var component = try file.open(part, file.Mode.Read).map_err(native_file_error);
                 defer {
@@ -2828,7 +2828,7 @@ fn standalone_inline_optional(
                 const include_slice = core.mem.subslice(raw, first, last - first);
                 const matched = optional_runtime_name(include_slice);
                 if !equals(matched, "") {
-                    const part = try native_join::<comptime 3>(&mut scratch, [root, "/src/codegen/runtime/", matched]);
+                    const part = try native_join::<comptime 3>(&mut scratch, [root, "/runtime/", matched]);
                     try file.write_all(&mut *target, core.mem.subslice(raw, copied, start - copied)).map_err(native_file_error);
                     var component = try file.open(part, file.Mode.Read).map_err(native_file_error);
                     defer {

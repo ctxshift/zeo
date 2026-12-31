@@ -7,6 +7,7 @@ import { cli, command, digest, files, nativeCompiler, newDirectory, now, relativ
 import type { CommandResult } from "../shared/harness.ts";
 import { save } from "../shared/report_paths.ts";
 import { countOption, exeSuffix, repo, textOption, windows } from "../shared/specialty.ts";
+import { copyRuntimeTree, legacyRuntime, runtime } from "../shared/runtime_inputs.ts";
 import { parseTrace } from "../build/build_trace.ts";
 import { packageStageDeadline } from "./self_build_packages.ts";
 
@@ -14,7 +15,6 @@ const manifest = "compiler/package.toml";
 const lock = "compiler/package.lock";
 const identitySource = "compiler/src/build_identity/build_identity.zeo";
 const guideSource = "compiler/src/driver/guide.zeo";
-const runtime = "src/codegen/runtime";
 const source = "source";
 const packages = "packages";
 const cache = "cache";
@@ -331,9 +331,16 @@ function inventory(directory: string, roots: string[]) {
         .map(path => [relativePath(directory, path), digest(path)]));
 }
 
+export function stageSeedRuntime(directory: string, sourceRuntime: string, seedRuntime: string) {
+    if (sourceRuntime !== seedRuntime) {
+        copyRuntimeTree(join(directory, sourceRuntime), join(directory, seedRuntime));
+    }
+    return inventory(directory, ["compiler", runtime, legacyRuntime]);
+}
+
 export async function verifyFinalInputs(directory: string, seed: string, seedSha: string, samples: Sample[],
     sourceHashes: Record<string, string>, packageHashes: Record<string, string>, verifyTools: () => Promise<void>) {
-    assert.deepEqual(inventory(join(directory, source), ["compiler", runtime]), { ...sourceHashes, ...samples.at(-1)!.edited_files },
+    assert.deepEqual(inventory(join(directory, source), ["compiler", runtime, legacyRuntime]), { ...sourceHashes, ...samples.at(-1)!.edited_files },
         "Source tree changed during the benchmark");
     assert.deepEqual(inventory(directory, [packages]), packageHashes, "Package contents changed during the benchmark");
     assert.equal(outputDigest(seed), seedSha, "Seed changed during the benchmark");
@@ -604,12 +611,19 @@ await runCli(import.meta.main, async () => {
             .stdout.split(/\r?\n/)[0];
         const ref = editCycle ? seedRevision : "HEAD";
         const revision = (await git("revision", ["rev-parse", "--verify", ref + "^{commit}"])).stdout.trim();
+        const runtimeAt = async (name: string, commit: string) => {
+            const result = await git(name, ["ls-tree", "-d", "--name-only", commit, "--", runtime]);
+            return result.stdout.trim() === runtime ? runtime : legacyRuntime;
+        };
+        const sourceRuntime = await runtimeAt("source-runtime-layout", revision);
+        const seedRuntime = revision === seedRevision ? sourceRuntime : await runtimeAt("seed-runtime-layout", seedRevision);
         const archive = join(scratch, "source.tar");
-        await git("archive", ["archive", "--format=tar", "--output", archive, revision, "compiler", runtime]);
+        await git("archive", ["archive", "--format=tar", "--output", archive, revision, "compiler", sourceRuntime]);
         mkdirSync(join(scratch, source));
         requireStatus("extract", await execute("extract", [tar, "-xf", "source.tar", "-C", source], 120));
         const sourceDir = join(scratch, source);
-        const sourceHashes = inventory(sourceDir, ["compiler", runtime]);
+        const sourceHashes = inventory(sourceDir, ["compiler", sourceRuntime]);
+        const stagedHashes = stageSeedRuntime(sourceDir, sourceRuntime, seedRuntime);
         await stagePackages(execute, join(sourceDir, lock), packageCache, join(scratch, packages), env);
         const packageHashes = inventory(scratch, [packages]);
         assert(Object.keys(packageHashes).length > 0, "Expected an installed package cache");
@@ -625,16 +639,17 @@ await runCli(import.meta.main, async () => {
                 "Seed already contains a benchmark marker");
         }
         report.inputs = { revision, source_archive_sha256: digest(archive), source_sha256: sourceHashes, package_sha256: packageHashes,
+            runtime_path: sourceRuntime, seed_runtime_path: seedRuntime,
             source_inventory_sha256: sourceDigest, package_inventory_sha256: sha256(JSON.stringify(packageHashes)),
             manifest_sha256: sourceHashes[manifest], lock_sha256: sourceHashes[lock], probe_sha256: sha256(smokeSource),
             harness_sha256: Object.fromEntries(["self_build.ts", "self_build_packages.ts", "../build/build_trace.ts",
-                "../shared/harness.ts", "../shared/report_paths.ts", "../shared/specialty.ts"]
+                "../shared/harness.ts", "../shared/report_paths.ts", "../shared/runtime_inputs.ts", "../shared/specialty.ts"]
                 .map(file => [basename(file), digest(join(import.meta.dirname, file))])) };
         requireStatus("fetch", await execute("fetch", [seed, "fetch", source + "/" + manifest, "--package-cache", packages], 120, env));
         assert.equal(digest(join(sourceDir, lock)), sourceHashes[lock], "Offline fetch changed the pinned lockfile");
         save(reportPath, report);
 
         await runSamples(scratch, seed, seedSha, sequence, samples, execute, timeout, env, () => save(reportPath, report), editCycle);
-        await verifyFinalInputs(scratch, seed, seedSha, samples, sourceHashes, packageHashes, tools.verify);
+        await verifyFinalInputs(scratch, seed, seedSha, samples, stagedHashes, packageHashes, tools.verify);
     });
 });

@@ -96,7 +96,7 @@ test("benchmark logs, documentation, history and results do not change the inven
 test("self-build identity follows working compiler and runtime bytes, including untracked inputs", t => {
     const checkout = scratch(t);
     const manifest = "compiler/package.toml", lock = "compiler/package.lock";
-    const source = "compiler/src/main.zeo", runtime = "src/codegen/runtime/header.h";
+    const source = "compiler/src/main.zeo", runtime = "runtime/header.h";
     for (const path of [manifest, lock, source, runtime]) write(checkout, path);
     const baseline = selfBuildSourceInputs(checkout);
     assert.deepEqual(Object.keys(baseline), [lock, manifest, source, runtime]);
