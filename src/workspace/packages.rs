@@ -379,8 +379,9 @@ impl Graph {
             let compiler_directory = crate::project::lexical_key(&package.directory)
                 .map_err(|error| error.to_string())?;
             let c_options = package.manifest.c_options_for(&compiler_directory, target);
+            let native_defaults = crate::config::COptions::native_defaults(target);
             for (source, options) in legacy
-                .map(|source| (source, None))
+                .map(|source| (source, native_defaults.clone()))
                 .chain(external.map(|source| (source, c_options.clone())))
             {
                 let raw_path = package.directory.join(source);

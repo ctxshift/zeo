@@ -72,6 +72,15 @@ pub(crate) struct COptions {
 }
 
 impl COptions {
+    pub(crate) fn native_defaults(target: Option<&str>) -> Option<Self> {
+        // Linux native sources can use POSIX extensions such as dlsym function pointers.
+        matches!(target, Some("linux-x64" | "linux-arm64")).then(|| Self {
+            include_dirs: Vec::new(),
+            defines: BTreeMap::from([("_DEFAULT_SOURCE".into(), "1".into())]),
+            standard: "c11".into(),
+        })
+    }
+
     pub(crate) fn import_args(&self) -> Vec<String> {
         std::iter::once(format!("-std={}", self.standard))
             .chain(
