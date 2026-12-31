@@ -198,7 +198,7 @@ export function requireCandidate(receipt: Record<string, string>, host: Host, re
     require(receipt.host === host && receipt.revision === revision && receipt.source_archive_sha256 === archiveSha,
         "installer candidate mismatch");
     for (const key of ["stage0_archive_sha256", "compiler_lock_sha256", "fixed_point_sha256",
-        "stage0_sha256", "stage1_sha256", "stage2_sha256"]) {
+        "stage0_sha256", "bridge_sha256", "stage1_sha256", "stage2_sha256"]) {
         require(hex(receipt[key]), "invalid installer digest " + key);
     }
 }

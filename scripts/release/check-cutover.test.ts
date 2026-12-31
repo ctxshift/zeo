@@ -15,6 +15,16 @@ function assertHold(fixture: CutoverFixture, host: Host, check: string) {
     assert.equal(report.hosts[host][check].passed, false, `${host}/${check}`);
 }
 
+test("holds cutover when a reauthenticated receipt omits the bridge identity", t => {
+    const fixture = new CutoverFixture(scratch(t));
+    const path = join(fixture.root, "linux-x64/offline/receipt.txt");
+    const receipt = readFields(path);
+    delete receipt.bridge_sha256;
+    fixture.hosts["linux-x64"]!.installer_receipt_sha256 = fields(path, receipt);
+    fixture.index();
+    assertHold(fixture, "linux-x64", "offline");
+});
+
 test("qualifies complete cutover evidence across all five hosts", t => {
     const fixture = new CutoverFixture(scratch(t));
     assert.equal(fixture.report(fixture.parity()).status, "evidence-complete");

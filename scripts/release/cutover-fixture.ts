@@ -87,7 +87,7 @@ export class CutoverFixture {
         const installer = {
             host, revision: REVISION, source_archive_sha256: archiveDigest, compiler_lock_sha256: shaBytes(lock),
             fixed_point_sha256: shaBytes(inv), stage0_archive_sha256: FROZEN,
-            stage0_sha256: REFERENCE, stage1_sha256: IDENTITY, stage2_sha256: IDENTITY,
+            stage0_sha256: REFERENCE, bridge_sha256: shaBytes("bridge"), stage1_sha256: IDENTITY, stage2_sha256: IDENTITY,
         };
         const installerDigest = fields(join(offline, "receipt.txt"), installer);
         const hosted = host === "windows-arm64";

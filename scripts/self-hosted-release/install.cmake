@@ -123,7 +123,33 @@ function(build_current stage previous)
   step("${CMAKE_COMMAND}" --build "stage${stage}" --parallel "${ZEO_JOBS}")
 endfunction()
 
-build_current(1 0)
+# The indexed compiler can rebuild its own sources, but cannot specialize
+# the full current driver. Build a larger-budget copy with the frozen recipe.
+set(bridge "${out}/bridge-source")
+file(COPY "${snapshot}/source/compiler" DESTINATION "${bridge}")
+function(raise_budget unit before after)
+  set(path "${bridge}/compiler/src/checker/${unit}.zeo")
+  check_hash("${path}" "${before}" "${unit} bridge input")
+  file(READ "${path}" source)
+  string(REPLACE "1024" "4096" source "${source}")
+  file(CONFIGURE OUTPUT "${path}" CONTENT "${source}" @ONLY NEWLINE_STYLE LF)
+  check_hash("${path}" "${after}" "${unit} bridge output")
+endfunction()
+raise_budget(bounds
+  8c10fb795e055729d054a9e04eb44846f94da953d8084cd3bd5123cfaf1f2f98
+  110ff8c2394ac1b3c0e04d9253fdbb08084a8f661f48b8d5b23c867e473fc5b0)
+raise_budget(model
+  56415551c587da26d0a56056421e2ec0ab04941cc5106e12461c932636ed9aee
+  85d8e8d07a8da0fa4d0969e5bfa6b454f8b544da50bd023afaef2a6e92fb802c)
+file(MAKE_DIRECTORY "${out}/bridge-c")
+step("${out}/stage0/bin/zeo-dev${exe}" emit-c "${bridge}/compiler/package.toml"
+  "${out}/bridge-c" --profile iteration --runtime-checks on --float-mode strict
+  --target zeo-dev --locked --package-cache "${snapshot}/packages")
+step("${CMAKE_COMMAND}" -S "${snapshot}" -B stage-bridge ${native}
+  "-DZEO_GENERATED_DIR=${out}/bridge-c")
+step("${CMAKE_COMMAND}" --build stage-bridge --parallel "${ZEO_JOBS}")
+file(SHA256 "${out}/stage-bridge/bin/zeo-dev${exe}" bridge_hash)
+build_current(1 -bridge)
 build_current(2 1)
 build_current(3 2)
 if(EXISTS "${prefix}" OR IS_SYMLINK "${prefix}")
@@ -139,7 +165,7 @@ endforeach()
 file(WRITE "${out}/receipt.txt"
   "revision=${revision}\nhost=${host}\nsource_archive_sha256=${hash}\n"
   "stage0_archive_sha256=${frozen_hash}\ncompiler_lock_sha256=${lock_hash}\n"
-  "fixed_point_sha256=${fixed}\n"
+  "bridge_sha256=${bridge_hash}\nfixed_point_sha256=${fixed}\n"
   "stage0_sha256=${stage0_hash}\nstage1_sha256=${stage1_hash}\nstage2_sha256=${stage2_hash}\n")
 file(COPY "${out}/receipt.txt" "${out}/stage2-c.sha256" DESTINATION "${staging}/share/zeo")
 step("${out}/stage2/bin/zeo-publish${exe}" "${staging}" "${prefix}")

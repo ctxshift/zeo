@@ -178,7 +178,8 @@ fn check_input_with_definition_cache(
     var state = try state(heap, input.program, target, limits, move inputs);
     defer release(move state);
     match move cache {
-        Option.Some(reuse) => {
+        Option.Some(owner) => {
+            var reuse = move owner;
             match input.program {
                 Option.Some(program) => {
                     match prepare_definition_reuse(&mut state.definition_reuse, program, input.text(), tree, target, heap, (*reuse).previous) {

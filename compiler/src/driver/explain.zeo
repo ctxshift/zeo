@@ -63,12 +63,17 @@ fn explain_command(
             Result.Err(problem) => return error(heap, argument_message(problem), format),
         };
         if equals(arg, "--format") || bytes.starts_with(core.text.bytes(arg), b"--format=") {
+            var value_buffer = match core.mem.allocate_heap(heap, ARGUMENT_CAPACITY, 0) {
+                Result.Ok(buffer) => move buffer,
+                Result.Err(_) => return error(heap, "could not allocate format argument", format),
+            };
+            defer core.mem.release(move value_buffer);
             const value = if equals(arg, "--format") {
                 index += 1;
                 if index == args.count {
                     return error(heap, "--format requires a value", format);
                 }
-                const following = match args.read(index, &mut *scratch) {
+                const following = match args.read(index, &mut value_buffer) {
                     Result.Ok(text) => text,
                     Result.Err(problem) => return error(heap, argument_message(problem), format),
                 };

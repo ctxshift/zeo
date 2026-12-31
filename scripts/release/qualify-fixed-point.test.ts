@@ -65,7 +65,7 @@ test("missing or invalid receipt host leaves a failing qualification report", as
         const replay = join(run, "replay");
         const receipt = { revision, ...Object.fromEntries([
             "source_archive_sha256", "stage0_archive_sha256", "compiler_lock_sha256", "fixed_point_sha256",
-            "stage0_sha256", "stage1_sha256", "stage2_sha256",
+            "stage0_sha256", "bridge_sha256", "stage1_sha256", "stage2_sha256",
         ].map(name => [name, digest])), ...(host ? { host } : {}) };
         fields(join(replay, "build/receipt.txt"), receipt);
         const output = join(run, "output");

@@ -7,13 +7,22 @@ The installed compiler and language server are native programs.
 
 ```text
 indexed generated C + native C toolchain -> Stage 0
-Stage 0 + locked Zeo sources and support inputs -> Stage 1
+Stage 0 + budget-adjusted copy of the frozen Zeo sources -> bridge compiler
+bridge compiler + locked current Zeo sources and support inputs -> Stage 1
 Stage 1 + same locked inputs -> Stage 2
 Stage 1 and Stage 2 -> compare generated C, deterministic metadata and corpus results
 ```
 
 Stage 0 consumes the archived C units, headers, recipes and native support
-sources. Stages 1 and 2 consume the Zeo compiler sources and vendored
+sources. Its limit of 1,024 generic specializations is enough to rebuild the
+archived compiler but too small for the current compiler. The offline source
+installer copies the frozen Zeo sources and raises the specialization limit
+and its diagnostic to 4,096. It authenticates both files before and after
+the substitution and uses the frozen packages and native recipe. This keeps
+the original Stage 0 available for rollback and avoids introducing a second
+prebuilt compiler as a trusted input.
+
+Stages 1 and 2 consume the current Zeo compiler sources and vendored
 dependencies. This closure includes the source needed to build libuv, rather
 than relying on native library artifacts from the published standard library.
 The [machine-consumed snapshot manifest](../bootstrap-snapshot-v1.json)

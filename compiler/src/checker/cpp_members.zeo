@@ -68,9 +68,8 @@ fn register_cpp_class(s: Text, tree: &parser.Tree, heap: &HeapAllocator, selecti
     }
     const name_node = if implicit { original } else { cpp_class_name_node(s, tree, selection) };
     const name = if name_node == original { header_tail(qualified) } else { node_text(s, tree, name_node) };
-    const classes = &(*state).headers.classes;
-    for index in 0..vectors.len::<CppClass>(classes) {
-        const old = *vectors.get::<CppClass>(classes, index);
+    for index in 0..vectors.len::<CppClass>(&(*state).headers.classes) {
+        const old = *vectors.get::<CppClass>(&(*state).headers.classes, index);
         if old.import_alias == alias && same(name, try header_text(&(*state).headers, old.name)) {
             return Result.Err(try cpp_member_name_problem(s, tree, heap, name_node, old.name, state));
         }
