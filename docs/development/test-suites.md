@@ -153,6 +153,24 @@ minutes and the suite to eight minutes. `mise run test:verify` remains the
 independent Cargo reference suite. See the live Lean commands below for
 proof checking against the pinned Lean installation.
 
+## Editor protocol checks
+
+Supply existing, matching `zeo-lsp` and `zeo` executables for the host. The task
+drives the server over stdio, runs CLI controls with the supplied compiler,
+and prints both executable digests. It uses the pinned Node runtime.
+
+```sh
+mise run test:editor-protocol -- --list
+mise run test:editor-protocol -- --lsp "/path/to/zeo-lsp" --compiler "/path/to/zeo"
+mise run test:editor-protocol -- --lsp "/path/to/zeo-lsp" --compiler "/path/to/zeo" --case analysis::manifest_editor_checks_paired_test_files
+```
+
+The analysis cases cover diagnostics in imported named tests, paired test
+files, and explicitly selected integration targets. The foreign-header case
+also checks that definition requests can still resolve Zeo imports when C and
+C++ headers are missing. The Rust reference's stdio server returns no nested
+definition in that case. The Rust library test checks target membership directly.
+
 ## Rust reference and parity
 
 `mise run test:rust` runs the complete Cargo and end-to-end reference suite.

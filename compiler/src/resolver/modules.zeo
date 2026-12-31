@@ -163,6 +163,7 @@ fn select_targets<'a>(
     graph: &Packages,
     pool: &TextPool,
     chosen: &mut vectors.Vec<Target>,
+    editor: bool,
 ) -> Result<Selection<'a>, Error> {
     const named = length(request.target) != 0;
     var ordinary: usize = 0;
@@ -228,7 +229,7 @@ fn select_targets<'a>(
         order_verification_targets(pool, &mut *chosen);
     }
     const primary = *vectors.get::<Target>(&*chosen, 0);
-    const check_tests = request.mode == Mode.Check && supports_test_checks(pool, primary);
+    const check_tests = (request.mode == Mode.Check || (editor && request.mode == Mode.Build)) && supports_test_checks(pool, primary);
     return Result.Ok(Selection {
         mode: request.mode, target: request.target, units, inline_laws, check_tests,
         restrict_unit_module: false, unit_module: "",
@@ -269,6 +270,7 @@ fn resolve_targets(
     allow_missing: bool,
     restrict_unit_module: bool,
     unit_module: Text,
+    editor: bool,
 ) -> Result<void, Error> {
     if units_only {
         const selection = Selection {
@@ -285,7 +287,7 @@ fn resolve_targets(
         }
         return bind_references(&*graph, state, &*pool, visibility, allow_missing, heap);
     }
-    var selection = try select_targets(request, &*graph, &*pool, &mut *selected);
+    var selection = try select_targets(request, &*graph, &*pool, &mut *selected, editor);
     if vectors.len::<Target>(&*selected) == 1 {
         const target = *vectors.get::<Target>(&*selected, 0);
         const format = match (*state).diagnostics {
@@ -384,9 +386,8 @@ fn discovery(
         return Discovery.Law;
     }
     // A check graph belongs to one selected target, including every local import.
-    if selection.mode == Mode.Check {
-        return if selection.check_tests { Discovery.Check } else { Discovery.None };
-    }
+    if selection.check_tests { return Discovery.Check; }
+    if selection.mode == Mode.Check { return Discovery.None; }
     const production = selection.mode == Mode.CheckProduction;
     if selection.mode != Mode.Test && !production {
         return Discovery.None;

@@ -2,6 +2,7 @@ use build_trace as trace;
 use core;
 use core.string_builder as strings;
 use core.vector as vectors;
+use diagnostic;
 use lexer;
 use parser;
 use resolver;
@@ -476,21 +477,33 @@ fn collect_headers(
     input: CheckInput,
     tree: &parser.Tree,
     heap: &HeapAllocator,
+    mode: Mode,
+    format: diagnostic.Format,
     state: &mut State,
-) -> Result<void, Problem> {
+    message: &mut strings.StringBuilder,
+    batch: &mut strings.StringBuilder,
+) -> Result<bool, Problem> {
     const s = input.text();
     const root = tree.len() - 1;
     var item = first_child(s, tree, root);
-    while item != root {
-        match node_kind(s, tree, item) {
-            parser.Kind.CImport => try collect_header(input, tree, heap, item, HeaderLanguage.C, state),
-            parser.Kind.CppImport => try collect_header(input, tree, heap, item, HeaderLanguage.Cpp, state),
-            _ => {
+    var failures: usize = 0;
+    while item != root && failures < MAX_CHECK_DIAGNOSTICS {
+        const scanned = match node_kind(s, tree, item) {
+            parser.Kind.CImport => collect_header(input, tree, heap, item, HeaderLanguage.C, state),
+            parser.Kind.CppImport => collect_header(input, tree, heap, item, HeaderLanguage.Cpp, state),
+            _ => Result.Ok(),
+        };
+        match scanned {
+            Result.Ok => {},
+            Result.Err(issue) => {
+                try report_issue(input, tree, heap, format, &*state, issue, message, batch, failures);
+                if mode != Mode.Analyze || issue.kind != ProblemKind.HeaderRead { return Result.Ok(false); }
+                failures += 1;
             },
         }
         item = next_child(s, tree, root, item);
     }
-    return Result.Ok();
+    return Result.Ok(failures == 0);
 }
 
 struct HeaderConfig {

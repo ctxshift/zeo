@@ -558,7 +558,9 @@ fn resolve_loose_file_inner<'a>(
     });
     const root_req = ModuleRequest { package: 0, name: empty, law: false, depth: 0 };
     const file_name = try put(&mut pool, basename);
-    try load_source(heap, Mode.CheckProduction, Discovery.CheckProduction, root_req, 0, file_name, canonical, Option.None(), &mut state, &mut pool);
+    const editor = match overlays { Option.Some(_) => true, Option.None => false };
+    const discover = if editor { Discovery.Check } else { Discovery.CheckProduction };
+    try load_source(heap, Mode.CheckProduction, discover, root_req, 0, file_name, canonical, Option.None(), &mut state, &mut pool);
     try flush_diagnostics(&mut state);
     var logical = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move logical);
@@ -566,7 +568,7 @@ fn resolve_loose_file_inner<'a>(
     try strings.append(&mut logical, basename).map_err(storage);
     const logical_id = try put(&mut pool, try strings.view(&logical).map_err(text_error));
     (*vectors.get_mut::<Source>(&mut state.files, 0)).logical_path = logical_id;
-    const selection = Selection { mode: Mode.CheckProduction, target: "", units: false, inline_laws: false, check_tests: false, restrict_unit_module: false, unit_module: "" };
+    const selection = Selection { mode: Mode.CheckProduction, target: "", units: false, inline_laws: false, check_tests: editor, restrict_unit_module: false, unit_module: "" };
     try load_imports(&graph, heap, selection, root_req, 0, 0, 1, &mut state, &mut pool);
     (*vectors.get_mut::<Module>(&mut state.modules, 0)).active = false;
     try bind_references(&graph, &mut state, &pool, visibility, allow_missing, heap);
@@ -790,7 +792,8 @@ fn resolve_view<'a>(
     try copy_overlays(&mut state.overlays, overlays);
     var selected = try vectors.heap::<Target>(heap, 0).map_err(storage);
     errdefer vectors.release::<Target>(move selected);
-    try resolve_targets(request, visibility, &mut graph, &mut pool, heap, &mut state, &mut selected, units_only, allow_missing, restrict_unit_module, unit_module);
+    const editor = match overlays { Option.Some(_) => true, Option.None => false };
+    try resolve_targets(request, visibility, &mut graph, &mut pool, heap, &mut state, &mut selected, units_only, allow_missing, restrict_unit_module, unit_module, editor);
     return Result.Ok(Program {
         pool: move pool,
         graph: move graph,

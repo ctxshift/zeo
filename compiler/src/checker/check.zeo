@@ -214,14 +214,10 @@ fn run_check_body(
             return Result.Ok(false);
         }
     }
-    match collect_headers(input, tree, heap, &mut *state) {
-        Result.Ok => {},
-        Result.Err(issue) => {
-            (*state).editor_had_error = true;
-            try report_issue(input, tree, heap, format, &*state, issue, &mut message, &mut batch, 0);
-            try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
-            return Result.Ok(false);
-        },
+    if !try collect_headers(input, tree, heap, mode, format, &mut *state, &mut message, &mut batch) {
+        (*state).editor_had_error = true;
+        try diagnostic.finish_check_report(format, &mut batch).map_err(report_failure);
+        return Result.Ok(false);
     }
     var failures = try report_hidden_bindings(input, tree, heap, format, &*state, &mut message, &mut batch);
     if failures != 0 {

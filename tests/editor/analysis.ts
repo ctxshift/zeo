@@ -260,6 +260,23 @@ testCase("analysis::generated_wit_definitions_refuse_temporary_paths_in_another_
     assert.deepEqual(readdirSync(tempDirectory), ["marker.txt"]);
 });
 
+testCase("analysis::analyzes_named_tests_in_imported_modules", async (t) => {
+    const project = t.workspace("imported-tests");
+    const source = "use helper as h; fn main() -> i32 { return h.answer(); }";
+    project.write("main.zeo", source);
+    const library = "pub fn answer() -> i32 { return 42; }\n";
+    project.write("helper/value.zeo", library + 'test "broken" { if 42 {} }');
+    const uri = project.uri("main.zeo");
+    const helper = project.uri("helper/value.zeo");
+    const client = await t.client();
+    client.open(uri, source);
+    const diagnostics = await client.diagnostics(helper, undefined);
+    assert.match(describe(diagnostics), /expected bool/);
+    client.open(helper, library + 'test "good" { }');
+    assert.deepEqual(await client.diagnostics(helper, 1), []);
+    await client.shutdown();
+});
+
 function cliRange(text: string, span: { byte_start: number; byte_end: number }) {
     const bytes = Buffer.from(text);
     return {
@@ -281,6 +298,74 @@ function asLsp(diagnostics: any[], source: string, editorUri?: string) {
         })),
     }));
 }
+
+testCase("analysis::integration_target_editor_reports_private_imports", async (t) => {
+    const project = t.workspace("private-integration-import");
+    workspaceManifest(
+        project,
+        target("app", "executable", "app") +
+            "\n" +
+            target("verify_api", "executable", "tests.api", "integration-test = true"),
+    );
+    project.write(
+        "src/app/main.zeo",
+        "pub fn open() -> i32 { return 42; }\nprivate fn hidden() -> i32 { return 7; }\nfn main() -> i32 { return 0; }\n",
+    );
+    const source = 'use app;\ntest "API" { if !(app.hidden() == 7) { return Result.Err(1); } }\n';
+    const uri = project.uri("src/tests/api/main.zeo");
+    project.write("src/tests/api/main.zeo", source);
+    for (const options of [{}, { target: "verify_api" }]) {
+        const client = await t.client({ rootUri: project.uri(""), initializationOptions: options });
+        client.open(uri, source);
+        const diagnostics = await client.diagnostics(uri, 1);
+        client.change(uri, source.replace("hidden() == 7", "open() == 42"), 2);
+        assert.deepEqual(await client.diagnostics(uri, 2), []);
+        const hidden = diagnostics.find(
+            (item) => item.code === "E0203" && item.message.includes("not visible"),
+        );
+        assert.ok(hidden, describe({ options, diagnostics }));
+        const start = offset(source, "app.hidden");
+        assert.deepEqual(hidden.range, {
+            start: position(source, start),
+            end: position(source, start + "app.hidden".length),
+        });
+        assert.ok(
+            array(hidden.relatedInformation).some(
+                (label) =>
+                    label.location?.uri === project.uri("src/app/main.zeo") &&
+                    label.message === "file-private function declared here",
+            ),
+            describe(hidden),
+        );
+        await client.shutdown();
+    }
+});
+
+testCase("analysis::manifest_editor_checks_paired_test_files", async (t) => {
+    const project = t.workspace("paired-editor-tests");
+    workspaceManifest(project, target("app", "executable", "app"));
+    project.write("src/app/main.zeo", "fn main() -> i32 { return 0; }");
+    const uri = project.uri("src/app/main_test.zeo");
+    const source = 'test "invalid expectation" { if 42 {} }';
+    project.write("src/app/main_test.zeo", source);
+    for (const options of [{}, { target: "app" }]) {
+        const client = await t.client({ rootUri: project.uri(""), initializationOptions: options });
+        client.open(uri, source);
+        const diagnostics = await client.diagnostics(uri, 1);
+        client.change(uri, 'test "valid expectation" { if true {} }', 2);
+        assert.deepEqual(await client.diagnostics(uri, 2), []);
+        const invalid = diagnostics.find(
+            (item) => item.code === "E0301" && item.message.includes("expected bool, found"),
+        );
+        assert.ok(invalid, describe({ options, diagnostics }));
+        const start = offset(source, "42");
+        assert.deepEqual(invalid.range, {
+            start: position(source, start),
+            end: position(source, start + "42".length),
+        });
+        await client.shutdown();
+    }
+});
 
 testCase("analysis::syntax_and_ownership_diagnostics_keep_cli_ranges_and_related_locations", async (t) => {
     const project = t.workspace("diagnostic-ranges");
@@ -334,3 +419,52 @@ testCase("analysis::syntax_and_ownership_diagnostics_keep_cli_ranges_and_related
     await client.shutdown();
     if (errors.length) throw new AggregateError(errors, "CLI and LSP diagnostics differ");
 });
+
+testCase(
+    "analysis::target_membership_follows_overlaid_zeo_imports_without_loading_foreign_headers",
+    async (t) => {
+        const project = t.workspace("target-membership");
+        workspaceManifest(project, target("app", "executable", "app"));
+        const source = "fn main() -> i32 { return 0; }";
+        const uri = project.uri("src/app/main.zeo");
+        const nested = project.uri("src/shared/nested/main.zeo");
+        project.write("src/app/main.zeo", source);
+        project.write("src/shared/nested/main.zeo", "pub fn nested() -> i32 { return 42; }");
+        const client = await t.client({ rootUri: project.uri("") });
+        client.open(uri, source);
+        assert.deepEqual(await client.diagnostics(uri, 1), []);
+        const imports = "use shared.nested;\nfn main() -> i32 { return nested.nested(); }\n";
+        client.change(uri, imports, 2);
+        assert.deepEqual(await client.diagnostics(uri, 2), []);
+        assert.equal((await definition(client, uri, imports, offset(imports, ".nested();") + 1)).uri, nested);
+        const foreign =
+            'cpp import cpp_api from "missing.hpp" { answer; }\n' +
+            'c import c_api from "missing.h" { answer; }\n' +
+            imports;
+        client.change(uri, foreign, 3);
+        const diagnostics = describe(await client.diagnostics(uri, 3));
+        const navigation = await client.request(
+            "textDocument/definition",
+            at(uri, foreign, offset(foreign, ".nested();") + 1),
+        );
+        noBuildArtifacts(project);
+        await client.shutdown();
+        const errors = [];
+        for (const header of [/missing\.hpp/, /missing\.h(?!pp)/]) {
+            if (!header.test(diagnostics))
+                errors.push(new Error("Missing header diagnostic " + header + ": " + diagnostics));
+        }
+        if (navigation.result?.uri !== nested) {
+            // The Rust library exposes target membership directly. Its stdio
+            // server cannot return this definition when the foreign load fails.
+            errors.push(
+                new Error(
+                    "Missing nested module definition with unresolved foreign headers: " +
+                        describe(navigation),
+                ),
+            );
+        }
+        if (errors.length)
+            throw new AggregateError(errors, "overlaid target membership and foreign diagnostics");
+    },
+);
