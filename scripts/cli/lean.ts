@@ -55,11 +55,9 @@ export function readLeanPin(repoRoot = root): LeanPin {
         return [host, { sha256: pin.sha256.toLowerCase(), directory: pin.directory }];
     });
 
-    const commitFile = "src/tools/cli/verify/lean.rs";
-    const source = readFileSync(join(repoRoot, commitFile), "utf8");
-    const declarations = source.split(/\r?\n/).filter(line => /^\s*const\s+COMMIT\b/.test(line));
-    const commit = /^const COMMIT: &str = "([0-9a-f]{40})";$/.exec(declarations[0] ?? "")?.[1];
-    if (declarations.length !== 1 || !commit) throw Error(`Invalid Lean COMMIT in ${commitFile}: expected one 40-digit lowercase commit hash`);
+    const commitFile = "verification/lean/lean-commit";
+    const commit = /^([0-9a-f]{40})(?:\r?\n)?$/.exec(readFileSync(join(repoRoot, commitFile), "utf8"))?.[1];
+    if (!commit) throw Error(`Invalid Lean commit in ${commitFile}: expected one 40-digit lowercase commit hash`);
     return { version, tag: `v${version}`, commit, archives: Object.fromEntries(entries) };
 }
 

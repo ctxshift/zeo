@@ -1,6 +1,6 @@
 # Checked Zeo semantics in Lean
 
-This Lake package implements the value semantics in [source verification contract](../../docs/reference/source-verification.md). It uses Lean `leanprover/lean4:v4.24.0` and has no external Lake packages. The source revision pins the library itself. The ordinary Zeo build and test tasks do not invoke Lean.
+This Lake package implements the value semantics in the [source verification contract](../../docs/reference/source-verification.md). The package uses the version in [lean-toolchain](lean-toolchain) and has no external Lake packages. The Node installer and the Rust reference checker both read the expected Lean commit from [lean-commit](lean-commit). The ordinary Zeo build and test tasks do not invoke Lean.
 
 ## Library
 

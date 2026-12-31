@@ -15,7 +15,7 @@ use std::{
 };
 
 const PIN: &str = include_str!("../../../../verification/lean/lean-toolchain");
-const COMMIT: &str = "797c613eb9b6d4ec95db23e3e00af9ac6657f24b";
+const COMMIT: &str = include_str!("../../../../verification/lean/lean-commit").trim_ascii_end();
 const CONTRACT_OBSERVATION: (&str, &str) = (
     "Zeo/ContractObservation",
     include_str!("../../../../verification/lean/Zeo/ContractObservation.lean"),

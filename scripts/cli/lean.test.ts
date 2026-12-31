@@ -19,7 +19,7 @@ import { root, suffix } from "./runtime.ts";
 
 const toolchainFile = "verification/lean/lean-toolchain";
 const archiveFile = "scripts/self-hosted-release/lean.json";
-const commitFile = "src/tools/cli/verify/lean.rs";
+const commitFile = "verification/lean/lean-commit";
 
 test("Lean installation scan tracks in-tree shared library aliases", { skip: process.platform === "win32" }, t => {
     const dir = resolve(scratch(t));
@@ -90,18 +90,18 @@ function write(path: string, text: string | Buffer) {
     return path;
 }
 
-test("readLeanPin matches the toolchain, release archive map and Rust checker", () => {
+test("readLeanPin matches the toolchain, release archive map and commit pin", () => {
     assert.equal(readFileSync(join(root, toolchainFile), "utf8").trim(), `leanprover/lean4:${pins.tag}`);
     assert.equal(pins.tag, `v${pins.version}`);
     assert.deepEqual(pins.archives, JSON.parse(readFileSync(join(root, archiveFile), "utf8")));
-    assert.ok(readFileSync(join(root, commitFile), "utf8").split(/\r?\n/).includes(`const COMMIT: &str = "${pins.commit}";`));
+    assert.equal(readFileSync(join(root, commitFile), "utf8").trim(), pins.commit);
 });
 
 test("readLeanPin rejects malformed version, JSON, archive pins and commit", t => {
     const repo = scratch(t);
     const toolchain = join(repo, toolchainFile);
     const archives = join(repo, archiveFile);
-    const checker = join(repo, commitFile);
+    const commit = join(repo, commitFile);
     write(toolchain, "leanprover/lean4:v4.24.0-extra\n");
     assert.throws(() => readLeanPin(repo), /Invalid Lean toolchain/);
 
@@ -116,9 +116,11 @@ test("readLeanPin rejects malformed version, JSON, archive pins and commit", t =
     }
 
     write(archives, JSON.stringify(pins.archives));
-    write(checker, 'const COMMIT: &str = "invalid";\n');
-    assert.throws(() => readLeanPin(repo), /Invalid Lean COMMIT/);
-    write(checker, `const COMMIT: &str = "${pins.commit}";\r\n`);
+    for (const invalid of ["invalid", pins.commit.toUpperCase(), `${pins.commit}\n${pins.commit}\n`, `${pins.commit}\n\n`]) {
+        write(commit, invalid);
+        assert.throws(() => readLeanPin(repo), /Invalid Lean commit/);
+    }
+    write(commit, `${pins.commit}\r\n`);
     assert.deepEqual(readLeanPin(repo), pins);
 });
 
@@ -290,7 +292,7 @@ test("setupLean restores a previous install after publication fails and reuses a
     if (tarPath !== archive) write(archive, zstdCompressSync(readFileSync(tarPath)));
     const sha256 = createHash("sha256").update(readFileSync(archive)).digest("hex");
     write(join(dir, toolchainFile), `leanprover/lean4:${pins.tag}\n`);
-    write(join(dir, commitFile), `const COMMIT: &str = "${pins.commit}";\n`);
+    write(join(dir, commitFile), `${pins.commit}\n`);
     write(join(dir, archiveFile), JSON.stringify({ ...pins.archives, [host]: { directory, sha256 } }));
 
     const install = join(dir, "install");
