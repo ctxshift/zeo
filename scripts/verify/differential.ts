@@ -196,6 +196,7 @@ export async function main(args: string[]) {
                             const env = {
                                 ...process.env, TMP: temp, TEMP: temp, TMPDIR: temp,
                                 ZEO_TEST_COMPILER: compiler, ZEO_TEST_LSP: lsp,
+                                ZEO_TEST_IMPLEMENTATION: role === "candidate" ? "self-hosted" : "rust",
                                 ZEO_REQUIRE_WASM_TESTS: "1", ZEO_REQUIRE_LIBCLANG: "1",
                                 ZEO_TEST_REPORT_SKIPS: "1", ZEO_WAC: wac, ZEO_TEST_ZIG: zig,
                                 RUST_TEST_NOCAPTURE: "0",

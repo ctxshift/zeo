@@ -292,8 +292,19 @@ fn editable_checkout_reuse(c_import: bool) {
     let units = first_c.len();
     let validated = !cold.contains("native reuse disabled");
     if validated {
-        let summary = format!("C {units} reused, 0 generated; objects {units} reused, 0 compiled");
-        assert!(relocated.contains(&summary), "{relocated}");
+        let objects = format!("objects {units} reused, 0 compiled");
+        let reuse = format!("C {units} reused, 0 generated; {objects}");
+        if common::self_hosted_cache() {
+            // Inline bodies need fresh emission across snapshots even when object bytes match.
+            let emitted = format!("C 0 reused, {units} generated; {objects}");
+            assert!(relocated.contains(&emitted), "{relocated}");
+            if !c_import {
+                let warm = build("second", 42);
+                assert!(warm.contains(&reuse), "{warm}");
+            }
+        } else {
+            assert!(relocated.contains(&reuse), "{relocated}");
+        }
     }
     assert_eq!(
         first_c.keys().collect::<Vec<_>>(),

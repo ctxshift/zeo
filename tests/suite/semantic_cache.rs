@@ -3,6 +3,16 @@ use common::Workspace;
 use std::process::{Command, Output};
 use zeo::cache_inspect::{self, SemanticDamage};
 
+fn cache_files(workspace: &Workspace, directory: &str, extension: &str) -> Vec<std::path::PathBuf> {
+    let files: Vec<_> = std::fs::read_dir(workspace.0.join("cache").join(directory))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == extension))
+        .collect();
+    assert!(!files.is_empty(), "missing {directory} .{extension} files");
+    files
+}
+
 trait SemanticCacheExt {
     fn write(&self, relative: &str, text: &str);
     fn emit(&self, run: usize) -> Output;
@@ -133,18 +143,21 @@ fn reuses_unchanged_c_units_without_reading_generated_c() {
     );
     assert_eq!(workspace.run(1), Some(42));
 
-    let emitted = workspace.emit(2);
-    assert!(emitted.status.success(), "{}", diagnostic(&emitted));
-    for entry in std::fs::read_dir(workspace.0.join("out-2")).unwrap() {
-        assert!(std::fs::metadata(entry.unwrap().path()).unwrap().len() > 0);
-    }
-
-    let codegen = std::fs::read_dir(workspace.0.join("cache/codegen"))
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
+    // Portable emit-c can publish a second index. Damage only the native snapshot.
+    let codegen = if common::self_hosted_cache() {
+        let indexes = cache_files(&workspace, "codegen", "index");
+        let proofs = cache_files(&workspace, "generated", "proof");
+        assert_eq!((indexes.len(), proofs.len()), (1, 2));
+        common::write_source(&proofs[0], "corrupt proof").unwrap();
+        indexes.into_iter().next().unwrap()
+    } else {
+        std::fs::read_dir(workspace.0.join("cache/codegen"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path()
+    };
     common::write_source(codegen, "corrupt metadata").unwrap();
     let repaired_metadata = workspace.build(6);
     assert!(
@@ -154,6 +167,12 @@ fn reuses_unchanged_c_units_without_reading_generated_c() {
     );
     assert_eq!(count(&timing(&repaired_metadata), "c_units_emitted"), 1);
     assert_eq!(workspace.run(6), Some(42));
+
+    let emitted = workspace.emit(2);
+    assert!(emitted.status.success(), "{}", diagnostic(&emitted));
+    for entry in std::fs::read_dir(workspace.0.join("out-2")).unwrap() {
+        assert!(std::fs::metadata(entry.unwrap().path()).unwrap().len() > 0);
+    }
 
     workspace.write("app/helper.zeo", "fn answer() -> i32 { return 21; }");
     let edited = workspace.build(3);
@@ -166,8 +185,10 @@ fn reuses_unchanged_c_units_without_reading_generated_c() {
     );
     assert_eq!(workspace.run(3), Some(43));
 
-    for entry in std::fs::read_dir(workspace.0.join("cache/generated")).unwrap() {
-        common::write_source(entry.unwrap().path(), "corrupt C").unwrap();
+    let mut payloads = Vec::new();
+    for path in cache_files(&workspace, "generated", "c") {
+        payloads.push((path.clone(), std::fs::read(&path).unwrap()));
+        common::write_source(path, "corrupt C").unwrap();
     }
     let intact_objects = workspace.build(4);
     assert!(
@@ -175,9 +196,23 @@ fn reuses_unchanged_c_units_without_reading_generated_c() {
         "{}",
         diagnostic(&intact_objects)
     );
-    assert_eq!(count(&timing(&intact_objects), "generated_c_probes"), 2);
-    assert_eq!(count(&timing(&intact_objects), "c_units_reused"), 2);
-    assert_eq!(count(&timing(&intact_objects), "compiled_objects"), 2);
+    let recovery = timing(&intact_objects);
+    if common::self_hosted_cache() {
+        assert_eq!(count(&recovery, "c_units_emitted"), 2);
+        assert_eq!(count(&recovery, "c_units_reused"), 0);
+        let reused = if native_object_reuse { 2 } else { 0 };
+        assert_eq!(count(&recovery, "reused_objects"), reused);
+        assert_eq!(count(&recovery, "compiled_objects"), 2 - reused);
+        let restored = payloads
+            .iter()
+            .filter(|(path, bytes)| std::fs::read(path).unwrap() == *bytes)
+            .count();
+        assert_eq!(restored, 2);
+    } else {
+        assert_eq!(count(&recovery, "generated_c_probes"), 2);
+        assert_eq!(count(&recovery, "c_units_reused"), 2);
+        assert_eq!(count(&recovery, "compiled_objects"), 2);
+    }
     assert_eq!(workspace.run(4), Some(43));
 
     for entry in std::fs::read_dir(workspace.0.join("cache/objects")).unwrap() {
@@ -333,7 +368,9 @@ fn private_edit_rechecks_real_function_units_and_reuses_unrelated_bodies() {
 
     // The legacy checked artifact wrapped its payload as an escaped JSON
     // string. Preserve read compatibility for an unchanged full-program hit.
-    cache_inspect::rewrite_checked_as_legacy_json(&workspace.0.join("cache"));
+    if !common::self_hosted_cache() {
+        cache_inspect::rewrite_checked_as_legacy_json(&workspace.0.join("cache"));
+    }
     let legacy = workspace.timing(1);
     assert_eq!(count(&legacy, "checker_invocations"), 0);
 
@@ -346,7 +383,13 @@ fn private_edit_rechecks_real_function_units_and_reuses_unrelated_bodies() {
     assert_eq!(count(&edited, "semantic_units_reused"), 2);
     assert_eq!(count(&edited, "checker_invocations"), 1);
 
-    cache_inspect::corrupt_first_checked_unit_shard(&workspace.0.join("cache"));
+    if common::self_hosted_cache() {
+        for shard in cache_files(&workspace, "checked-units", "bin") {
+            common::write_source(shard, "corrupt checked unit").unwrap();
+        }
+    } else {
+        cache_inspect::corrupt_first_checked_unit_shard(&workspace.0.join("cache"));
+    }
     let repaired = workspace.timing(3);
     assert_eq!(count(&repaired, "checker_invocations"), 1);
     let warm_after_shard_repair = workspace.timing(4);
@@ -472,16 +515,20 @@ fn contract_changes_and_incomplete_dependency_edges_fail_closed() {
     workspace.write("app/answer.zeo", "fn answer() -> i32 { return 20; }");
     workspace.write("app/unrelated.zeo", "fn unrelated() -> i32 { return 22; }");
     workspace.timing(0);
+    let cache = workspace.0.join("cache");
+    let original = cache_inspect::semantic_state_path(&cache);
 
     workspace.write("app/answer.zeo", "fn answer() -> i32 { return 10 + 10; }");
     let closure = workspace.timing(1);
     assert_eq!(count(&closure, "semantic_units_rechecked"), 2);
     assert_eq!(count(&closure, "semantic_units_reused"), 1);
 
-    cache_inspect::damage_semantic_state(
-        &workspace.0.join("cache"),
-        SemanticDamage::ClearFirstDependencies,
-    );
+    // The mutator picks the first manifest. A retained older snapshot can sort first.
+    if cache_files(&workspace, "semantic-state", "bin").len() > 1 {
+        std::fs::remove_file(original).unwrap();
+    }
+    assert_eq!(cache_files(&workspace, "semantic-state", "bin").len(), 1);
+    cache_inspect::damage_semantic_state(&cache, SemanticDamage::ClearFirstDependencies);
 
     workspace.write("app/answer.zeo", "fn answer() -> i32 { return 5 * 4; }");
     let omitted_edge = workspace.timing(2);

@@ -61,6 +61,10 @@ pub fn zeo_path() -> OsString {
     std::env::var_os("ZEO_TEST_COMPILER").unwrap_or_else(|| env!("CARGO_BIN_EXE_zeo").into())
 }
 
+pub fn self_hosted_cache() -> bool {
+    std::env::var("ZEO_TEST_IMPLEMENTATION").as_deref() == Ok("self-hosted")
+}
+
 pub fn zeo_bin() -> Command {
     Command::new(zeo_path())
 }
