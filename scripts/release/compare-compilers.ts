@@ -7,15 +7,19 @@ import { ROOT, equal, hex, readFields, require, requireCandidate, sha, shaBytes,
 
 const suffix = windows ? ".exe" : "";
 const lanes = ["rust", "candidate"] as const;
-const cache = { ZEO_CACHE_MAX_BYTES: "2147483648", ZEO_CACHE_MAX_ENTRIES: "65536" };
+export const cache = { ZEO_CACHE_MAX_BYTES: "2147483648", ZEO_CACHE_MAX_ENTRIES: "65536" };
+
+export function buildArgs(packages: string) {
+    return ["build", "compiler/package.toml", "--target", "zeo-dev", "--locked",
+        "--package-cache", packages, "--profile", "iteration", "--runtime-checks", "on", "--float-mode",
+        "strict", "--linker", "system", "--timings", "--cache-dir"];
+}
 
 export async function measureBuilds(compiler: string, directory: string, source: string, packages: string,
     input: string, evidence: string, identity: () => string) {
     mkdirSync(directory);
     const image = join(directory, "zeo-dev" + suffix);
-    const argv = [compiler, "build", "compiler/package.toml", "--target", "zeo-dev", "--locked",
-        "--package-cache", packages, "--profile", "iteration", "--runtime-checks", "on", "--float-mode",
-        "strict", "--linker", "system", "--timings", "--cache-dir", join(directory, "cache"), "-o", image];
+    const argv = [compiler, ...buildArgs(packages), join(directory, "cache"), "-o", image];
     for (const phase of ["clean", "warm"]) {
         require(identity() === input, "Inputs changed before " + phase);
         console.log(directory, phase);

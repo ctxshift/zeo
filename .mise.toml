@@ -339,6 +339,10 @@ description = "Compare installed Stage 2 with checkout Rust (replay directory, f
 depends = ["build:release", "deps:bootstrap"]
 run = "node scripts/dev.ts toolchain node scripts/release/compare-compilers.ts"
 
+[tasks."release:performance"]
+description = "Assemble five-host self-build records for independent review (evidence directory, index SHA-256)"
+run = "node scripts/release/performance-records.ts"
+
 [tasks."deps:llvm-interop"]
 description = "Install pinned Clang and libclang for C/C++ interop on Ubuntu 22.04 x86_64"
 run = "node scripts/cli/llvm-interop.ts install"

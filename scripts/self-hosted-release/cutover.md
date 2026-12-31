@@ -53,6 +53,13 @@ Executable sizes are in bytes. Review every difference in `comparison.json`,
 including emitted C layout, before signing off. These measurements alone
 cannot establish parity for the remaining categories.
 
+Copy each comparison's evidence directory to `EVIDENCE/HOST/comparison`.
+After authenticating the index, run
+`mise run release:performance -- EVIDENCE INDEX_SHA256` to assemble the
+self-build performance category. The task requires fresh output paths
+under `parity/` and preserves the original command records. It does not
+issue a review verdict.
+
 Only the C toolchain, SDK and the distribution's documented build tools
 belong in the audited bootstrap and install. The compiled tools ship
 without a bundled or required Python or Lua interpreter. Use the [repository Node environment](../README.md#installation-boundary) for the maintainer-side rehearsal, fixed-point
