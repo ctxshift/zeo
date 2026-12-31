@@ -259,3 +259,78 @@ testCase("analysis::generated_wit_definitions_refuse_temporary_paths_in_another_
     await added.shutdown();
     assert.deepEqual(readdirSync(tempDirectory), ["marker.txt"]);
 });
+
+function cliRange(text: string, span: { byte_start: number; byte_end: number }) {
+    const bytes = Buffer.from(text);
+    return {
+        start: position(text, bytes.subarray(0, span.byte_start).toString("utf8").length),
+        end: position(text, bytes.subarray(0, span.byte_end).toString("utf8").length),
+    };
+}
+
+function asLsp(diagnostics: any[], source: string, editorUri?: string) {
+    return diagnostics.map((diagnostic) => ({
+        source: "zeo",
+        code: diagnostic.code,
+        severity: diagnostic.severity === "warning" ? 2 : 1,
+        message: [diagnostic.message, ...array(diagnostic.notes)].join("\n"),
+        range: cliRange(source, diagnostic.primary),
+        relatedInformation: diagnostic.related.map((span: any) => ({
+            message: span.label,
+            location: { uri: editorUri ?? pathToFileURL(span.path).href, range: cliRange(source, span) },
+        })),
+    }));
+}
+
+testCase("analysis::syntax_and_ownership_diagnostics_keep_cli_ranges_and_related_locations", async (t) => {
+    const project = t.workspace("diagnostic-ranges");
+    const client = await t.client();
+    const uri = project.uri("unicode.zeo");
+    const output = project.join("unused.c");
+    const controls = [
+        "// 💡\r\nfn first() -> i32 { return 1; }\r\nfn main(\r\n",
+        "fn available() -> i32 { return 1; } /* unterminated",
+        "resource struct Thing { value: i32 } fn main() -> i32 { const value = Thing { value: 1 }; return 0; }",
+        "use intrinsic; resource struct Thing { value: i32 }\r\nfn main() -> i32 { const value = Thing { value: 1 }; intrinsic.ownership.leak(move value); return value.value; }",
+        "fn bad() -> i32 { return false; } fn also_bad() -> bool { return 42; } fn main() -> i32 { return 0; }",
+    ];
+    const errors = [];
+    for (const [i, source] of controls.entries()) {
+        const path = project.write("unicode.zeo", source);
+        const cli = cliDiagnostics(t, path, output);
+        if (i === 0) client.open(uri, source);
+        else client.change(uri, source, i + 1);
+        try {
+            assert.deepEqual(await client.diagnostics(uri, i + 1), asLsp(cli, source, uri));
+            if (source.includes("return value.value;")) {
+                assert.equal(cli.length, 1, describe(cli));
+                const related = array(cli[0].related);
+                assert.equal(related.length, 1, describe(cli));
+                const start = offset(source, "value = Thing");
+                assert.equal(related[0].label, "storage declared here", describe(related));
+                assert.deepEqual(cliRange(source, related[0]), {
+                    start: position(source, start),
+                    end: position(source, start + "value".length),
+                });
+            }
+        } catch (error) {
+            errors.push(error);
+        }
+        if (source.endsWith("/* unterminated")) {
+            try {
+                const comment = cli.find((diagnostic: any) =>
+                    diagnostic.message.includes("unterminated comment"),
+                );
+                assert.ok(
+                    comment?.notes?.includes("Close this comment with */."),
+                    "CLI is missing the unterminated-comment note: " + describe(cli),
+                );
+            } catch (error) {
+                errors.push(error);
+            }
+        }
+    }
+    assert.ok(!existsSync(output));
+    await client.shutdown();
+    if (errors.length) throw new AggregateError(errors, "CLI and LSP diagnostics differ");
+});

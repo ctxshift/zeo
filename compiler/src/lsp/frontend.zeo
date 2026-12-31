@@ -1800,7 +1800,7 @@ fn write_diagnostic(heap: &HeapAllocator, state: &Server, row: &json.Value, item
     try append(output, ",\"code\":");
     try quote(output, try string_field(row, item, "code"));
     try append(output, ",\"message\":");
-    try quote(output, try string_field(row, item, "message"));
+    try write_diagnostic_message(heap, row, item, output);
     try append(output, ",\"relatedInformation\":[");
     var related = json.first(row, try required(row, item, "related"));
     var first = true;
@@ -1824,6 +1824,34 @@ fn write_diagnostic(heap: &HeapAllocator, state: &Server, row: &json.Value, item
         }
     }
     return append(output, "]}");
+}
+
+fn write_diagnostic_message(
+    heap: &HeapAllocator, row: &json.Value, item: usize, output: &mut strings.StringBuilder,
+) -> Result<void, Failure> {
+    const message = try string_field(row, item, "message");
+    var note = json.first(row, try required(row, item, "notes"));
+    match note {
+        Option.None => return quote(output, message),
+        Option.Some(_) => {},
+    }
+    var combined = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move combined);
+    try append(&mut combined, message);
+    while true {
+        const index = match note {
+            Option.Some(value) => value,
+            Option.None => break,
+        };
+        match json.kind(row, index) {
+            json.Kind.String => {},
+            _ => return Result.Err(Failure.Invalid),
+        }
+        try append(&mut combined, "\n");
+        try append(&mut combined, try spelling(row, index));
+        note = json.next(row, index);
+    }
+    return quote(output, try strings.view(&combined).map_err(invalid));
 }
 
 fn related_location(heap: &HeapAllocator, state: &Server, path: Text, span: lexer.Span, output: &mut strings.StringBuilder) -> Result<bool, Failure> {

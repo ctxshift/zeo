@@ -35,7 +35,7 @@ pub fn append_parse_problems(
                 code: "E0001",
                 message,
                 secondary: Option.None(),
-                note: "",
+                note: syntax_note(problem),
                 limit_reached: false,
                 suggestion: if insert {
                     Suggestion.Insert

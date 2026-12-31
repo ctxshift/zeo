@@ -1,5 +1,6 @@
 use core;
 use core.string_builder as builder;
+use lexer;
 use parser;
 use source;
 
@@ -22,6 +23,16 @@ pub fn syntax_message<'a>(
         },
     }
     return builder.view(&*row).map_err(text_error);
+}
+
+fn syntax_note(problem: parser.Problem) -> Text<'static> {
+    return match problem.message {
+        parser.Message.Lexical(kind) => match kind {
+            lexer.ErrorKind.UnterminatedComment => "Close this comment with */.",
+            _ => "",
+        },
+        _ => "",
+    };
 }
 
 pub fn report_syntax(
