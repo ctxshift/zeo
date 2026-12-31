@@ -238,7 +238,9 @@ fn read_proof_row(program: &mut ProofProgram, row: Text, entry: ProofText) -> Re
     }
     if equals(tag, "law") { return proof_push::<ProofText>(&mut (*program).laws, entry); }
     if equals(tag, "proof-slot") { return proof_push::<ProofText>(&mut (*program).slots, entry); }
-    if equals(tag, "layout") { return proof_push::<ProofText>(&mut (*program).layouts, entry); }
+    if equals(tag, "layout") || equals(tag, "layout-variant") {
+        return proof_push::<ProofText>(&mut (*program).layouts, entry);
+    }
     if equals(tag, "layout-field") { return proof_push::<ProofText>(&mut (*program).layout_fields, entry); }
     if equals(tag, "node") {
         if id != vectors.len::<ProofText>(&(*program).nodes) { return Result.Err(ProofError.UnexpectedCheckedNodeIndex); }
@@ -416,14 +418,39 @@ fn proof_nominal_name<'a>(ty: Text<'a>) -> Text<'a> {
     return ty;
 }
 
-fn proof_find_record_layout<'a>(program: &'a ProofProgram, raw_ty: Text) -> Option<Text<'a>> {
+fn proof_nominal_layout<'a>(program: &'a ProofProgram, raw_ty: Text) -> Text<'a> {
     for i in 0..vectors.len::<ProofText>(&(*program).layouts) {
         const row = proof_row(program, *vectors.get::<ProofText>(&(*program).layouts, i));
-        if equals(proof_col(row, 1), raw_ty) && equals(proof_col(row, 2), "record") {
-            return Option.Some(row);
+        if equals(proof_col(row, 0), "layout") && equals(proof_col(row, 1), raw_ty) {
+            return proof_col(row, 2);
         }
     }
-    return Option.None();
+    return "";
+}
+
+fn proof_variant_matches(row: Text, ty: Text) -> bool {
+    return equals(proof_col(row, 0), "layout-variant") && equals(proof_col(row, 1), ty);
+}
+
+fn proof_unit_enum_variant_count(program: &ProofProgram, ty: Text) -> usize {
+    // A loose input gives nominal signatures an unambiguous declaring source.
+    if (*program).target_row.size != 0 || (*program).paired ||
+        vectors.len::<ProofText>(&(*program).inputs) != 1 {
+        return 0;
+    }
+    for i in 0..vectors.len::<ProofText>(&(*program).layout_fields) {
+        const row = proof_row(program, *vectors.get::<ProofText>(&(*program).layout_fields, i));
+        if equals(proof_col(row, 1), ty) { return 0; }
+    }
+    var count: usize = 0;
+    for i in 0..vectors.len::<ProofText>(&(*program).layouts) {
+        const row = proof_row(program, *vectors.get::<ProofText>(&(*program).layouts, i));
+        if proof_variant_matches(row, ty) {
+            if proof_id(proof_col(row, 2)) != count { return 0; }
+            count += 1;
+        }
+    }
+    return count;
 }
 
 fn proof_is_scalar_ty(program: &ProofProgram, ty: Text) -> bool {
@@ -455,10 +482,11 @@ fn proof_validate_type(program: &ProofProgram, ty: Text, allow_slice: bool, allo
         return proof_validate_type(program, proof_array_elem(ty), false, false);
     }
     if proof_is_nominal(ty) {
-        return match proof_find_record_layout(program, ty) {
-            Option.Some(_) => Result.Ok(),
-            Option.None => Result.Err(ProofError.TypeIsOutsideCheckedScalarProofCoverage),
-        };
+        const layout = proof_nominal_layout(program, ty);
+        if equals(layout, "record") || (equals(layout, "enum") && proof_unit_enum_variant_count(program, ty) != 0) {
+            return Result.Ok();
+        }
+        return Result.Err(ProofError.TypeIsOutsideCheckedScalarProofCoverage);
     }
     if equals(ty, "bool") || equals(ty, "void") || equals(ty, "never") { return Result.Ok(); }
     _ = try proof_width(program, ty);

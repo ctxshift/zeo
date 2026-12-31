@@ -16,6 +16,13 @@ struct ContractValue {
     index: usize,
 }
 
+fn contract_unit_enum(s: Text, tree: &parser.Tree, state: &State, ty: usize) -> bool {
+    return match (*state).shape(ty) {
+        Shape.Nominal(owner, _) => node_kind(s, tree, owner) == parser.Kind.Enum && !enum_payload(s, tree, owner),
+        _ => false,
+    };
+}
+
 fn check_contract(s: Text, tree: &parser.Tree, declaration: usize, rows: usize, returns: usize, state: &mut State) -> Result<void, Problem> {
     const requires = child_kind(s, tree, declaration, parser.Kind.Requires);
     const ensures = child_kind(s, tree, declaration, parser.Kind.Ensures);
@@ -24,14 +31,15 @@ fn check_contract(s: Text, tree: &parser.Tree, declaration: usize, rows: usize, 
     }
     const parameters = child_kind(s, tree, declaration, parser.Kind.Parameters);
     var scope = ContractScope { declaration, parameters, rows, returns, post: false, capture: (*state).proof && (*state).lower };
-    if returns != VOID && returns != BOOL && !is_integer(&*state, returns) {
+    if returns != VOID && returns != BOOL && !is_integer(&*state, returns) &&
+        !contract_unit_enum(s, tree, &*state, returns) {
         return Result.Err(at_node(s, tree, declaration, ProblemKind.ContractType));
     }
     var param = if parameters == declaration { parameters } else { first_child(s, tree, parameters) };
     while param != parameters {
         const name = name_node(s, tree, param);
         const ty = try contract_parameter_type(s, tree, name, scope, &*state);
-        if ty != BOOL && !is_integer(&*state, ty) {
+        if ty != BOOL && !is_integer(&*state, ty) && !contract_unit_enum(s, tree, &*state, ty) {
             return Result.Err(at_node(s, tree, name, ProblemKind.ContractType));
         }
         if ensures != declaration && same(node_text(s, tree, name), "result") {
@@ -155,7 +163,7 @@ fn contract_expression(s: Text, tree: &parser.Tree, original: usize, scope: Cont
         const start = tree.node(node).span.start;
         const spelling = fragment(s, start, start + 1);
         const value = try contract_expression(s, tree, first, scope, state);
-        if same(spelling, "-") && value.ty != BOOL {
+        if same(spelling, "-") && is_integer(&*state, value.ty) {
             return contract_value(tree, node, scope, CheckedOperation.Unary(CheckedOperator.Negate, value.index), value.ty, state);
         }
         if same(spelling, "!") && value.ty == BOOL {
@@ -169,11 +177,18 @@ fn contract_expression(s: Text, tree: &parser.Tree, original: usize, scope: Cont
     const op = next_child(s, tree, node, first);
     const left = try contract_expression(s, tree, first, scope, state);
     const right = try contract_expression(s, tree, node - 1, scope, state);
+    const spelling = node_text(s, tree, op);
+    if contract_unit_enum(s, tree, &*state, left.ty) || contract_unit_enum(s, tree, &*state, right.ty) {
+        if left.ty != right.ty || (!same(spelling, "==") && !same(spelling, "!=")) {
+            return Result.Err(invalid);
+        }
+        const operator = try checked_operator(s, tree, op, spelling, OperatorForm.Binary);
+        return contract_value(tree, node, scope, CheckedOperation.Binary(operator, left.index, right.index), BOOL, state);
+    }
     const boolean = left.ty == BOOL;
     if boolean != (right.ty == BOOL) {
         return Result.Err(invalid);
     }
-    const spelling = node_text(s, tree, op);
     const ty = if same(spelling, "==") || same(spelling, "!=") || (boolean && (same(spelling, "&&") || same(spelling, "||"))) {
         BOOL
     } else if !boolean && (same(spelling, "<") || same(spelling, ">") || same(spelling, "<=") || same(spelling, ">=")) {

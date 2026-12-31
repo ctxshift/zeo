@@ -8,7 +8,8 @@ fn proof_predicate(out: &mut strings.StringBuilder, program: &ProofProgram, heap
     const node = try proof_node(program, root);
     if equals(node.op, "local") {
         const boolean = equals(node.ty, "bool");
-        try proof_write::<comptime 1>(out, [if boolean { "(" } else { "(Zeo.toInt " }]);
+        const nominal_enum = equals(proof_nominal_layout(program, node.ty), "enum");
+        try proof_write::<comptime 1>(out, [if boolean || nominal_enum { "(" } else { "(Zeo.toInt " }]);
         if node.child(0) == result && result != PROOF_NONE {
             try proof_write::<comptime 1>(out, ["result"]);
         } else {
@@ -194,14 +195,14 @@ fn proof_contract_clauses(exported: &mut ProofExport, model: &mut ProofModel, pr
     const name = (*model).symbols.get(symbol);
     const defs = &mut (*model).definitions;
     try proof_write::<comptime 4>(defs, ["\nabbrev ", name, ".pre", ""]);
-    try proof_parameter_binders(defs, program, function.params);
+    try proof_parameter_binders(defs, program, function);
     try proof_write::<comptime 1>(defs, [" : Prop := "]);
     try proof_predicate(defs, program, heap, contract.pre, function, PROOF_NONE, 0);
     try proof_write::<comptime 1>(defs, ["\n"]);
     var term = try strings.heap(heap, 0).map_err(proof_alloc);
     defer strings.release(move term);
     if contract.pre != PROOF_NONE {
-        try proof_binders(&mut term, program, function.params, "∃");
+        try proof_binders(&mut term, program, function, "∃");
         try proof_write::<comptime 2>(&mut term, [name, ".pre"]);
         try proof_arguments(&mut term, program, function.params, " arg");
         try proof_contract_record(exported, program, heap, function, "requires_witness", "requires", try proof_view(&term), contract.pre_offset, PROOF_NONE);
@@ -209,9 +210,9 @@ fn proof_contract_clauses(exported: &mut ProofExport, model: &mut ProofModel, pr
     const post = contract.post != PROOF_NONE;
     if post {
         try proof_write::<comptime 3>(defs, ["\nabbrev ", name, ".post"]);
-        try proof_parameter_binders(defs, program, function.params);
+        try proof_parameter_binders(defs, program, function);
         try proof_write::<comptime 1>(defs, [" (result : "]);
-        try proof_qualified_type(defs, program, function.result);
+        try proof_qualified_type_in(defs, program, function.source, function.result);
         try proof_write::<comptime 1>(defs, [") : Prop := "]);
         try proof_predicate(defs, program, heap, contract.post, function, contract.result, 0);
         try proof_write::<comptime 1>(defs, ["\n"]);
@@ -219,7 +220,7 @@ fn proof_contract_clauses(exported: &mut ProofExport, model: &mut ProofModel, pr
     if post || (total && contract.function != PROOF_NONE) {
         const offset = if post { contract.post_offset } else { contract.pre_offset };
         strings.clear(&mut term);
-        try proof_binders(&mut term, program, function.params, "∀");
+        try proof_binders(&mut term, program, function, "∀");
         try proof_write::<comptime 2>(&mut term, [name, ".pre"]);
         try proof_arguments(&mut term, program, function.params, " arg");
         try proof_write::<comptime 2>(&mut term, [" →\n  match ", name]);
@@ -235,7 +236,7 @@ fn proof_contract_clauses(exported: &mut ProofExport, model: &mut ProofModel, pr
         try proof_contract_record(exported, program, heap, function, if total { "total_correctness" } else { "postcondition" }, "ensures", try proof_view(&term), offset, PROOF_NONE);
         if !total {
             strings.clear(&mut term);
-            try proof_binders(&mut term, program, function.params, "∃");
+            try proof_binders(&mut term, program, function, "∃");
             try proof_write::<comptime 2>(&mut term, [name, ".pre"]);
             try proof_arguments(&mut term, program, function.params, " arg");
             try proof_write::<comptime 2>(&mut term, [" ∧ ∃ value, ", name]);
@@ -264,7 +265,7 @@ fn proof_call_goal(exported: &mut ProofExport, model: &mut ProofModel, program: 
     try proof_write::<comptime 2>(&mut term, [(*model).symbols.get(callee), ".pre"]);
     _ = try model_add(model, program, heap, function, name, function.body, site.id, try proof_view(&term));
     strings.clear(&mut term);
-    try proof_binders(&mut term, program, function.params, "∀");
+    try proof_binders(&mut term, program, function, "∀");
     try proof_write::<comptime 2>(&mut term, [(*model).symbols.get(symbol), ".pre"]);
     try proof_arguments(&mut term, program, function.params, " arg");
     try proof_write::<comptime 2>(&mut term, [" → ", name]);

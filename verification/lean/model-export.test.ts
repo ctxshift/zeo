@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { checkLeanVersion, packageDir, requireExit, run, runChecked } from "./check.ts";
 import { checkLawModel, demoLawCase } from "./check-laws.ts";
 import { exportExitControl, exportWitnesses } from "./export-comparison.ts";
 import { modelWorkspace } from "./model-export.ts";
+import "./unit-enum.test.ts";
 
 const zeo = process.env.ZEO_TEST_COMPILER;
 if (!zeo) throw Error("Set ZEO_TEST_COMPILER to the self-hosted Zeo executable");
@@ -46,3 +47,27 @@ function scalarLaw(name: "true" | "total-failure", id: "bump" | "fails", root: "
 test("self-hosted law check proves the scalar increment demo law", () => scalarLaw("true", "bump", "bump"));
 test("self-hosted law check rejects total division and Lean verifies its refutation", () =>
     scalarLaw("total-failure", "fails", "divide"));
+
+test("unit enum laws preserve constructor order and reject payload variants", () => {
+    const directory = modelWorkspace("lean-model-test-");
+    const fixture = join(packageDir, "tests", "enum-signature");
+    const env = { ...process.env, ZEO_VERIFY_SEMANTICS: packageDir };
+    const log = join(directory, "identity.log");
+    const checked = run([compiler, "verify", "check", "input.zeo", "--laws", "laws.toml",
+        "--proofs", "proofs", "-o", join(directory, "identity")], fixture, log, env);
+    requireExit(checked, 0, log);
+    const manifest = JSON.parse(readFileSync(join(directory, "identity", "manifest.json"), "utf8"));
+    assert.deepEqual(manifest.types[0].shape, {
+        kind: "enum",
+        variants: [
+            { name: "Up", lean_name: "variant_0", payload: null },
+            { name: "Down", lean_name: "variant_1", payload: null },
+        ],
+    });
+    const payloadLog = join(directory, "payload.log");
+    const rejected = run([compiler, "verify", "export", "payload.zeo", "--laws", "payload.toml",
+        "-o", join(directory, "payload")], fixture, payloadLog, env);
+    requireExit(rejected, 1, payloadLog);
+    assert.match(rejected.stderr, /type is outside checked scalar proof coverage/);
+    assert.ok(!existsSync(join(directory, "payload", "Model.lean")));
+});

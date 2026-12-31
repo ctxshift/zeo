@@ -189,7 +189,7 @@ fn proof_inline_law(exported: &mut ProofExport, program: &ProofProgram, law: Pro
 fn proof_inline_property(out: &mut strings.StringBuilder, program: &ProofProgram, law: ProofFunction, id: Text) -> Result<void, ProofError> {
     const pre = law.requires != PROOF_NONE;
     try proof_write::<comptime 3>(out, ["def ZeoLaws.law_", id, ".property : Prop :=\n  "]);
-    try proof_binders(out, program, law.params, "∀");
+    try proof_binders(out, program, law, "∀");
     if pre {
         try proof_write::<comptime 3>(out, ["match ZeoLaws.law_", id, ".requires"]);
         try proof_arguments(out, program, law.params, " arg");
@@ -199,7 +199,7 @@ fn proof_inline_property(out: &mut strings.StringBuilder, program: &ProofProgram
     try proof_arguments(out, program, law.params, " arg");
     try proof_write::<comptime 1>(out, [if pre { " = .ok true\n  | .failed _ => False\n\n" } else { " = .ok true\n\n" }]);
     try proof_write::<comptime 3>(out, ["def ZeoLaws.law_", id, ".hasInput : Prop :=\n  "]);
-    try proof_binders(out, program, law.params, "∃");
+    try proof_binders(out, program, law, "∃");
     if pre {
         try proof_write::<comptime 3>(out, ["ZeoLaws.law_", id, ".requires"]);
         try proof_arguments(out, program, law.params, " arg");
@@ -208,22 +208,22 @@ fn proof_inline_property(out: &mut strings.StringBuilder, program: &ProofProgram
     return proof_write::<comptime 1>(out, ["True\n\n"]);
 }
 
-fn proof_binders(out: &mut strings.StringBuilder, program: &ProofProgram, first: usize, quantifier: Text) -> Result<void, ProofError> {
-    if first == PROOF_NONE { return Result.Ok(); }
+fn proof_binders(out: &mut strings.StringBuilder, program: &ProofProgram, function: ProofFunction, quantifier: Text) -> Result<void, ProofError> {
+    if function.params == PROOF_NONE { return Result.Ok(); }
     try proof_write::<comptime 1>(out, [quantifier]);
-    try proof_parameter_binders(out, program, first);
+    try proof_parameter_binders(out, program, function);
     return proof_write::<comptime 1>(out, [", "]);
 }
 
-fn proof_parameter_binders(out: &mut strings.StringBuilder, program: &ProofProgram, first: usize) -> Result<void, ProofError> {
-    var index = first;
+fn proof_parameter_binders(out: &mut strings.StringBuilder, program: &ProofProgram, function: ProofFunction) -> Result<void, ProofError> {
+    var index = function.params;
     var ordinal: usize = 0;
     while index != PROOF_NONE {
         const parameter = try proof_node(program, index);
         try proof_write::<comptime 1>(out, [" (arg"]);
         try proof_nat(out, ordinal);
         try proof_write::<comptime 1>(out, [" : "]);
-        try proof_qualified_type(out, program, parameter.ty);
+        try proof_qualified_type_in(out, program, function.source, parameter.ty);
         try proof_write::<comptime 1>(out, [")"]);
         index = try proof_next(program, index);
         ordinal += 1;

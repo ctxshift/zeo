@@ -1,0 +1,11 @@
+schema = 1
+
+[[law]]
+id = "identity"
+source = "payload.zeo"
+function = "identity"
+parameters = [{ name = "value", type = "payload.zeo#Payload" }]
+result = "payload.zeo#Payload"
+mode = "total"
+requires = "True"
+ensures = "result = value"

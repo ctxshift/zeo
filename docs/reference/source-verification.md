@@ -17,6 +17,17 @@ Use the [verification CLI tests](../../tests/verify_cli.rs) and
 [compiler comparison](../development/compiler-differential.md) to establish
 which examples and report fields agree for the selected compiler revisions.
 
+The self-hosted exporter supports nonempty enums with only unit variants
+in standalone source files. It models unit constructors and exhaustive
+matches with unguarded constructor and wildcard patterns. Each checked
+variant is a distinct Lean constructor, in declaration order. The manifest
+maps the Zeo variant names to those constructors. Inline laws and native
+contracts can bind these types, and contract predicates can compare
+parameters and results of the same enum for equality or inequality. This
+path rejects enum signatures with payloads. The
+[enum signature fixtures](../../verification/lean/tests/enum-signature/)
+exercise the identity proof and the rejected payload signature.
+
 ## Checked program and dependency closure
 
 Resolve the source file or package target using the normal project loader and

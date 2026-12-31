@@ -1434,7 +1434,7 @@ impl ProblemKind {
             ProblemKind.WasmLibraryExports => "a library requires at least one export C function",
             ProblemKind.LoweringInvariant => "inconsistent checked program during lowering",
             ProblemKind.ContractScope => "contract references must name a parameter or the successful result",
-            ProblemKind.ContractType => "contracts require scalar parameters and a scalar or void result",
+            ProblemKind.ContractType => "contracts require scalar or unit enum parameters and a scalar, unit enum, or void result",
             ProblemKind.ContractExpression => "unsupported operator or operand types in contract",
             ProblemKind.ContractPredicate => "contract predicate must be boolean",
             ProblemKind.ContractResult => "result is reserved in ensures clauses",

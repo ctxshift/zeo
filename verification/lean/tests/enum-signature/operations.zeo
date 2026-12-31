@@ -1,0 +1,25 @@
+enum Route { Primary, Alternate }
+enum Mode { Alternate, Primary }
+
+fn select_mode(route: Route) -> Mode {
+    return match route {
+        Route.Primary => { Mode.Primary }
+        Route.Alternate => { Mode.Alternate }
+    };
+}
+
+fn mode_code(mode: Mode) -> i32 {
+    return match mode {
+        Mode.Alternate => { -1 }
+        _ => { 1 }
+    };
+}
+
+fn keep_route(route: Route) -> Route requires(true) ensures(result == route) {
+    return route;
+}
+
+law route_codes(route: Route) requires(true) ensures(
+    mode_code(select_mode(Route.Primary)) == 1 &&
+    mode_code(select_mode(Route.Alternate)) == -1
+);

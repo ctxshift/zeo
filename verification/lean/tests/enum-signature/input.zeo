@@ -1,0 +1,9 @@
+enum Direction { Up, Down }
+
+fn identity(value: Direction) -> Direction {
+    return value;
+}
+
+fn main() -> i32 {
+    return 0;
+}

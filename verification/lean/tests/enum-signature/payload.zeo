@@ -1,0 +1,9 @@
+enum Payload { Empty, Value(i8) }
+
+fn identity(value: Payload) -> Payload {
+    return value;
+}
+
+fn main() -> i32 {
+    return 0;
+}
