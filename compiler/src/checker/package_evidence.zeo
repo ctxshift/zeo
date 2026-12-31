@@ -246,12 +246,14 @@ fn extend_closure_evidence(index: &mut ClosureEvidence, state: &State) -> Result
         const slot = index.bucket(callable.0, callable.1);
         try push::<usize>(&mut (*index).next, 0);
         const bucket = vectors.get_mut::<EvidenceBucket>(&mut (*index).buckets, slot);
-        if (*bucket).last == 0 {
+        const last = (*bucket).last;
+        if last == 0 {
             (*bucket).first = i + 1;
-        } else {
-            *vectors.get_mut::<usize>(&mut (*index).next, (*bucket).last - 1) = i + 1;
         }
         (*bucket).last = i + 1;
+        if last != 0 {
+            *vectors.get_mut::<usize>(&mut (*index).next, last - 1) = i + 1;
+        }
     }
     return Result.Ok();
 }

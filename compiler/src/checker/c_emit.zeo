@@ -662,9 +662,9 @@ fn emit_checked_c(
                 Option.Some(idx) => idx,
                 Option.None => 0,
             };
-            const first = vectors.get_mut::<usize>(&mut (*state).checked.c_file_first, file);
-            *vectors.get_mut::<usize>(&mut (*state).checked.c_file_next, i) = *first;
-            *first = i + 1;
+            const first = *vectors.get::<usize>(&(*state).checked.c_file_first, file);
+            *vectors.get_mut::<usize>(&mut (*state).checked.c_file_next, i) = first;
+            *vectors.get_mut::<usize>(&mut (*state).checked.c_file_first, file) = i + 1;
         }
     }
     return write_checked_c(input, tree, &*state, heap, output);

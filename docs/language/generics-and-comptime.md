@@ -180,10 +180,12 @@ arguments can be scalars, aggregates, or borrow-bearing `Slice`, `SliceMut`, and
 
 The subset supports function templates, generic `struct` and `enum` types, and generic `impl` blocks. Interface bounds (`T: Measure`), `comptime` value parameters (`comptime N: usize`), and lifetime parameters (`'a`) are supported symmetrically on `fn`, `struct`, `enum`, and `impl` declarations. Generic interface methods, arbitrary comptime expressions, and value-dependent types remain outside this subset. Comptime parameters keep their declared types inside specialized bodies. Generic-parameter shadowing is rejected.
 
-The Rust reference allows up to 256 concrete function specializations per
-compilation. The self-hosted checker has a separate limit of 4,096 distinct
-function instances in its equality-driven specialization pass. The limits
-count work in their respective compiler passes.
+The self-hosted checker allows 4,096 distinct function instances in its
+equality-driven specialization pass. The checkout Rust reference allows
+4,096 concrete function specializations per compilation and limits a single
+chain of nested expansions to 256. Reusing an existing specialization
+does not consume another slot. The frozen Rust seed retains its original
+limit of 256 specializations per compilation.
 
 Value declarations accept type, bound, comptime, and lifetime parameters: `struct Pair<T, U> { first: T, second: U }`, `struct Fixed<T, comptime N: usize>`, `struct RefBox<'a, T: Measure>`, and `enum Maybe<T> { None, Some(T) }`. Instantiate a record with `Pair::<i32, bool> { first: 42, second: true }` (or `TuplePair::<i32, bool>(42, true)` for a tuple struct). Enum variants use the expected instantiated type, for example `const value: Maybe<i32> = Maybe.Some(42);`. Every specialization has its own layout, and a generic type without its arguments is an error.
 

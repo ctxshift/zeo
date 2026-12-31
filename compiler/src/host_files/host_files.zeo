@@ -5,7 +5,7 @@ extern C fn zdev_process_id() -> u32;
 extern C fn zdev_formatter_make_private_directory(path: RawPointer, length: usize) -> u32;
 
 pub fn temp_directory(buffer: &mut Buffer) -> usize {
-    const bytes = core.mem.slice_mut(buffer);
+    const bytes = core.mem.slice_mut(&mut *buffer);
     // SAFETY: The adapter writes at most the length of this live buffer.
     unsafe { return zdev_temp_dir(core.mem.raw_slice_mut(&bytes), core.mem.len(bytes)); }
 }

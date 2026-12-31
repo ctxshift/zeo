@@ -55,21 +55,21 @@ fn query_format(value: Text) -> Option<checker.QueryFormat> {
     return Option.None();
 }
 
-fn query_select_kinds<'a>(map: &mut checker.MapQuery, value: Text<'a>) -> Option<Text<'a>> {
+fn query_select_kinds<'a>(query: &mut checker.MapQuery, value: Text<'a>) -> Option<Text<'a>> {
     const data = core.text.bytes(value);
     const size = core.mem.len(data);
     var start: usize = 0;
     for i in 0..size {
         if data[i] == b',' {
             const kind = native_part(value, start, i);
-            if !map.select_kind(kind) {
+            if !query.select_kind(kind) {
                 return Option.Some(kind);
             }
             start = i + 1;
         }
     }
     const kind = native_part(value, start, size);
-    return if map.select_kind(kind) {
+    return if query.select_kind(kind) {
         Option.None()
     } else {
         Option.Some(kind)

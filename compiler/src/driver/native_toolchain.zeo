@@ -5470,11 +5470,13 @@ fn native_capture_preprocess(
     try native_fill_preprocess_args(heap, &mut command, build, source, preprocessed, owner, standard, c_standard, mode, transcript);
     var scratch = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move scratch);
-    const capture_path = match &digest {
-        Option.Some(_) => try native_join::<comptime 3>(&mut scratch, [build.stage, "/", preprocessed]),
-        Option.None => "",
+    return match move digest {
+        Option.Some(dest) => {
+            const path = try native_join::<comptime 3>(&mut scratch, [build.stage, "/", preprocessed]);
+            return native_preprocess_job_capture(heap, &command, transcript, diagnostics, path, Option.Some(move dest), kind);
+        },
+        Option.None => native_preprocess_job_capture(heap, &command, transcript, diagnostics, "", Option.None(), kind),
     };
-    return native_preprocess_job_capture(heap, &command, transcript, diagnostics, capture_path, move digest, kind);
 }
 
 fn native_fill_preprocess_args(

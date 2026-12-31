@@ -847,12 +847,13 @@ fn resolve_view<'a>(
     errdefer vectors.release::<Target>(move selected);
     const editor = match overlays { Option.Some(_) => true, Option.None => false };
     try resolve_targets(request, visibility, &mut graph, &mut pool, heap, &mut state, &mut selected, units_only, allow_missing, restrict_unit_module, unit_module, editor);
+    const mode = request.mode;
     return Result.Ok(Program {
         pool: move pool,
         graph: move graph,
         modules: move state,
         selected: move selected,
-        mode: request.mode,
+        mode,
     });
 }
 

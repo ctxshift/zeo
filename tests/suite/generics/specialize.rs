@@ -3,6 +3,24 @@ use crate::common::Workspace;
 use std::process::Command;
 
 #[test]
+fn accepts_more_than_256_independent_function_specializations() {
+    use std::fmt::Write as _;
+    let workspace = Workspace::new("zeo-generics");
+    let mut source =
+        String::from("fn value<comptime N: i32>() -> i32 { return N; }\nfn main() -> i32 {\n");
+    for n in 0..257 {
+        writeln!(source, "if value::<comptime {n}>() != {n} {{ return 1; }}").unwrap();
+    }
+    source.push_str("return 0; }");
+    let output = workspace.compile(&source, "emit-c");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn specializes_generic_value_records() {
     let workspace = Workspace::new("zeo-generics");
     let output = workspace.compile(

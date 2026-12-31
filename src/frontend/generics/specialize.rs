@@ -122,10 +122,17 @@ impl Expansion {
         if let Some((owner, name)) = self.specializations.get(&identity_key).cloned() {
             return Ok(self.qualify(file, owner, &name, callee));
         }
-        if self.specializations.len() >= 256 {
+        if parent.specialization_depth >= 256 {
             return Err(Diagnostic::new(
                 callee.offset,
-                "generic specialization limit exceeded (256)",
+                "generic specialization depth exceeded (256)",
+            ));
+        }
+        env.specialization_depth = parent.specialization_depth + 1;
+        if self.specializations.len() >= 4096 {
+            return Err(Diagnostic::new(
+                callee.offset,
+                "generic specialization limit exceeded (4096)",
             ));
         }
         let name = identity.symbol();

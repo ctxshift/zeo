@@ -48,6 +48,7 @@ struct Implementation {
 
 #[derive(Clone, Default)]
 struct Environment {
+    specialization_depth: usize,
     types: BTreeMap<String, TypeExpr>,
     type_origins: BTreeMap<String, (usize, Token)>,
     values: BTreeMap<String, Expression>,

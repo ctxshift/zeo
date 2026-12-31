@@ -214,7 +214,7 @@ fn explain_print_doc(
 fn explain_print_advice(
     line: &mut strings.StringBuilder,
     heading: Text,
-    items: [Text<'static>; diagnostic.ADVICE_COUNT],
+    items: [Text; diagnostic.ADVICE_COUNT],
 ) -> Result<void, ExplainError> {
     try console.println(heading).map_err(explain_output_error);
     for index in 0..diagnostic.ADVICE_COUNT {
@@ -315,7 +315,7 @@ fn explain_write_row(
 fn explain_write_advice(
     writer: &mut json.Writer,
     key: Text,
-    items: [Text<'static>; diagnostic.ADVICE_COUNT],
+    items: [Text; diagnostic.ADVICE_COUNT],
 ) -> Result<void, json.Error> {
     try writer.write_key(key);
     try writer.begin_array();
