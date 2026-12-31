@@ -2787,23 +2787,24 @@ fn is_sem_ident(text: Text) -> bool {
 }
 
 fn add_sem_token(
-    s: Text,
+    file_text: Text,
     file_start: usize,
-    file_end: usize,
     span: lexer.Span,
     kind: usize,
     mods: usize,
     tokens: &mut vectors.Vec<SemToken>,
 ) -> Result<void, Problem> {
-    if span.start < file_start || span.end > file_end || span.end <= span.start {
+    if span.start < file_start || span.end <= span.start {
         return Result.Ok();
     } else {}
-    if !is_sem_ident(fragment(s, span.start, span.end)) {
+    const start = span.start - file_start;
+    const end = span.end - file_start;
+    if end > length(file_text) || !is_sem_ident(fragment(file_text, start, end)) {
         return Result.Ok();
     } else {}
     return push::<SemToken>(tokens, SemToken {
-        start: span.start - file_start,
-        end: span.end - file_start,
+        start,
+        end,
         kind,
         mods,
         conflict: false,
@@ -2857,7 +2858,7 @@ fn emit_semantic_tokens(
     limits: Limits,
     inputs: ComptimeInputs,
     file_start: usize,
-    file_end: usize,
+    file_text: Text,
     first_node: usize,
     after_node: usize,
     output: &mut strings.StringBuilder,
@@ -2890,28 +2891,28 @@ fn emit_semantic_tokens(
         const nk = node_kind(s, tree, idx);
         if nk == parser.Kind.Schema {
             const nn = name_node(s, tree, idx);
-            if nn != idx { try add_sem_token(s, file_start, file_end, tree.node(nn).span, 1, 1, &mut tokens); } else {}
+            if nn != idx { try add_sem_token(file_text, file_start, tree.node(nn).span, 1, 1, &mut tokens); } else {}
         } else if nk == parser.Kind.Struct {
             const nn = name_node(s, tree, idx);
-            if nn != idx { try add_sem_token(s, file_start, file_end, tree.node(nn).span, 2, 1, &mut tokens); } else {}
+            if nn != idx { try add_sem_token(file_text, file_start, tree.node(nn).span, 2, 1, &mut tokens); } else {}
         } else if nk == parser.Kind.GeneratedRecord {
             const nn = name_node(s, tree, idx);
-            if nn != idx { try add_sem_token(s, file_start, file_end, tree.node(nn).span, 2, 3, &mut tokens); } else {}
+            if nn != idx { try add_sem_token(file_text, file_start, tree.node(nn).span, 2, 3, &mut tokens); } else {}
         } else if nk == parser.Kind.Enum {
             const nn = name_node(s, tree, idx);
-            if nn != idx { try add_sem_token(s, file_start, file_end, tree.node(nn).span, 3, 1, &mut tokens); } else {}
+            if nn != idx { try add_sem_token(file_text, file_start, tree.node(nn).span, 3, 1, &mut tokens); } else {}
         } else if nk == parser.Kind.Interface {
             const nn = name_node(s, tree, idx);
-            if nn != idx { try add_sem_token(s, file_start, file_end, tree.node(nn).span, 4, 1, &mut tokens); } else {}
+            if nn != idx { try add_sem_token(file_text, file_start, tree.node(nn).span, 4, 1, &mut tokens); } else {}
         } else if nk == parser.Kind.Function {
             const nn = name_node(s, tree, idx);
-            if nn != idx { try add_sem_token(s, file_start, file_end, tree.node(nn).span, 5, 1, &mut tokens); } else {}
+            if nn != idx { try add_sem_token(file_text, file_start, tree.node(nn).span, 5, 1, &mut tokens); } else {}
         } else if nk == parser.Kind.Local || nk == parser.Kind.Parameter || nk == parser.Kind.Constant || nk == parser.Kind.Static {
             const nn = name_node(s, tree, idx);
-            if nn != idx { try add_sem_token(s, file_start, file_end, tree.node(nn).span, 6, 1, &mut tokens); } else {}
+            if nn != idx { try add_sem_token(file_text, file_start, tree.node(nn).span, 6, 1, &mut tokens); } else {}
         } else if nk == parser.Kind.Field {
             const nn = name_node(s, tree, idx);
-            if nn != idx { try add_sem_token(s, file_start, file_end, tree.node(nn).span, 7, 1, &mut tokens); } else {}
+            if nn != idx { try add_sem_token(file_text, file_start, tree.node(nn).span, 7, 1, &mut tokens); } else {}
         } else if nk == parser.Kind.TypeName || nk == parser.Kind.TypeApplied || nk == parser.Kind.Record {
             const head = first_child(s, tree, idx);
             if head != idx {
@@ -2942,7 +2943,7 @@ fn emit_semantic_tokens(
                     if info.0 {
                         const idents = last_two_idents(s, tree.node(head).span);
                         if idents.count > 0 {
-                            try add_sem_token(s, file_start, file_end, idents.last, info.1, info.2, &mut tokens);
+                            try add_sem_token(file_text, file_start, idents.last, info.1, info.2, &mut tokens);
                         } else {}
                     } else {}
                 } else {}
@@ -2962,18 +2963,18 @@ fn emit_semantic_tokens(
                 tree.node(item.node).span
             };
             const gen_mod: usize = if item.owner < root && node_kind(s, tree, item.owner) == parser.Kind.GeneratedRecord { 2 } else { 0 };
-            try add_sem_token(s, file_start, file_end, span, 7, gen_mod, &mut tokens);
+            try add_sem_token(file_text, file_start, span, 7, gen_mod, &mut tokens);
         } else if item.kind == EditorRefKind.Variant {
             const span = if node_kind(s, tree, item.node) == parser.Kind.Member {
                 tree.node(item.node - 1).span
             } else {
                 tree.node(item.node).span
             };
-            try add_sem_token(s, file_start, file_end, span, 3, 0, &mut tokens);
+            try add_sem_token(file_text, file_start, span, 3, 0, &mut tokens);
         } else if item.kind == EditorRefKind.AssociatedType {
-            try add_sem_token(s, file_start, file_end, editor_ref_span(s, tree, item), 1, 0, &mut tokens);
+            try add_sem_token(file_text, file_start, editor_ref_span(s, tree, item), 1, 0, &mut tokens);
         } else {
-            try add_sem_token(s, file_start, file_end, tree.node(item.node).span, 6, 0, &mut tokens);
+            try add_sem_token(file_text, file_start, tree.node(item.node).span, 6, 0, &mut tokens);
         }
     }
     var cidx: usize = 0;
@@ -2983,7 +2984,7 @@ fn emit_semantic_tokens(
         cidx += 1;
         if row.kind == RowKind.Call && row.target < root && node_kind(s, tree, row.target) == parser.Kind.Function && node_kind(s, tree, row.node) == parser.Kind.Call {
             const head = ungroup(s, tree, first_child(s, tree, row.node));
-            try add_sem_token(s, file_start, file_end, callee_ident_span(s, tree, head), 5, 0, &mut tokens);
+            try add_sem_token(file_text, file_start, callee_ident_span(s, tree, head), 5, 0, &mut tokens);
         } else {}
     }
     const tlen = vectors.len::<SemToken>(&tokens);
@@ -3002,7 +3003,6 @@ fn emit_semantic_tokens(
         *vectors.get_mut::<SemToken>(&mut tokens, sj) = key;
         si += 1;
     }
-    const file_text = fragment(s, file_start, file_end);
     var cur_byte: usize = 0;
     var cur_line: usize = 0;
     var cur_col: usize = 0;
@@ -3115,7 +3115,7 @@ pub fn inspect_semantic_tokens_program(
     return emit_semantic_tokens(
         CheckInput { view, program: Option.Some(program), output: Option.None(), analysis: true, selected_tests: Option.None() },
         &tree, heap, target, limits, move inputs,
-        region.byte_start, region.byte_end, region.first_node, region.after_node, output,
+        region.byte_start, program.source_file(file_index).text, region.first_node, region.after_node, output,
     );
 }
 
@@ -3132,6 +3132,6 @@ pub fn inspect_semantic_tokens_single(
     return emit_semantic_tokens(
         CheckInput { view: input, program: Option.None(), output: Option.None(), analysis: true, selected_tests: Option.None() },
         tree, heap, target, limits, move inputs,
-        0, length(input.text()), 0, root, output,
+        0, input.text(), 0, root, output,
     );
 }

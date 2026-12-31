@@ -75,6 +75,45 @@ testCase(
 );
 
 testCase(
+    "editing_and_tokens::semantic_tokens_stay_in_loose_cpp_source_when_header_is_missing",
+    async (t) => {
+        const workspace = t.workspace("missing-cpp-header");
+        const uri = workspace.uri("main.zeo");
+        const source = `// src/app/main.zeo
+cpp import math from "math.hpp";
+fn main() -> i32 {
+    unsafe {
+        if math.answer() != 42 { return 1; }
+    }
+    return 0;
+}
+`;
+        const client = await t.client();
+        client.open(uri, source);
+        await client.diagnostics(uri, 1);
+        const response = await client.request("textDocument/semanticTokens/full", { textDocument: { uri } });
+        const lines = source.split("\n");
+        let line = 0;
+        let column = 0;
+        const tokens = [];
+        for (const token of chunks(array(response.result?.data, describe(response)), 5)) {
+            const delta = integer(token[0]);
+            line += delta;
+            column = delta === 0 ? column + integer(token[1]) : integer(token[1]);
+            const width = integer(token[2]);
+            const sourceLine = lines[line];
+            assert.ok(
+                sourceLine !== undefined && width > 0 && column + width <= sourceLine.length,
+                `semantic token at ${line}:${column} with width ${width} is outside the document: ${describe(token)}`,
+            );
+            tokens.push([line, column, width, integer(token[3]), integer(token[4])]);
+        }
+        assert.deepEqual(tokens.find(([line, column]) => line === 2 && column === 3), [2, 3, 4, 5, 1]);
+        await client.shutdown();
+    },
+);
+
+testCase(
     "editing_and_tokens::semantic_tokens_preserve_scopes_generated_origins_and_invalidation",
     async (t) => {
         const client = await t.client();
