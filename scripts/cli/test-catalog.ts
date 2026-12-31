@@ -35,6 +35,10 @@ function cargoLane(
 }
 
 export const catalog = [
+    suite("test:editor-protocol", selfHosted, "Framed stdio requests, source navigation, diagnostics, workspace edits and the example corpus.",
+        "Editor or analysis changes. Use --list and --case NAME for focused checks.",
+        "Matching installed compiler and language server, host C/C++ SDK, libclang and example dependencies",
+        900, "mise run test:editor-protocol -- --compiler PATH --lsp PATH"),
     { ...suite("test", selfHosted, "Loose-source checking, JSON diagnostics, native build and execution, loose-file tests, and a filtered package test.",
         "Ordinary self-hosted compiler development and repairs. Select cases with --list and --case NAME.",
         "An already built self-hosted --compiler PATH and the host C SDK for native cases", 180),

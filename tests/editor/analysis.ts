@@ -260,6 +260,44 @@ testCase("analysis::generated_wit_definitions_refuse_temporary_paths_in_another_
     assert.deepEqual(readdirSync(tempDirectory), ["marker.txt"]);
 });
 
+testCase("analysis::analyzes_a_saved_file_without_native_tools_or_build_artifacts", async (t) => {
+    const project = t.workspace("saved-analysis");
+    const source = "fn main() -> i32 { return 42; }";
+    project.write("main.zeo", source);
+    const uri = project.uri("main.zeo");
+    const client = await t.client();
+    client.open(uri, source);
+    assert.deepEqual(await client.diagnostics(uri, 1), []);
+    assert.deepEqual(await symbols(client, uri), ["main"]);
+    assert.deepEqual(readdirSync(project.root), ["main.zeo"]);
+    await client.shutdown();
+});
+
+testCase("analysis::analyzes_named_test_bodies_without_a_main_function", async (t) => {
+    const project = t.workspace("named-tests");
+    const cliProject = t.workspace("named-test-discovery");
+    const manifest = workspaceManifest(cliProject, target("app", "executable", ""));
+    const source = 'test "broken" { if 1 {} }\n';
+    cliProject.write("src/main.zeo", source);
+    project.write("main.zeo", source);
+    const uri = project.uri("main.zeo");
+    const client = await t.client();
+    client.open(uri, source);
+    const diagnostics = await client.diagnostics(uri, 1);
+    const condition = diagnostics.find(
+        (item) => item.code === "E0301" && item.message.includes("expected bool"),
+    );
+    assert.ok(condition, describe(diagnostics));
+    const start = offset(source, "if 1") + "if ".length;
+    assert.deepEqual(condition.range, { start: position(source, start), end: position(source, start + 1) });
+    const discovered = t.compiler(["test", manifest, "--list"], cliProject.root);
+    assert.equal(discovered.status, 0, discovered.stderr);
+    assert.match(discovered.stdout, /\bbroken\b/);
+    client.change(uri, 'test "good" { }\n', 2);
+    assert.deepEqual(await client.diagnostics(uri, 2), []);
+    await client.shutdown();
+});
+
 testCase("analysis::analyzes_named_tests_in_imported_modules", async (t) => {
     const project = t.workspace("imported-tests");
     const source = "use helper as h; fn main() -> i32 { return h.answer(); }";
@@ -423,6 +461,148 @@ function asLsp(diagnostics: any[], source: string, editorUri?: string) {
     }));
 }
 
+testCase("analysis::saved_diagnostics_match_cli_and_unsaved_sibling_modules_use_frozen_text", async (t) => {
+    const project = t.workspace("diagnostic-overlay");
+    const source = "use helper; fn main() -> i32 { return helper.value(); }";
+    const bad = "pub fn value() -> i32 { return true; }";
+    const good = "pub fn value() -> i32 { return 42; }\nfn frozen() -> void {}";
+    const latest = "pub fn value() -> i32 { return false; }\nfn updated() -> void {}";
+    const differentDisk = "pub fn value() -> bool { return true; }";
+    const path = project.write("main.zeo", source);
+    project.write("helper/value.zeo", bad);
+    const main = project.uri("main.zeo");
+    const sibling = project.uri("helper/value.zeo");
+    const output = project.join("unused.c");
+    const cli = cliDiagnostics(t, path, output);
+    const client = await t.client();
+    const readBoth = async (version: number | undefined) => {
+        const [importer, dependency] = await client.diagnosticsFor([
+            { uri: main, version: 1 },
+            { uri: sibling, version },
+        ]);
+        assert.deepEqual(importer, []);
+        return dependency;
+    };
+    client.open(main, source);
+    const saved = await readBoth(undefined);
+    assert.deepEqual(saved, asLsp(cli, bad));
+    client.open(sibling, good, 7);
+    assert.deepEqual(await readBoth(7), []);
+    const frozen = symbols(client, sibling);
+    project.write("helper/value.zeo", differentDisk);
+    assert.deepEqual(await frozen, ["value", "frozen"]);
+    client.notify("workspace/didChangeWatchedFiles", { changes: [{ uri: sibling, type: 2 }] });
+    assert.deepEqual(await readBoth(7), []);
+    assert.equal(await hover(client, main, source, offset(source, "value()")), "fn value() -> i32");
+    assert.deepEqual(await symbols(client, sibling), ["value", "frozen"]);
+    client.change(sibling, latest, 8);
+    assert.match(describe(await readBoth(8)), /expected i32, found bool/);
+    assert.deepEqual(await symbols(client, sibling), ["value", "updated"]);
+    assert.equal(await hover(client, main, source, offset(source, "value()")), "fn value() -> i32");
+    client.close(sibling);
+    assert.match(describe(await client.diagnostics(main, 1)), /expected i32, found bool/);
+    assert.equal(readFileSync(project.join("helper/value.zeo"), "utf8"), differentDisk);
+    assert.ok(!existsSync(output));
+    await client.shutdown();
+});
+
+testCase("analysis::sessions_isolate_target_width_inputs_and_comptime_limits", async (t) => {
+    const source =
+        "use intrinsic; fn choose() -> i32 { if intrinsic.comptime.pointer_bits() != intrinsic.comptime.input.expected() { while true {} } return 42; } fn main() -> i32 { return intrinsic.comptime.eval(choose()); }";
+    // The Rust library test also checks concurrent Session instances directly.
+    const projects = [16, 64, 32].map((pointerBits) => {
+        const project = t.workspace("comptime-project-" + pointerBits);
+        project.write("main.zeo", source);
+        project.write("expected.txt", pointerBits === 64 ? "64" : "16");
+        return { pointerBits, root: project.uri(""), uri: project.uri("main.zeo") };
+    });
+    const client = await t.client({
+        workspaceFolders: projects.map(({ root, pointerBits }) => ({ uri: root, name: String(pointerBits) })),
+        initializationOptions: {
+            projects: Object.fromEntries(
+                projects.map(({ root, pointerBits }) => [
+                    root,
+                    {
+                        pointerBits,
+                        comptimeSteps: 100,
+                        comptimeInputs: { expected: "expected.txt" },
+                    },
+                ]),
+            ),
+        },
+    });
+    for (const { uri } of projects) client.open(uri, source);
+    const evaluated = await client.diagnosticsFor(projects.map(({ uri }) => ({ uri, version: 1 })));
+    for (const [i, { pointerBits }] of projects.entries()) {
+        if (pointerBits === 32) assert.match(describe(evaluated[i]), /limit/);
+        else assert.deepEqual(evaluated[i], []);
+    }
+    const large = "fn main() -> i32 { const big: usize = 70000; return 42; }";
+    for (const { uri } of [...projects].reverse()) client.change(uri, large, 2);
+    const ranges = await client.diagnosticsFor(projects.map(({ uri }) => ({ uri, version: 2 })));
+    for (const [i, { pointerBits }] of projects.entries()) {
+        if (pointerBits === 16) assert.match(describe(ranges[i]), /outside usize range/);
+        else assert.deepEqual(ranges[i], []);
+    }
+    await client.shutdown();
+});
+
+testCase("analysis::preserves_declarations_and_unsaved_membership_when_a_file_is_incomplete", async (t) => {
+    const project = t.workspace("incomplete");
+    const uri = project.uri("main.zeo");
+    const extra = project.uri("extra.zeo");
+    const source = "struct Item { value: i32 } fn available() -> i32 { return 42; } fn unfinished(";
+    const client = await t.client({ rootUri: project.uri("") });
+    client.open(uri, source);
+    assert.ok((await client.diagnostics(uri, 1)).length > 0);
+    const partial = await symbols(client, uri);
+    for (const name of ["Item", "available"]) assert.ok(partial.includes(name), describe(partial));
+    client.open(extra, "fn another() -> i32 { return true; }", 2);
+    assert.ok((await client.diagnostics(extra, 2)).length > 0);
+    assert.ok((await symbols(client, extra)).includes("another"));
+    const workspaceSymbols = async () => {
+        const response = await client.request("workspace/symbol", { query: "" });
+        return array(response.result, describe(response));
+    };
+    const combined = await workspaceSymbols();
+    for (const [name, owner] of [
+        ["Item", uri],
+        ["available", uri],
+        ["another", extra],
+    ]) {
+        assert.ok(
+            combined.some((symbol) => symbol.name === name && symbol.location?.uri === owner),
+            describe(combined),
+        );
+    }
+    client.close(extra);
+    assert.deepEqual(await client.diagnostics(extra, undefined), []);
+    const closed = await client.request("textDocument/documentSymbol", { textDocument: { uri: extra } });
+    assert.ok(
+        closed.result === null || closed.result?.length === 0 || closed.error?.code === -32602,
+        describe(closed),
+    );
+    const remaining = await workspaceSymbols();
+    assert.ok(!remaining.some((symbol) => symbol.name === "another"), describe(remaining));
+    assert.ok(
+        remaining.some((symbol) => symbol.name === "available" && symbol.location?.uri === uri),
+        describe(remaining),
+    );
+    assert.deepEqual(readdirSync(project.root), []);
+    await client.shutdown();
+});
+
+testCase("analysis::retains_resolved_signatures_when_a_function_body_has_errors", async (t) => {
+    const source =
+        "struct Item { value: i32 } fn valid(value: &Item) -> i32 { return value.value; } fn main() -> i32 { return true; }";
+    const client = await t.client();
+    const uri = "untitled:error-signature.zeo";
+    client.open(uri, source);
+    assert.match(describe(await client.diagnostics(uri, 1)), /expected i32, found bool/);
+    assert.equal(await hover(client, uri, source, offset(source, "valid(")), "fn valid(value: &Item) -> i32");
+    await client.shutdown();
+});
+
 testCase("analysis::integration_target_editor_reports_private_imports", async (t) => {
     const project = t.workspace("private-integration-import");
     workspaceManifest(
@@ -489,6 +669,89 @@ testCase("analysis::manifest_editor_checks_paired_test_files", async (t) => {
         });
         await client.shutdown();
     }
+});
+
+testCase("analysis::manifest_targets_are_explicit_and_analysis_does_not_run_build_steps", async (t) => {
+    const project = t.workspace("manifest-targets");
+    const targets = target("app", "executable", "app") + "\n" + target("lib", "static-library", "lib");
+    const manifest = workspaceManifest(project, targets);
+    const app = "fn main() -> i32 { return true; }";
+    const api = "export C fn answer() -> i32 { return 42; }";
+    const appUri = project.uri("src/app/main.zeo");
+    const apiUri = project.uri("src/lib/api.zeo");
+    const helperUri = project.uri("src/lib/new.zeo");
+    project.write("src/app/main.zeo", app);
+    project.write("src/lib/api.zeo", api);
+    const appClient = await t.client({ rootUri: project.uri(""), initializationOptions: { target: "app" } });
+    appClient.open(appUri, app);
+    assert.match(describe(await appClient.diagnostics(appUri, 1)), /expected i32, found bool/);
+    await appClient.shutdown();
+    const unselected = t.compiler(["check", manifest], project.root);
+    assert.equal(unselected.status, 1, unselected.stderr);
+    assert.match(unselected.stderr, /target|expected i32, found bool/);
+
+    const client = await t.client({ rootUri: project.uri(""), initializationOptions: { target: "lib" } });
+    client.open(apiUri, api);
+    assert.deepEqual(await client.diagnostics(apiUri, 1), []);
+    client.open(helperUri, "fn helper() -> i32 { return 42; }", 10);
+    const overlay = "export C fn answer() -> i32 { return helper(); }";
+    client.change(apiUri, overlay, 9);
+    assert.deepEqual(await client.diagnostics(apiUri, 9), []);
+    assert.equal((await definition(client, apiUri, overlay, offset(overlay, "helper("))).uri, helperUri);
+    workspaceManifest(
+        project,
+        targets,
+        "[build-steps.generate]\ntool = 'must-not-execute'\ncache = false\noutputs.generated = 'output.zeo'\n",
+    );
+    client.notify("workspace/didChangeWatchedFiles", {
+        changes: [{ uri: project.uri("package.toml"), type: 2 }],
+    });
+    assert.match(describe(await client.diagnostics(apiUri, 9)), /build step/);
+    noBuildArtifacts(project);
+    assert.ok(!existsSync(project.join("package.lock")));
+    assert.ok(!existsSync(project.join("output.zeo")));
+    assert.equal(readFileSync(project.join("src/lib/api.zeo"), "utf8"), api);
+    await client.shutdown();
+});
+
+testCase("analysis::resolves_locked_dependencies_read_only_and_reports_missing_sources", async (t) => {
+    const project = t.workspace("readonly-dependency");
+    const manifest = workspaceManifest(
+        project,
+        target("app", "executable", ""),
+        "[dependencies.dep]\npath = 'dependency'",
+    );
+    project.write(
+        "dependency/package.toml",
+        "manifest-version = 1\n[package]\nname = 'dependency'\nversion = '0.1.0'\nsource-root = '.'\n",
+    );
+    const source = "use dep; fn main() -> i32 { return dep.value(); }";
+    const uri = project.uri("src/main.zeo");
+    const dependencyUri = project.uri("dependency/value.zeo");
+    project.write("src/main.zeo", source);
+    const dependency = project.write("dependency/value.zeo", "pub fn value() -> i32 { return 42; }");
+    const client = await t.client({ rootUri: project.uri("") });
+    client.open(uri, source);
+    assert.match(describe(await client.diagnostics(uri, 1)), /missing lockfile/);
+    const lock = project.join("package.lock");
+    assert.ok(!existsSync(lock));
+    const result = t.compiler(["lock", manifest], project.root);
+    assert.equal(result.status, 0, result.stderr);
+    const original = readFileSync(lock);
+    client.notify("workspace/didChangeWatchedFiles", {
+        changes: [{ uri: project.uri("package.lock"), type: 1 }],
+    });
+    assert.deepEqual(await client.diagnostics(uri, 1), []);
+    client.open(dependencyUri, "pub fn value() -> i32 { return false; }", 5);
+    assert.match(describe(await client.diagnostics(dependencyUri, 5)), /expected i32, found bool/);
+    client.close(dependencyUri);
+    assert.deepEqual(await client.diagnostics(uri, 1), []);
+    unlinkSync(dependency);
+    client.notify("workspace/didChangeWatchedFiles", { changes: [{ uri: dependencyUri, type: 3 }] });
+    assert.ok((await client.diagnostics(uri, 1)).length > 0);
+    assert.deepEqual(readFileSync(lock), original);
+    noBuildArtifacts(project);
+    await client.shutdown();
 });
 
 testCase("analysis::syntax_and_ownership_diagnostics_keep_cli_ranges_and_related_locations", async (t) => {

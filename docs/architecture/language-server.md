@@ -67,8 +67,9 @@ packages. Other clients must forward declared-input changes themselves.
 Closing a document restores disk contents; workspace
 removal clears its diagnostics. Untitled documents have isolated virtual paths
 and receive local analysis without writing temporary source files. Unsupported
-URI schemes are ignored. Run protocol tests with
-`mise run test:rust -- --test lsp` and library tests with `--test analysis`.
+URI schemes are ignored. Run the [editor protocol suite](../development/test-suites.md#editor-protocol-checks)
+with prebuilt executables. Run the Rust reference protocol and library suites
+with `mise run test:rust -- --test lsp` and `mise run test:rust -- --test analysis`.
 The protocol suite checks compiler vocabulary and intrinsic signature coverage
 against the editor and opens the example corpus over stdio. Fetch optional
 vendor sources with `node ../../scripts/dev.ts examples package fetch` from each example

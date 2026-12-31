@@ -4,6 +4,12 @@ import { readFileSync, realpathSync, statSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { cases, CoverageSkip, EditorTest, runCompiler } from "./harness.ts";
 import "./analysis.ts";
+import "./editing_and_tokens.ts";
+import "./example_corpus.ts";
+import "./interop_navigation.ts";
+import "./modules_and_std.ts";
+import "./surface_parity.ts";
+import "./workspace_targets.ts";
 
 function binary(path: string, flag: string) {
     const resolved = realpathSync(path);

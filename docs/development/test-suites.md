@@ -179,14 +179,26 @@ and prints both executable digests. It uses the pinned Node runtime.
 ```sh
 mise run test:editor-protocol -- --list
 mise run test:editor-protocol -- --lsp "/path/to/zeo-lsp" --compiler "/path/to/zeo"
-mise run test:editor-protocol -- --lsp "/path/to/zeo-lsp" --compiler "/path/to/zeo" --case analysis::manifest_editor_checks_paired_test_files
+mise run test:editor-protocol -- --lsp "/path/to/zeo-lsp" --compiler "/path/to/zeo" --case workspace_targets::unsaved_diagnostics_use_utf16_and_clear_after_fix
 ```
+
+Use repeated `--case` flags to select exact names from `--list`. The full run
+needs libclang and the host C/C++ headers. On Windows, use the `.exe` paths and
+set `LIBCLANG_PATH` to the LLVM `bin` directory if needed. Prepare the foreign
+headers for the [example corpus](../architecture/language-server.md#rust-reference-protocol-and-settings)
+and the [LZ4 Inspector](../../examples/lz4-inspector/README.md#build-on-windows-x64)
+before running the package sweep. Missing prerequisites appear in the run output
+and prevent a passing result. Opened package sources have a 45-second initial
+diagnostic budget and an 8-second budget after an edit.
 
 The analysis cases cover diagnostics in imported named tests, paired test
 files, and explicitly selected integration targets. The foreign-header case
 also checks that definition requests can still resolve Zeo imports when C and
 C++ headers are missing. The Rust reference's stdio server returns no nested
 definition in that case. The Rust library test checks target membership directly.
+Two checks exercise private Rust APIs only. The Rust analysis suite verifies
+snapshot lookup after a directory alias disappears and cancellation through
+a session flag. Neither operation is exposed as a stdio request.
 
 ## Rust reference and parity
 
