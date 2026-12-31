@@ -1597,6 +1597,9 @@ impl Toolchain {
             command.arg(format!("-std={standard}"));
             if self.c_options.is_none() {
                 command.arg("-pedantic-errors");
+                if cfg!(target_os = "macos") {
+                    command.arg("-D_DARWIN_C_SOURCE");
+                }
             }
             command.arg(if self.profile.name == "shipping" {
                 "-O3"

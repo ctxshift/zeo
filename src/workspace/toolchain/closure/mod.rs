@@ -548,6 +548,9 @@ pub(super) fn depfile_context(
                 "-O0"
             },
         ]);
+        if cfg!(target_os = "macos") {
+            compile_flags.push("-D_DARWIN_C_SOURCE");
+        }
         if toolchain.kind == crate::config::ArtifactKind::SharedLibrary {
             compile_flags.extend(["-fPIC", "-fvisibility=hidden"]);
         }

@@ -58,6 +58,10 @@ fn external_c_language_flags_apply_to_compile_and_dependency_commands() {
     let generated = args(toolchain.compile_command(object));
     assert!(generated.iter().any(|arg| arg == "-std=c11"));
     assert!(generated.iter().any(|arg| arg == "-pedantic-errors"));
+    assert_eq!(
+        generated.iter().any(|arg| arg == "-D_DARWIN_C_SOURCE"),
+        cfg!(target_os = "macos")
+    );
     let options = crate::config::COptions {
         include_dirs: vec![PathBuf::from("include dir")],
         defines: [
@@ -81,6 +85,7 @@ fn external_c_language_flags_apply_to_compile_and_dependency_commands() {
             assert!(arguments.iter().any(|arg| arg == flag), "{arguments:?}");
         }
         assert!(!arguments.iter().any(|arg| arg == "-pedantic-errors"));
+        assert!(!arguments.iter().any(|arg| arg == "-D_DARWIN_C_SOURCE"));
     }
 }
 
