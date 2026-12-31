@@ -51,6 +51,7 @@ import { cases as wasmMemory } from "./direct_wasm/memory.ts";
 import { cases as wasmVector } from "./direct_wasm/vector.ts";
 import { cases as wasmAtomic } from "./direct_wasm/atomic.ts";
 import { cases as wasmNumeric } from "./direct_wasm/numeric.ts";
+import { cases as wasm64 } from "./direct_wasm/wasm64.ts";
 
 export type Case = (context: Context) => void | Promise<void>;
 export type Suite = Record<string, Case | { run: Case; unavailable: () => string | undefined }>;
@@ -101,6 +102,7 @@ const suites: Record<string, Suite> = {
     "direct_wasm::vector": wasmVector,
     "direct_wasm::atomic": wasmAtomic,
     "direct_wasm::numeric": wasmNumeric,
+    "direct_wasm::wasm64": wasm64,
 };
 const inventory = Object.entries(suites).flatMap(([suite, cases]) =>
     Object.entries(cases).map(([name, test]) => ({ suite, id: `suite::${suite}::${name}`, test })),

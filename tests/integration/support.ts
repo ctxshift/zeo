@@ -60,6 +60,7 @@ export function compileDriver(
     driver: string,
     executable: string,
     optimized: boolean,
+    unixLibraries: string[] = [],
 ): void {
     const compiler = cCompiler();
     const args = isMsvc(compiler)
@@ -72,7 +73,7 @@ export function compileDriver(
               `/Fe${executable}`,
               driver,
           ]
-        : ["-std=c17", "-pedantic-errors", optimized ? "-O2" : "-O0", driver, "-o", executable];
+        : ["-std=c17", "-pedantic-errors", optimized ? "-O2" : "-O0", driver, "-o", executable, ...unixLibraries];
     succeed(context.exec(compiler, args, { cwd: workspace.directory }));
 }
 
