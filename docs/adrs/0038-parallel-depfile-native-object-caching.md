@@ -74,6 +74,12 @@ headers before replay. A private C source edit or a newly selected header
 invalidates the affected translation units and their link. An independent unit
 can reuse its object when its inputs and preprocessing still match.
 
+On Apple silicon, resolve the default C driver through the search path before
+granting stock toolchain reuse. A wrapper earlier on that path keeps its own
+checkout identity. Within a validation pass, SDK aliases and their resolved
+targets share a content digest. Check lookup paths separately so a retargeted
+alias or a new shadow still invalidates the proof.
+
 On Apple silicon, a filtered test may run the full harness only when selection
 cannot affect native code. For generated units on a stock toolchain, replay
 the recorded preprocessing proof when static lookup evidence is insufficient.

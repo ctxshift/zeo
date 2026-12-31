@@ -1998,6 +1998,14 @@ fn apple_scan_file(heap: &HeapAllocator, path: Text, checkout_local: bool, resul
             var kw_end = p;
             while kw_end < len && apple_scan_ident_char(data[kw_end]) { kw_end += 1; }
             const kw = native_part(full_text, p, kw_end);
+            // SDK feature guards and fallback macro names do not query a file.
+            // Keep scanning the replacement text for actual queries.
+            if equals(kw, "ifndef") || equals(kw, "ifdef") || equals(kw, "define") {
+                i = kw_end;
+                while i < len && (data[i] == b' ' || data[i] == b'\t') { i += 1; }
+                while i < len && apple_scan_ident_char(data[i]) { i += 1; }
+                continue;
+            }
             if equals(kw, "include") || equals(kw, "include_next") {
                 const is_next = equals(kw, "include_next");
                 var q = kw_end;
@@ -2049,6 +2057,19 @@ fn apple_scan_file(heap: &HeapAllocator, path: Text, checkout_local: bool, resul
             const id_start = i;
             while i < len && apple_scan_ident_char(data[i]) { i += 1; }
             const ident = native_part(full_text, id_start, i);
+            if equals(ident, "defined") {
+                var end = i;
+                while end < len && (data[end] == b' ' || data[end] == b'\t') { end += 1; }
+                if end < len && data[end] == b'(' {
+                    end += 1;
+                    const start = end;
+                    while end < len && apple_scan_ident_char(data[end]) { end += 1; }
+                    if end < len && data[end] == b')' && equals(native_part(full_text, start, end), "__has_include") {
+                        i = end + 1;
+                        continue;
+                    }
+                }
+            }
             if equals(ident, "__has_include") || equals(ident, "__has_include_next") {
                 const is_next = equals(ident, "__has_include_next");
                 var q = i;

@@ -29,7 +29,11 @@ static inline void zeo_float_environment(void) {
       (defined(__aarch64__) && ((defined(__linux__) && (defined(__GNUC__) || defined(__clang__))) || \
                               (defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__) && defined(__clang__))))
 /* Keep the reset out of line so the compiler schedules it as a call. AArch64
-   Clang can move register-only FP arithmetic across inline asm memory clobbers. */
+   Clang can move register-only FP arithmetic across inline asm memory clobbers.
+   Use ACLE on Apple so dependency validation can rule out assembler file reads. */
+#if defined(__APPLE__) && defined(__clang__)
+#include <arm_acle.h>
+#endif
 #if defined(_M_ARM64)
 #include <arm64intr.h>
 #include <intrin.h>
@@ -43,6 +47,8 @@ static __attribute__((noinline)) void zeo_float_environment(void) {
     const uint64_t alternate_handling = UINT64_C(3); /* FEAT_AFP: AH and FIZ */
 #if defined(_M_ARM64)
     uint64_t fpcr = (uint64_t)_ReadStatusReg(ARM64_FPCR);
+#elif defined(__APPLE__) && defined(__clang__)
+    uint64_t fpcr = __arm_rsr64("fpcr");
 #else
     uint64_t fpcr;
     __asm__ __volatile__("mrs %0, fpcr" : "=r" (fpcr));
@@ -54,6 +60,10 @@ static __attribute__((noinline)) void zeo_float_environment(void) {
     _WriteStatusReg(ARM64_FPCR, (__int64)fpcr);
     _WriteStatusReg(ARM64_FPSR, 0);
     __isb(_ARM64_BARRIER_SY);
+#elif defined(__APPLE__) && defined(__clang__)
+    __arm_wsr64("fpcr", fpcr);
+    __arm_wsr64("fpsr", 0);
+    __isb(15);
 #else
     __asm__ __volatile__("msr fpcr, %0\n\tmsr fpsr, xzr\n\tisb" : : "r" (fpcr) : "memory");
 #endif

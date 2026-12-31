@@ -25,6 +25,7 @@ struct NativeTimings {
     object_integrity_ns: u64,
     has_object_integrity: bool,
     native_dependency_validation_ns: u64,
+    native_preprocessor_replay_ns: u64,
     has_native_dependency_validation: bool,
     final_image_publish_ns: u64,
     has_final_image_publish: bool,
@@ -109,6 +110,7 @@ fn new_native_timings() -> NativeTimings {
         object_integrity_ns: 0,
         has_object_integrity: false,
         native_dependency_validation_ns: 0,
+        native_preprocessor_replay_ns: 0,
         has_native_dependency_validation: false,
         final_image_publish_ns: 0,
         has_final_image_publish: false,
@@ -259,6 +261,12 @@ fn native_emit_timings(heap: &HeapAllocator, t: &NativeTimings, success: bool) -
         _ = native_append_seconds(&mut out,(*t).native_dependency_validation_ns);
         first_phase = false;
     } else {}
+    if (*t).native_preprocessor_replay_ns != 0 {
+        if !first_phase { _ = strings.append(&mut out, ","); }
+        _ = strings.append(&mut out, "\"native_preprocessor_replay\":");
+        _ = native_append_seconds(&mut out, (*t).native_preprocessor_replay_ns);
+        first_phase = false;
+    }
     if (*t).has_final_image_publish {
         if !first_phase {
             _ = strings.append(&mut out, ",");

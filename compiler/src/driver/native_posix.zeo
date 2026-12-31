@@ -117,6 +117,7 @@ struct PosixLinkState {
     object_integrity_ns: u64,
     has_object_integrity: bool,
     native_dependency_validation_ns: u64,
+    native_preprocessor_replay_ns: u64,
     has_native_dependency_validation: bool,
     generated_c_probe_ns: u64,
     has_generated_c_probe: bool,
@@ -186,6 +187,7 @@ fn posix_new_link_state(heap: &HeapAllocator) -> Result<PosixLinkState, NativeEr
         object_integrity_ns: 0,
         has_object_integrity: false,
         native_dependency_validation_ns: 0,
+        native_preprocessor_replay_ns: 0,
         has_native_dependency_validation: false,
         generated_c_probe_ns: 0,
         has_generated_c_probe: false,
@@ -988,6 +990,12 @@ fn posix_validate_depfile(
     var header_idx: usize = 0;
     var joined = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move joined);
+    var canonical = comptime if core.comptime.is_macos() {
+        try native_buffer(heap)
+    } else {
+        try core.mem.allocate_heap(heap, 0, 0).map_err(native_alloc)
+    };
+    defer core.mem.release(move canonical);
     while start < len {
         var end = start;
         while end < len && data[end] != b'\n' {
@@ -1069,7 +1077,13 @@ fn posix_validate_depfile(
         } else {
             return Result.Ok(false);
         };
-        const observed = match apple_digest_cached(fingerprints, dep_path, bytes_buf) {
+        const target = comptime if core.comptime.is_macos() {
+            match apple_canonical_path(dep_path, &mut canonical) {
+                Option.Some(path) => path,
+                Option.None => return Result.Ok(false),
+            }
+        } else { dep_path };
+        const observed = match apple_digest_cached(fingerprints, target, bytes_buf) {
             Option.Some(sum) => sum,
             Option.None => return Result.Ok(false),
         };
@@ -1648,7 +1662,16 @@ fn native_link_posix(
             }
             try strings.view(&cc_resolved).map_err(native_text)
         },
-        Option.None => "cc",
+        Option.None => {
+            comptime if core.comptime.is_macos() && core.comptime.is_aarch64() {
+                if core.bytes.starts_with(core.text.bytes(search), b"/")
+                    && !posix_contains_bytes(core.text.bytes(search), b"::")
+                    && native_resolve_cc("cc", search, &mut cc_scratch, &mut cc_resolved)
+                    && equals(try strings.view(&cc_resolved).map_err(native_text), "/usr/bin/cc") {
+                    "/usr/bin/cc"
+                } else { "cc" }
+            } else { "cc" }
+        },
     };
     const floating = try posix_detect_floating(heap, stage, units, request.fast_float);
     var cc_version = try strings.heap(heap, 0).map_err(native_alloc);
@@ -1750,7 +1773,7 @@ fn native_link_posix(
         }
     }
     var explain_state = ExplainState { cold: true, kind_changed: false, profile_changed: false };
-    if use_cache && request.explain {
+    if use_cache && (request.explain || request.timings) {
         explain_state = native_read_explain_state(heap, cache, request.kind, request.profile, request.checks, request.fast_float);
     }
     const build = PosixBuild {
@@ -1978,6 +2001,7 @@ fn native_link_posix(
     (*timings).object_integrity_ns += state.object_integrity_ns;
     if state.has_object_integrity { (*timings).has_object_integrity = true; }
     (*timings).native_dependency_validation_ns += state.native_dependency_validation_ns;
+    (*timings).native_preprocessor_replay_ns += state.native_preprocessor_replay_ns;
     if state.has_native_dependency_validation { (*timings).has_native_dependency_validation = true; }
     (*timings).generated_c_probe_ns += state.generated_c_probe_ns;
     if state.has_generated_c_probe { (*timings).has_generated_c_probe = true; }
@@ -2833,11 +2857,13 @@ fn posix_unit(
                 }
             }
         }
+        const replay_start = time.now().ticks_ns;
         const replay_hit = external_search || !hit_is_static;
         var observed: Option<PosixReplay> = Option.None();
         if apple_hit && replay_hit {
             if !(*state).cached_only || (is_zeo_unit && !hit_is_static && !external_search) {
                 observed = posix_live_proof(heap, build, source_paths, owner, cpp_unit, index, deps_path, apple_transcript);
+                (*state).native_preprocessor_replay_ns += time.now().ticks_ns - replay_start;
             }
             apple_hit = match observed {
                 Option.Some(_) => true,
@@ -2845,7 +2871,7 @@ fn posix_unit(
             };
         }
         if apple_hit {
-            const integrity_ns = time.now().ticks_ns - int_start;
+            const integrity_ns = replay_start - int_start;
             try posix_compile_flush(heap, build, link, state, queue);
             try posix_note_proof(state, PosixProofLocation.Cached(key_data), owner, cpp_unit, posix_include_proof(expected_incdirs), index, observed);
             (*state).object_integrity_ns += integrity_ns;
