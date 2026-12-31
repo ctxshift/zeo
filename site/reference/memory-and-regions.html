@@ -75,7 +75,7 @@ for plain copyable elements, while <code>ascii_prefix_len</code>, <code>find_byt
 The checker rejects overlapping mutable reborrows and mutation through a shared
 <code>&amp;SliceMut&lt;T&gt;</code>. Helpers can express these relationships as <code>Buffer&lt;'a&gt;</code> and
 <code>Slice&lt;'a, T&gt;</code>:</p>
-<pre><code class="language-zeo"><span class="tok-keyword">fn</span> <span class="tok-function">allocate</span>&lt;'a&gt;(allocator: &amp;'a <span class="tok-keyword">mut</span> <span class="tok-type">FixedAllocator</span>)
+<pre><code class="language-zeo"><span class="tok-keyword">fn</span> <span class="tok-function">allocate</span>&lt;'a&gt;(<span class="tok-variable">allocator</span>: &amp;'a <span class="tok-keyword">mut</span> <span class="tok-type">FixedAllocator</span>)
     -&gt; <span class="tok-type">Result</span>&lt;<span class="tok-type">Buffer</span>&lt;'a&gt;, <span class="tok-type">AllocError</span>&gt; {
     <span class="tok-keyword">return</span> <span class="tok-namespace">std</span>.<span class="tok-namespace">mem</span>.<span class="tok-function">allocate</span>(&amp;<span class="tok-keyword">mut</span> *allocator, <span class="tok-constant">16</span>, <span class="tok-constant">0</span>);
 }

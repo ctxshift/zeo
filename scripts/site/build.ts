@@ -108,7 +108,7 @@ export function renderer(sourcePath: string, examples: Set<string>) {
     return md;
 }
 
-export async function build() {
+export async function build(lsp: string) {
     const output = join(site, "reference");
     mkdirSync(output, {recursive: true});
     const pages = new Map<string, string>();
@@ -147,7 +147,7 @@ export async function build() {
         }
     }
     const { highlight } = await import("./highlight.ts");
-    const spans = await highlight([...blocks.values()]);
+    const spans = await highlight([...blocks.values()], lsp);
     if (spans.length !== blocks.size) throw Error("Incomplete syntax highlighting");
     const rendered = new Map([...blocks.keys()].map((key, i) => [key, spans[i]]));
     for (const [path, html] of pages) {

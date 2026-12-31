@@ -1,9 +1,26 @@
 import { strict as assert } from "node:assert";
+import { spawnSync } from "node:child_process";
 import { test } from "node:test";
-import { readFileSync, readdirSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { guides, renderer, renderLlmsTxt } from "./build.ts";
 import { root } from "../cli/runtime.ts";
+import { semanticRanges, siteLegend } from "./highlight.ts";
+
+test("site highlighting rejects the full-sync reference server", () => {
+    const semanticTokensProvider = { full: true, legend: { tokenTypes: ["variable"] } };
+    assert.throws(() => siteLegend({ semanticTokensProvider, textDocumentSync: { change: 1 } }), /self-hosted/);
+    assert.deepEqual(siteLegend({ semanticTokensProvider, textDocumentSync: { change: 2 } }), ["variable"]);
+});
+
+test("semantic records must fit the UTF-16 source and legend", () => {
+    const ranges = (data: number[]) => semanticRanges(["😀x", "y"], data, ["variable"]);
+    assert.deepEqual(ranges([0, 2, 1, 0, 0, 1, 0, 1, 0, 0]).get(1), [[0, 1, "variable"]]);
+    for (const data of [[0], [0,-1,1,0,0], [0,0,0,0,0], [0,2,2,0,0], [0,0,1,1,0], [2,0,1,0,0]]) {
+        assert.throws(() => ranges(data), /semantic tokens/);
+    }
+});
 
 test("headings and links match the published reference URLs", () => {
     const examples = new Set<string>();
@@ -32,6 +49,28 @@ test("local reference links resolve to a page and an existing fragment", () => {
         }
     }
     assert.deepEqual(errors, []);
+});
+
+test("the generated transfer example includes semantic highlighting", () => {
+    const html = readFileSync(join(root, "site/reference/transfer.html"), "utf8");
+    assert.match(html, /<span class="tok-variable">job<\/span>\.<span class="tok-property">value<\/span>/);
+});
+
+test("the site build reports an unavailable server and leaves the pages intact", () => {
+    const directory = mkdtempSync(join(tmpdir(), "zeo-site-test-"));
+    const page = join(root, "site/reference/transfer.html");
+    const original = readFileSync(page);
+    try {
+        const result = spawnSync(process.execPath, ["scripts/dev.ts", "site", "build", "--lsp", join(directory, "missing server")], {
+            cwd: root, encoding: "utf8", timeout: 10_000,
+        });
+        assert.ifError(result.error);
+        assert.equal(result.status, 1, result.stderr);
+        assert.match(result.stderr, /^Could not launch zeo-lsp: /m);
+        assert.deepEqual(readFileSync(page), original);
+    } finally {
+        rmSync(directory, { recursive: true, force: true });
+    }
 });
 
 test("llms.txt renders a deterministic Markdown index and CLI synopsis", () => {

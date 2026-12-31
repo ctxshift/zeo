@@ -122,7 +122,7 @@ C++ declaration or algorithm change is needed.</p>
     <span class="tok-keyword">unsafe</span> {
         <span class="tok-keyword">match</span> kalman.<span class="tok-function">SimpleKalmanFilter</span>(<span class="tok-constant">2.0</span>, <span class="tok-constant">2.0</span>, <span class="tok-constant">0.01</span>) {
             <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(owner) =&gt; {
-                <span class="tok-keyword">var</span> filter = <span class="tok-keyword">move</span> owner;
+                <span class="tok-keyword">var</span> <span class="tok-variable">filter</span> = <span class="tok-keyword">move</span> owner;
                 <span class="tok-keyword">defer</span> kalman.<span class="tok-function">destroy</span>(<span class="tok-keyword">move</span> filter);
                 <span class="tok-keyword">match</span> kalman.<span class="tok-function">updateEstimate</span>(&amp;<span class="tok-keyword">mut</span> filter, <span class="tok-constant">10.0</span>) {
                     <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(estimate) =&gt; {

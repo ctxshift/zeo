@@ -12,7 +12,8 @@ command list. The same entry point works as `node scripts/dev.ts` in CI.
 | `mise run verify:lean` | Runs the live CLI, integer, parity, witness and law proof suites. |
 | `mise run dev -- compiler build-identity [--check]` | Updates or checks the self-hosted compiler source fingerprints. |
 | `mise run dev -- build clean --dry-run` | Shows the managed example output directory. Omit the flag to remove it. |
-| `mise run dev -- site build` | Regenerates the reference site using Markdown-it, the editor grammar and the local language server. |
+| `mise run site:build -- --lsp PATH` | Regenerates the reference site with the supplied self-hosted language server. |
+| `mise run test:site` | Checks the generated site's links, index and semantic highlighting. |
 | `mise run bench -- ...` | Builds the release compiler and records a benchmark using the existing harness. |
 
 ## Example checks
@@ -30,6 +31,40 @@ an existing build, use `zeo run smoke/package.toml -- ./build/lz4-inspector.exe`
 from `examples/lz4-inspector`. The GUI target is checked without opening a
 window. The verification examples exercise native execution here. Their Lean
 proofs have separate qualification procedures.
+
+## Build the documentation site
+
+Use the `zeo-lsp` from a [self-hosted source installation](self-hosted-release/README.md).
+From a fresh repository checkout, prepare the pinned Node version and build the site.
+
+```sh
+mise trust
+mise install node
+mise run site:build -- --lsp "/path/to/zeo-install/bin/zeo-lsp"
+mise run test:site
+```
+
+On Windows, pass the path to `zeo-lsp.exe`. The build installs the locked Node
+dependencies, loads the editor grammar, and asks the server for semantic tokens
+over stdio. A launch, protocol, or timeout error fails the build before it
+writes the highlighted pages.
+
+The [docs workflow](../.github/workflows/docs.yml) builds its language server
+from the docs checkout revision. To reproduce its inputs, download the
+`bootstrap-host-io-*` artifacts from the run named by the
+[bootstrap index](../docs/bootstrap-snapshot-v1.json) into `target/host-io`.
+Keep each artifact in its own directory. With the locked bootstrap dependencies
+installed, run:
+
+```sh
+mise run deps:bootstrap
+mise exec -- node scripts/dev.ts bootstrap qualify prepare --bundles target/host-io --out target/prepared
+```
+
+Preparation verifies the indexed snapshots and hydrates the pinned package
+cache. Follow the [source distribution guide](self-hosted-release/README.md)
+with the snapshot for your host from `target/prepared/archives`, the package
+cache at `target/prepared/packages`, and the full commit SHA of your checkout.
 
 ## Command groups
 
@@ -80,8 +115,8 @@ failures. Keep mise aliases thin. Use the same commands in CI and local developm
 
 ## Installation boundary
 
-Install the renderer dependencies with `npm ci --prefix scripts/site --ignore-scripts`
-and `npm ci --prefix editors/vscode --ignore-scripts` before running the site build.
+The root site task installs the renderer and editor dependencies from their npm
+locks. For direct Node invocations, install them with `mise run deps:docs ::: deps:site`.
 For bootstrap, release commands and the repository test suite, run
 `npm ci --prefix scripts/bootstrap --ignore-scripts`. Other groups load independently.
 

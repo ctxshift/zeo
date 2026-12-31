@@ -181,6 +181,13 @@ compiler configures the native tools from an ordinary PowerShell session.</p>
 <ul>
 <li><code>zeo check package.toml</code> typechecks every manifest target without a C compiler
 or an executable output (<code>--target NAME</code> checks one target).
+Opt in to reusing eligible function checks across commands with
+<code>--cache-dir DIR</code>. A normal check without this option uses a clean checker,
+and <code>--no-cache</code> selects the clean path explicitly. <code>--explain</code> reports
+resolution and checking time for each production or test view and
+validation counts for eligible functions. With JSON diagnostics, these
+records go to stdout and diagnostics go to stderr. If the compiler cannot
+verify its running image, it checks the program with reuse disabled.
 Add <a href="#inspect-module-and-call-boundaries"><code>--emit-graph=json</code></a> to inspect its
 checked source from CI.</li>
 <li><code>zeo lint package.toml</code> adds warnings for trailing whitespace (<code>W0001</code>) and
@@ -364,15 +371,19 @@ damaged artifact is rebuilt. Link inputs are persisted separately. A cache lock
 prevents concurrent writers and is released by the OS when the process exits;
 a competing build waits, then reuses the published artifacts. Final output
 publication is atomic and failed builds preserve an existing executable.</p>
-<p>Native object reuse is validated for Windows MSVC <code>cl.exe</code> as well as depfile-capable
-Clang, <code>clang-cl</code>, and GCC toolchains with controlled driver environments. Content
+<p>On Windows x64 the self-hosted compiler defaults to MSVC <code>cl.exe</code>. You can
+<a href="toolchain-internals.html#c-compiler-discovery-and-selection">select clang-cl</a>
+to compile the same generated C. An object hit can still require preprocessing
+to verify the inputs. Switching drivers changes the native cache identity.</p>
+<p>The Rust reference supports MSVC and depfile-capable Clang, <code>clang-cl</code>,
+and GCC toolchains with controlled driver environments. Content
 fingerprints cover compiler/tool binaries (including GCC <code>cc1</code> and <code>as</code>), probed
 include search trees (including <code>#include_next</code> precedence chains), selected runtime
 DLLs on MSVC, environment variables, driver implementation, and options. Tool inputs
 are verified again before new artifacts are published. Ambient <code>CL</code>/<code>_CL_</code> flags
 are rejected on MSVC-style Windows drivers. Unknown driver layouts and custom compiler
 wrappers build normally with native reuse disabled; they still benefit from cached
-successful checks and parallel compilation of dirty units. Validates object caches
+successful checks and parallel compilation of dirty units. It validates object caches
 across fresh compiler invocations using static C include-closure proofs on MSVC, static
 local plus <code>-M</code>/<code>-MD -MF</code> depfile closures on GCC/Clang/<code>clang-cl</code>, and automatic
 <code>/P</code> or <code>-E</code> preprocessor transcripts when a unit uses dynamic preprocessor constructs;
@@ -382,6 +393,17 @@ artifacts when the resolved tools, SDK, environment, and search paths match.
 Cached-object validation shares header digests within the build and checks a
 file's identity, modification time, and change time before reusing its digest.
 A fresh process reads the header contents again.</p>
+<p>On Linux and macOS, the self-hosted driver compiles a private preprocessed
+snapshot on a cacheable miss. It compares that snapshot with a live replay
+and validates the corresponding dependency record, including system headers,
+before saving the object. Zeo checks dependency contents again before output
+publication. Ordinary generated units share static evidence for the runtime
+include roots. External C and C++ inputs, package include directories, and
+ambient include overrides such as <code>CPATH</code> can require a live transcript to
+verify the selected headers. Adding, removing, or reordering package include
+directories revalidates the affected C units. A volatile build can use a fresh
+snapshot for the current output. The compiler's date and time values are held
+constant during validation, and <code>__TIMESTAMP__</code> keeps its per-file value.</p>
 <p>MSVC <code>cl.exe</code> and supported Apple Clang builds using Apple's system linker can reuse
 linked executables and shared libraries. Apple linker reuse requires a complete
 <code>-dependency_info</code> report, matching contents for the libraries it opened, and
@@ -405,6 +427,10 @@ toolchain again before publishing the object or proof. The staging copy of
 a reused object must match its cached digest. Missing records, angle or
 macro includes, external header searches, long staging paths, C++ and
 unsupported toolchains use replay.</p>
+<p>On supported x64 MSVC builds, final replays for native sources can run in
+parallel while their dependencies are pinned. Each source keeps its own
+preprocessor output and object cache entry. <code>ZEO_NATIVE_JOBS=1</code> runs these
+replays serially.</p>
 <p>On Windows, when a full system link cache entry is valid, an executable or static library
 already present at the requested build path can remain in place after final
 validation if its digest matches. Missing or changed outputs are restored
@@ -423,6 +449,10 @@ replaced. If publication of the new PDB fails, the compiler restores the
 previous output. Cache pruning leaves published slot PDBs in place because a
 debugger may still open an older image that refers to one by its absolute path.
 Remove an abandoned slot PDB only after retiring all images that reference it.</p>
+<p>When build caching is enabled on Windows, LLD stores native code generated
+from Clang ThinLTO bitcode in <code>thinlto/</code> under the build cache. LLD can reuse
+these entries across builds even when Zeo recompiles the bitcode objects.
+<code>--no-cache</code> disables the ThinLTO cache.</p>
 <p>Programs with generic specializations use one native object per function.
 Equivalent type/value applications share a canonical specialization across
 importing modules. Object reuse depends on the emitted body, referenced types
@@ -501,6 +531,18 @@ manifest versions fail explicitly. Manifests support <code>executable</code>,
 arbitrary build scripts and freestanding machine targets remain future work.
 <code>--profile</code> also works for direct source inputs (<code>zeo emit-c</code> and <code>zeo test</code>
 default to <code>debug</code>; <code>zeo build</code>, <code>zeo run</code>, and <code>zeo serve</code> default to <code>iteration</code>).</p>
+<p>On Windows, Linux, and macOS, the self-hosted compiler can compile independent
+native C and C++ cache misses concurrently. <code>ZEO_NATIVE_JOBS</code> sets the maximum
+number of concurrent native compile processes per invocation. Supply a decimal
+integer from 1 through 32. Use <code>1</code> for serial compilation. By default Zeo uses
+up to four jobs, capped by the available logical processors. The native compile
+limit is separate from <code>zeo test --jobs</code>. A Zeo build launched by a native
+compiler wrapper uses one job within the wrapper's existing slot. Changing
+the limit preserves compatible cached objects and executable results.</p>
+<p>During checked iteration builds with MSVC, Zeo refills available workers
+within generated C batches. It reports C compiler diagnostics in source
+order. A private edit still recompiles only the generated units whose
+object inputs changed.</p>
 <p>All profiles run the same compile-time semantic checks. Optimizations alone do
 not disable runtime safety checks. Set <code>runtime-checks = false</code> in any profile,
 including debug, to explicitly omit implicit dynamic guards:</p>

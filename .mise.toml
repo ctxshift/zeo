@@ -107,6 +107,22 @@ description = "Check local documentation and exercise marked examples with --com
 depends = ["deps:docs"]
 run = "node scripts/site/docs-check.ts"
 
+[tasks."deps:site"]
+description = "Install locked editor grammar and language server client dependencies"
+sources = ["editors/vscode/package.json", "editors/vscode/package-lock.json"]
+outputs = ["editors/vscode/node_modules/.package-lock.json"]
+run = "npm ci --prefix editors/vscode --ignore-scripts"
+
+[tasks."site:build"]
+description = "Generate the highlighted site with an installed self-hosted zeo-lsp (--lsp PATH)"
+depends = ["deps:docs", "deps:site"]
+run = "node scripts/dev.ts site build"
+
+[tasks."test:site"]
+description = "Check the generated site links, index and highlighting"
+depends = ["deps:docs", "deps:site"]
+run = "node --test scripts/site/build.test.ts"
+
 [tasks."test:docs"]
 description = "Exercise documentation checker fixtures without a compiler build"
 depends = ["deps:docs"]
@@ -144,7 +160,7 @@ description = "Run Rust and end-to-end tests in Linux (WSL2 Ubuntu from Windows)
 run = "node scripts/dev.ts test test:linux"
 
 [tasks."build:release"]
-description = "Build the release Zeo compiler"
+description = "Build the Rust reference release binaries for qualification and benchmarks"
 run = "cargo build --release --locked"
 
 [tasks."test:hosted-quickstart"]

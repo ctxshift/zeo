@@ -10,16 +10,16 @@
 <a href="../features.html">Language features</a>
 <a href="../values.html">Core values</a></aside><article class="reference">
 <h1>text.zeo</h1>
-<pre><code class="language-zeo"><span class="tok-keyword">use</span> <span class="tok-namespace">intrinsic</span>;
+<pre><code class="language-zeo"><span class="tok-keyword">use</span> intrinsic;
 
 <span class="tok-keyword">fn</span> <span class="tok-function">main</span>() -&gt; <span class="tok-type">i32</span> {
     <span class="tok-keyword">var</span> <span class="tok-variable">storage</span>: [<span class="tok-type">u8</span>; <span class="tok-constant">8</span>] = [<span class="tok-constant">0</span>; <span class="tok-constant">8</span>];
     <span class="tok-keyword">var</span> <span class="tok-variable">allocator</span> = <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">mem</span>.<span class="tok-function">fixed</span>(&amp;<span class="tok-keyword">mut</span> <span class="tok-variable">storage</span>);
     <span class="tok-keyword">const</span> <span class="tok-variable">input</span>: [<span class="tok-type">u8</span>; <span class="tok-constant">3</span>] = [<span class="tok-constant">65</span>, <span class="tok-constant">195</span>, <span class="tok-constant">169</span>];
     <span class="tok-keyword">match</span> <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">text</span>.<span class="tok-function">validate</span>(&amp;<span class="tok-variable">input</span>) {
-        <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(<span class="tok-variable">value</span>) =&gt; {
+        <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(value) =&gt; {
             <span class="tok-keyword">match</span> <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">text</span>.<span class="tok-function">copy</span>(&amp;<span class="tok-keyword">mut</span> <span class="tok-variable">allocator</span>, <span class="tok-variable">value</span>) {
-                <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(<span class="tok-variable">owner</span>) =&gt; {
+                <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(owner) =&gt; {
                     <span class="tok-keyword">const</span> <span class="tok-variable">view</span> = <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">text</span>.<span class="tok-function">view</span>(&amp;<span class="tok-variable">owner</span>);
                     <span class="tok-keyword">const</span> <span class="tok-variable">bytes</span> = <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">text</span>.<span class="tok-function">bytes</span>(<span class="tok-variable">view</span>);
                     <span class="tok-keyword">const</span> <span class="tok-variable">valid</span> = <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">mem</span>.<span class="tok-function">len</span>(<span class="tok-variable">bytes</span>) == <span class="tok-constant">3</span> &amp;&amp; <span class="tok-variable">bytes</span>[<span class="tok-constant">2</span>] == <span class="tok-constant">169</span>;
@@ -29,13 +29,13 @@
                         <span class="tok-keyword">return</span> <span class="tok-constant">1</span>;
                     }
                 }
-                <span class="tok-type">Result</span>.<span class="tok-constant">Err</span>(<span class="tok-variable">error</span>) =&gt; {
+                <span class="tok-type">Result</span>.<span class="tok-constant">Err</span>(error) =&gt; {
                     <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">mem</span>.<span class="tok-function">end</span>(<span class="tok-keyword">move</span> <span class="tok-variable">allocator</span>);
                     <span class="tok-keyword">return</span> <span class="tok-constant">2</span>;
                 }
             }
             <span class="tok-keyword">match</span> <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">text</span>.<span class="tok-function">c_string</span>(&amp;<span class="tok-keyword">mut</span> <span class="tok-variable">allocator</span>, <span class="tok-variable">value</span>) {
-                <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(<span class="tok-variable">owner</span>) =&gt; {
+                <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(owner) =&gt; {
                     <span class="tok-keyword">const</span> <span class="tok-variable">bytes</span> = <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">text</span>.<span class="tok-function">c_bytes</span>(&amp;<span class="tok-variable">owner</span>);
                     <span class="tok-keyword">const</span> <span class="tok-variable">valid</span> = <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">mem</span>.<span class="tok-function">len</span>(<span class="tok-variable">bytes</span>) == <span class="tok-constant">4</span> &amp;&amp; <span class="tok-variable">bytes</span>[<span class="tok-constant">3</span>] == <span class="tok-constant">0</span>;
                     <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">text</span>.<span class="tok-function">release</span>(<span class="tok-keyword">move</span> <span class="tok-variable">owner</span>);
@@ -44,27 +44,27 @@
                         <span class="tok-keyword">return</span> <span class="tok-constant">3</span>;
                     }
                 }
-                <span class="tok-type">Result</span>.<span class="tok-constant">Err</span>(<span class="tok-variable">error</span>) =&gt; {
+                <span class="tok-type">Result</span>.<span class="tok-constant">Err</span>(error) =&gt; {
                     <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">mem</span>.<span class="tok-function">end</span>(<span class="tok-keyword">move</span> <span class="tok-variable">allocator</span>);
                     <span class="tok-keyword">return</span> <span class="tok-constant">4</span>;
                 }
             }
         }
-        <span class="tok-type">Result</span>.<span class="tok-constant">Err</span>(<span class="tok-variable">error</span>) =&gt; {
+        <span class="tok-type">Result</span>.<span class="tok-constant">Err</span>(error) =&gt; {
             <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">mem</span>.<span class="tok-function">end</span>(<span class="tok-keyword">move</span> <span class="tok-variable">allocator</span>);
             <span class="tok-keyword">return</span> <span class="tok-constant">5</span>;
         }
     }
     <span class="tok-keyword">const</span> <span class="tok-variable">nul</span>: [<span class="tok-type">u8</span>; <span class="tok-constant">1</span>] = [<span class="tok-constant">0</span>];
     <span class="tok-keyword">match</span> <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">text</span>.<span class="tok-function">validate</span>(&amp;<span class="tok-variable">nul</span>) {
-        <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(<span class="tok-variable">value</span>) =&gt; {
+        <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(value) =&gt; {
             <span class="tok-keyword">match</span> <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">text</span>.<span class="tok-function">c_string</span>(&amp;<span class="tok-keyword">mut</span> <span class="tok-variable">allocator</span>, <span class="tok-variable">value</span>) {
-                <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(<span class="tok-variable">owner</span>) =&gt; {
+                <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(owner) =&gt; {
                     <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">text</span>.<span class="tok-function">release</span>(<span class="tok-keyword">move</span> <span class="tok-variable">owner</span>);
                     <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">mem</span>.<span class="tok-function">end</span>(<span class="tok-keyword">move</span> <span class="tok-variable">allocator</span>);
                     <span class="tok-keyword">return</span> <span class="tok-constant">6</span>;
                 }
-                <span class="tok-type">Result</span>.<span class="tok-constant">Err</span>(<span class="tok-variable">error</span>) =&gt; {
+                <span class="tok-type">Result</span>.<span class="tok-constant">Err</span>(error) =&gt; {
                     <span class="tok-keyword">match</span> <span class="tok-variable">error</span> {
                         <span class="tok-type">TextError</span>.EmbeddedZero =&gt; {
                         }
@@ -76,7 +76,7 @@
                 }
             }
         }
-        <span class="tok-type">Result</span>.<span class="tok-constant">Err</span>(<span class="tok-variable">error</span>) =&gt; {
+        <span class="tok-type">Result</span>.<span class="tok-constant">Err</span>(error) =&gt; {
             <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">mem</span>.<span class="tok-function">end</span>(<span class="tok-keyword">move</span> <span class="tok-variable">allocator</span>);
             <span class="tok-keyword">return</span> <span class="tok-constant">8</span>;
         }

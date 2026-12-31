@@ -52,10 +52,10 @@ uint32_t sum_bytes(const unsigned char *data, size_t length) {
 }
 </code></pre>
 <p><code>src/app/main.zeo</code>:</p>
-<pre><code class="language-zeo"><span class="tok-keyword">use</span> <span class="tok-namespace">intrinsic</span>;
+<pre><code class="language-zeo"><span class="tok-keyword">use</span> intrinsic;
 <span class="tok-keyword">c</span> <span class="tok-keyword">import</span> <span class="tok-namespace">bytes</span> <span class="tok-keyword">from</span> <span class="tok-string">"</span><span class="tok-string">bytes.h</span><span class="tok-string">"</span> { sum_bytes; }
 
-<span class="tok-keyword">pub</span> <span class="tok-keyword">fn</span> <span class="tok-function">sum</span>(input: <span class="tok-type">Slice</span>) -&gt; <span class="tok-type">u32</span> {
+<span class="tok-keyword">pub</span> <span class="tok-keyword">fn</span> <span class="tok-function">sum</span>(<span class="tok-variable">input</span>: <span class="tok-type">Slice</span>) -&gt; <span class="tok-type">u32</span> {
     <span class="tok-comment">//</span><span class="tok-comment"> C reads only during the call and keeps no pointer after it returns.</span>
     <span class="tok-keyword">unsafe</span> { <span class="tok-keyword">return</span> bytes.<span class="tok-function">sum_bytes</span>(<span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">mem</span>.<span class="tok-function">raw_slice</span>(input), <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">mem</span>.<span class="tok-function">len</span>(input)); }
 }
@@ -197,9 +197,9 @@ cause undefined behavior. <code>zeo check</code> does not link it.</p>
 <span class="tok-keyword">repr</span>(<span class="tok-keyword">C</span>, <span class="tok-keyword">align</span>(16)) <span class="tok-keyword">struct</span> <span class="tok-struct">Aligned</span> { <span class="tok-keyword">pub</span> <span class="tok-property">value</span>: <span class="tok-type">i32</span> }
 <span class="tok-keyword">repr</span>(<span class="tok-keyword">transparent</span>) <span class="tok-keyword">struct</span> <span class="tok-struct">Port</span>(<span class="tok-keyword">pub</span> <span class="tok-type">u16</span>);
 
-<span class="tok-keyword">extern</span> C <span class="tok-keyword">fn</span> <span class="tok-function">transform</span>(value: <span class="tok-struct">Pair</span>) -&gt; <span class="tok-struct">Pair</span>;
-<span class="tok-keyword">extern</span> C <span class="tok-keyword">fn</span> <span class="tok-function">open_port</span>(port: <span class="tok-struct">Port</span>) -&gt; <span class="tok-type">void</span>;
-<span class="tok-keyword">export</span> C <span class="tok-keyword">fn</span> <span class="tok-function">increment</span>(value: <span class="tok-type">i32</span>) -&gt; <span class="tok-type">i32</span> { <span class="tok-keyword">return</span> value + <span class="tok-constant">1</span>; }
+<span class="tok-keyword">extern</span> C <span class="tok-keyword">fn</span> <span class="tok-function">transform</span>(<span class="tok-variable">value</span>: <span class="tok-struct">Pair</span>) -&gt; <span class="tok-struct">Pair</span>;
+<span class="tok-keyword">extern</span> C <span class="tok-keyword">fn</span> <span class="tok-function">open_port</span>(<span class="tok-variable">port</span>: <span class="tok-struct">Port</span>) -&gt; <span class="tok-type">void</span>;
+<span class="tok-keyword">export</span> C <span class="tok-keyword">fn</span> <span class="tok-function">increment</span>(<span class="tok-variable">value</span>: <span class="tok-type">i32</span>) -&gt; <span class="tok-type">i32</span> { <span class="tok-keyword">return</span> <span class="tok-variable">value</span> + <span class="tok-constant">1</span>; }
 </code></pre>
 <p>The C symbol is the declared function name. Foreign declarations end in a
 semicolon; exports have a checked Zeo body. Generic and file-private boundary
@@ -241,9 +241,9 @@ MSVC and GCC hosts, not yet on microcontrollers or every C compiler. See the
 <a href="https://learn.microsoft.com/en-us/cpp/preprocessor/pack?view=msvc-170">MSVC packing reference</a>
 and <a href="https://learn.microsoft.com/en-us/cpp/c-language/alignment-c?view=msvc-170">C11 alignment reference</a>.</p>
 <h2 id="callbacks">Callbacks</h2>
-<pre><code class="language-zeo"><span class="tok-keyword">use</span> <span class="tok-namespace">intrinsic</span>;
-<span class="tok-keyword">extern</span> C <span class="tok-keyword">fn</span> <span class="tok-function">invoke</span>(callback: <span class="tok-type">Callback</span>&lt;<span class="tok-type">i32</span>, <span class="tok-type">i32</span>&gt;, value: <span class="tok-type">i32</span>) -&gt; <span class="tok-type">i32</span>;
-<span class="tok-keyword">export</span> C <span class="tok-keyword">fn</span> <span class="tok-function">increment</span>(value: <span class="tok-type">i32</span>) -&gt; <span class="tok-type">i32</span> { <span class="tok-keyword">return</span> value + <span class="tok-constant">1</span>; }
+<pre><code class="language-zeo"><span class="tok-keyword">use</span> intrinsic;
+<span class="tok-keyword">extern</span> C <span class="tok-keyword">fn</span> <span class="tok-function">invoke</span>(<span class="tok-variable">callback</span>: <span class="tok-type">Callback</span>&lt;<span class="tok-type">i32</span>, <span class="tok-type">i32</span>&gt;, <span class="tok-variable">value</span>: <span class="tok-type">i32</span>) -&gt; <span class="tok-type">i32</span>;
+<span class="tok-keyword">export</span> C <span class="tok-keyword">fn</span> <span class="tok-function">increment</span>(<span class="tok-variable">value</span>: <span class="tok-type">i32</span>) -&gt; <span class="tok-type">i32</span> { <span class="tok-keyword">return</span> <span class="tok-variable">value</span> + <span class="tok-constant">1</span>; }
 
 <span class="tok-keyword">fn</span> <span class="tok-function">answer</span>() -&gt; <span class="tok-type">i32</span> {
     <span class="tok-comment">//</span><span class="tok-comment"> Contract: invoke calls this scalar callback synchronously on this thread.</span>

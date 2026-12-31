@@ -10,7 +10,7 @@
 <a href="../features.html">Language features</a>
 <a href="../values.html">Core values</a></aside><article class="reference">
 <h1>static-state.zeo</h1>
-<pre><code class="language-zeo"><span class="tok-keyword">use</span> <span class="tok-namespace">intrinsic</span>;
+<pre><code class="language-zeo"><span class="tok-keyword">use</span> intrinsic;
 
 <span class="tok-keyword">static</span> <span class="tok-variable">TABLE</span>: [<span class="tok-type">i32</span>; <span class="tok-constant">3</span>] = [<span class="tok-constant">20</span>, <span class="tok-constant">21</span>, <span class="tok-function">answer</span>()];
 
@@ -25,7 +25,7 @@
 }
 
 <span class="tok-keyword">fn</span> <span class="tok-function">initialize</span>() -&gt; <span class="tok-struct">Application</span> {
-    <span class="tok-keyword">return</span> <span class="tok-struct">Application</span> { <span class="tok-property">seed</span>: <span class="tok-variable">TABLE</span>[<span class="tok-constant">0</span>] };
+    <span class="tok-keyword">return</span> <span class="tok-struct">Application</span> { seed: <span class="tok-variable">TABLE</span>[<span class="tok-constant">0</span>] };
 }
 
 <span class="tok-keyword">fn</span> <span class="tok-function">use_application</span>(<span class="tok-variable">app</span>: &amp;<span class="tok-struct">Application</span>) -&gt; <span class="tok-type">i32</span> {

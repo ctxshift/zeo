@@ -11,7 +11,7 @@
 <span class="tok-keyword">fn</span> <span class="tok-function">count</span>(<span class="tok-variable">row</span>: &amp;<span class="tok-struct">Row</span>) -&gt; <span class="tok-type">i32</span> {
     <span class="tok-keyword">var</span> <span class="tok-variable">pixels</span> = <span class="tok-constant">0</span>;
     <span class="tok-keyword">if</span> <span class="tok-variable">row</span>.<span class="tok-property">lit</span> {
-        <span class="tok-keyword">for</span> <span class="tok-variable">i</span> <span class="tok-keyword">in</span> <span class="tok-constant">0</span>..<span class="tok-variable">row</span>.<span class="tok-property">width</span> {
+        <span class="tok-keyword">for</span> i <span class="tok-keyword">in</span> <span class="tok-constant">0</span>..<span class="tok-variable">row</span>.<span class="tok-property">width</span> {
             <span class="tok-variable">pixels</span> += <span class="tok-constant">1</span>;
         }
     }
@@ -19,7 +19,7 @@
 }
 
 <span class="tok-keyword">fn</span> <span class="tok-function">main</span>() -&gt; <span class="tok-type">i32</span> {
-    <span class="tok-keyword">const</span> <span class="tok-variable">row</span> = <span class="tok-struct">Row</span> { <span class="tok-property">width</span>: <span class="tok-constant">4</span>, <span class="tok-property">lit</span>: <span class="tok-constant">true</span> };
+    <span class="tok-keyword">const</span> <span class="tok-variable">row</span> = <span class="tok-struct">Row</span> { width: <span class="tok-constant">4</span>, lit: <span class="tok-constant">true</span> };
     <span class="tok-keyword">if</span> <span class="tok-function">count</span>(&amp;<span class="tok-variable">row</span>) == <span class="tok-constant">4</span> { <span class="tok-keyword">return</span> <span class="tok-constant">0</span>; }
     <span class="tok-keyword">return</span> <span class="tok-constant">1</span>;
 }</code></pre>
@@ -29,8 +29,8 @@
 <pre><code class="language-zeo"><span class="tok-keyword">fn</span> <span class="tok-function">read</span>() -&gt; <span class="tok-type">Result</span>&lt;<span class="tok-type">i32</span>, <span class="tok-type">i32</span>&gt; { <span class="tok-keyword">return</span> <span class="tok-type">Result</span>.<span class="tok-constant">Err</span>(<span class="tok-constant">7</span>); }
 
 <span class="tok-keyword">fn</span> <span class="tok-function">process</span>() -&gt; <span class="tok-type">Result</span>&lt;<span class="tok-type">i32</span>, <span class="tok-type">i32</span>&gt; {
-    <span class="tok-keyword">const</span> value = <span class="tok-keyword">try</span> <span class="tok-function">read</span>();
-    <span class="tok-keyword">return</span> <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(value + <span class="tok-constant">1</span>);
+    <span class="tok-keyword">const</span> <span class="tok-variable">value</span> = <span class="tok-keyword">try</span> <span class="tok-function">read</span>();
+    <span class="tok-keyword">return</span> <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(<span class="tok-variable">value</span> + <span class="tok-constant">1</span>);
 }</code></pre>
 <p>Here <code>process()</code> returns <code>Result.Err(7)</code>. If the read had succeeded, <code>try</code> would have extracted the value and execution would have reached the addition.</p>
 <div class="tour-note"><strong>Results carry an obligation.</strong> Zeo checks that stored results are handled. The caller can inspect the variants with <code>match</code> or propagate the failure with <code>try</code>.</div>
@@ -39,9 +39,9 @@
 <pre><code class="language-zeo"><span class="tok-keyword">resource</span> <span class="tok-keyword">struct</span> <span class="tok-struct">Handle</span> { <span class="tok-property">id</span>: <span class="tok-type">i32</span> }
 
 <span class="tok-keyword">fn</span> <span class="tok-function">sample</span>() -&gt; <span class="tok-type">Result</span>&lt;<span class="tok-type">i32</span>, <span class="tok-type">i32</span>&gt; {
-    <span class="tok-keyword">const</span> handle = <span class="tok-function">acquire</span>();
+    <span class="tok-keyword">const</span> <span class="tok-variable">handle</span> = <span class="tok-function">acquire</span>();
     <span class="tok-keyword">defer</span> <span class="tok-function">release</span>(<span class="tok-keyword">move</span> handle);
-    <span class="tok-keyword">const</span> value = <span class="tok-keyword">try</span> <span class="tok-function">read</span>();
+    <span class="tok-keyword">const</span> <span class="tok-variable">value</span> = <span class="tok-keyword">try</span> <span class="tok-function">read</span>();
     <span class="tok-keyword">return</span> <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(handle.id + value);
 }</code></pre>
 <p><code>resource struct</code> makes the handle a non-copyable owner. The deferred call runs when the scope exits, so the function can still read <code>handle.id</code> before <code>move handle</code> transfers ownership to <code>release</code>.</p>

@@ -13,7 +13,7 @@
 <p>Static declarations reserve program-lifetime storage with a compile-time
 initializer. They follow the ordinary module, <code>pub</code>, and <code>private</code> visibility
 rules. Local bindings can shadow their names.</p>
-<pre><code class="language-zeo"><span class="tok-keyword">use</span> <span class="tok-namespace">intrinsic</span>;
+<pre><code class="language-zeo"><span class="tok-keyword">use</span> intrinsic;
 
 <span class="tok-keyword">static</span> <span class="tok-variable">TABLE</span>: [<span class="tok-type">i32</span>; <span class="tok-constant">3</span>] = [<span class="tok-constant">20</span>, <span class="tok-constant">21</span>, <span class="tok-constant">42</span>];
 <span class="tok-keyword">pub</span> <span class="tok-keyword">static</span> <span class="tok-variable">TOTAL</span>: <span class="tok-type">AtomicI32</span> = <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">atomic</span>.<span class="tok-type">i32</span>(<span class="tok-constant">0</span>);

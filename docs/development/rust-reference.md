@@ -4,6 +4,17 @@ Use `mise run test:rust` to run the locked Cargo suite against the checkout
 Rust implementation. Use [black-box comparison](compiler-differential.md)
 to exercise both implementations and select specific reference executables.
 
+The checkout's Rust compiler depends on [the Rust build SDK](../research/zeo-build.md)
+for native driver helpers and direct WebAssembly linking. This dependency also
+applies to `build:release`, the Rust release archive, and benchmarks that build
+the reference. The legacy example and extension jobs still exercise the Rust
+builds by default. Native CI separately runs the SDK's independent frontend
+probe, with its own Wasm object emitter and C++ linkage. Build the current
+compiler from the [self-hosted source distribution](../../scripts/self-hosted-release/README.md)
+and use its language server for the
+[documentation build](../../scripts/README.md#build-the-documentation-site).
+See the [cutover gates](self-hosting.md#release-gates-and-trust) for retirement criteria.
+
 ## Historical seed inputs
 
 The historical Rust seed for reproducing the baseline is pinned to

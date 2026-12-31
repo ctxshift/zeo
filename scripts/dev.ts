@@ -35,7 +35,7 @@ const help = [
     "  test test:rust [CARGO_ARGS...]",
     "  test precommit self-hosted --compiler PATH | rust | editor",
     "  skills sync|check [--dest PATH]",
-    "  site build",
+    "  site build --lsp PATH",
     "  bench run|acceptance|build-equivalence|optimizer|self-build [OPTIONS]",
     "  examples verify [--loose|--packages]",
     "  examples run FILE [--profile debug|iteration|shipping]",
@@ -58,8 +58,11 @@ async function main([group, command, ...args]: string[]) {
     if (group === "skills" && (command === "sync" || command === "check")) return manageSkills(command, args);
     if (group === "build" && command === "clean" &&
         (!args.length || (args.length === 1 && args[0] === "--dry-run"))) return clean(args.length === 1);
-    if (group === "site" && command === "build" && !args.length) {
-        return (await import("./site/build.ts")).build();
+    if (group === "site" && command === "build") {
+        if (args.length !== 2 || args[0] !== "--lsp" || !args[1]) {
+            throw Error("Usage: site build --lsp PATH_TO_SELF_HOSTED_ZEO_LSP");
+        }
+        return (await import("./site/build.ts")).build(args[1]);
     }
     if (group === "verify" && !args.length && ["wasm-clang", "wasi-explicit"].includes(command)) return wasi(command);
     if (group === "release" && command === "version" && !args.length) {

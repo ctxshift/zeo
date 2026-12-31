@@ -5,17 +5,18 @@ on:
     branches: [main]
     paths:
       - 'site/**'
-      - 'src/**'
+      - 'compiler/**'
       - 'runtime/**'
-      - 'tools/zeo-build/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'rust-toolchain.toml'
+      - 'assets/wasi-wit-*.tar.gz'
       - 'docs/**'
       - 'examples/**/*.zeo'
       - 'scripts/site/**'
       - 'scripts/dev.ts'
       - 'scripts/cli/**'
+      - 'scripts/bootstrap/**'
+      - 'scripts/bootstrap-release/**'
+      - 'scripts/bootstrap-snapshot.cmake'
+      - 'scripts/self-hosted-release/**'
       - 'editors/vscode/syntaxes/**'
       - 'editors/vscode/package*.json'
       - 'wrangler.jsonc'
@@ -23,6 +24,7 @@ on:
   workflow_dispatch:
 
 permissions:
+  actions: read
   contents: read
 
 concurrency:
@@ -33,19 +35,53 @@ jobs:
   publish:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '24'
+          node-version: '25.6.1'
+      - name: Read the indexed host I/O run
+        id: index
+        run: |
+          node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            const { host_io_run: url } = JSON.parse(readFileSync("docs/bootstrap-snapshot-v1.json", "utf8"));
+            const prefix = "https://github.com/" + process.env.GITHUB_REPOSITORY + "/actions/runs/";
+            if (!url.startsWith(prefix) || !/^\d+$/.test(url.slice(prefix.length))) {
+              throw Error("Expected a same-repository run: " + url);
+            }
+            console.log("run-id=" + url.slice(prefix.length));
+          ' >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.index.outputs.run-id }}
+          pattern: bootstrap-host-io-*
+          path: target/host-io
+      - name: Install the self-hosted language server
+        run: |
+          npm ci --prefix scripts/bootstrap --ignore-scripts
+          node scripts/dev.ts bootstrap qualify prepare --bundles target/host-io --out target/prepared
+          node scripts/dev.ts release package --revision "$GITHUB_SHA" --host linux-x64 \
+            --stage0 target/prepared/archives/zeo-bootstrap-v1-linux-x64-*.tar \
+            --cache target/prepared/packages --out target/docs-toolchain
+          archive="$(realpath target/docs-toolchain/zeo-self-hosted-source-linux-x64-*.tar)"
+          digest=$(sha256sum "$archive")
+          mkdir target/docs-toolchain/kit
+          tar -xf "$archive" -C target/docs-toolchain/kit
+          cmake -DZEO_ARCHIVE="$archive" -DZEO_SHA256="${digest%% *}" -DZEO_REVISION="$GITHUB_SHA" \
+            -DZEO_HOST=linux-x64 -DZEO_OUT=target/docs-toolchain/build -DZEO_PREFIX=target/docs-toolchain/install \
+            -P target/docs-toolchain/kit/release/install.cmake
+          target/docs-toolchain/install/bin/zeo-lsp --build-info
       - name: Generate highlighted documentation
         run: |
           npm ci --prefix editors/vscode --ignore-scripts
           npm ci --prefix scripts/site --ignore-scripts
-          node scripts/dev.ts site build
+          node scripts/dev.ts site build --lsp target/docs-toolchain/install/bin/zeo-lsp
           node --test scripts/site/build.test.ts
       - name: Prepare Wrangler
         run: npm install --prefix "$RUNNER_TEMP/docs-deploy" --no-audit --no-fund wrangler@4.107.0

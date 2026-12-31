@@ -12,7 +12,7 @@
 <h1 id="caller-owned-async-tasks">Caller-owned async tasks</h1>
 <p><code>async fn</code> constructs an unstarted task value. Calls do not execute its body.
 The application supplies storage and chooses when to poll or run it:</p>
-<pre><code class="language-zeo"><span class="tok-keyword">use</span> <span class="tok-namespace">intrinsic</span>;
+<pre><code class="language-zeo"><span class="tok-keyword">use</span> intrinsic;
 
 <span class="tok-keyword">async</span> <span class="tok-keyword">fn</span> <span class="tok-function">answer</span>(<span class="tok-variable">base</span>: <span class="tok-type">i32</span>) -&gt; <span class="tok-type">i32</span> {
     <span class="tok-keyword">await</span> <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">task</span>.<span class="tok-function">suspend</span>();
@@ -39,12 +39,12 @@ uses the built-in <code>AsyncTask</code> bound and its <code>T.Output</code> typ
 derives caller-owned storage from <code>&amp;name</code> of an unstarted task. When a driver
 must create the task after opening borrowed state, <code>intrinsic.task.create</code> takes an
 explicit expected <code>Task&lt;function&gt;</code> type and the function's arguments:</p>
-<pre><code class="language-zeo"><span class="tok-keyword">fn</span> <span class="tok-function">drive</span>&lt;<span class="tok-type">T</span>: <span class="tok-type">AsyncTask</span>&gt;() -&gt; T.Output {
-    <span class="tok-keyword">const</span> state = <span class="tok-function">open_state</span>();
-    <span class="tok-keyword">const</span> pending: <span class="tok-type">T</span> = <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">task</span>.<span class="tok-function">create</span>(&amp;state);
-    <span class="tok-keyword">var</span> storage = <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">task</span>.<span class="tok-function">storage_for</span>(&amp;pending);
-    <span class="tok-keyword">const</span> running = <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">task</span>.<span class="tok-function">start</span>(&amp;<span class="tok-keyword">mut</span> storage, <span class="tok-keyword">move</span> pending);
-    <span class="tok-keyword">const</span> output = <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">task</span>.<span class="tok-function">run</span>(<span class="tok-keyword">move</span> running);
+<pre><code class="language-zeo"><span class="tok-keyword">fn</span> <span class="tok-function">drive</span>&lt;T: <span class="tok-type">AsyncTask</span>&gt;() -&gt; T.Output {
+    <span class="tok-keyword">const</span> <span class="tok-variable">state</span> = <span class="tok-function">open_state</span>();
+    <span class="tok-keyword">const</span> <span class="tok-variable">pending</span>: T = <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">task</span>.<span class="tok-function">create</span>(&amp;state);
+    <span class="tok-keyword">var</span> <span class="tok-variable">storage</span> = <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">task</span>.<span class="tok-function">storage_for</span>(&amp;pending);
+    <span class="tok-keyword">const</span> <span class="tok-variable">running</span> = <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">task</span>.<span class="tok-function">start</span>(&amp;<span class="tok-keyword">mut</span> storage, <span class="tok-keyword">move</span> pending);
+    <span class="tok-keyword">const</span> <span class="tok-variable">output</span> = <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">task</span>.<span class="tok-function">run</span>(<span class="tok-keyword">move</span> running);
     <span class="tok-function">close_state</span>(<span class="tok-keyword">move</span> state);
     <span class="tok-keyword">return</span> <span class="tok-keyword">move</span> output;
 }

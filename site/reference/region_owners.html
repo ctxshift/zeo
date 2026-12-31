@@ -10,7 +10,7 @@
 <a href="../features.html">Language features</a>
 <a href="../values.html">Core values</a></aside><article class="reference">
 <h1>region_owners.zeo</h1>
-<pre><code class="language-zeo"><span class="tok-keyword">use</span> <span class="tok-namespace">intrinsic</span>;
+<pre><code class="language-zeo"><span class="tok-keyword">use</span> intrinsic;
 <span class="tok-comment">//</span><span class="tok-comment"> A concrete two-entry owning collection. Ordinary generics are a later slice.</span>
 <span class="tok-keyword">resource</span> <span class="tok-keyword">struct</span> <span class="tok-struct">File</span> {
     <span class="tok-property">id</span>: <span class="tok-type">i32</span>,
@@ -29,7 +29,7 @@
     <span class="tok-keyword">if</span> <span class="tok-variable">fail</span> {
         <span class="tok-keyword">return</span> <span class="tok-type">Result</span>.<span class="tok-constant">Err</span>(<span class="tok-type">AllocError</span>.<span class="tok-constant">OutOfMemory</span>);
     }
-    <span class="tok-keyword">return</span> <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(<span class="tok-struct">File</span> { <span class="tok-property">id</span>: <span class="tok-variable">id</span> });
+    <span class="tok-keyword">return</span> <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(<span class="tok-struct">File</span> { id: <span class="tok-variable">id</span> });
 }
 
 <span class="tok-keyword">fn</span> <span class="tok-function">prepare</span>&lt;'a&gt;(
@@ -54,12 +54,12 @@
 )&gt; {
     <span class="tok-keyword">match</span> <span class="tok-keyword">move</span> <span class="tok-variable">collection</span>.<span class="tok-constant">0</span> {
         <span class="tok-type">Option</span>.<span class="tok-constant">None</span> =&gt; { <span class="tok-keyword">return</span> <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>((<span class="tok-type">Option</span>.<span class="tok-constant">Some</span>(<span class="tok-keyword">move</span> <span class="tok-variable">owner</span>), <span class="tok-keyword">move</span> <span class="tok-variable">collection</span>.<span class="tok-constant">1</span>)); }
-        <span class="tok-type">Option</span>.<span class="tok-constant">Some</span>(<span class="tok-variable">first</span>) =&gt; {
+        <span class="tok-type">Option</span>.<span class="tok-constant">Some</span>(first) =&gt; {
             <span class="tok-keyword">match</span> <span class="tok-keyword">move</span> <span class="tok-variable">collection</span>.<span class="tok-constant">1</span> {
                 <span class="tok-type">Option</span>.<span class="tok-constant">None</span> =&gt; {
                     <span class="tok-keyword">return</span> <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>((<span class="tok-type">Option</span>.<span class="tok-constant">Some</span>(<span class="tok-keyword">move</span> <span class="tok-variable">first</span>), <span class="tok-type">Option</span>.<span class="tok-constant">Some</span>(<span class="tok-keyword">move</span> <span class="tok-variable">owner</span>)));
                 }
-                <span class="tok-type">Option</span>.<span class="tok-constant">Some</span>(<span class="tok-variable">second</span>) =&gt; {
+                <span class="tok-type">Option</span>.<span class="tok-constant">Some</span>(second) =&gt; {
                     <span class="tok-keyword">return</span> <span class="tok-type">Result</span>.<span class="tok-constant">Err</span>(((<span class="tok-type">Option</span>.<span class="tok-constant">Some</span>(<span class="tok-keyword">move</span> <span class="tok-variable">first</span>), <span class="tok-type">Option</span>.<span class="tok-constant">Some</span>(<span class="tok-keyword">move</span> <span class="tok-variable">second</span>)), <span class="tok-keyword">move</span> <span class="tok-variable">owner</span>));
                 }
             }
@@ -72,7 +72,7 @@
     <span class="tok-variable">fail_second</span>: <span class="tok-type">bool</span>,
 ) -&gt; <span class="tok-type">Result</span>&lt;(<span class="tok-type">RegionOwner</span>&lt;'a, <span class="tok-struct">File</span>&gt;, <span class="tok-type">RegionOwner</span>&lt;'a, <span class="tok-struct">File</span>&gt;), <span class="tok-type">AllocError</span>&gt; {
     <span class="tok-keyword">const</span> <span class="tok-variable">slot</span> = <span class="tok-keyword">try</span> <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">region</span>.<span class="tok-function">reserve_owner</span>(<span class="tok-variable">session</span>);
-    <span class="tok-keyword">const</span> <span class="tok-variable">first</span> = <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">region</span>.<span class="tok-function">place</span>(<span class="tok-keyword">move</span> <span class="tok-variable">slot</span>, <span class="tok-struct">File</span> { <span class="tok-property">id</span>: <span class="tok-constant">10</span> });
+    <span class="tok-keyword">const</span> <span class="tok-variable">first</span> = <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">region</span>.<span class="tok-function">place</span>(<span class="tok-keyword">move</span> <span class="tok-variable">slot</span>, <span class="tok-struct">File</span> { id: <span class="tok-constant">10</span> });
     <span class="tok-keyword">errdefer</span> {
         <span class="tok-function">close</span>(<span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">region</span>.<span class="tok-function">take</span>(<span class="tok-keyword">move</span> <span class="tok-variable">first</span>));
     }
@@ -83,12 +83,12 @@
 <span class="tok-keyword">fn</span> <span class="tok-function">drain</span>&lt;'a&gt;(<span class="tok-variable">collection</span>: (<span class="tok-type">Option</span>&lt;<span class="tok-type">RegionOwner</span>&lt;'a, <span class="tok-struct">File</span>&gt;&gt;, <span class="tok-type">Option</span>&lt;<span class="tok-type">RegionOwner</span>&lt;'a, <span class="tok-struct">File</span>&gt;&gt;)) -&gt; <span class="tok-type">i32</span> {
     <span class="tok-keyword">var</span> <span class="tok-variable">total</span> = <span class="tok-constant">0</span>;
     <span class="tok-keyword">match</span> <span class="tok-keyword">move</span> <span class="tok-variable">collection</span>.<span class="tok-constant">0</span> {
-        <span class="tok-type">Option</span>.<span class="tok-constant">Some</span>(<span class="tok-variable">owner</span>) =&gt; { <span class="tok-variable">total</span> = <span class="tok-variable">total</span> + <span class="tok-function">close</span>(<span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">region</span>.<span class="tok-function">take</span>(<span class="tok-keyword">move</span> <span class="tok-variable">owner</span>)); }
+        <span class="tok-type">Option</span>.<span class="tok-constant">Some</span>(owner) =&gt; { <span class="tok-variable">total</span> = <span class="tok-variable">total</span> + <span class="tok-function">close</span>(<span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">region</span>.<span class="tok-function">take</span>(<span class="tok-keyword">move</span> <span class="tok-variable">owner</span>)); }
         <span class="tok-type">Option</span>.<span class="tok-constant">None</span> =&gt; {
         }
     }
     <span class="tok-keyword">match</span> <span class="tok-keyword">move</span> <span class="tok-variable">collection</span>.<span class="tok-constant">1</span> {
-        <span class="tok-type">Option</span>.<span class="tok-constant">Some</span>(<span class="tok-variable">owner</span>) =&gt; { <span class="tok-variable">total</span> = <span class="tok-variable">total</span> + <span class="tok-function">close</span>(<span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">region</span>.<span class="tok-function">take</span>(<span class="tok-keyword">move</span> <span class="tok-variable">owner</span>)); }
+        <span class="tok-type">Option</span>.<span class="tok-constant">Some</span>(owner) =&gt; { <span class="tok-variable">total</span> = <span class="tok-variable">total</span> + <span class="tok-function">close</span>(<span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">region</span>.<span class="tok-function">take</span>(<span class="tok-keyword">move</span> <span class="tok-variable">owner</span>)); }
         <span class="tok-type">Option</span>.<span class="tok-constant">None</span> =&gt; {
         }
     }
@@ -96,64 +96,64 @@
 }
 
 <span class="tok-keyword">fn</span> <span class="tok-function">scenario</span>(<span class="tok-variable">fail_open</span>: <span class="tok-type">bool</span>) -&gt; <span class="tok-type">Result</span>&lt;<span class="tok-type">i32</span>, <span class="tok-type">AllocError</span>&gt; {
-    <span class="tok-keyword">var</span> <span class="tok-variable">backing</span> = [<span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">region</span>.<span class="tok-function">storage</span>(<span class="tok-struct">File</span>); <span class="tok-constant">3</span>];
+    <span class="tok-keyword">var</span> <span class="tok-variable">backing</span> = [<span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">region</span>.<span class="tok-function">storage</span>(<span class="tok-type">File</span>); <span class="tok-constant">3</span>];
     <span class="tok-keyword">var</span> <span class="tok-variable">arena</span> = <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">arena</span>.<span class="tok-function">owners</span>(&amp;<span class="tok-keyword">mut</span> <span class="tok-variable">backing</span>);
     <span class="tok-keyword">defer</span> <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">arena</span>.<span class="tok-function">end</span>(<span class="tok-keyword">move</span> <span class="tok-variable">arena</span>);
     <span class="tok-keyword">var</span> <span class="tok-variable">session</span> = <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">arena</span>.<span class="tok-function">begin</span>(&amp;<span class="tok-keyword">mut</span> <span class="tok-variable">arena</span>);
     <span class="tok-keyword">defer</span> <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">region</span>.<span class="tok-function">end</span>(<span class="tok-keyword">move</span> <span class="tok-variable">session</span>);
 
     <span class="tok-keyword">match</span> <span class="tok-function">prepare_pair</span>(&amp;<span class="tok-variable">session</span>, <span class="tok-variable">fail_open</span>) {
-        <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(<span class="tok-variable">pair</span>) =&gt; {
+        <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(pair) =&gt; {
             <span class="tok-function">close</span>(<span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">region</span>.<span class="tok-function">take</span>(<span class="tok-keyword">move</span> <span class="tok-variable">pair</span>.<span class="tok-constant">0</span>));
             <span class="tok-function">close</span>(<span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">region</span>.<span class="tok-function">take</span>(<span class="tok-keyword">move</span> <span class="tok-variable">pair</span>.<span class="tok-constant">1</span>));
         }
-        <span class="tok-type">Result</span>.<span class="tok-constant">Err</span>(<span class="tok-variable">error</span>) =&gt; {
+        <span class="tok-type">Result</span>.<span class="tok-constant">Err</span>(error) =&gt; {
         }
     }
 
     <span class="tok-comment">//</span><span class="tok-comment"> Failed construction cancels its reservation; all three slots remain usable.</span>
     <span class="tok-keyword">match</span> <span class="tok-function">prepare</span>(&amp;<span class="tok-variable">session</span>, <span class="tok-constant">99</span>, <span class="tok-variable">fail_open</span>) {
-        <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(<span class="tok-variable">owner</span>) =&gt; { <span class="tok-function">close</span>(<span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">region</span>.<span class="tok-function">take</span>(<span class="tok-keyword">move</span> <span class="tok-variable">owner</span>)); }
-        <span class="tok-type">Result</span>.<span class="tok-constant">Err</span>(<span class="tok-variable">error</span>) =&gt; {
+        <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(owner) =&gt; { <span class="tok-function">close</span>(<span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">region</span>.<span class="tok-function">take</span>(<span class="tok-keyword">move</span> <span class="tok-variable">owner</span>)); }
+        <span class="tok-type">Result</span>.<span class="tok-constant">Err</span>(error) =&gt; {
         }
     }
     <span class="tok-keyword">const</span> <span class="tok-variable">first_slot</span> = <span class="tok-keyword">try</span> <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">region</span>.<span class="tok-function">reserve_owner</span>(&amp;<span class="tok-variable">session</span>);
-    <span class="tok-keyword">const</span> <span class="tok-variable">first</span> = <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">region</span>.<span class="tok-function">place</span>(<span class="tok-keyword">move</span> <span class="tok-variable">first_slot</span>, <span class="tok-struct">File</span> { <span class="tok-property">id</span>: <span class="tok-constant">10</span> });
+    <span class="tok-keyword">const</span> <span class="tok-variable">first</span> = <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">region</span>.<span class="tok-function">place</span>(<span class="tok-keyword">move</span> <span class="tok-variable">first_slot</span>, <span class="tok-struct">File</span> { id: <span class="tok-constant">10</span> });
     <span class="tok-keyword">errdefer</span> {
         <span class="tok-function">close</span>(<span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">region</span>.<span class="tok-function">take</span>(<span class="tok-keyword">move</span> <span class="tok-variable">first</span>));
     }
     <span class="tok-keyword">const</span> <span class="tok-variable">second_slot</span> = <span class="tok-keyword">try</span> <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">region</span>.<span class="tok-function">reserve_owner</span>(&amp;<span class="tok-variable">session</span>);
-    <span class="tok-keyword">const</span> <span class="tok-variable">second</span> = <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">region</span>.<span class="tok-function">place</span>(<span class="tok-keyword">move</span> <span class="tok-variable">second_slot</span>, <span class="tok-struct">File</span> { <span class="tok-property">id</span>: <span class="tok-constant">12</span> });
+    <span class="tok-keyword">const</span> <span class="tok-variable">second</span> = <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">region</span>.<span class="tok-function">place</span>(<span class="tok-keyword">move</span> <span class="tok-variable">second_slot</span>, <span class="tok-struct">File</span> { id: <span class="tok-constant">12</span> });
     <span class="tok-keyword">errdefer</span> {
         <span class="tok-function">close</span>(<span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">region</span>.<span class="tok-function">take</span>(<span class="tok-keyword">move</span> <span class="tok-variable">second</span>));
     }
     <span class="tok-keyword">const</span> <span class="tok-variable">third_slot</span> = <span class="tok-keyword">try</span> <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">region</span>.<span class="tok-function">reserve_owner</span>(&amp;<span class="tok-variable">session</span>);
-    <span class="tok-keyword">const</span> <span class="tok-variable">third</span> = <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">region</span>.<span class="tok-function">place</span>(<span class="tok-keyword">move</span> <span class="tok-variable">third_slot</span>, <span class="tok-struct">File</span> { <span class="tok-property">id</span>: <span class="tok-constant">20</span> });
+    <span class="tok-keyword">const</span> <span class="tok-variable">third</span> = <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">region</span>.<span class="tok-function">place</span>(<span class="tok-keyword">move</span> <span class="tok-variable">third_slot</span>, <span class="tok-struct">File</span> { id: <span class="tok-constant">20</span> });
 
     <span class="tok-keyword">const</span> <span class="tok-variable">empty</span>: (<span class="tok-type">Option</span>&lt;<span class="tok-type">RegionOwner</span>&lt;<span class="tok-struct">File</span>&gt;&gt;, <span class="tok-type">Option</span>&lt;<span class="tok-type">RegionOwner</span>&lt;<span class="tok-struct">File</span>&gt;&gt;) = (<span class="tok-type">Option</span>.<span class="tok-constant">None</span>, <span class="tok-type">Option</span>.<span class="tok-constant">None</span>);
     <span class="tok-keyword">match</span> <span class="tok-function">insert</span>(<span class="tok-keyword">move</span> <span class="tok-variable">empty</span>, <span class="tok-keyword">move</span> <span class="tok-variable">first</span>) {
-        <span class="tok-type">Result</span>.<span class="tok-constant">Err</span>(<span class="tok-variable">failed</span>) =&gt; {
+        <span class="tok-type">Result</span>.<span class="tok-constant">Err</span>(failed) =&gt; {
             <span class="tok-function">drain</span>(<span class="tok-keyword">move</span> <span class="tok-variable">failed</span>.<span class="tok-constant">0</span>);
             <span class="tok-function">close</span>(<span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">region</span>.<span class="tok-function">take</span>(<span class="tok-keyword">move</span> <span class="tok-variable">failed</span>.<span class="tok-constant">1</span>));
             <span class="tok-function">close</span>(<span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">region</span>.<span class="tok-function">take</span>(<span class="tok-keyword">move</span> <span class="tok-variable">second</span>));
             <span class="tok-function">close</span>(<span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">region</span>.<span class="tok-function">take</span>(<span class="tok-keyword">move</span> <span class="tok-variable">third</span>));
             <span class="tok-keyword">return</span> <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(<span class="tok-constant">1</span>);
         }
-        <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(<span class="tok-variable">one</span>) =&gt; {
+        <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(one) =&gt; {
             <span class="tok-keyword">match</span> <span class="tok-function">insert</span>(<span class="tok-keyword">move</span> <span class="tok-variable">one</span>, <span class="tok-keyword">move</span> <span class="tok-variable">second</span>) {
-                <span class="tok-type">Result</span>.<span class="tok-constant">Err</span>(<span class="tok-variable">failed</span>) =&gt; {
+                <span class="tok-type">Result</span>.<span class="tok-constant">Err</span>(failed) =&gt; {
                     <span class="tok-function">drain</span>(<span class="tok-keyword">move</span> <span class="tok-variable">failed</span>.<span class="tok-constant">0</span>);
                     <span class="tok-function">close</span>(<span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">region</span>.<span class="tok-function">take</span>(<span class="tok-keyword">move</span> <span class="tok-variable">failed</span>.<span class="tok-constant">1</span>));
                     <span class="tok-function">close</span>(<span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">region</span>.<span class="tok-function">take</span>(<span class="tok-keyword">move</span> <span class="tok-variable">third</span>));
                     <span class="tok-keyword">return</span> <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(<span class="tok-constant">2</span>);
                 }
-                <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(<span class="tok-variable">two</span>) =&gt; {
+                <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(two) =&gt; {
                     <span class="tok-keyword">match</span> <span class="tok-function">insert</span>(<span class="tok-keyword">move</span> <span class="tok-variable">two</span>, <span class="tok-keyword">move</span> <span class="tok-variable">third</span>) {
-                        <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(<span class="tok-variable">unexpected</span>) =&gt; {
+                        <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(unexpected) =&gt; {
                             <span class="tok-function">drain</span>(<span class="tok-keyword">move</span> <span class="tok-variable">unexpected</span>);
                             <span class="tok-keyword">return</span> <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(<span class="tok-constant">3</span>);
                         }
-                        <span class="tok-type">Result</span>.<span class="tok-constant">Err</span>(<span class="tok-variable">full</span>) =&gt; {
+                        <span class="tok-type">Result</span>.<span class="tok-constant">Err</span>(full) =&gt; {
                             <span class="tok-keyword">const</span> <span class="tok-variable">answer</span> = <span class="tok-function">drain</span>(<span class="tok-keyword">move</span> <span class="tok-variable">full</span>.<span class="tok-constant">0</span>) + <span class="tok-function">close</span>(<span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">region</span>.<span class="tok-function">take</span>(<span class="tok-keyword">move</span> <span class="tok-variable">full</span>.<span class="tok-constant">1</span>));
                             <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">region</span>.<span class="tok-function">reset</span>(&amp;<span class="tok-keyword">mut</span> <span class="tok-variable">session</span>);
                             <span class="tok-keyword">return</span> <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(<span class="tok-variable">answer</span>);
@@ -167,8 +167,8 @@
 
 <span class="tok-keyword">fn</span> <span class="tok-function">run</span>(<span class="tok-variable">fail_open</span>: <span class="tok-type">bool</span>) -&gt; <span class="tok-type">i32</span> {
     <span class="tok-keyword">match</span> <span class="tok-function">scenario</span>(<span class="tok-variable">fail_open</span>) {
-        <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(<span class="tok-variable">value</span>) =&gt; { <span class="tok-keyword">return</span> <span class="tok-variable">value</span>; }
-        <span class="tok-type">Result</span>.<span class="tok-constant">Err</span>(<span class="tok-variable">error</span>) =&gt; { <span class="tok-keyword">return</span> <span class="tok-constant">3</span>; }
+        <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(value) =&gt; { <span class="tok-keyword">return</span> <span class="tok-variable">value</span>; }
+        <span class="tok-type">Result</span>.<span class="tok-constant">Err</span>(error) =&gt; { <span class="tok-keyword">return</span> <span class="tok-constant">3</span>; }
     }
 }
 

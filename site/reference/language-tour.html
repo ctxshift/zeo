@@ -107,10 +107,10 @@ and bit-level intrinsics. Disabling integer runtime checks does not change
 these floating-point rules.</p>
 <h3 id="explicit-numeric-conversions">Explicit numeric conversions</h3>
 <p>Conversions name the destination type and never silently narrow a typed value:</p>
-<pre><code class="language-zeo"><span class="tok-keyword">const</span> <span class="tok-variable">n</span>: <span class="tok-type">i64</span> = <span class="tok-constant">300</span>;
+<pre><code class="language-zeo"><span class="tok-keyword">const</span> n: <span class="tok-type">i64</span> = <span class="tok-constant">300</span>;
 <span class="tok-keyword">const</span> checked = <span class="tok-namespace">std</span>.<span class="tok-namespace">num</span>.<span class="tok-function">exact</span>(<span class="tok-type">u8</span>, n);       <span class="tok-comment">//</span><span class="tok-comment"> Option.None</span>
-<span class="tok-keyword">const</span> <span class="tok-variable">fallback</span>: <span class="tok-type">u8</span> = <span class="tok-namespace">std</span>.<span class="tok-namespace">num</span>.<span class="tok-function">value_or</span>(checked, <span class="tok-constant">0</span>);
-<span class="tok-keyword">const</span> <span class="tok-variable">low</span>: <span class="tok-type">u8</span> = <span class="tok-namespace">std</span>.<span class="tok-namespace">num</span>.<span class="tok-function">truncate</span>(<span class="tok-type">u8</span>, n);    <span class="tok-comment">//</span><span class="tok-comment"> 44, low bits of the integer</span>
+<span class="tok-keyword">const</span> fallback: <span class="tok-type">u8</span> = <span class="tok-namespace">std</span>.<span class="tok-namespace">num</span>.<span class="tok-function">value_or</span>(checked, <span class="tok-constant">0</span>);
+<span class="tok-keyword">const</span> low: <span class="tok-type">u8</span> = <span class="tok-namespace">std</span>.<span class="tok-namespace">num</span>.<span class="tok-function">truncate</span>(<span class="tok-type">u8</span>, n);    <span class="tok-comment">//</span><span class="tok-comment"> 44, low bits of the integer</span>
 <span class="tok-keyword">const</span> whole = <span class="tok-namespace">std</span>.<span class="tok-namespace">num</span>.<span class="tok-function">round</span>(<span class="tok-type">i32</span>, <span class="tok-constant">2.5</span>, <span class="tok-namespace">std</span>.<span class="tok-namespace">num</span>.nearest_even); <span class="tok-comment">//</span><span class="tok-comment"> Option.Some(2)</span>
 </code></pre>
 <table>
@@ -182,7 +182,7 @@ nonnegative and less than the left operand's width, even for wrapping shifts.</p
 Wrapping discards overflowing high bits; saturating clamps to the appropriate
 bound. Both still panic on zero divisors and invalid shift counts. Checked
 operations return <code>Option&lt;T&gt;</code>, including for these errors:</p>
-<pre><code class="language-zeo"><span class="tok-keyword">const</span> <span class="tok-variable">result</span>: <span class="tok-type">Option</span>&lt;<span class="tok-type">i32</span>&gt; = <span class="tok-namespace">std</span>.<span class="tok-namespace">num</span>.<span class="tok-function">checked_add</span>(value, <span class="tok-constant">1</span>);
+<pre><code class="language-zeo"><span class="tok-keyword">const</span> result: <span class="tok-type">Option</span>&lt;<span class="tok-type">i32</span>&gt; = <span class="tok-namespace">std</span>.<span class="tok-namespace">num</span>.<span class="tok-function">checked_add</span>(value, <span class="tok-constant">1</span>);
 <span class="tok-keyword">if</span> <span class="tok-namespace">std</span>.<span class="tok-namespace">num</span>.<span class="tok-function">is_ok</span>(result) { <span class="tok-keyword">return</span> <span class="tok-namespace">std</span>.<span class="tok-namespace">num</span>.<span class="tok-function">value_or</span>(result, <span class="tok-constant">0</span>); }
 <span class="tok-keyword">return</span> <span class="tok-constant">0</span>;
 </code></pre>
@@ -207,8 +207,8 @@ blocks. They can nest, pass to functions, and return by value:</p>
     <span class="tok-keyword">var</span> <span class="tok-variable">point</span>: <span class="tok-struct">Point</span>;
     <span class="tok-variable">point</span>.<span class="tok-property">x</span> = <span class="tok-constant">12</span>;
     <span class="tok-variable">point</span>.<span class="tok-property">y</span> = <span class="tok-constant">30</span>;
-    <span class="tok-keyword">const</span> <span class="tok-variable">port</span> = <span class="tok-struct">Port</span>(<span class="tok-constant">80</span>);
-    <span class="tok-keyword">const</span> <span class="tok-variable">points</span> = [<span class="tok-variable">point</span>, <span class="tok-struct">Point</span> { <span class="tok-property">x</span>: <span class="tok-constant">0</span>, <span class="tok-property">y</span>: <span class="tok-constant">0</span> }];
+    <span class="tok-keyword">const</span> <span class="tok-variable">port</span> = <span class="tok-function">Port</span>(<span class="tok-constant">80</span>);
+    <span class="tok-keyword">const</span> <span class="tok-variable">points</span> = [<span class="tok-variable">point</span>, <span class="tok-struct">Point</span> { x: <span class="tok-constant">0</span>, y: <span class="tok-constant">0</span> }];
     <span class="tok-keyword">const</span> <span class="tok-variable">pair</span>: (<span class="tok-type">i32</span>, <span class="tok-type">u16</span>) = (<span class="tok-variable">points</span>[<span class="tok-constant">0</span>].<span class="tok-property">x</span> + <span class="tok-variable">points</span>[<span class="tok-constant">0</span>].<span class="tok-property">y</span>, <span class="tok-variable">port</span>.<span class="tok-constant">0</span>);
     <span class="tok-keyword">return</span> <span class="tok-variable">pair</span>.<span class="tok-constant">0</span>;
 }
@@ -253,11 +253,11 @@ validated at their logical integer width before conversion to the C index type.<
 <p>Enums have unit, positional, or named payload variants. Construct only the
 selected payload and inspect it through a <code>match</code> statement or expression:</p>
 <pre><code class="language-zeo"><span class="tok-keyword">enum</span> <span class="tok-enum">Reading</span> { Missing, <span class="tok-function">Number</span>(<span class="tok-type">i32</span>), Point { <span class="tok-property">x</span>: <span class="tok-type">i32</span>, <span class="tok-property">y</span>: <span class="tok-type">i32</span> } }
-<span class="tok-keyword">fn</span> <span class="tok-function">read</span>(value: <span class="tok-enum">Reading</span>) -&gt; <span class="tok-type">i32</span> {
-    <span class="tok-keyword">return</span> <span class="tok-keyword">match</span> value {
+<span class="tok-keyword">fn</span> <span class="tok-function">read</span>(<span class="tok-variable">value</span>: <span class="tok-enum">Reading</span>) -&gt; <span class="tok-type">i32</span> {
+    <span class="tok-keyword">return</span> <span class="tok-keyword">match</span> <span class="tok-variable">value</span> {
         Reading.Missing =&gt; <span class="tok-constant">0</span>,
-        Reading.<span class="tok-function">Number</span>(number) =&gt; number,
-        Reading.Point { x: a, y: b } =&gt; a + b,
+        Reading.<span class="tok-function">Number</span>(number) =&gt; <span class="tok-variable">number</span>,
+        Reading.Point { x: a, y: b } =&gt; <span class="tok-variable">a</span> + <span class="tok-variable">b</span>,
     };
 }
 </code></pre>
@@ -272,9 +272,12 @@ Every constructed payload must be completely initialized. Payload fields cannot
 be accessed directly on an enum; matches expose only the selected variant.</p>
 <p>Pattern names bind immutable copies; <code>_</code> discards a copyable payload. Named
 patterns may select a subset of fields. Arms run in source order, and an <code>if</code>
-guard may reject an otherwise matching arm. Guarded arms do not establish
-exhaustiveness: every variant needs an unguarded arm, or an unguarded <code>_</code>
-fallback. Initialization after a match uses only arms that continue there.
+guard runs only after its pattern matches. If the guard is false, later arms
+test the original scrutinee value and see any writes the guard made to outer
+locals if that scrutinee could reach their pattern. A <code>return</code> in a guard exits
+the enclosing function. Exhaustiveness
+requires an unguarded arm for every variant or an unguarded <code>_</code> fallback.
+Initialization after a match uses only arms that continue there.
 <code>break</code>, <code>continue</code>, and <code>return</code> retain their enclosing targets inside arms.</p>
 <p>The bootstrap provides <code>Option&lt;T&gt;</code> with <code>Option.Some(value)</code> and <code>Option.None()</code>.
 <code>Some</code> can infer <code>T</code> from its argument; <code>None</code> requires context. Nested options,
@@ -300,8 +303,8 @@ The bootstrap conservatively requires newly stored results to be handled before
 a loop repeats; an explicit <code>break</code> can carry a result to the code after the loop.</p>
 <pre><code class="language-zeo"><span class="tok-keyword">fn</span> <span class="tok-function">read</span>() -&gt; <span class="tok-type">Result</span>&lt;<span class="tok-type">i32</span>, <span class="tok-type">i32</span>&gt; { <span class="tok-keyword">return</span> <span class="tok-type">Result</span>.<span class="tok-constant">Err</span>(<span class="tok-constant">7</span>); }
 <span class="tok-keyword">fn</span> <span class="tok-function">process</span>() -&gt; <span class="tok-type">Result</span>&lt;<span class="tok-type">i32</span>, <span class="tok-type">i32</span>&gt; {
-    <span class="tok-keyword">const</span> value = <span class="tok-keyword">try</span> <span class="tok-function">read</span>();
-    <span class="tok-keyword">return</span> <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(value + <span class="tok-constant">1</span>);
+    <span class="tok-keyword">const</span> <span class="tok-variable">value</span> = <span class="tok-keyword">try</span> <span class="tok-function">read</span>();
+    <span class="tok-keyword">return</span> <span class="tok-type">Result</span>.<span class="tok-constant">Ok</span>(<span class="tok-variable">value</span> + <span class="tok-constant">1</span>);
 }
 </code></pre>
 <p><code>try</code> extracts <code>Result.Ok</code> or returns <code>Result.Err</code> from the enclosing
@@ -335,12 +338,12 @@ Option, and Result containing owners inherit cleanup obligations. Every normal
 exit, including a typed error return, must release, transfer, or explicitly leak
 each initialized owner. The compiler inserts no destructor.</p>
 <pre><code class="language-zeo"><span class="tok-keyword">resource</span> <span class="tok-keyword">struct</span> <span class="tok-struct">Handle</span> { <span class="tok-property">id</span>: <span class="tok-type">i32</span> }
-<span class="tok-keyword">fn</span> <span class="tok-function">acquire</span>() -&gt; <span class="tok-struct">Handle</span> { <span class="tok-keyword">return</span> Handle { id: <span class="tok-constant">1</span> }; }
-<span class="tok-keyword">fn</span> <span class="tok-function">transfer</span>(handle: <span class="tok-struct">Handle</span>) -&gt; <span class="tok-struct">Handle</span> { <span class="tok-keyword">return</span> <span class="tok-keyword">move</span> handle; }
+<span class="tok-keyword">fn</span> <span class="tok-function">acquire</span>() -&gt; <span class="tok-struct">Handle</span> { <span class="tok-keyword">return</span> <span class="tok-struct">Handle</span> { id: <span class="tok-constant">1</span> }; }
+<span class="tok-keyword">fn</span> <span class="tok-function">transfer</span>(<span class="tok-variable">handle</span>: <span class="tok-struct">Handle</span>) -&gt; <span class="tok-struct">Handle</span> { <span class="tok-keyword">return</span> <span class="tok-keyword">move</span> <span class="tok-variable">handle</span>; }
 <span class="tok-keyword">fn</span> <span class="tok-function">use_handle</span>() -&gt; <span class="tok-type">void</span> {
-    <span class="tok-keyword">const</span> handle = <span class="tok-function">acquire</span>();
+    <span class="tok-keyword">const</span> <span class="tok-variable">handle</span> = <span class="tok-function">acquire</span>();
     <span class="tok-keyword">defer</span> <span class="tok-function">release</span>(<span class="tok-keyword">move</span> handle);
-    <span class="tok-keyword">const</span> id = handle.id;
+    <span class="tok-keyword">const</span> <span class="tok-variable">id</span> = handle.id;
 }
 </code></pre>
 <p>Here <code>release</code> is an explicitly implemented function. Existing owners need
@@ -393,11 +396,11 @@ reborrow with <code>&amp;mut *reference</code>. When passing an existing <code>&
 call argument to a parameter expecting <code>&amp;mut T</code>, the compiler automatically
 reborrows it (<code>&amp;mut *arg</code>), preserving all aliasing and borrow checks. A
 <code>const</code> reference binding may still mutate its pointee when its type is <code>&amp;mut T</code>.</p>
-<pre><code class="language-zeo"><span class="tok-keyword">fn</span> <span class="tok-function">choose</span>&lt;'a&gt;(left: &amp;'a <span class="tok-type">i32</span>, right: &amp;'a <span class="tok-type">i32</span>, take_left: <span class="tok-type">bool</span>) -&gt; &amp;'a <span class="tok-type">i32</span> {
-    <span class="tok-keyword">if</span> take_left { <span class="tok-keyword">return</span> left; }
-    <span class="tok-keyword">return</span> right;
+<pre><code class="language-zeo"><span class="tok-keyword">fn</span> <span class="tok-function">choose</span>&lt;'a&gt;(<span class="tok-variable">left</span>: &amp;'a <span class="tok-type">i32</span>, <span class="tok-variable">right</span>: &amp;'a <span class="tok-type">i32</span>, <span class="tok-variable">take_left</span>: <span class="tok-type">bool</span>) -&gt; &amp;'a <span class="tok-type">i32</span> {
+    <span class="tok-keyword">if</span> <span class="tok-variable">take_left</span> { <span class="tok-keyword">return</span> <span class="tok-variable">left</span>; }
+    <span class="tok-keyword">return</span> <span class="tok-variable">right</span>;
 }
-<span class="tok-keyword">fn</span> <span class="tok-function">increment</span>(value: &amp;<span class="tok-keyword">mut</span> <span class="tok-type">i32</span>) -&gt; <span class="tok-type">void</span> { *value = *value + <span class="tok-constant">1</span>; }
+<span class="tok-keyword">fn</span> <span class="tok-function">increment</span>(<span class="tok-variable">value</span>: &amp;<span class="tok-keyword">mut</span> <span class="tok-type">i32</span>) -&gt; <span class="tok-type">void</span> { *<span class="tok-variable">value</span> = *<span class="tok-variable">value</span> + <span class="tok-constant">1</span>; }
 </code></pre>
 <p>A returned reference must originate from an input permitted by the signature.
 With one distinct input lifetime, the return lifetime can be omitted. Multiple

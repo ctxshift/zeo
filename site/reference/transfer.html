@@ -10,7 +10,7 @@
 <a href="../features.html">Language features</a>
 <a href="../values.html">Core values</a></aside><article class="reference">
 <h1>transfer.zeo</h1>
-<pre><code class="language-zeo"><span class="tok-keyword">use</span> <span class="tok-namespace">intrinsic</span>;
+<pre><code class="language-zeo"><span class="tok-keyword">use</span> intrinsic;
 
 <span class="tok-keyword">struct</span> <span class="tok-struct">Job</span> {
     <span class="tok-property">value</span>: <span class="tok-type">i32</span>,
@@ -22,7 +22,7 @@
 }
 
 <span class="tok-keyword">fn</span> <span class="tok-function">main</span>()-&gt;<span class="tok-type">i32</span> {
-    <span class="tok-keyword">const</span> <span class="tok-variable">job</span>=<span class="tok-struct">Job</span> { <span class="tok-property">value</span>: <span class="tok-constant">42</span> };
+    <span class="tok-keyword">const</span> <span class="tok-variable">job</span>=<span class="tok-struct">Job</span> { value: <span class="tok-constant">42</span> };
     <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">thread</span>.<span class="tok-function">require_send</span>(&amp;<span class="tok-variable">job</span>);
     <span class="tok-namespace">intrinsic</span>.<span class="tok-namespace">thread</span>.<span class="tok-function">require_sync</span>(&amp;<span class="tok-variable">job</span>);
     <span class="tok-keyword">const</span> <span class="tok-variable">future</span>=<span class="tok-function">work</span>(<span class="tok-variable">job</span>);

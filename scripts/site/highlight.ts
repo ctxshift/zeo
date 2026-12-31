@@ -1,11 +1,13 @@
 import type { IGrammar } from '../../editors/vscode/node_modules/vscode-textmate';
+import type { MessageConnection } from '../../editors/vscode/node_modules/vscode-jsonrpc/node';
 import { zeoTokenStyle } from "../../site/zeo-token-style.mjs";
 // Build-time renderer. Read [language, source] pairs and return HTML fragments.
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -35,17 +37,31 @@ const shellAndTomlPalette: [RegExp, string][] = [
   [/variable|property|key\.|^support.type/, 'property'], [/^keyword|^storage/, 'keyword'],
 ];
 
-function render(grammar: IGrammar, source: string, data: number[], legend: string[], zeo: boolean) {
+export function semanticRanges(lines: string[], data: number[], legend: string[]) {
+  if (!Array.isArray(data) || data.length % 5 !== 0 ||
+      !data.every(value => Number.isInteger(value) && value >= 0 && value <= 0x7fffffff)) {
+    throw Error('zeo-lsp returned malformed semantic tokens');
+  }
   const semantic = new Map();
   let row = 0, column = 0;
   for (let i = 0; i < data.length; i += 5) {
     row += data[i];
     column = (data[i] ? 0 : column) + data[i + 1];
+    if (row >= lines.length || !data[i + 2] || column + data[i + 2] > lines[row].length ||
+        data[i + 3] >= legend.length) {
+      throw Error(`zeo-lsp returned out-of-range semantic tokens at ${row}:${column}, length ${data[i + 2]}, type ${data[i + 3]}, document length ${lines.length} lines`);
+    }
     if (!semantic.has(row)) semantic.set(row, []);
     semantic.get(row).push([column, column + data[i + 2], legend[data[i + 3]]]);
   }
+  return semantic;
+}
+
+function render(grammar: IGrammar, source: string, data: number[], legend: string[], zeo: boolean) {
+  const lines = source.split('\n');
+  const semantic = semanticRanges(lines, data, legend);
   let state = tm.INITIAL;
-  return source.split('\n').map((line, index) => {
+  return lines.map((line, index) => {
     const result = grammar.tokenizeLine(line, state);
     state = result.ruleStack;
     const symbols = semantic.get(index) ?? [];
@@ -65,17 +81,62 @@ function render(grammar: IGrammar, source: string, data: number[], legend: strin
   }).join('\n');
 }
 
-export async function highlight(blocks: [string, string][]) {
-  const directory = await mkdtemp(join(tmpdir(), 'zeo-docs-'));
-  const uri = pathToFileURL(join(directory, 'snippet.zeo')).href;
-  const server = spawn('cargo', ['run', '--quiet', '--locked', '--bin', 'zeo-lsp'], {
-    stdio: ['pipe', 'pipe', 'inherit'],
-  });
-  const connection = rpc.createMessageConnection(new rpc.StreamMessageReader(server.stdout), new rpc.StreamMessageWriter(server.stdin));
-  connection.listen();
+const requestTimeout = 45_000;
+type ServerCapabilities = { textDocumentSync?: { change?: number }; semanticTokensProvider?: { full?: unknown; legend?: { tokenTypes?: unknown } } };
+
+export function siteLegend(capabilities?: ServerCapabilities): string[] {
+  const provider = capabilities?.semanticTokensProvider;
+  const legend = provider?.legend?.tokenTypes;
+  if (provider?.full !== true || !Array.isArray(legend) || !legend.length ||
+      !legend.every(type => typeof type === 'string' && /^[a-zA-Z][\w-]*$/.test(type))) {
+    throw Error('zeo-lsp did not advertise full semantic tokens');
+  }
+  if (capabilities?.textDocumentSync?.change !== 2) {
+    throw Error('Expected self-hosted zeo-lsp with incremental document sync');
+  }
+  return legend;
+}
+
+async function within<T>(work: Promise<T>, operation: string, timeout = requestTimeout): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const { capabilities } = await connection.sendRequest('initialize', { processId: process.pid, rootUri: null, capabilities: {} });
-    await connection.sendNotification('initialized', {});
+    return await Promise.race([work, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(Error(`zeo-lsp timed out during ${operation}`)), timeout);
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function highlight(blocks: [string, string][], lsp: string) {
+  const directory = await mkdtemp(join(tmpdir(), 'zeo-docs-'));
+
+  const uri = pathToFileURL(join(directory, 'snippet.zeo')).href;
+  const server = spawn(resolve(lsp), [], { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
+  // A late pipe error can arrive after the RPC connection is disposed.
+  server.stdin.on('error', () => {});
+  const closed = new Promise<Error | undefined>(done => {
+    server.once('error', error => done(Error(`Could not launch zeo-lsp: ${error.message}`)));
+    server.once('close', (code, signal) => done(code === 0 ? undefined : Error(`zeo-lsp exited with ${signal ?? `status ${code}`}`)));
+  });
+  let connection: MessageConnection | undefined;
+  try {
+    try {
+      await once(server, 'spawn');
+    } catch (error) {
+      throw Error(`Could not launch zeo-lsp: ${(error as Error).message}`);
+    }
+    connection = rpc.createMessageConnection(new rpc.StreamMessageReader(server.stdout), new rpc.StreamMessageWriter(server.stdin));
+    const stopped = closed.then(error => { throw error ?? Error('zeo-lsp exited before replying'); });
+    function exchange<T>(work: Promise<T>, method: string, timeout?: number) {
+      return within(Promise.race([work, stopped]), method, timeout);
+    }
+    connection.listen();
+    const { capabilities } = await exchange<{ capabilities?: ServerCapabilities }>(connection.sendRequest('initialize', {
+      processId: process.pid, rootUri: null, capabilities: {},
+    }), 'initialize');
+    const legend = siteLegend(capabilities);
+    await exchange(connection.sendNotification('initialized', {}), 'initialized');
     const output: string[] = [];
     let version = 0;
     for (const [language, text] of blocks) {
@@ -86,15 +147,25 @@ export async function highlight(blocks: [string, string][]) {
       }
       const doc = { uri, version: ++version };
       if (version === 1) {
-        await connection.sendNotification('textDocument/didOpen', { textDocument: { ...doc, languageId: 'zeo', text } });
+        await exchange(connection.sendNotification('textDocument/didOpen', {
+          textDocument: { ...doc, languageId: 'zeo', text },
+        }), 'textDocument/didOpen');
       } else {
-        await connection.sendNotification('textDocument/didChange', { textDocument: doc, contentChanges: [{ text }] });
+        await exchange(connection.sendNotification('textDocument/didChange', {
+          textDocument: doc, contentChanges: [{ text }],
+        }), 'textDocument/didChange');
       }
-      const deadline = Date.now() + 45000;
+      const method = 'textDocument/semanticTokens/full';
+      const deadline = Date.now() + requestTimeout;
       while (true) {
         try {
-          const tokens = await connection.sendRequest('textDocument/semanticTokens/full', { textDocument: { uri } });
-          output.push(render(grammar, text, tokens.data, capabilities.semanticTokensProvider.legend.tokenTypes, true));
+          const tokens = await exchange<{ data?: number[] } | null>(connection.sendRequest(method, {
+            textDocument: { uri },
+          }), method, Math.max(1, deadline - Date.now()));
+          if (!tokens?.data) {
+            throw Error('zeo-lsp returned malformed semantic tokens');
+          }
+          output.push(render(grammar, text, tokens.data, legend, true));
           break;
         } catch (error) {
           if (!(error instanceof Error && 'code' in error) || error.code !== -32801 || Date.now() >= deadline) throw error;
@@ -102,12 +173,15 @@ export async function highlight(blocks: [string, string][]) {
         }
       }
     }
-    await connection.sendRequest('shutdown');
-    await connection.sendNotification('exit');
+    await exchange(connection.sendRequest('shutdown'), 'shutdown');
+    await within(connection.sendNotification('exit'), 'exit notification');
+    server.stdin.end();
+    const error = await within(closed, 'exit');
+    if (error) throw error;
     return output;
   } finally {
-    connection.dispose();
-    server.stdin.end();
+    connection?.dispose();
+    if (server.exitCode === null && server.signalCode === null) server.kill('SIGKILL');
     await rm(directory, { recursive: true, force: true });
   }
 }

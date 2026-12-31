@@ -31,6 +31,11 @@ time to a runnable artifact and the artifact's runtime separately.</p>
 <h2 id="6-pragmatic-honest-interoperability">6. Pragmatic, honest interoperability</h2>
 <p>Integrate cleanly with native and WebAssembly ecosystems through explicit C and WIT boundaries without distorting the core language. Use portable C output as a practical first backend decoupled from semantic analysis, keep C++ bindings optional behind cached C-compatible adapters that translate exceptions, and make foreign layouts explicit while keeping native layouts free.</p>
 <p>Importing a foreign declaration never implies safety. Raw foreign calls stay <code>unsafe</code> until wrapped behind a reviewed contract.</p>
+<p>Implement project-owned compiled code in Zeo. Keep handwritten C only where
+compatibility, a required feature Zeo cannot express, or a demonstrated
+performance requirement makes it necessary. Keep that boundary small and
+move logic back to Zeo when the constraint disappears. This principle applies
+to the implementation of the <span>C11 backend — <code>docs/adrs/0012-c-output-first.md</code></span> too.</p>
 <h2 id="7-clear-explainable-diagnostics-and-tooling">7. Clear, explainable diagnostics and tooling</h2>
 <p>Explain compiler errors and build invalidations in user terms with accurate source provenance across lowering and generated code. Never guess programmer intent, fabricate blame, or suggest <code>unsafe</code>, resource leaks, or lossy conversions merely to silence a diagnostic.</p>
 <p>Treat diagnostics, build-explanation output (<code>--explain</code>), formatting, linting, testing, and language-server support as first-class parts of every feature.</p>
