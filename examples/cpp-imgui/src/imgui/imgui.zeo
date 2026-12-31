@@ -251,8 +251,8 @@ private fn set_next_window_for_context(
         return Result.Err(ImGuiError.InvalidArgument);
     }
     const cond_code: i32 = match cond {
-        WindowCond.Always => raw.COND_ALWAYS,
-        WindowCond.FirstUseEver => raw.COND_FIRST_USE_EVER,
+        WindowCond.Always => core.num.assert_exact(i32, raw.COND_ALWAYS),
+        WindowCond.FirstUseEver => core.num.assert_exact(i32, raw.COND_FIRST_USE_EVER),
     };
     // SAFETY: `ctx` is inside an active frame and `RawVec2` matches `ImVec2`.
     unsafe {
