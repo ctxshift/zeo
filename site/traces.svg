@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2000 720">
+  <defs>
+    <linearGradient id="mint">
+      <stop stop-color="#39efca" stop-opacity="0"/>
+      <stop offset=".7" stop-color="#42dfbf"/>
+      <stop offset="1" stop-color="#57edc4"/>
+    </linearGradient>
+    <linearGradient id="copper">
+      <stop stop-color="#fb9652"/>
+      <stop offset=".6" stop-color="#ea6c36"/>
+      <stop offset="1" stop-color="#d45a29" stop-opacity="0"/>
+    </linearGradient>
+    <g id="left">
+      <path d="M310 760 614 586H676L890 464" stroke="url(#mint)"/>
+      <circle cx="614" cy="586" r="3.8" fill="#60c5ad"/>
+    </g>
+    <g id="right">
+      <path d="M1052 356 1304 212H1362L1726 4" stroke="url(#copper)"/>
+      <circle cx="1362" cy="212" r="3.8" fill="#fa984c"/>
+    </g>
+  </defs>
+  <g fill="none" stroke-width="1.6">
+    <g opacity=".45">
+      <use href="#left" y="-81"/><use href="#left" y="-54"/><use href="#left" y="-27"/>
+      <use href="#left" y="27"/><use href="#left" y="54"/><use href="#left" y="81"/>
+    </g>
+    <g opacity=".55">
+      <use href="#right" y="-102"/><use href="#right" y="-68"/><use href="#right" y="-34"/>
+      <use href="#right" y="34"/><use href="#right" y="68"/><use href="#right" y="102"/>
+    </g>
+    <use href="#left" stroke-width="2.3"/>
+    <circle cx="614" cy="586" r="5.4" fill="#49e9bd"/>
+    <use href="#right" stroke-width="2.3"/>
+    <circle cx="1362" cy="212" r="5.4" fill="#ff9251"/>
+  </g>
+</svg>

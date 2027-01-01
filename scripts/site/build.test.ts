@@ -36,16 +36,24 @@ test("headings and links match the published reference URLs", () => {
     assert.throws(() => md.render("[Outside](../../../outside.zeo)"), /Outside repository/);
 });
 
-test("local reference links resolve to a page and an existing fragment", () => {
-    const dir = join(root, "site/reference");
+test("site navigation, fragments and local assets resolve in the static output", () => {
+    const dir = join(root, "site");
+    const files = new Set(readdirSync(dir, { recursive: true }).map(file => file.replaceAll("\\", "/")));
     const errors: string[] = [];
-    for (const file of readdirSync(dir).filter(name => name.endsWith(".html"))) {
-        const html = readFileSync(join(dir, file), "utf8");
-        for (const [, href] of html.matchAll(/<a [^>]*href="([^"]+)"/g)) {
-            if (/^([a-z]+:|\/)/i.test(href)) continue;
-            const [page, fragment] = href.split("#");
-            const target = readFileSync(resolve(dir, page || file), "utf8");
-            if (fragment && !target.includes('id="' + decodeURIComponent(fragment) + '"')) errors.push(file + " -> " + href);
+    for (const file of files) {
+        if (!/\.(html|css)$/.test(file)) continue;
+        const source = readFileSync(join(dir, file), "utf8");
+        const links = file.endsWith(".css")
+            ? source.matchAll(/url\(\s*["']?([^"'()\s]+)["']?\s*\)/g)
+            : source.matchAll(/<(?:a|link|script|img)\b[^>]*?\s(?:href|src)=["']([^"']+)["']/gi);
+        for (const [, href] of links) {
+            const url = new URL(href, "https://site.test/" + file);
+            if (url.origin !== "https://site.test") continue;
+            const path = decodeURIComponent(url.pathname.slice(1));
+            const fragment = decodeURIComponent(url.hash.slice(1));
+            if (!files.has(path) || (fragment && !readFileSync(join(dir, path), "utf8").includes('id="' + fragment + '"'))) {
+                errors.push(file + " -> " + href);
+            }
         }
     }
     assert.deepEqual(errors, []);

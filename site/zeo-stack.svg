@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 720">
+  <defs>
+    <path id="z" d="M15 6h44v14L26 45h34L49 58H5V44l33-25H4Z"/>
+    <linearGradient id="face" x1=".12" y1="0" x2=".6" y2="1">
+      <stop stop-color="#ffad68"/><stop offset=".45" stop-color="#ff773c"/><stop offset="1" stop-color="#e0400d"/>
+    </linearGradient>
+    <linearGradient id="edge">
+      <stop stop-color="#b94920"/><stop offset=".48" stop-color="#642719"/><stop offset=".83" stop-color="#ea762e"/><stop offset="1" stop-color="#f89f55"/>
+    </linearGradient>
+  </defs>
+  <g transform="matrix(9.25 -1.68 0 8.35 251 98)" fill="#171b1e" stroke="#426a60" stroke-width=".2">
+    <use href="#z" x="-9.6" y="10"/>
+    <use href="#z" x="-8" y="8.33"/>
+    <use href="#z" x="-6.4" y="6.66"/>
+    <use href="#z" x="-4.8" y="5" stroke="#40e9c1" stroke-width=".32"/>
+    <use href="#z" x="-3.2" y="3.33" stroke="#d06a34"/>
+    <use href="#z" x="-1.6" y="1.66" stroke="#ff9451"/>
+    <path d="M4 19H38L36.9 20.3H2.9ZM59 20 26 45H25L57.9 21.3ZM5 44V58H49L60 45 58.9 46.3 47.9 59.3H3.9V45.3Z" fill="url(#edge)" stroke="none"/>
+    <use href="#z" fill="url(#face)" stroke="#ffbb86"/>
+    <path d="M15 6H59L38 19H4Z" fill="#ffa668" stroke="#ffbd87"/>
+    <path d="M5 58L26 45H60L49 58Z" fill="#a84120" stroke="#ffbb86"/>
+  </g>
+</svg>
