@@ -49,7 +49,9 @@ use 2 GiB and 65,536 entries to keep the compiler working set resident.
 This measures warm reuse with adequate capacity, not default eviction behavior. Elapsed
 seconds include process startup. Peak resident memory in KiB measures the
 compiler process on Windows and can include a child process peak on Unix.
-Executable sizes are in bytes. Review every difference in `comparison.json`,
+Executable sizes are in bytes. On Linux Arm64 and macOS Arm64, the unchanged
+Stage 2 build must reuse every generated object. Reusing generated C alone
+does not satisfy this check. Review every difference in `comparison.json`,
 including emitted C layout, before signing off. These measurements alone
 cannot establish parity for the remaining categories.
 

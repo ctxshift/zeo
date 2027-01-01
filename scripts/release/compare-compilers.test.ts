@@ -3,9 +3,21 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { peakKiB } from "../../benchmarks/src/shared/process_memory.ts";
-import { measureBuilds } from "./compare-compilers.ts";
+import { checkWarmObjects, measureBuilds } from "./compare-compilers.ts";
 import { readJson, sha } from "./evidence.ts";
 import { scratch, write } from "./test-fixtures.ts";
+
+test("warm qualification distinguishes generated C hits from object hits", () => {
+    const timing = (reused: number, compiled?: number) => JSON.stringify({
+        kind: "zeo.timings.v1", success: true,
+        counts: { c_units: 2, c_units_reused: 2, objects_reused: reused, objects_compiled: compiled },
+    });
+    checkWarmObjects(timing(2) + "\n  2049 maximum resident set size\n");
+    assert.throws(() => checkWarmObjects(timing(0, 2)), /generated objects/);
+    assert.throws(() => checkWarmObjects(timing(1)), /generated objects/);
+    assert.throws(() => checkWarmObjects(timing(2, 1)), /generated objects/);
+    assert.throws(() => checkWarmObjects(""), /timings/);
+});
 
 test("native comparison reports peak memory in KiB", () => {
     assert.equal(peakKiB("  2049  maximum resident set size\n  40 page faults", "darwin"), 3);
