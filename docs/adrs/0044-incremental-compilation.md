@@ -369,7 +369,11 @@ searches require a matching live transcript at reuse and publication. The
 object identity records the ordered package include arguments and proof mode.
 Live validation uses the original compiler options and normalizes private
 stage paths only in line markers. An Apple preprocessor closure takes its
-digest from the consumed snapshot. For generated Apple units with fully
+digest from the consumed snapshot. Apple generated units may preprocess
+initial snapshots concurrently within the native job limit. Each unit has
+a private macro guard so a replay cannot change another unit?s inputs.
+Collect diagnostics and validate dependencies in source order before
+compiling each snapshot. For generated Apple units with fully
 known search roots, capture the static lookup topology before the stability
 replay. That replay must match the snapshot, depfile and recorded digest.
 Revalidate the topology before publishing the object receipt and again with
