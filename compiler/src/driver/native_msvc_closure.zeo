@@ -583,10 +583,12 @@ impl MsvcInputGuard {
 
 fn native_msvc_closure_context(heap: &HeapAllocator, bin: Text) -> Option<[u8; 64]> {
     // Other MSVC layouts continue through preprocessor replay.
-    comptime if !core.comptime.is_windows() || core.comptime.is_aarch64() {
+    comptime if !core.comptime.is_windows() {
         return Option.None();
     } else {
-        if !native_equals_ignore_case(native_basename(bin), "x64") || !native_equals_ignore_case(native_basename(native_parent_dir(bin)), "Hostx64") {
+        const target = comptime if core.comptime.is_aarch64() { "arm64" } else { "x64" };
+        const host = comptime if core.comptime.is_aarch64() { "Hostarm64" } else { "Hostx64" };
+        if !native_equals_ignore_case(native_basename(bin), target) || !native_equals_ignore_case(native_basename(native_parent_dir(bin)), host) {
             return Option.None();
         }
         return match native_msvc_context_digest(heap, bin) {
@@ -617,10 +619,14 @@ fn native_msvc_context_digest(heap: &HeapAllocator, bin: Text) -> Result<[u8; 64
         try strings.append(&mut payload, ":").map_err(native_alloc);
         try strings.append(&mut payload, value).map_err(native_alloc);
     }
-    // The supported x64 compiler and its installed front-end/backend and runtime
-    // components. Use the host SHA-256 implementation for these shared files.
     const local = ["cl.exe", "cl.exe.config", "c1.dll", "c1xx.dll", "c2.dll", "msobj140.dll", "msvcdis140.dll", "msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "msvcp140_atomic_wait.dll", "vcruntime140.dll", "vcruntime140_1.dll", "vcruntime140_threads.dll", "pgodb140.dll", "tbbmalloc.dll"];
     for i in 0..16 {
+        // Native Arm64 MSVC ships without the x64 exception-handling companion.
+        comptime if core.comptime.is_aarch64() {
+            if native_equals_ignore_case(local[i], "vcruntime140_1.dll") {
+                continue;
+            }
+        }
         const component = try native_join::<comptime 3>(&mut path, [bin, "/", local[i]]);
         try native_msvc_context_component(component, &mut payload);
     }
