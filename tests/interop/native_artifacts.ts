@@ -1219,25 +1219,39 @@ int answer(void) { return ANSWER; }
     },
 
     bounds_apple_static_generated_preprocessing(work: Context) {
-        const build = (value: number, cache: string, hit: boolean) => {
+        work.writeFile("package.toml", `manifest-version = 1
+[package]
+name = "batch"
+version = "0.1.0"
+source-root = "src"
+[targets.app]
+kind = "executable"
+root-module = "app"
+`);
+        work.writeFile("src/app/main.zeo", "use left; use right; fn main() -> i32 { return left.value() + right.value(); }");
+        work.writeFile("src/right/right.zeo", "pub fn value() -> i32 { return 2; }");
+        const build = (value: number, cache: string, misses: number, jobs: string) => {
             const result = work.zeo([
-                "build", "input.zeo", "--profile", "iteration", "--timings", "--cache-dir", cache, "-o", "app",
-            ], { clearEnv: true, env: { ...appleCompilerEnv(), ZEO_BUILD_TRACE: "1" } });
+                "build", "package.toml", "--target", "app", "--profile", "iteration", "--timings", "--cache-dir", cache, "-o", "app",
+            ], { clearEnv: true, env: { ...appleCompilerEnv(), ZEO_BUILD_TRACE: "1", ZEO_NATIVE_JOBS: jobs } });
             const counts = timingCounts(result);
             const line = result.stderr.split("\n").find(row => row.includes('"kind":"zeo.build.trace.v1"'));
             assert.ok(line, result.stderr);
             const trace = JSON.parse(line);
             assert.equal(trace.complete, true);
-            assert.equal(counts[hit ? "objects_reused" : "static_dependency_captures"], 1);
-            assert.equal(trace.phases.preprocess.calls, hit ? 0 : 2);
+            assert.equal(counts.c_units, 3);
+            assert.equal(counts.objects_reused ?? 0, 3 - misses);
+            assert.equal(counts.static_dependency_captures ?? 0, misses);
+            assert.equal(trace.phases.preprocess.calls, 2 * misses);
+            assert.equal(trace.phases.preprocess.child_samples, 2 * misses);
             exitCode(work.execute(work.path("app"), []), value);
         };
-        work.writeFile("input.zeo", "fn main() -> i32 { return 42; }");
-        build(42, "cache", false);
-        build(42, "cache", true);
-        work.writeFile("input.zeo", "fn main() -> i32 { return 43; }");
-        build(43, "cache", false);
-        build(43, "clean", false);
+        work.writeFile("src/left/left.zeo", "pub fn value() -> i32 { return 40; }");
+        build(42, "cache", 3, "2");
+        build(42, "cache", 0, "1");
+        work.writeFile("src/left/left.zeo", "pub fn value() -> i32 { return 41; }");
+        build(43, "cache", 1, "2");
+        build(43, "clean", 3, "1");
     },
 
     reuses_editable_c_sources_across_checkouts_with_apple_debug_info(work: Context) {

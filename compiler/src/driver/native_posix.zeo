@@ -2563,6 +2563,7 @@ struct PosixPending {
 }
 
 struct PosixCompileQueue {
+    preprocessing: bool,
     jobs: usize,
     entries: vectors.Vec<PosixPending>,
     children: NativeCompileQueue,
@@ -2576,6 +2577,7 @@ fn posix_compile_queue(heap: &HeapAllocator, jobs: usize) -> Result<PosixCompile
     errdefer vectors.release::<PosixPending>(move entries);
     const children = try native_compile_queue(heap);
     return Result.Ok(PosixCompileQueue {
+        preprocessing: false,
         jobs,
         entries: move entries,
         children: move children,
@@ -2589,6 +2591,54 @@ fn posix_compile_cancel(queue: PosixCompileQueue) -> void {
     strings.release(move queue.paths);
 }
 
+// Drain each first pass before starting its compiler. The two waves share the
+// same job budget, and no replay can replace a guard still in use.
+fn posix_collect_snapshots(
+    heap: &HeapAllocator,
+    build: PosixBuild,
+    state: &mut PosixLinkState,
+    queue: &mut PosixCompileQueue,
+) -> Result<void, NativeError> {
+    try native_compile_prepare_collection(&mut(*queue).children);
+    var bytes_buf = try core.mem.allocate_heap(heap, 32 * 1024, 0).map_err(native_alloc);
+    defer core.mem.release(move bytes_buf);
+    for i in 0..vectors.len::<PosixPending>(&(*queue).entries) {
+        var pending = *vectors.get::<PosixPending>(&(*queue).entries, i);
+        const index = pending.work.index;
+        var scratch = try strings.heap(heap, 0).map_err(native_alloc);
+        defer strings.release(move scratch);
+        var path = try strings.heap(heap, 0).map_err(native_alloc);
+        defer strings.release(move path);
+        {
+            const phase = trace.enter("preprocess");
+            defer trace.leave(phase);
+            const log = try posix_snapshot_file(build.stage, index, ".preprocess.log", &mut path, &mut scratch);
+            const job = try native_compile_next(&mut(*queue).children);
+            try posix_compile_status(try native_compile_finish(move job, log, ""), &mut scratch);
+        }
+        const guard = try posix_guard_path(build, index, &mut path, &mut scratch);
+        _ = file.remove_file(guard);
+        const gen = try strings.view(&(*state).apple_gen_dir).map_err(native_text);
+        const inc = if pending.work.incdirs[0] == 0 { "-" } else { try native_digest_text(&pending.work.incdirs) };
+        const env = if native_length(build.env_inc_c) == 0 { "-" } else { build.env_inc_c };
+        try posix_capture_snapshot_dependencies(heap, build, gen, false, index, PosixSnapshot.First, inc, env, true, &mut bytes_buf, &mut(*state).apple_digest, &mut pending.work.uncacheable, &mut pending.work.checkout_specific);
+        *vectors.get_mut::<PosixPending>(&mut(*queue).entries, i) = pending;
+        const paths = try strings.view(&(*queue).paths).map_err(native_text);
+        const source = native_part(paths, pending.source, pending.label);
+        const label = native_part(paths, pending.label, pending.end);
+        var src = try strings.heap(heap, 0).map_err(native_alloc);
+        defer strings.release(move src);
+        const inputs = PosixSourcePaths { source: try native_join::<comptime 3>(&mut src, [gen, "/", source]), cwd: gen, apple_gen: gen };
+        const transcript = try native_compile_log(build.stage, index, &mut scratch, &mut path);
+        var command = try native_compile_args(heap);
+        defer native_compile_args_release(move command);
+        try posix_prepare_compiler(heap, &mut command, build, inputs, pending.work.owner, false, index, transcript, PosixCompilerInput.Snapshot, PosixSnapshot.First);
+        const child = try native_compile_start(&command, label);
+        try native_compile_push(&mut(*queue).children, move child);
+    }
+    return Result.Ok();
+}
+
 fn posix_compile_flush(
     heap: &HeapAllocator,
     build: PosixBuild,
@@ -2596,6 +2646,9 @@ fn posix_compile_flush(
     state: &mut PosixLinkState,
     queue: &mut PosixCompileQueue,
 ) -> Result<void, NativeError> {
+    if (*queue).preprocessing && vectors.len::<PosixPending>(&(*queue).entries) != 0 {
+        try posix_collect_snapshots(heap, build, state, queue);
+    }
     try native_compile_prepare_collection(&mut(*queue).children);
     for i in 0..vectors.len::<PosixPending>(&(*queue).entries) {
         const pending = *vectors.get::<PosixPending>(&(*queue).entries, i);
@@ -3046,7 +3099,12 @@ fn posix_unit(
         (*state).compiled += 1;
     }
     const should_snapshot = build.use_cache && !skip_cache && !uncacheable;
-    if should_snapshot {
+    const batch = should_snapshot && use_apple_unit && is_zeo_unit && (*queue).jobs > 1;
+    if batch != (*queue).preprocessing {
+        try posix_compile_flush(heap, build, link, state, queue);
+        (*queue).preprocessing = batch;
+    }
+    if should_snapshot && !batch {
         var diagnostics = try buffers.heap(heap, 0).map_err(native_alloc);
         defer buffers.release(move diagnostics);
         const prep = posix_preprocess_snapshot(heap, build, source_paths, owner, cpp_unit, index, PosixSnapshot.First, PosixPreprocessMode.Ordinary, &mut diagnostics);
@@ -3062,14 +3120,19 @@ fn posix_unit(
     }
     var log_buf = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move log_buf);
-    const transcript = try native_compile_log(build.stage, index, &mut scratch, &mut log_buf);
     var command = try native_compile_args(heap);
     defer native_compile_args_release(move command);
-    try posix_prepare_compiler(heap, &mut command, build, source_paths, owner, cpp_unit, index, transcript, if should_snapshot {
-        PosixCompilerInput.Snapshot
+    if batch {
+        var guard_path = try strings.heap(heap, 0).map_err(native_alloc);
+        defer strings.release(move guard_path);
+        const guard = try posix_guard_path(build, index, &mut guard_path, &mut scratch);
+        const log = try posix_snapshot_file(build.stage, index, ".preprocess.log", &mut log_buf, &mut scratch);
+        try posix_prepare_snapshot(heap, build, source_paths, owner, cpp_unit, index, PosixSnapshot.First, PosixPreprocessMode.Ordinary, log, guard, &mut command);
     } else {
-        PosixCompilerInput.Source
-    }, PosixSnapshot.First);
+        const transcript = try native_compile_log(build.stage, index, &mut scratch, &mut log_buf);
+        const input = if should_snapshot { PosixCompilerInput.Snapshot } else { PosixCompilerInput.Source };
+        try posix_prepare_compiler(heap, &mut command, build, source_paths, owner, cpp_unit, index, transcript, input, PosixSnapshot.First);
+    }
     const work = PosixWork {
         index,
         owner,
@@ -3085,7 +3148,11 @@ fn posix_unit(
     const start = strings.len(&(*queue).paths);
     try strings.append(&mut(*queue).paths, source).map_err(native_alloc);
     try strings.append(&mut(*queue).paths, label).map_err(native_alloc);
-    const launched = native_compile_start(&command, label);
+    const launched = if batch {
+        native_tool_start(&command, "", NativeToolKind.Preprocess, Option.None(), "")
+    } else {
+        native_compile_start(&command, label)
+    };
     match move launched {
         Result.Ok(job) => try native_compile_push(&mut(*queue).children, move job),
         Result.Err(problem) => {
@@ -3641,62 +3708,86 @@ fn posix_preprocess_snapshot(
     defer trace.leave(phase);
     var scratch = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move scratch);
-    var path = try strings.heap(heap, 0).map_err(native_alloc);
-    defer strings.release(move path);
     var log = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move log);
     const transcript = try posix_snapshot_file(build.stage, index, ".preprocess.log", &mut log, &mut scratch);
     var guard_path = try strings.heap(heap, 0).map_err(native_alloc);
     defer strings.release(move guard_path);
-    const guard = try native_join::<comptime 2>(&mut guard_path, [build.stage, "/.preprocess-guard.h"]);
-    defer {
-        _ = file.remove_file(guard);
+    const guard = try posix_guard_path(build, index, &mut guard_path, &mut scratch);
+    defer { _ = file.remove_file(guard); }
+    var command = try native_compile_args(heap);
+    defer native_compile_args_release(move command);
+    try posix_prepare_snapshot(heap, build, paths, owner, cpp_unit, index, snapshot, mode, transcript, guard, &mut command);
+    return native_preprocess_job(heap, &command, transcript, diagnostics);
+}
+
+fn posix_guard_path<'a>(build: PosixBuild, index: usize, path: &'a mut strings.StringBuilder, scratch: &mut strings.StringBuilder) -> Result<Text<'a>, NativeError> {
+    if core.comptime.is_macos() {
+        return posix_snapshot_file(build.stage, index, ".preprocess-guard.h", path, scratch);
     }
+    return native_join::<comptime 2>(path, [build.stage, "/.preprocess-guard.h"]);
+}
+
+fn posix_prepare_snapshot(
+    heap: &HeapAllocator,
+    build: PosixBuild,
+    paths: PosixSourcePaths,
+    owner: Option<usize>,
+    cpp_unit: bool,
+    index: usize,
+    snapshot: PosixSnapshot,
+    mode: PosixPreprocessMode,
+    transcript: Text,
+    guard: Text,
+    command: &mut NativeCompileArgs,
+) -> Result<void, NativeError> {
+    var scratch = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move scratch);
+    var path = try strings.heap(heap, 0).map_err(native_alloc);
+    defer strings.release(move path);
     // The same macro-only include appears in the snapshot and stability replay.
     // The probe preserves definedness, including explicit -U compiler options.
     try manifest_write_atomic(heap, guard, native_basename(build.stage), match mode {
         PosixPreprocessMode.Probe => "#ifdef __DATE__\n#undef __DATE__\n#define __DATE__ _Pragma(\"GCC error \\\"volatile preprocessor builtin\\\"\")\n#endif\n#ifdef __TIME__\n#undef __TIME__\n#define __TIME__ _Pragma(\"GCC error \\\"volatile preprocessor builtin\\\"\")\n#endif\n#ifdef __TIMESTAMP__\n#undef __TIMESTAMP__\n#define __TIMESTAMP__ _Pragma(\"GCC error \\\"volatile preprocessor builtin\\\"\")\n#endif\n",
         _ => "",
     });
-    var command = try native_compile_args(heap);
-    defer native_compile_args_release(move command);
-    try native_compile_setup(&mut command, if cpp_unit {
+    try native_compile_setup(&mut *command, if cpp_unit {
         build.cpp_compiler
     } else {
         build.compiler
     }, paths.cwd, transcript);
-    try posix_command_options::<NativeCompileArgs>(&mut command, build, owner, cpp_unit, paths.apple_gen, PosixCompilerInput.Source, &mut scratch);
+    try posix_command_options::<NativeCompileArgs>(&mut *command, build, owner, cpp_unit, paths.apple_gen, PosixCompilerInput.Source, &mut scratch);
     match mode {
         PosixPreprocessMode.Ordinary => {
         },
         PosixPreprocessMode.Probe => {
-            try command.add("-Wno-builtin-macro-redefined");
+            try (*command).add("-Wno-builtin-macro-redefined");
         },
         PosixPreprocessMode.Frozen(clock) => {
             if native_length(clock.date) != 0 || native_length(clock.time) != 0 {
-                try command.add("-Wno-builtin-macro-redefined");
+                try (*command).add("-Wno-builtin-macro-redefined");
             }
             if native_length(clock.date) != 0 {
-                try command.add(try native_join::<comptime 2>(&mut scratch, ["-D__DATE__=", clock.date]));
+                try (*command).add(try native_join::<comptime 2>(&mut scratch, ["-D__DATE__=", clock.date]));
             }
             if native_length(clock.time) != 0 {
-                try command.add(try native_join::<comptime 2>(&mut scratch, ["-D__TIME__=", clock.time]));
+                try (*command).add(try native_join::<comptime 2>(&mut scratch, ["-D__TIME__=", clock.time]));
             }
             // The compiler evaluates __TIMESTAMP__ separately for each file.
         },
     }
-    try command.add("-imacros");
-    try command.add(guard);
-    try command.add("-E");
-    try command.add("-MD");
-    try command.add("-MT");
-    try command.add(try native_index(&mut scratch, "object-", index, ".o"));
-    try command.add("-MF");
-    try command.add(try posix_snapshot_file(build.stage, index, posix_snapshot_deps(snapshot), &mut path, &mut scratch));
-    try command.add(paths.source);
-    try command.add("-o");
-    try command.add(try posix_snapshot_file(build.stage, index, posix_snapshot_suffix(snapshot), &mut path, &mut scratch));
-    return native_preprocess_job(heap, &command, transcript, diagnostics);
+    try (*command).add("-imacros");
+    try (*command).add(guard);
+    try (*command).add("-E");
+    try (*command).add("-MD");
+    try (*command).add("-MT");
+    try (*command).add(try native_index(&mut scratch, "object-", index, ".o"));
+    try (*command).add("-MF");
+    try (*command).add(try posix_snapshot_file(build.stage, index, posix_snapshot_deps(snapshot), &mut path, &mut scratch));
+    try (*command).add(paths.source);
+    try (*command).add("-o");
+    try (*command).add(try posix_snapshot_file(build.stage, index, posix_snapshot_suffix(snapshot), &mut path, &mut scratch));
+    return Result.Ok();
 }
 
 fn posix_capture_snapshot_dependencies(
