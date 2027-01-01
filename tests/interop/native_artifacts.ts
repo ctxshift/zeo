@@ -1218,6 +1218,28 @@ int answer(void) { return ANSWER; }
         if (!windows) checkHiddenNativeInputs(work);
     },
 
+    bounds_apple_static_generated_preprocessing(work: Context) {
+        const build = (value: number, cache: string, hit: boolean) => {
+            const result = work.zeo([
+                "build", "input.zeo", "--profile", "iteration", "--timings", "--cache-dir", cache, "-o", "app",
+            ], { clearEnv: true, env: { ...appleCompilerEnv(), ZEO_BUILD_TRACE: "1" } });
+            const counts = timingCounts(result);
+            const line = result.stderr.split("\n").find(row => row.includes('"kind":"zeo.build.trace.v1"'));
+            assert.ok(line, result.stderr);
+            const trace = JSON.parse(line);
+            assert.equal(trace.complete, true);
+            assert.equal(counts[hit ? "objects_reused" : "static_dependency_captures"], 1);
+            assert.equal(trace.phases.preprocess.calls, hit ? 0 : 2);
+            exitCode(work.execute(work.path("app"), []), value);
+        };
+        work.writeFile("input.zeo", "fn main() -> i32 { return 42; }");
+        build(42, "cache", false);
+        build(42, "cache", true);
+        work.writeFile("input.zeo", "fn main() -> i32 { return 43; }");
+        build(43, "cache", false);
+        build(43, "clean", false);
+    },
+
     reuses_editable_c_sources_across_checkouts_with_apple_debug_info(work: Context) {
         editableCSourceReuse(work, true, true);
     },

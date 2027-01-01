@@ -369,8 +369,13 @@ searches require a matching live transcript at reuse and publication. The
 object identity records the ordered package include arguments and proof mode.
 Live validation uses the original compiler options and normalizes private
 stage paths only in line markers. An Apple preprocessor closure takes its
-digest from the consumed snapshot and reuses the same live validation. Apple
-static closures revalidate the captured topology before receipt publication.
+digest from the consumed snapshot. For generated Apple units with fully
+known search roots, capture the static lookup topology before the stability
+replay. That replay must match the snapshot, depfile and recorded digest.
+Revalidate the topology before publishing the object receipt and again with
+fresh file fingerprints before publishing the image. This gives new and
+reused static objects the same final check. External searches and incomplete
+static proofs still require live preprocessing.
 
 A private replay rejects expansion of volatile preprocessor builtins while
 preserving their defined state, including compiler options that undefine them.

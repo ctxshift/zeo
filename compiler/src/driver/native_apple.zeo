@@ -2256,7 +2256,10 @@ fn apple_topo_measure(
                 const cand = try native_join::<comptime 3>(&mut jbuf, [root, "/", rel]);
                 const e = try apple_topo_entry(snap, cand, canon_buf);
                 if e.kind < 0 { ok = false; break; }
-                const key_p = if editable {
+                // A generated source lives outside the checkout, but an absent
+                // package header moves with its search root. Keep the physical
+                // identity of every file actually found there.
+                const key_p = if editable || (e.kind == APPLE_STAT_MISSING && native_length(lexical_root) != 0) {
                     match posix_checkout_relative(cand, lexical_root, editable_root) {
                         Option.Some(r) => r,
                         Option.None => cand,
