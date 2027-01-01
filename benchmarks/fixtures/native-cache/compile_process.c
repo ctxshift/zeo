@@ -10,12 +10,24 @@
 #include <errno.h>
 
 static int parent_first;
+static int pending_group;
+static int attempts;
 static int simulate_parent_first(pid_t pid, pid_t group) {
+    if (pending_group) {
+        ++attempts;
+        errno = EPERM;
+        return -1;
+    }
     if (!parent_first || pid != 0 || group != 0) return setpgid(pid, group);
     (void)setpgid(0, 0);
     errno = EPERM;
     return -1;
 }
+static pid_t observe_group(void) {
+    if (pending_group) return attempts >= pending_group ? getpid() : -1;
+    return getpgrp();
+}
+#define getpgrp observe_group
 #define setpgid simulate_parent_first
 #endif
 #include "payload_path.c"
@@ -110,6 +122,12 @@ static int outer_cancel(const char *exe, const char *mode, const char *ready) {
 
 int main(int argc, char **argv) {
     if (argc > 1) return nested(argv[1]);
+    pending_group = 2;
+    if (!compile_enter_group() || attempts != 2) return 14;
+    attempts = 0;
+    pending_group = 100;
+    if (compile_enter_group() || attempts == 0) return 15;
+    pending_group = 0;
     parent_first = 1;
     if (!witness("parent-first", "exit 0", 0, 0)) return 13;
     parent_first = 0;
