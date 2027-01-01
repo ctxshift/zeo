@@ -108,9 +108,18 @@ static void interrupt_compile_guard(int signal_number) {
 }
 
 static int compile_enter_group(void) {
-    // On macOS the parent can win the setpgid race and the child's call
-    // can return EPERM even though it already leads the requested group.
-    return setpgid(0, 0) == 0 || (errno == EPERM && getpgrp() == getpid());
+    // On macOS a concurrent parent setpgid can yield EPERM before the
+    // child observes its new group. Never exec on an unverified failure.
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        if (setpgid(0, 0) == 0) return 1;
+        if (errno != EPERM) return 0;
+        if (getpgrp() == getpid()) return 1;
+        if (attempt < 2) {
+            const struct timespec delay = {.tv_nsec = 1000000};
+            nanosleep(&delay, NULL);
+        }
+    }
+    return 0;
 }
 
 static void compile_exec(char **args, const char *cwd, char **environment, int in, int out,
