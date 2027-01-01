@@ -24,6 +24,7 @@ const windowsCases = new Set([
     "builds_distinct_kelvin_sign_and_ascii_c_filenames",
 ]);
 const appleArmCases = new Set([
+    "bounds_apple_static_generated_preprocessing",
     "reuses_editable_c_sources_across_checkouts_with_apple_debug_info",
     "reuses_editable_common_source_with_apple_sdk_headers",
     "revalidates_apple_sdk_lookups_in_relocated_c_include_roots",

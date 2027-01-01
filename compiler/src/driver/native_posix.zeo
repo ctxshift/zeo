@@ -3381,9 +3381,20 @@ fn posix_check_live_transcript(
     if status != 0 {
         return Result.Ok(false);
     }
-    buffers.clear(&mut raw);
-    try native_read_text_file(heap, input, &mut raw);
-    const contents = buffers.view(&raw);
+    return posix_matches_transcript(heap, build, input, cpp_unit, expected, &mut raw);
+}
+
+fn posix_matches_transcript(
+    heap: &HeapAllocator,
+    build: PosixBuild,
+    input: Text,
+    cpp_unit: bool,
+    expected: &[u8; 64],
+    raw: &mut buffers.ByteBuffer,
+) -> Result<bool, NativeError> {
+    buffers.clear(raw);
+    try native_read_text_file(heap, input, raw);
+    const contents = buffers.view(&*raw);
     if posix_has_unverified_assembly(contents) {
         return Result.Ok(false);
     }
@@ -4020,17 +4031,13 @@ fn posix_commit_compile(
         ""
     };
     const proof = try posix_snapshot_file(build.stage, work.index, ".proof", &mut proof_buf, &mut scratch);
-    const verified = if work.snapshot && !uncacheable {
-        try posix_replay_snapshot(heap, build, PosixSourcePaths {
-            source: eff_src_abs,
-            cwd: eff_base_dir,
-            apple_gen: apple_gen_t,
-        }, label, work, cpp_unit, expected_incdirs, expected_envinc, proof, &mut bytes_buf, state)
-    } else {
-        false
+    const replay_paths = PosixSourcePaths {
+        source: eff_src_abs,
+        cwd: eff_base_dir,
+        apple_gen: apple_gen_t,
     };
     var cached_ok = false;
-    if verified && use_apple_unit {
+    if work.snapshot && !uncacheable && use_apple_unit {
         var uroots = try apple_new_text_set(heap);
         defer apple_release_text_set(move uroots);
         try posix_apple_unit_roots(build, &(*state).apple_probe, owner, cpp_unit, is_zeo_unit, apple_gen_t, &mut scratch, &mut uroots);
@@ -4061,7 +4068,15 @@ fn posix_commit_compile(
             &mut is_static,
             &mut is_transcript,
         );
-        if captured && !uncacheable {
+        // Capture before replay so the byte and depfile comparison covers the
+        // lookup evidence. Only a published static closure can replace the
+        // final transcript check, under the same search rules as a warm hit.
+        const static_unit = captured && !uncacheable && is_static && is_zeo_unit
+            && !build.external_lookup && equals(expected_incdirs, "-");
+        var replay_work = work;
+        replay_work.transcript = !static_unit;
+        const verified = try posix_replay_snapshot(heap, build, replay_paths, label, replay_work, cpp_unit, expected_incdirs, expected_envinc, proof, &mut bytes_buf, state);
+        if verified && captured && !uncacheable {
             var json_body = try strings.heap(heap, 0).map_err(native_alloc);
             defer strings.release(move json_body);
             const json_wrapped = !equals(bucket, "/objects/");
@@ -4076,12 +4091,16 @@ fn posix_commit_compile(
             if !try posix_validate_depfile(heap, build.checkout_root, expected_incdirs, expected_envinc, proof, &mut bytes_buf, &mut(*state).apple_digest) {
                 return Result.Err(NativeError.ChangedInputs);
             }
-            const paths = PosixSourcePaths {
-                source: eff_src_abs,
-                cwd: eff_base_dir,
-                apple_gen: apple_gen_t,
-            };
-            if !try posix_check_live_transcript(heap, build, paths, owner, cpp_unit, work.index, &consumed, PosixPreprocessMode.Ordinary) {
+            if static_unit {
+                var replay_buf = try strings.heap(heap, 0).map_err(native_alloc);
+                defer strings.release(move replay_buf);
+                const replay = try posix_snapshot_file(build.stage, work.index, posix_snapshot_suffix(PosixSnapshot.Replay), &mut replay_buf, &mut scratch);
+                var raw = try buffers.heap(heap, 0).map_err(native_alloc);
+                defer buffers.release(move raw);
+                if !try posix_matches_transcript(heap, build, replay, cpp_unit, &consumed, &mut raw) {
+                    return Result.Err(NativeError.ChangedInputs);
+                }
+            } else if !try posix_check_live_transcript(heap, build, replay_paths, owner, cpp_unit, work.index, &consumed, PosixPreprocessMode.Ordinary) {
                 return Result.Err(NativeError.ChangedInputs);
             }
             if is_static {
@@ -4108,7 +4127,7 @@ fn posix_commit_compile(
                 (*state).transcript_dependency_captures += 1;
             }
         }
-    } else if verified {
+    } else if work.snapshot && !uncacheable && try posix_replay_snapshot(heap, build, replay_paths, label, work, cpp_unit, expected_incdirs, expected_envinc, proof, &mut bytes_buf, state) {
         match posix_write_verified_object(heap, build.cache.directory, bucket, ext, native_basename(build.stage), key, object_abs, proof, &mut bytes_buf) {
             Result.Ok => {
                 cached_ok = true;
