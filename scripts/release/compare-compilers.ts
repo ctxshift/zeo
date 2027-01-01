@@ -3,7 +3,7 @@ import { cpSync, mkdirSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { measuredCommand } from "../../benchmarks/src/shared/process_memory.ts";
 import { compare, fileInventorySha256, inventory, prepareFixtures, replay, save } from "./corpus.ts";
-import { ROOT, equal, hex, readFields, require, requireCandidate, sha, shaBytes, windows, type Host } from "./evidence.ts";
+import { ROOT, equal, hex, lines, readFields, readJson, require, requireCandidate, sha, shaBytes, windows, type Host } from "./evidence.ts";
 
 const suffix = windows ? ".exe" : "";
 const lanes = ["rust", "candidate"] as const;
@@ -84,7 +84,20 @@ async function main() {
         await measureBuilds(compilers[lane], join(output, lane + "-build"), source, packages, input, join(evidence, lane), identity);
         require(identity() === input, "Inputs changed during " + lane);
     }
+    if (host === "macos-arm64" || host === "linux-arm64") {
+        checkWarmObjects(readJson(join(evidence, "candidate", "warm.json")).stderr);
+    }
     if (Object.keys(report.mismatches).length) console.warn("Independent review required", report);
+}
+
+export function checkWarmObjects(stderr: string) {
+    const timings = lines(stderr).filter(line => line.startsWith("{")).map(line => JSON.parse(line))
+        .filter(row => row.kind === "zeo.timings.v1");
+    require(timings.length === 1 && timings[0].success === true, "Missing successful warm timings");
+    const counts = timings[0].counts;
+    require(Number.isSafeInteger(counts.c_units) && counts.c_units > 0
+        && counts.objects_reused === counts.c_units && (counts.objects_compiled ?? 0) === 0,
+        "Warm build did not reuse all generated objects");
 }
 
 if (import.meta.main) await main();

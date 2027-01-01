@@ -677,7 +677,17 @@ ZEO_MAYBE_UNUSED static inline void zeo_spin_pause(void) {
 #if defined(__GNUC__) || defined(__clang__)
 #if defined(__i386__) || defined(__x86_64__)
     __builtin_ia32_pause();
-#elif defined(__aarch64__) || defined(__arm__)
+#elif defined(__aarch64__)
+    /* Keep the compiler barrier on both sides of the hint. GCC 13 lacks
+       the intrinsic, and basic asm is implicitly volatile. */
+    __atomic_signal_fence(__ATOMIC_SEQ_CST);
+#if defined(__clang__)
+    __builtin_arm_yield();
+#else
+    __asm__("yield");
+#endif
+    __atomic_signal_fence(__ATOMIC_SEQ_CST);
+#elif defined(__arm__)
     __asm__ __volatile__("yield" ::: "memory");
 #endif
 #elif defined(_MSC_VER)
