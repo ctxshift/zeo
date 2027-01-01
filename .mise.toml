@@ -339,6 +339,15 @@ description = "Compare installed Stage 2 with checkout Rust (replay directory, f
 depends = ["build:release", "deps:bootstrap"]
 run = "node scripts/dev.ts toolchain node scripts/release/compare-compilers.ts"
 
+[tasks."release:integration"]
+description = "Collect paired release checks (installed bin directory, Lean executable, fresh evidence directory)"
+depends = ["deps:site"]
+run = "node scripts/dev.ts toolchain node scripts/release/integration.ts"
+
+[tasks."release:parity"]
+description = "Assemble five-host parity records for independent review (fresh evidence directory, index SHA-256)"
+run = "node scripts/release/parity-records.ts"
+
 [tasks."release:performance"]
 description = "Assemble five-host self-build records for independent review (evidence directory, index SHA-256)"
 run = "node scripts/release/performance-records.ts"

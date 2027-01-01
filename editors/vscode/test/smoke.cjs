@@ -65,12 +65,16 @@ exports.run = async function () {
     const tokens = await vscode.commands.executeCommand('vscode.provideDocumentSemanticTokens', document.uri);
     assert.ok(tokens.data.length > 0, 'native semantic tokens');
     const formatting = await vscode.commands.executeCommand('vscode.executeFormatDocumentProvider', document.uri, {insertSpaces:true,tabSize:4});
-    assert.ok(formatting.length > 0,'native formatter edits');
-    let formatted = original;
-    for (const edit of [...formatting].sort((a,b) => b.range.start.compareTo(a.range.start))) {
-      formatted = formatted.slice(0,document.offsetAt(edit.range.start)) + edit.newText + formatted.slice(document.offsetAt(edit.range.end));
+    if (process.env.ZEO_SMOKE_REFERENCE === '1') {
+      assert.equal(formatting,undefined,'Rust reference has no formatting provider');
+    } else {
+      assert.ok(formatting.length > 0,'native formatter edits');
+      let formatted = original;
+      for (const edit of [...formatting].sort((a,b) => b.range.start.compareTo(a.range.start))) {
+        formatted = formatted.slice(0,document.offsetAt(edit.range.start)) + edit.newText + formatted.slice(document.offsetAt(edit.range.end));
+      }
+      assert.ok(formatted.includes('    return answer();'),'native formatter indents the return');
     }
-    assert.ok(formatted.includes('    return answer();'),'native formatter indents the return');
     const word = new vscode.Range(position, position.translate(0, 'answer'.length));
     assert.ok(await editor.edit(edit => edit.replace(word, 'broken')));
     await eventually(() => vscode.languages.getDiagnostics(document.uri).some(issue => issue.source === 'zeo'), 'native invalid overlay diagnostic');
@@ -91,7 +95,7 @@ exports.run = async function () {
     assert.ok(extension.exports.status().some(status => status.state === 'running'), 'native server restarts');
     await vscode.workspace.getConfiguration('zeo').update('server.enabled',false,vscode.ConfigurationTarget.Global);
     await eventually(() => extension.exports.status().every(status => status.state !== 'running'), 'native server stops');
-    console.log('Packaged native diagnostics, UTF-16, navigation, symbols, highlighting, formatting and lifecycle passed.');
+    console.log('Packaged native diagnostics, UTF-16, navigation, symbols, highlighting and lifecycle passed.');
     return;
   }
   if (process.env.ZEO_SMOKE_NESTED) {

@@ -140,9 +140,14 @@ jobs:
           $toolchain = "1.91.1-$cpu-pc-windows-msvc"
           rustup toolchain install $toolchain --profile minimal
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo "+$toolchain" build --release --locked --bin zeo
+          cargo "+$toolchain" build --release --locked --bin zeo --bin zeo-lsp
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           node scripts/release/compare-compilers.ts "$root/work/replay" "$root/comparison"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm ci --prefix editors/vscode --ignore-scripts
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $lean = Get-Item "$root/work/replay/proof-tool/*/bin/lean.exe"
+          node scripts/release/integration.ts "$root/work/replay/active/bin" $lean.FullName "$root/comparison/evidence/integration"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1

@@ -111,8 +111,13 @@ jobs:
           root="$RUNNER_TEMP/zeo-offline-arm64"
           rustup toolchain install 1.91.1 --profile minimal
           rustc +1.91.1 -vV | grep '^host: aarch64-'
-          cargo +1.91.1 build --release --locked --bin zeo
+          cargo +1.91.1 build --release --locked --bin zeo --bin zeo-lsp
           node scripts/release/compare-compilers.ts "$root/replay" "$root/comparison"
+          sudo apt-get install -y clang-18 libclang-18-dev xvfb xauth
+          npm ci --prefix editors/vscode --ignore-scripts
+          export LIBCLANG_PATH=/usr/lib/llvm-18/lib
+          xvfb-run -a node scripts/release/integration.ts "$root/replay/active/bin" \
+            "$root"/replay/proof-tool/*/bin/lean "$root/comparison/evidence/integration"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
         if: always()

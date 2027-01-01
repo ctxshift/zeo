@@ -73,6 +73,7 @@ if (process.env.ZEO_SMOKE_LIBCLANG_PATH) {
   env.LIBCLANG_PATH=path.join(directory,'missing-libclang');
   env.ZEO_SMOKE_CPP_ROOT=workspace;
 }
+env.ZEO_SMOKE_REFERENCE = process.argv.includes('--reference') ? '1' : '0';
 delete env.ELECTRON_RUN_AS_NODE;
 const child = spawn(executable,args,{stdio:'inherit',windowsHide:true,env});
 await new Promise((resolve,reject) => {

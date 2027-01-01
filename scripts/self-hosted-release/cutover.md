@@ -62,12 +62,23 @@ does not satisfy this check. Review every difference in `comparison.json`,
 including emitted C layout, before signing off. These measurements alone
 cannot establish parity for the remaining categories.
 
+After the comparison, keep the Rust binaries in place and run
+`mise run release:integration -- REPLAY/active/bin LEAN FRESH_OUTPUT/evidence/integration`.
+Supply the pinned Lean executable from the replay. This online maintainer
+step needs Clang and libclang for interop and a graphical session for
+the pinned VS Code smoke test. On headless Linux use `xvfb-run -a` before
+the mise command. Both lanes build and execute C and C++ consumers,
+check a law with Lean, exercise the language server over stdio and activate
+the packaged extension. Only the self-hosted server provides formatting.
+Review the locked standard library consumer and its folded output alongside
+the integration records.
+
 Copy each comparison's evidence directory to `EVIDENCE/HOST/comparison`.
 After authenticating the index, run
-`mise run release:performance -- EVIDENCE INDEX_SHA256` to assemble the
-self-build performance category. The task requires fresh output paths
-under `parity/` and preserves the original command records. It does not
-issue a review verdict.
+`mise run release:parity -- EVIDENCE INDEX_SHA256` to assemble all categories
+for independent review. For performance alone use
+`mise run release:performance -- EVIDENCE INDEX_SHA256`. Each command needs
+fresh output paths under `parity/`. Neither supplies a review verdict.
 
 Only the C toolchain, SDK and the distribution's documented build tools
 belong in the audited bootstrap and install. The compiled tools ship
