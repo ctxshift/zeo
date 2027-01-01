@@ -144,6 +144,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           node scripts/release/compare-compilers.ts "$root/work/replay" "$root/comparison"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./scripts/setup-ci-llvm.ps1 -Arch $cpu
+          $env:PATH = "$env:LIBCLANG_PATH;$env:PATH"
           npm ci --prefix editors/vscode --ignore-scripts
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $lean = Get-Item "$root/work/replay/proof-tool/*/bin/lean.exe"

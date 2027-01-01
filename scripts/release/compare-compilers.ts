@@ -14,13 +14,14 @@ export function retainCompiler(source: string, destination: string, expected: st
     require(sha(destination) === expected, "Retained compiler digest mismatch");
 }
 
-export function retainEmittedC(lane: string, evidence: string, step: string) {
+export function retainEmittedC(lane: string, evidence: string, step: string, exit: number | null) {
     const source = join(lane, "outputs", step);
     const receipt = join(evidence, "corpus", step);
     const expected = readJson(join(receipt, "files.json"));
     const destination = join(receipt, "emitted");
-    require(Object.keys(expected).length > 0 && equal(inventory(source), expected),
+    require(exit !== null && (Object.keys(expected).length > 0) === (exit === 0) && equal(inventory(source), expected),
         step + ": emitted C differs from recorded inventory");
+    if (exit !== 0) return;
     copyTree(source, destination);
     require(equal(inventory(destination), expected), step + ": retained C differs from recorded inventory");
 }
@@ -90,7 +91,7 @@ async function main() {
         save(join(dir, "failures.json"), result[1]);
         require(!result[1].length && Object.keys(result[0]).length === 52, lane + ": incomplete release corpus");
         for (const [step, kind] of Object.entries(result[2])) {
-            if (kind === "c") retainEmittedC(join(output, lane), dir, step);
+            if (kind === "c") retainEmittedC(join(output, lane), dir, step, result[0][step].exit);
         }
         observations.push(result);
     }

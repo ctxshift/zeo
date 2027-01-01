@@ -24,7 +24,6 @@ function execute(directory: string, name: string, cwd: string, argv: string[], i
 
 export function collect(bin: string, lean: string, destination: string, lane: "candidate" | "rust") {
     configureLibclang();
-    process.env.PATH = dirname(lean) + delimiter + process.env.PATH;
     const compiler = join(bin, (lane === "rust" ? "zeo" : "zeo-dev") + suffix);
     const server = join(bin, "zeo-lsp" + suffix);
     const dir = join(destination, lane);
@@ -58,7 +57,14 @@ export function collect(bin: string, lean: string, destination: string, lane: "c
     writeFileSync(law + ".lean", "rfl\n");
     writeFileSync(law + ".witness.lean", "True.intro\n");
     const proof = shaBytes(sha(join(work, "input.zeo")) + fileInventorySha256(inventory(join(work, "proofs"))));
-    run("proof", work, [compiler, "verify", "check", "input.zeo", "--proofs", "proofs", ...(lane === "rust" ? [] : ["--lean", lean]), "-o", "proof"], proof);
+    // Lean ships a linker that can shadow the host SDK toolchain.
+    const path = process.env.PATH;
+    try {
+        process.env.PATH = dirname(lean) + delimiter + path;
+        run("proof", work, [compiler, "verify", "check", "input.zeo", "--proofs", "proofs", ...(lane === "rust" ? [] : ["--lean", lean]), "-o", "proof"], proof);
+    } finally {
+        process.env.PATH = path;
+    }
     const report = readJson(join(work, "proof/report.json"));
     require(report.state === "verified" && report.inputs.zeo_executable_sha256 === sha(compiler)
         && report.inputs.laws.length === 1 && report.inputs.laws[0].id === laws[0].id, "Missing verified law");

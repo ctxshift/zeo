@@ -29,11 +29,26 @@ test("retain only emitted C matching the captured inventory", t => {
     write(join(source, "unit.c", ".spec-units"), "specializations");
     const expected = inventory(source);
     write(join(receipt, "files.json"), JSON.stringify(expected));
-    const retain = () => retainEmittedC(root, root, "valid-emit");
+    const retain = () => retainEmittedC(root, root, "valid-emit", 0);
     retain();
     write(file, "int main(void) { return 1; }");
     assert.throws(retain, /differs from recorded inventory/);
     assert.deepEqual(inventory(join(receipt, "emitted")), expected);
+});
+
+test("a rejected C emission must leave no output", t => {
+    const root = scratch(t);
+    const step = "invalid-emit-c";
+    const receipt = join(root, "corpus", step, "files.json");
+    write(receipt, "{}");
+    retainEmittedC(root, root, step, 1);
+    assert.throws(() => retainEmittedC(root, root, step, 0));
+    assert.throws(() => retainEmittedC(root, root, step, null));
+    const source = join(root, "outputs", step);
+    write(join(source, "unexpected.c"), "partial");
+    assert.throws(() => retainEmittedC(root, root, step, 1));
+    write(receipt, JSON.stringify(inventory(source)));
+    assert.throws(() => retainEmittedC(root, root, step, 1));
 });
 
 test("warm qualification distinguishes generated C hits from object hits", () => {
