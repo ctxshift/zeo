@@ -42,7 +42,14 @@ the operating system's peak working set counter. Keep the output directory
 outside the replay. The task builds the checkout Rust reference and compares
 it with the installed Stage 2 compiler. The historical seed stays pinned.
 
-Keep `FRESH_OUTPUT/evidence` for review. Both lanes run the release corpus
+Keep `FRESH_OUTPUT/evidence` for review. Hash each lane's `compiler` image
+(`compiler.exe` on Windows) and compare it with `rust_sha256` in `inputs.json`
+or `stage2_sha256` in the installation receipt, and with both build records.
+Each lane retains the C units and hidden specialization manifests under
+`corpus/STEP/emitted/` beside the corresponding `files.json` inventory.
+Verify the retained bytes against that inventory before reviewing differences
+in unit boundaries, declarations and executable behavior.
+Both lanes run the release corpus
 and build the same locked compiler sources in iteration mode. Each starts
 with a fresh build cache and repeats the command without edits. Both lanes
 use 2 GiB and 65,536 entries to keep the compiler working set resident.

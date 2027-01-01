@@ -1,12 +1,30 @@
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdirSync, statSync } from "node:fs";
+import { constants, copyFileSync, cpSync, mkdirSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { measuredCommand } from "../../benchmarks/src/shared/process_memory.ts";
-import { compare, fileInventorySha256, inventory, prepareFixtures, replay, save } from "./corpus.ts";
+import { compare, copyTree, fileInventorySha256, inventory, prepareFixtures, replay, save } from "./corpus.ts";
 import { ROOT, equal, hex, lines, readFields, readJson, require, requireCandidate, sha, shaBytes, windows, type Host } from "./evidence.ts";
 
 const suffix = windows ? ".exe" : "";
 const lanes = ["rust", "candidate"] as const;
+
+export function retainCompiler(source: string, destination: string, expected: string) {
+    require(sha(source) === expected, "Compiler changed during qualification");
+    copyFileSync(source, destination, constants.COPYFILE_EXCL);
+    require(sha(destination) === expected, "Retained compiler digest mismatch");
+}
+
+export function retainEmittedC(lane: string, evidence: string, step: string) {
+    const source = join(lane, "outputs", step);
+    const receipt = join(evidence, "corpus", step);
+    const expected = readJson(join(receipt, "files.json"));
+    const destination = join(receipt, "emitted");
+    require(Object.keys(expected).length > 0 && equal(inventory(source), expected),
+        step + ": emitted C differs from recorded inventory");
+    copyTree(source, destination);
+    require(equal(inventory(destination), expected), step + ": retained C differs from recorded inventory");
+}
+
 export const cache = { ZEO_CACHE_MAX_BYTES: "2147483648", ZEO_CACHE_MAX_ENTRIES: "65536" };
 
 export function buildArgs(packages: string) {
@@ -45,7 +63,8 @@ async function main() {
     require(hex(receipt.source_archive_sha256), "Invalid archive digest");
     requireCandidate(receipt, host, revision, receipt.source_archive_sha256);
     const compilers = { rust: join(ROOT, "target/release/zeo" + suffix), candidate: join(prefix, "bin/zeo-dev" + suffix) };
-    require(sha(compilers.candidate) === receipt.stage2_sha256 && sha(compilers.rust) !== receipt.stage2_sha256,
+    const digests = { candidate: receipt.stage2_sha256, rust: sha(compilers.rust) };
+    require(sha(compilers.candidate) === digests.candidate && digests.rust !== digests.candidate,
         "Expected installed Stage 2 and independent reference");
     mkdirSync(output);
     const evidence = join(output, "evidence");
@@ -60,7 +79,7 @@ async function main() {
     const inputs = prepareFixtures(fixtures);
     Object.assign(process.env, cache);
     save(join(evidence, "inputs.json"), { revision, host, receipt, input, inputs, cache,
-        rust_sha256: sha(compilers.rust), installer_receipt_sha256: sha(join(payload, "receipt.txt")) });
+        rust_sha256: digests.rust, installer_receipt_sha256: sha(join(payload, "receipt.txt")) });
     const observations = [];
     for (const lane of lanes) {
         console.log(lane, "release corpus");
@@ -70,6 +89,9 @@ async function main() {
         cpSync(join(output, lane, "evidence"), join(dir, "corpus"), { recursive: true });
         save(join(dir, "failures.json"), result[1]);
         require(!result[1].length && Object.keys(result[0]).length === 52, lane + ": incomplete release corpus");
+        for (const [step, kind] of Object.entries(result[2])) {
+            if (kind === "c") retainEmittedC(join(output, lane), dir, step);
+        }
         observations.push(result);
     }
     const [rust, candidate] = observations;
@@ -83,6 +105,7 @@ async function main() {
     for (const lane of lanes) {
         await measureBuilds(compilers[lane], join(output, lane + "-build"), source, packages, input, join(evidence, lane), identity);
         require(identity() === input, "Inputs changed during " + lane);
+        retainCompiler(compilers[lane], join(evidence, lane, "compiler" + suffix), digests[lane]);
     }
     if (host === "macos-arm64" || host === "linux-arm64") {
         checkWarmObjects(readJson(join(evidence, "candidate", "warm.json")).stderr);

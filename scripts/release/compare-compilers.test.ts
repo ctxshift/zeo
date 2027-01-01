@@ -3,9 +3,38 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { peakKiB } from "../../benchmarks/src/shared/process_memory.ts";
-import { checkWarmObjects, measureBuilds } from "./compare-compilers.ts";
+import { checkWarmObjects, measureBuilds, retainCompiler, retainEmittedC } from "./compare-compilers.ts";
+import { inventory } from "./corpus.ts";
 import { readJson, sha } from "./evidence.ts";
 import { scratch, write } from "./test-fixtures.ts";
+
+test("retain the original compiler image and reject a changed producer", t => {
+    const root = scratch(t);
+    const source = join(root, "producer");
+    const destination = join(root, "compiler");
+    write(source, "reference");
+    const digest = sha(source);
+    retainCompiler(source, destination, digest);
+    write(source, "replacement");
+    assert.throws(() => retainCompiler(source, destination, digest), /Compiler changed/);
+    assert.equal(sha(destination), digest);
+});
+
+test("retain only emitted C matching the captured inventory", t => {
+    const root = scratch(t);
+    const source = join(root, "outputs", "valid-emit");
+    const receipt = join(root, "corpus", "valid-emit");
+    const file = join(source, "unit.c", "main.c");
+    write(file, "int main(void) { return 0; }");
+    write(join(source, "unit.c", ".spec-units"), "specializations");
+    const expected = inventory(source);
+    write(join(receipt, "files.json"), JSON.stringify(expected));
+    const retain = () => retainEmittedC(root, root, "valid-emit");
+    retain();
+    write(file, "int main(void) { return 1; }");
+    assert.throws(retain, /differs from recorded inventory/);
+    assert.deepEqual(inventory(join(receipt, "emitted")), expected);
+});
 
 test("warm qualification distinguishes generated C hits from object hits", () => {
     const timing = (reused: number, compiled?: number) => JSON.stringify({
