@@ -2,8 +2,8 @@
 
 ## MSVC generated C edit cycle
 
-Run from the repository root on Windows x64 with a self-hosted compiler and
-the MSVC build tools installed.
+Run from the repository root on Windows x64 or Arm64 with a self-hosted
+compiler and the matching native MSVC build tools installed.
 
 ```powershell
 mise run bench:generated-cache-cycle -- --compiler ZEO.exe --output artifacts/generated-cache-cycle

@@ -201,7 +201,12 @@ diagnostics and object results in input order. It stops issuing work when
 it observes a failure and reports the first failure in that order. The
 preprocessing, object reuse and final publication boundaries still apply.
 
-On supported x64 MSVC toolchains, a native C unit with a bounded closure of
+The MSVC dependency proof requires the default compiler in a native x64
+or Arm64 installation. Both the host and target directories must match
+the running compiler architecture. Cross-host tools and custom layouts
+retain preprocessing replay because their tool dependencies can differ.
+
+On supported MSVC toolchains, a native C unit with a bounded closure of
 literal quoted sibling includes can preprocess once on a cache miss. The
 driver hashes the source and headers from the buffers it copies to a private
 directory and requires that closure to match the one observed before object
@@ -218,7 +223,7 @@ each literal closure and checks the pinned bytes against the selected proof.
 Native source units outside the literal proof collect the paths selected by
 MSVC with a dependency report during preprocessing. Both passes use the
 exclusive stdout file, and final replay compares the producer digests and
-dependency reports after the driver pins those paths. On supported x64 MSVC
+dependency reports after the driver pins those paths. On supported MSVC
 builds with multiple native workers, the final replay can run in groups of
 up to four children. Each child keeps its own exclusive stdout and diagnostic
 file. The driver authenticates those producer files, collects results in

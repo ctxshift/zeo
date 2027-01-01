@@ -117,6 +117,18 @@ jobs:
             --lsp-version $version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Verify native MSVC dependency reuse
+        shell: powershell
+        timeout-minutes: 10
+        run: |
+          . ./scripts/setup-msvc.ps1
+          $root = Join-Path $env:RUNNER_TEMP 'zw'
+          Write-Output (Get-Command cl.exe).Source
+          node benchmarks/src/build/generated_cache_cycle.ts `
+            --compiler "$root/work/replay/active/bin/zeo-dev.exe" `
+            --output "$root/cycle" --units 49 --headers --proof-reuse
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
       - name: Measure native compiler parity after offline qualification
         shell: powershell
         env:
@@ -156,6 +168,8 @@ jobs:
             ${{ runner.temp }}/zw/host-evidence/network-controls.jsonl
             ${{ runner.temp }}/zw/host-evidence/lean-download.stderr
             ${{ runner.temp }}/zw/work/*.log
+            ${{ runner.temp }}/zw/cycle/receipt.json
+            ${{ runner.temp }}/zw/cycle/*/stderr.log
             ${{ runner.temp }}/zw/work/replay/evidence/
           if-no-files-found: warn
 
