@@ -1471,10 +1471,17 @@ fn editable_c_sources_across_checkouts(debug_info: bool, from_checkout: bool) {
     let second = "second-checkout";
     let answer = "src/native/answer.h";
     let bonus = "src/native/bonus.c";
-    let mut manifest = String::from(
-        "manifest-version = 1\ncommon-sources = ['src/native/Answer.c']\n\
+    // Linux common sources inject _DEFAULT_SOURCE, which pins the reference
+    // compiler's dependency proof to the original checkout.
+    let (common, extra) = if cfg!(target_os = "linux") {
+        ("", "'src/native/Answer.c', ")
+    } else {
+        ("common-sources = ['src/native/Answer.c']\n", "")
+    };
+    let mut manifest = format!(
+        "manifest-version = 1\n{common}\
          [package]\nname = 'app'\nversion = '0.1.0'\nsource-root = 'src'\n\
-         [c]\nsources = ['src/native/bonus.c']\ninclude-dirs = ['src/include']\n\
+         [c]\nsources = [{extra}'src/native/bonus.c']\ninclude-dirs = ['src/include']\n\
          [targets.app]\nkind = 'executable'\nroot-module = 'app'\n",
     );
     if !debug_info {
