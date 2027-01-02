@@ -12,7 +12,7 @@ use clang::{
     Clang, Entity, EntityKind, EvaluationResult, Index, RefQualifier, Type, TypeKind, Unsaved,
 };
 use serde::{Deserialize, Serialize};
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::OsString;
 use std::fmt::Write as _;
@@ -559,6 +559,7 @@ fn inspect_dependencies(
         index: &index,
         args: &args,
         header,
+        preamble: OnceCell::new(),
         signature_types: RefCell::default(),
     };
     let exception_origins = probe.validate_exception_types(exception_types, &mut dependencies)?;
@@ -1556,6 +1557,7 @@ pub(super) struct ClassProbe<'a, 'clang> {
     index: &'a Index<'clang>,
     args: &'a [String],
     header: &'a Path,
+    preamble: OnceCell<Option<(crate::Scratch, Vec<String>)>>,
     signature_types: RefCell<BTreeMap<Vec<String>, Vec<String>>>,
 }
 
@@ -2283,6 +2285,29 @@ impl ClassProbe<'_, '_> {
         })
     }
 
+    fn probe_preamble(&self, probe: &Path, include: &str) -> Option<(crate::Scratch, Vec<String>)> {
+        if self.header.metadata().ok()?.len() < 256 * 1024 {
+            return None;
+        }
+        // Keep the include at the same depth and location as a normal probe.
+        // A new inspection (including after an edit) always starts from source.
+        let unit = self
+            .index
+            .parser(probe)
+            .arguments(self.args)
+            .unsaved(&[Unsaved::new(probe, include)])
+            .parse()
+            .ok()?;
+        let directory = std::env::temp_dir().join(format!("zeo-cpp-probe-{}", std::process::id()));
+        std::fs::create_dir(&directory).ok()?;
+        let scratch = crate::Scratch(directory);
+        let path = scratch.0.join("prefix.pch");
+        let mut args = self.args.to_vec();
+        args.extend(["-include-pch".into(), path.to_str()?.to_owned()]);
+        unit.save(&path).ok()?;
+        Some((scratch, args))
+    }
+
     pub(super) fn with_entity<T>(
         &self,
         name: &str,
@@ -2298,15 +2323,22 @@ impl ClassProbe<'_, '_> {
             return Err("C++ header name contains a quote".into());
         }
         let probe = self.header.with_extension("zeo-cpp-class-probe.cpp");
-        let contents = format!("#include \"{file_name}\"\n{body}\n");
-        let unsaved = [Unsaved::new(&probe, contents)];
-        let unit = self
-            .index
-            .parser(&probe)
-            .arguments(self.args)
-            .unsaved(&unsaved)
-            .parse()
-            .map_err(|error| error.to_string())?;
+        let include = format!("#include \"{file_name}\"\n");
+        let parse = |args: &[String], prefix: &str| {
+            self.index
+                .parser(&probe)
+                .arguments(args)
+                .unsaved(&[Unsaved::new(&probe, format!("{prefix}{body}\n"))])
+                .parse()
+        };
+        let cached = self
+            .preamble
+            .get_or_init(|| self.probe_preamble(&probe, &include));
+        let unit = match cached {
+            Some((_, args)) => parse(args, "\n").or_else(|_| parse(self.args, &include)),
+            None => parse(self.args, &include),
+        }
+        .map_err(|error| error.to_string())?;
         if let Some(error) = unit.get_diagnostics().into_iter().find(|diagnostic| {
             matches!(
                 diagnostic.get_severity(),
@@ -2360,6 +2392,40 @@ fn find_call_reference<'tu>(root: Entity<'tu>, kinds: &[EntityKind]) -> Option<E
 mod cache_tests {
     use super::{Requests, SelectionRequest, inspect_import};
     use crate::metrics::{Outcome, enable, finish, observed_count};
+
+    #[test]
+    fn class_probes_share_only_the_current_header() {
+        isolate_clang_test!(all_hosts, class_probes_share_only_the_current_header);
+        let Ok(clang) = clang::Clang::new() else {
+            return;
+        };
+        let index = clang::Index::new(&clang, false, false);
+        let directory = std::env::temp_dir().join(format!("zeo-probe-test-{}", std::process::id()));
+        std::fs::create_dir(&directory).unwrap();
+        let scratch = crate::Scratch(directory);
+        let header = scratch.0.join("api.hpp");
+        let args = ["-x".into(), "c++-header".into(), "-std=c++17".into()];
+        for (present, missing) in [("left", "right"), ("right", "left")] {
+            std::fs::write(
+                &header,
+                format!("int {present};\n//{}", "x".repeat(256 * 1024)),
+            )
+            .unwrap();
+            let probe = super::ClassProbe {
+                index: &index,
+                args: &args,
+                header: &header,
+                preamble: std::cell::OnceCell::new(),
+                signature_types: std::cell::RefCell::default(),
+            };
+            let check = |name: &str| {
+                probe.with_entity(name, &format!("int zeo_cpp_probe = {name};"), |_| Ok(()))
+            };
+            check(present).unwrap();
+            assert!(check(missing).unwrap_err().contains(missing));
+            check(present).unwrap();
+        }
+    }
 
     #[test]
     fn editor_inspection_reuses_results_and_revalidates_dependencies() {
