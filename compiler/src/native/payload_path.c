@@ -306,11 +306,17 @@ uint32_t zdev_payload_is_regular_entry(uint8_t *path, uintptr_t length) {
 }
 
 #ifdef _WIN32
-static HANDLE open_published_entry_shared(const wchar_t *path, int directory, DWORD sharing) {
+static HANDLE open_published_entry_with_retry(const wchar_t *path, int directory, DWORD *delay) {
     const DWORD flags = FILE_FLAG_OPEN_REPARSE_POINT | (directory ? FILE_FLAG_BACKUP_SEMANTICS : 0);
-    HANDLE handle = CreateFileW(path, directory ? FILE_TRAVERSE : GENERIC_READ, sharing,
-                                NULL, OPEN_EXISTING, flags, NULL);
-    if (handle == INVALID_HANDLE_VALUE) return handle;
+    HANDLE handle;
+    for (;;) {
+        handle = CreateFileW(path, directory ? FILE_TRAVERSE : GENERIC_READ, FILE_SHARE_READ,
+                             NULL, OPEN_EXISTING, flags, NULL);
+        if (handle != INVALID_HANDLE_VALUE) break;
+        if (!delay || GetLastError() != ERROR_SHARING_VIOLATION || *delay > 32) return handle;
+        Sleep(*delay);
+        *delay *= 2;
+    }
     BY_HANDLE_FILE_INFORMATION info;
     if (!GetFileInformationByHandle(handle, &info) || GetFileType(handle) != FILE_TYPE_DISK ||
         (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE)) ||
@@ -322,7 +328,7 @@ static HANDLE open_published_entry_shared(const wchar_t *path, int directory, DW
 }
 
 static HANDLE open_published_entry(const wchar_t *path, int directory) {
-    return open_published_entry_shared(path, directory, FILE_SHARE_READ);
+    return open_published_entry_with_retry(path, directory, NULL);
 }
 
 static HANDLE open_published_path(const uint8_t *path, uintptr_t length) {
@@ -338,17 +344,19 @@ static HANDLE open_published_path(const uint8_t *path, uintptr_t length) {
     // Keep the verified directories pinned without write or delete sharing
     // until the final file is open. Each prefix opens its own entry.
     HANDLE ancestors[PATH_CAPACITY / 2];
+    // Share one backoff budget across the whole path, including pinned ancestors.
+    DWORD delay = 1;
     size_t count = 0;
     HANDLE file = INVALID_HANDLE_VALUE;
     for (wchar_t *part = root + 1; *part;) {
         wchar_t *end = wcschr(part, L'\\');
         if (!end) {
-            file = open_published_entry(name, 0);
+            file = open_published_entry_with_retry(name, 0, &delay);
             break;
         }
         if (end == part || count == sizeof(ancestors) / sizeof(*ancestors)) break;
         *end = L'\0';
-        HANDLE directory = open_published_entry(name, 1);
+        HANDLE directory = open_published_entry_with_retry(name, 1, &delay);
         *end = L'\\';
         if (directory == INVALID_HANDLE_VALUE) break;
         ancestors[count++] = directory;
