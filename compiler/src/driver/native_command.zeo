@@ -1056,7 +1056,12 @@ fn native_arguments(
             } else if equals(value, "mold") {
                 linker = resolver.VerificationLinker.Mold;
             } else {
-                return Result.Err(NativeError.Option);
+                var report = try strings.heap(heap, 0).map_err(native_alloc);
+                defer strings.release(move report);
+                const message = try native_join::<comptime 3>(&mut report, [
+                    "unsupported linker '", value, "'; expected auto, system, lld, or mold",
+                ]);
+                return Result.Ok(error(heap, message, format));
             }
             linker_set = true;
         } else if equals(flag, "--lto") {

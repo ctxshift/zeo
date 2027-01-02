@@ -891,7 +891,7 @@ fn resolve_workspace<'a>(
             return Result.Err(Error.Lock);
         }
     }
-    const inputs = Inputs { workspace, cache, lock: input };
+    const inputs = Inputs { workspace, cache, lock: input, fetch: offline() };
     try package_entry(inputs, &fields, heap, workspace, root, entry, 0, &mut prepared.packages, &mut prepared.pool);
     if length(input) != 0 {
         var entries: usize = 0;

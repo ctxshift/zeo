@@ -259,6 +259,21 @@ fn install(
             ));
         }
     }
+    // Tar stops at its first zero block. Read through the gzip trailer so the
+    // decoder verifies CRC and size before publishing any files.
+    let mut decoder = tar.into_inner();
+    let mut padding = [0; 8192];
+    let mut remaining = 16 * 1024 * 1024;
+    loop {
+        let n = decoder.read(&mut padding).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        if n > remaining || padding[..n].iter().any(|&byte| byte != 0) {
+            return Err("invalid package archive padding".into());
+        }
+        remaining -= n;
+    }
     let manifest = Manifest::load(&staging.join("package.toml"))?;
     packages::validate_published(&manifest, name, version)?;
     for path in &names {

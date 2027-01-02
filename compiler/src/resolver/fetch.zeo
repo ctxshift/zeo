@@ -1,0 +1,129 @@
+use core;
+use core.buffer as buffers;
+use core.bytes;
+use core.string_builder as strings;
+use core.vector as vectors;
+use std.file;
+use std.process;
+
+pub struct FetchOptions<'a> { pub stage: Text<'a>, pub registry: Text<'a>, pub repo: Text<'a> }
+
+fn release_component(value: Text, dot: bool) -> bool {
+    const data = core.text.bytes(value);
+    if length(value) == 0 || data[0] == b'.' || data[length(value) - 1] == b'.' { return false; }
+    for i in 0..length(value) {
+        const c = data[i];
+        if !(c >= b'a' && c <= b'z' || c >= b'A' && c <= b'Z' || c >= b'0' && c <= b'9' ||
+            c == b'-' || c == b'_' || (dot && (c == b'.' || c == b'+'))) { return false; }
+    }
+    return true;
+}
+
+pub fn valid_repository(repo: Text) -> bool {
+    const slash = separator(repo, b'/');
+    return slash < length(repo) && release_component(fragment(repo, 0, slash), false) &&
+        release_component(fragment(repo, slash + 1, length(repo) - slash - 1), false);
+}
+
+fn download_error(_: process.ProcessError) -> Error { return Error.Download; }
+fn gzip_error(_: ArchiveError) -> Error { return Error.Archive; }
+
+fn receive(pipe: &mut process.ChildReader, output: &mut buffers.ByteBuffer) -> Result<void, Error> {
+    var block: [u8; 8192] = [0; 8192];
+    while true {
+        const chunk = try pipe.read_some(core.mem.slice_mut_from_array(&mut block)).map_err(download_error);
+        if core.mem.len(buffers.view(&*output)) + chunk.count > 64 * 1024 * 1024 + 3 { return Result.Err(Error.Download); }
+        try buffers.append(&mut *output, core.mem.subslice(core.mem.slice_from_array(&block), 0, chunk.count)).map_err(storage);
+        if chunk.eof { break; }
+    }
+    return Result.Ok();
+}
+
+fn transfer<comptime N: usize>(program: Text, args: [Text; N], output: &mut buffers.ByteBuffer) -> Result<bool, Error> {
+    var command = try process.Command.new(program).map_err(download_error);
+    defer process.Command.close(move command);
+    for i in 0..N { try command.arg(args[i]).map_err(download_error); }
+    var child = try command.spawn(process.ChildStdio {
+        stdin: process.Stdio.Null, stdout: process.Stdio.Piped, stderr: process.Stdio.Null,
+    }).map_err(download_error);
+    var pipe = match child.take_stdout() {
+        Option.Some(reader) => move reader,
+        Option.None => {
+            _ = child.kill();
+            _ = process.Child.close(move child);
+            return Result.Err(Error.Download);
+        },
+    };
+    const result = receive(&mut pipe, output);
+    _ = process.ChildReader.close(move pipe);
+    match result {
+        Result.Err(problem) => {
+            _ = child.kill();
+            _ = process.Child.close(move child);
+            return Result.Err(problem);
+        },
+        Result.Ok => {},
+    }
+    const status = try process.Child.close(move child).map_err(download_error);
+    return Result.Ok(match status { process.ExitStatus.Exited(code) => code == 0, _ => false, });
+}
+
+fn download_package(heap: &HeapAllocator, options: FetchOptions, dep: Dependency, destination: Text) -> Result<void, Error> {
+    var scratch = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move scratch);
+    const github = length(options.registry) == 0;
+    const url = if github {
+        if !same(dep.registry, "zeo") { return Result.Err(Error.Download); }
+        try build_text::<comptime 10>(&mut scratch, ["https://github.com/", options.repo, "/releases/download/", dep.name, "-v", dep.version, "/", dep.name, "-", dep.version])
+    } else {
+        const base = options.registry;
+        if !starts_with_text(base, "https://") && !starts_with_text(base, "http://") { return Result.Err(Error.Download); }
+        var end = length(base);
+        while end != 0 && core.text.bytes(base)[end - 1] == b'/' { end -= 1; }
+        try build_text::<comptime 7>(&mut scratch, [fragment(base, 0, end), "/", dep.registry, "/", dep.name, "/", dep.version])
+    };
+    var path = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move path);
+    const archive_url = try build_text::<comptime 2>(&mut path, [url, ".tar.gz"]);
+    var output = try buffers.heap(heap, 0).map_err(storage);
+    defer buffers.release(move output);
+    const ok = try transfer::<comptime 17>("curl", ["--disable", "--globoff", "--silent", "--fail", "--location",
+        "--proto", "=http,https", "--proto-redir", "=http,https", "--max-time", "120", "--max-filesize", "67108864",
+        "--write-out", "%{http_code}", "--", archive_url], &mut output);
+    const data = buffers.view(&output);
+    const n = core.mem.len(data);
+    if !ok && github && bytes.equal(data, b"404") {
+        const tag = try build_text::<comptime 3>(&mut scratch, [dep.name, "-v", dep.version]);
+        const filename = try build_text::<comptime 4>(&mut path, [dep.name, "-", dep.version, ".tar.gz"]);
+        var private_data = try buffers.heap(heap, 0).map_err(storage);
+        defer buffers.release(move private_data);
+        if !try transfer::<comptime 9>("gh", ["release", "download", tag, "-R", options.repo, "-p", filename, "-O", "-"], &mut private_data) {
+            return Result.Err(Error.Download);
+        }
+        return unpack_download(heap, buffers.view(&private_data), destination);
+    }
+    if !ok || n < 3 || data[n - 3] != b'2' { return Result.Err(Error.Download); }
+    return unpack_download(heap, core.mem.subslice(data, 0, n - 3), destination);
+}
+
+fn unpack_download(heap: &HeapAllocator, data: Slice, destination: Text) -> Result<void, Error> {
+    const tar = try gunzip(heap, data).map_err(gzip_error);
+    defer core.mem.release(move tar);
+    return unpack_package(heap, core.mem.slice(&tar), destination);
+}
+
+fn publish_downloads(heap: &HeapAllocator, inputs: Inputs, graph: &Packages, pool: &TextPool) -> Result<void, Error> {
+    var scratch = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move scratch);
+    for i in 0..vectors.len::<Package>(&(*graph).entries) {
+        const package = *vectors.get::<Package>(&(*graph).entries, i);
+        const source = get(pool, package.directory);
+        if package.editable || !below_directory(source, inputs.fetch.stage) { continue; }
+        const prefix = length(inputs.fetch.stage);
+        const destination = try build_text::<comptime 2>(&mut scratch, [inputs.cache, fragment(source, prefix, length(source) - prefix)]);
+        try file.create_directory_all(fragment(destination, 0, filename_start(destination))).map_err(archive_file);
+        if is_directory(destination) || is_nondirectory(destination) { return Result.Err(Error.Output); }
+        try file.rename(source, destination).map_err(archive_file);
+    }
+    return Result.Ok();
+}

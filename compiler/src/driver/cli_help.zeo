@@ -193,8 +193,8 @@ fn command_specs() ->[CommandSpec<'static>; COMMAND_COUNT] {
             name: "fetch",
             summary_usage: "fetch [MANIFEST]",
             summary: "Refresh package.lock from installed sources",
-            usage: "zeo fetch [MANIFEST] [--package-cache DIR]",
-            help_body: "Refresh package.lock offline from installed source packages and verify previously locked registry content. Without a manifest, use package.toml in the current directory.",
+            usage: "zeo fetch [MANIFEST] [--package-cache DIR] [--registry-url URL] [--github-repo OWNER/REPO]",
+            help_body: "Without a manifest, use package.toml in the current directory. Fetch missing published source archives into the package cache and refresh package.lock after dependency edits. Existing locked published content is still verified. The first-party zeo registry uses zeo-stdlib GitHub Releases. For private releases, install GitHub CLI and run gh auth login; Zeo uses that credential on HTTP 404. --github-repo selects a first-party release repository; --registry-url selects an alternate HTTP(S) archive base.",
             category: "package",
         },
     ];

@@ -9,13 +9,14 @@ import { configureLibclang } from "../../scripts/cli/runtime.ts";
 import { checkGraph } from "./check-graph.ts";
 import { codeQuery } from "./code-query.ts";
 import { explain } from "./explain.ts";
+import { fetchCases } from "./fetch.ts";
 import { guide } from "./guide.ts";
 import { help } from "./help.ts";
 import { root, testContext } from "./support.ts";
 
 const suites = {
     check_graph: checkGraph, cli_code_query: codeQuery, cli_explain: explain,
-    cli_guide: guide, cli_help: help,
+    cli_guide: guide, cli_help: help, cli_fetch: fetchCases,
 };
 const inventory = Object.entries(suites).flatMap(([suite, cases]) =>
     Object.entries(cases).map(([name, run]) => ({ suite, id: `${suite}::${name}`, run })));

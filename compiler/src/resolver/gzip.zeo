@@ -1,0 +1,229 @@
+use core;
+
+enum ArchiveError { Invalid, Storage }
+
+struct Codes {
+    counts: [usize; 16],
+    symbols: [usize; 288],
+}
+
+fn read_bits(data: Slice, bit: &mut usize, width: usize) -> Result<usize, ArchiveError> {
+    if *bit + width > core.mem.len(data) * 8 { return Result.Err(ArchiveError.Invalid); }
+    var value: usize = 0;
+    for i in 0..width {
+        const p = *bit + i;
+        value |= ((core.num.assert_exact(usize, data[p / 8]) >> (p % 8)) & 1) << i;
+    }
+    *bit += width;
+    return Result.Ok(value);
+}
+
+fn codes(lengths: Slice, allow_single: bool) -> Result<Codes, ArchiveError> {
+    var table = Codes { counts: [0; 16], symbols: [0; 288] };
+    for i in 0..core.mem.len(lengths) {
+        const n = core.num.assert_exact(usize, lengths[i]);
+        if n != 0 { table.counts[n] += 1; }
+    }
+    var remaining: usize = 1;
+    var placed: usize = 0;
+    for n in 1..16 {
+        remaining *= 2;
+        if table.counts[n] > remaining { return Result.Err(ArchiveError.Invalid); }
+        remaining -= table.counts[n];
+        for symbol in 0..core.mem.len(lengths) {
+            if core.num.assert_exact(usize, lengths[symbol]) == n {
+                table.symbols[placed] = symbol;
+                placed += 1;
+            }
+        }
+    }
+    if remaining != 0 && !(allow_single && placed == table.counts[1] && placed <= 1) {
+        return Result.Err(ArchiveError.Invalid);
+    }
+    return Result.Ok(table);
+}
+
+fn decode(data: Slice, bit: &mut usize, table: &Codes) -> Result<usize, ArchiveError> {
+    var code: usize = 0;
+    var base: usize = 0;
+    for n in 1..16 {
+        code = code * 2 + try read_bits(data, &mut *bit, 1);
+        const count = (*table).counts[n];
+        if code < count { return Result.Ok((*table).symbols[base + code]); }
+        code -= count;
+        base += count;
+    }
+    return Result.Err(ArchiveError.Invalid);
+}
+
+struct Trees { literal: Codes, distance: Codes }
+
+fn trees(data: Slice, bit: &mut usize, fixed: bool) -> Result<Trees, ArchiveError> {
+    var lens: [u8; 320] = [0; 320];
+    var literals: usize = 288;
+    var distances: usize = 32;
+    if fixed {
+        for i in 0..288 {
+            lens[i] = if i < 144 { 8 } else if i < 256 { 9 } else if i < 280 { 7 } else { 8 };
+        }
+        for i in 288..320 { lens[i] = 5; }
+    } else {
+        literals = 257 + try read_bits(data, &mut *bit, 5);
+        distances = 1 + try read_bits(data, &mut *bit, 5);
+        if literals > 286 || distances > 30 { return Result.Err(ArchiveError.Invalid); }
+        const order: [usize; 19] = [16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15];
+        var sizes: [u8; 19] = [0; 19];
+        const count: usize = 4 + try read_bits(data, &mut *bit, 4);
+        for i in 0..count {
+            sizes[order[i]] = core.num.assert_exact(u8, try read_bits(data, &mut *bit, 3));
+        }
+        const alphabet = try codes(core.mem.slice_from_array(&sizes), false);
+        var i: usize = 0;
+        while i < literals + distances {
+            const symbol = try decode(data, &mut *bit, &alphabet);
+            var value: u8 = 0;
+            var run: usize = 1;
+            if symbol < 16 {
+                value = core.num.assert_exact(u8, symbol);
+            } else if symbol == 16 {
+                if i == 0 { return Result.Err(ArchiveError.Invalid); }
+                value = lens[i - 1];
+                run = 3 + try read_bits(data, &mut *bit, 2);
+            } else if symbol == 17 {
+                run = 3 + try read_bits(data, &mut *bit, 3);
+            } else {
+                run = 11 + try read_bits(data, &mut *bit, 7);
+            }
+            if i + run > literals + distances { return Result.Err(ArchiveError.Invalid); }
+            for j in 0..run { lens[i + j] = value; }
+            i += run;
+        }
+    }
+    if lens[256] == 0 { return Result.Err(ArchiveError.Invalid); }
+    const view = core.mem.slice_from_array(&lens);
+    const literal = try codes(core.mem.subslice(view, 0, literals), true);
+    const distance = try codes(core.mem.subslice(view, literals, distances), true);
+    return Result.Ok(Trees { literal, distance });
+}
+
+
+fn inflate(data: Slice, output: SliceMut) -> Result<void, ArchiveError> {
+    const bases: [usize; 29] = [3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258];
+    var bit: usize = 0;
+    var used: usize = 0;
+    const limit = core.mem.len(output);
+    var last = false;
+    while !last {
+        last = (try read_bits(data, &mut bit, 1)) != 0;
+        const kind = try read_bits(data, &mut bit, 2);
+        if kind == 3 { return Result.Err(ArchiveError.Invalid); }
+        if kind == 0 {
+            bit = ((bit + 7) / 8) * 8;
+            const size = try read_bits(data, &mut bit, 16);
+            const inverse = try read_bits(data, &mut bit, 16);
+            if size + inverse != 65535 || used + size > limit || bit / 8 + size > core.mem.len(data) {
+                return Result.Err(ArchiveError.Invalid);
+            }
+            for i in 0..size { output[used + i] = data[bit / 8 + i]; }
+            used += size;
+            bit += size * 8;
+            continue;
+        }
+        const tree = try trees(data, &mut bit, kind == 1);
+        while true {
+            const sym = try decode(data, &mut bit, &tree.literal);
+            if sym == 256 { break; }
+            if sym < 256 {
+                if used == limit { return Result.Err(ArchiveError.Invalid); }
+                output[used] = core.num.assert_exact(u8, sym);
+                used += 1;
+                continue;
+            }
+            if sym > 285 { return Result.Err(ArchiveError.Invalid); }
+            const extra: usize = if sym < 265 || sym == 285 { 0 } else { (sym - 261) / 4 };
+            const length = bases[sym - 257] + try read_bits(data, &mut bit, extra);
+            const d = try decode(data, &mut bit, &tree.distance);
+            if d > 29 { return Result.Err(ArchiveError.Invalid); }
+            var distance = d + 1;
+            if d >= 4 {
+                const width = d / 2 - 1;
+                distance = 1 + ((2 + d % 2) << width) + try read_bits(data, &mut bit, width);
+            }
+            if distance > used || used + length > limit { return Result.Err(ArchiveError.Invalid); }
+            for i in 0..length {
+                const byte = output[used - distance];
+                output[used] = byte;
+                used += 1;
+            }
+        }
+    }
+    if used != limit || (bit + 7) / 8 != core.mem.len(data) { return Result.Err(ArchiveError.Invalid); }
+    return Result.Ok();
+}
+
+fn checksum(data: Slice) -> usize {
+    var table: [usize; 256] = [0; 256];
+    for i in 0..256 {
+        var x: usize = i;
+        for j in 0..8 {
+            x = (x >> 1) ^ (if (x & 1) == 1 { 0xedb88320 } else { 0 });
+        }
+        table[i] = x;
+    }
+    var crc: usize = 0xffffffff;
+    for i in 0..core.mem.len(data) {
+        crc = (crc >> 8) ^ table[(crc ^ core.num.assert_exact(usize, data[i])) & 255];
+    }
+    return crc ^ 0xffffffff;
+}
+
+fn archive_alloc(_: AllocError) -> ArchiveError { return ArchiveError.Storage; }
+
+fn gunzip<'a>(heap: &'a HeapAllocator, data: Slice) -> Result<Buffer<'a>, ArchiveError> {
+    const size = core.mem.len(data);
+    if size < 20 || size > 64 * 1024 * 1024 || data[0] != 31 || data[1] != 139 || data[2] != 8 || (data[3] & 224) != 0 {
+        return Result.Err(ArchiveError.Invalid);
+    }
+    var footer = (size - 8) * 8;
+    const crc = try read_bits(data, &mut footer, 32);
+    const length = try read_bits(data, &mut footer, 32);
+    if length > 272 * 1024 * 1024 { return Result.Err(ArchiveError.Invalid); }
+    var start: usize = 10;
+    if (data[3] & 4) != 0 {
+        start += 2 + core.num.assert_exact(usize, data[10]) + core.num.assert_exact(usize, data[11]) * 256;
+    }
+    for i in 0..2 {
+        if (data[3] & (8 << core.num.assert_exact(u8, i))) != 0 {
+            while start < size && data[start] != 0 { start += 1; }
+            start += 1;
+        }
+    }
+    if (data[3] & 2) != 0 {
+        if start + 2 > size { return Result.Err(ArchiveError.Invalid); }
+        var p = start * 8;
+        if (checksum(core.mem.subslice(data, 0, start)) & 65535) != (try read_bits(data, &mut p, 16)) {
+            return Result.Err(ArchiveError.Invalid);
+        }
+        start += 2;
+    }
+    if start >= size - 8 { return Result.Err(ArchiveError.Invalid); }
+    var output = try core.mem.allocate_heap(heap, length, 0).map_err(archive_alloc);
+    errdefer core.mem.release(move output);
+    try inflate(core.mem.subslice(data, start, size - 8 - start), core.mem.slice_mut(&mut output));
+    if checksum(core.mem.slice(&output)) != crc { return Result.Err(ArchiveError.Invalid); }
+    return Result.Ok(move output);
+}
+
+
+test "gzip fixed Huffman member" {
+    var heap = core.mem.heap();
+    defer core.mem.end(move heap);
+    const data: [u8; 25] = [31,139,8,0,0,0,0,0,0,3,203,72,205,201,201,7,0,134,166,16,54,5,0,0,0];
+    match gunzip(&heap, core.mem.slice_from_array(&data)) {
+        Result.Err(_) => try core.testing.expect(false),
+        Result.Ok(buf) => {
+            defer core.mem.release(move buf);
+            try core.testing.expect(core.mem.len(core.mem.slice(&buf)) == 5 && core.mem.slice(&buf)[0] == 104);
+        },
+    }
+}

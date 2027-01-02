@@ -731,7 +731,10 @@ for that check.
 
 Versions currently require exact `major.minor.patch` values; version ranges
 are not yet implemented. `zeo fetch` downloads missing `.tar.gz` source archives
-and writes the lockfile. First-party `zeo` packages come from `zeo-stdlib`
+and writes the lockfile. The self-hosted CLI needs `curl` on PATH for downloads.
+An already populated cache needs no network access. Fetch checks package identity,
+archive contents and existing lock hashes before installing new packages.
+First-party `zeo` packages come from `zeo-stdlib`
 GitHub Releases: the `PACKAGE-vVERSION` tag contains `PACKAGE-VERSION.tar.gz`.
 Archives have `package.toml` and the source root at their top level, with an
 optional `wit/` tree. If the release repository is private, install a GitHub CLI

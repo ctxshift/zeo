@@ -1,0 +1,149 @@
+use core;
+use core.bytes;
+use core.string_builder as strings;
+use core.vector as vectors;
+use std.file;
+
+fn archive_file(_: file.FileError) -> Error { return Error.Output; }
+fn archive_text(_: TextError) -> Error { return Error.Archive; }
+
+fn tar_number(data: Slice) -> Result<usize, Error> {
+    var result: usize = 0;
+    var end = false;
+    var digits = false;
+    for i in 0..core.mem.len(data) {
+        const c = data[i];
+        if c == 0 || c == 32 {
+            end = digits || c == 0;
+        } else {
+            if end || c < b'0' || c > b'7' || result > 33554432 { return Result.Err(Error.Archive); }
+            result = result * 8 + core.num.assert_exact(usize, c - b'0');
+            digits = true;
+        }
+    }
+    if !digits { return Result.Err(Error.Archive); }
+    return Result.Ok(result);
+}
+
+fn tar_string(data: Slice) -> Result<Text, Error> {
+    var n: usize = 0;
+    while n < core.mem.len(data) && data[n] != 0 { n += 1; }
+    return core.text.validate(core.mem.subslice(data, 0, n)).map_err(archive_text);
+}
+
+fn device_name(part: Text) -> bool {
+    const n = separator(part, b'.');
+    if n != 3 && n != 4 { return false; }
+    const data = core.text.bytes(part);
+    const stem: [u8; 3] = [ascii_lower(data[0]), ascii_lower(data[1]), ascii_lower(data[2])];
+    const name = core.mem.slice_from_array(&stem);
+    if n == 3 {
+        return core.bytes.equal(name, b"con") || core.bytes.equal(name, b"prn") ||
+            core.bytes.equal(name, b"aux") || core.bytes.equal(name, b"nul");
+    }
+    return data[3] >= b'1' && data[3] <= b'9' && (core.bytes.equal(name, b"com") || core.bytes.equal(name, b"lpt"));
+}
+
+fn safe_archive_path(path: Text) -> bool {
+    const data = core.text.bytes(path);
+    var part: usize = 0;
+    var depth: usize = 0;
+    for i in 0..length(path) + 1 {
+        if i == length(path) || data[i] == b'/' {
+            if i == part || data[i - 1] == b'.' || data[i - 1] == b' ' || depth >= 64 { return false; }
+            if device_name(fragment(path, part, i - part)) { return false; }
+            depth += 1;
+            part = i + 1;
+        } else if data[i] < 32 || data[i] == b'\\' || data[i] == b':' {
+            return false;
+        }
+    }
+    return true;
+}
+
+struct TarEntry { path: TextId, directory: bool, offset: usize, size: usize }
+
+fn unpack_package(heap: &HeapAllocator, data: Slice, destination: Text) -> Result<void, Error> {
+    var pool = try text_pool(heap);
+    defer release_text_pool(move pool);
+    var entries = try vectors.heap::<TarEntry>(heap, 0).map_err(storage);
+    defer vectors.release::<TarEntry>(move entries);
+    var scratch = try strings.heap(heap, 0).map_err(storage);
+    defer strings.release(move scratch);
+    var offset: usize = 0;
+    var total: usize = 0;
+    var manifest_start: usize = 0;
+    var manifest_size: usize = 0;
+    while true {
+        if offset + 512 > core.mem.len(data) { return Result.Err(Error.Archive); }
+        const header = core.mem.subslice(data, offset, 512);
+        if header[0] == 0 {
+            for i in offset..core.mem.len(data) {
+                if data[i] != 0 { return Result.Err(Error.Archive); }
+            }
+            break;
+        }
+        var sum: usize = 0;
+        for i in 0..512 {
+            sum += if i >= 148 && i < 156 { 32 } else { core.num.assert_exact(usize, header[i]) };
+        }
+        if sum != (try tar_number(core.mem.subslice(header, 148, 8))) || vectors.len::<TarEntry>(&entries) >= 10000 {
+            return Result.Err(Error.Archive);
+        }
+        const size = try tar_number(core.mem.subslice(header, 124, 12));
+        total += size;
+        offset += 512;
+        const directory = header[156] == b'5';
+        if total > 256 * 1024 * 1024 || offset + size > core.mem.len(data) ||
+            (directory && size != 0) || (!directory && header[156] != 0 && header[156] != b'0') {
+            return Result.Err(Error.Archive);
+        }
+        const name = try tar_string(core.mem.subslice(header, 0, 100));
+        const prefix = try tar_string(core.mem.subslice(header, 345, 155));
+        const full = if length(prefix) == 0 { name } else { try build_text::<comptime 3>(&mut scratch, [prefix, "/", name]) };
+        const path = if directory && length(full) != 0 && core.text.bytes(full)[length(full) - 1] == b'/' {
+            fragment(full, 0, length(full) - 1)
+        } else { full };
+        if !safe_archive_path(path) { return Result.Err(Error.Archive); }
+        for i in 0..vectors.len::<TarEntry>(&entries) {
+            if same(get(&pool, (*vectors.get::<TarEntry>(&entries, i)).path), path) { return Result.Err(Error.Archive); }
+        }
+        if same(path, "package.toml") {
+            manifest_start = offset;
+            manifest_size = size;
+        }
+        try append::<TarEntry>(&mut entries, TarEntry { path: try put(&mut pool, path), directory, offset, size });
+        offset += ((size + 511) / 512) * 512;
+    }
+    const manifest = try core.text.validate(core.mem.subslice(data, manifest_start, manifest_size)).map_err(archive_text);
+    var fields = try vectors.heap::<Field>(heap, 0).map_err(storage);
+    defer vectors.release::<Field>(move fields);
+    try parse_toml(manifest, &mut fields);
+    const root = try manifest_string(manifest, &fields, "package", "source-root");
+    if !safe_archive_path(root) { return Result.Err(Error.Archive); }
+    for i in 0..vectors.len::<TarEntry>(&entries) {
+        const entry = *vectors.get::<TarEntry>(&entries, i);
+        const path = get(&pool, entry.path);
+        if !same(path, "package.toml") && !below_directory(path, root) && !below_directory(path, "wit") &&
+            !(entry.directory && below_directory(root, path)) { return Result.Err(Error.Archive); }
+        const target = try build_text::<comptime 3>(&mut scratch, [destination, "/", path]);
+        if entry.directory {
+            try file.create_directory_all(target).map_err(archive_file);
+        } else {
+            try file.create_directory_all(fragment(target, 0, filename_start(target))).map_err(archive_file);
+            if is_nondirectory(target) || is_directory(target) { return Result.Err(Error.Archive); }
+            var handle = try file.open(target, file.Mode.Write).map_err(archive_file);
+            const written = file.write_all(&mut handle, core.mem.subslice(data, entry.offset, entry.size));
+            const closed = file.close(move handle);
+            match written {
+                Result.Ok => try closed.map_err(archive_file),
+                Result.Err(_) => {
+                    _ = closed;
+                    return Result.Err(Error.Output);
+                },
+            }
+        }
+    }
+    if !is_directory(try build_text::<comptime 3>(&mut scratch, [destination, "/", root])) { return Result.Err(Error.Archive); }
+    return Result.Ok();
+}

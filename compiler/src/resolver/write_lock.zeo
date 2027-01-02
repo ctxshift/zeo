@@ -8,6 +8,14 @@ pub derive(Eq) enum LockOperation { Refresh, Fetch }
 struct LockOrder { index: usize, key: TextId }
 
 pub fn render_package_lock(heap: &HeapAllocator, manifest: Text, cache: Text, operation: LockOperation, output: &mut strings.StringBuilder) -> Result<void, Error> {
+    return render_with_fetch(heap, manifest, cache, operation, offline(), output);
+}
+
+fn offline() -> FetchOptions<'static> {
+    return FetchOptions { stage: "", registry: "", repo: "" };
+}
+
+pub fn render_with_fetch(heap: &HeapAllocator, manifest: Text, cache: Text, operation: LockOperation, fetch: FetchOptions, output: &mut strings.StringBuilder) -> Result<void, Error> {
     var normalized = try strings.heap(heap, 0).map_err(storage);
     defer strings.release(move normalized);
     const path = try portable_path(manifest, &mut normalized);
@@ -34,7 +42,7 @@ pub fn render_package_lock(heap: &HeapAllocator, manifest: Text, cache: Text, op
     } else {
         cache
     };
-    const inputs = Inputs { workspace, cache: selected_cache, lock: "" };
+    const inputs = Inputs { workspace, cache: selected_cache, lock: "", fetch };
     var empty_fields = try vectors.heap:: <Field>(heap, 0).map_err(storage);
     defer vectors.release:: <Field>(move empty_fields);
     var graph = try packages(heap);
@@ -45,6 +53,9 @@ pub fn render_package_lock(heap: &HeapAllocator, manifest: Text, cache: Text, op
     if operation == LockOperation.Fetch {
         const previous = try build_text::<comptime 2>(&mut normalized, [workspace, "/package.lock"]);
         try preserve_published_hashes(heap, previous, &graph, &pool);
+        if length(fetch.stage) != 0 {
+            try publish_downloads(heap, inputs, &graph, &pool);
+        }
     }
     return render_lock(heap, output, &graph, &pool, root);
 }

@@ -510,6 +510,7 @@ struct Inputs<'a> {
     workspace: Text<'a>,
     cache: Text<'a>,
     lock: Text<'a>,
+    fetch: FetchOptions<'a>,
 }
 
 enum PackageSelection<'a> {
@@ -842,6 +843,16 @@ fn load_dependency(
     } else {
         try build_text::<comptime 7>(&mut scratch, [inputs.cache, "/", dep.registry, "/", dep.name, "/", dep.version])
     };
+    if !editable && length(inputs.fetch.stage) != 0 && !is_directory(directory) {
+        if !release_component(dep.registry, true) || !release_component(dep.name, true) || !release_component(dep.version, true) {
+            return Result.Err(Error.Manifest);
+        }
+        const staged = try build_text::<comptime 7>(&mut normalized, [inputs.fetch.stage, "/", dep.registry, "/", dep.name, "/", dep.version]);
+        if !is_directory(staged) {
+            try download_package(heap, inputs.fetch, dep, staged);
+        }
+        return resolve_package_entry(inputs, lock_fields, heap, staged, selection, depth, graph, pool);
+    }
     const actual = try directory_identity(directory, &mut physical);
     if length(actual) == 0 {
         return Result.Err(Error.Read);
