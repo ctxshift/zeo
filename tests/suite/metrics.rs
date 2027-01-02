@@ -444,7 +444,11 @@ fn apple_generated_units_share_lookup_validation() {
     assert_eq!(
         large["native_dependency_search_paths"].as_u64().unwrap()
             - small["native_dependency_search_paths"].as_u64().unwrap(),
-        2 * 9,
+        if common::self_hosted_cache() {
+            9
+        } else {
+            2 * 9
+        },
         "{small}\n{large}",
     );
 

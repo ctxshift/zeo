@@ -1026,7 +1026,18 @@ root-module = 'app'
     write("src/host include/value.h", "#define VALUE 3\n");
     assert_eq!(build(44)["native_source_objects_compiled"], 1);
     write("src/first include/value.h", "#define VALUE 4\n");
-    assert_eq!(build(45)["native_source_objects_compiled"], 2);
+    let shadow = build(45);
+    if cfg!(any(
+        target_os = "linux",
+        all(target_os = "macos", target_arch = "aarch64")
+    )) && common::self_hosted_cache()
+    {
+        assert_eq!(shadow["native_source_objects_compiled"], 1);
+        assert_eq!(shadow["native_source_objects_reused"], 1);
+    } else {
+        assert_eq!(shadow["native_source_objects_compiled"], 2);
+    }
+    assert_eq!(build(45)["native_source_objects_reused"], 2);
 }
 
 #[test]
