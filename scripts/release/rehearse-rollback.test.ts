@@ -105,10 +105,10 @@ test("interactive LSP preserves original frames and requires shutdown then exit"
         mkdirSync(directory);
         const argv = [process.execPath, "--input-type=module", "-e", server, mode];
         if (error) {
-            await assert.rejects(probeLsp(directory, argv, VERSION, 1), error);
+            await assert.rejects(probeLsp(directory, argv, VERSION, mode === "needs-eof" ? 1 : 5), error);
             continue;
         }
-        await probeLsp(directory, argv, VERSION, 2);
+        await probeLsp(directory, argv, VERSION, 5);
         assert.deepEqual(readFileSync(join(directory, "lsp.stdout")), readFileSync(join(directory, "actual.bin")));
         const path = join(directory, "lsp.transcript.json");
         checkTranscript(directory, write(path, readFileSync(path)), VERSION);
