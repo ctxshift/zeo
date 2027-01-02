@@ -3283,6 +3283,13 @@ fn posix_asm_symbol(data: Slice, start: usize) -> bool {
     return has_name && i < len && data[i] == b')';
 }
 
+test "assembly scanning distinguishes line marker paths from executable tokens" {
+    try core.testing.expect(!posix_has_unverified_assembly(b"# 1 \"/usr/include/asm/errno.h\" 1 3 4\n# 2 \"asm-generic/errno.h\" 2\n"));
+    try core.testing.expect(posix_has_unverified_assembly(b"# 1 \"asm/header.h\"\n__asm__(\".incbin \\\"data\\\"\");\n"));
+    try core.testing.expect(posix_has_unverified_assembly(b"# 1 \"asm/header.h\" asm volatile (\"nop\");\n"));
+    try core.testing.expect(posix_has_unverified_assembly(b"#pragma foo \"\nasm volatile (\"nop\");\n"));
+}
+
 fn posix_has_unverified_assembly(raw: Slice) -> bool {
     if !posix_contains_bytes(raw, b"asm") { return false; }
     const size = core.mem.len(raw);
@@ -3290,6 +3297,15 @@ fn posix_has_unverified_assembly(raw: Slice) -> bool {
     while i < size {
         // Pragmas and C++ digit separators can contain unmatched quote bytes.
         // A conservative scan must not skip a later assembly token.
+        if raw[i] == b'#' && (i == 0 || raw[i - 1] == b'\n') {
+            const path = posix_line_marker_path(core.mem.subslice(raw, i, size - i));
+            if path != 0 {
+                // Linux system headers can contain an asm directory in the line marker.
+                i += path;
+                while i < size && raw[i] != b'"' && raw[i] != b'\n' { i += 1; }
+                continue;
+            }
+        }
         if !apple_scan_ident_char(raw[i]) {
             i += 1;
             continue;
